@@ -102,6 +102,52 @@ describe.each(['hostedUi', 'packageAssets'] as const)('Artifact removal transpor
     });
 });
 
+it('continues removing hosted links when release fails after the first receipt', async () => {
+    const active = createLifetime();
+    const scope = active.lifetime.scope;
+    const slots = ['tasks', 'notes'].map((name) => ({
+        contributionId: name, artifactId: `${name}-artifact`, tier: 'hostedWeb' as const,
+        platform: 'web' as const, artifactDigest: `sha256:${'c'.repeat(64)}` as const, hostUiApiRange: '^1.0.0',
+    }));
+    const release = PluginReleaseFactsV1Schema.parse({ ...facts, uiSlots: slots });
+    const intent = { pluginId, desiredVersion: targetVersion, enabled: true, offlineUiHosting: 'enabled' as const,
+        writableCollections: [], revision: 'intent-current' };
+    const links = slots.map((slot, index) => ({ release: release.ref, ...slot,
+        accountArtifactId: `00000000-0000-4000-8000-00000000000${index + 1}` }));
+    const reader = createPluginAccountAvailabilityReader({ scope, snapshot: {
+        availabilityCursor: 4, materializations: [], snapshots: [], intentReads: [{ pluginId, response: {
+            availabilityCursor: 4, hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
+            intent, release, packageAssets: [], uiArtifacts: links,
+        } }],
+    } });
+    const removed: string[] = [];
+    const remover = createActivePluginAccountHostedArtifactRemover({
+        getServerSnapshot: () => ({ serverId: scope.serverId, generation: 1 }),
+        captureRequestAuthority: async () => ({
+            request: async (_path, init) => {
+                const target = JSON.parse(String(init?.body));
+                const link = links.find((candidate) => candidate.contributionId === target.contributionId)!;
+                removed.push(link.contributionId);
+                return Response.json({ link, removed: true });
+            },
+            release: async () => { if (removed.length === 1) throw new Error('lease release failed'); },
+        }),
+    });
+    const controller = createPluginAccountReleaseSelectionController(dependencies({
+        lifetime: active.lifetime,
+        setIntent: async () => ({ kind: 'updated', intent: { ...intent, offlineUiHosting: 'disabled' } }),
+        removeHostedArtifact: remover.remove,
+    }));
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+        expect(await controller.disableAndRemoveHostedArtifacts({ pluginId, reader })).toEqual({ kind: 'updated' });
+        expect(removed.sort()).toEqual(['notes', 'tasks']);
+        expect(warning).toHaveBeenCalledTimes(1);
+    } finally {
+        warning.mockRestore();
+    }
+});
+
 function createLifetime() {
     let current = true;
     const lifetime: ActiveServerAccountScopeLifetime = Object.freeze({

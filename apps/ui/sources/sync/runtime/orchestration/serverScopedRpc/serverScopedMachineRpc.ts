@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import {
@@ -385,7 +386,7 @@ async function machineRpcWithServerTransport<R, A>(
                 }),
         );
         if (params.signal?.aborted && context.scope === 'scoped') {
-            await context.release?.();
+            await releaseCompletedServerRequest(context);
         }
         throwIfMachineRpcAborted(params.method, params.signal);
 
@@ -473,7 +474,7 @@ async function machineRpcWithServerTransport<R, A>(
             socketLifetime.detachDisconnect = undefined;
             try { socketLifetime.client?.disconnect(); }
             finally {
-                try { if (!carrierCustodyTransferred) await context.release?.(); }
+                try { if (!carrierCustodyTransferred) await releaseCompletedServerRequest(context); }
                 finally { releaseRequestLease(); }
             }
         };

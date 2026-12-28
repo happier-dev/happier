@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import type { ArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -229,7 +230,7 @@ export function createActivePluginAccountPackageAssetSource(
         } catch {
             return null;
         } finally {
-            await authority?.release?.();
+            await releaseCompletedServerRequest(authority);
             requestedRetirement.dispose();
             capturedRetirement?.dispose();
         }

@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { mintFiniteAccountClientTransferHandshake, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import type { FiniteCarrierAdmission } from '@happier-dev/transfers';
@@ -328,7 +329,7 @@ export async function mintSignedMachineCarrierHandshake(input: Readonly<{
             currentTargetDirectAddresses: minted.endpoint.directAddresses ?? [], currentTargetRelayUrls: minted.endpoint.relayUrls ?? [],
             ...(homeId ? { finiteAdmission: { homeId, accountId: accountScope.accountId, grantId: minted.handshake.grant.payload.grantId } } : {}) };
     } finally {
-        await authority.release();
+        await releaseCompletedServerRequest(authority);
     }
 }
 

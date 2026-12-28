@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1, PluginAccountDataEraseActionInputV1Schema, PluginAccountDataEraseServerOutputV1Schema, PluginAccountDataEraseServerErrorV1Schema, type PluginAccountDataEraseActionInputV1, type PluginAccountDataEraseDataArmResultV1 } from '@happier-dev/protocol/plugins/data/accountEraseV1';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 
@@ -148,7 +149,7 @@ export async function eraseCurrentAccountPluginData(
     } catch {
         return issued ? { status: 'pending', reason: 'outcome-unknown' } : unavailable();
     } finally {
-        await authority?.release?.();
+        await releaseCompletedServerRequest(authority);
         options?.signal?.removeEventListener('abort', abort);
         retirement.dispose();
     }

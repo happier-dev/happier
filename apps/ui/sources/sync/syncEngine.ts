@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import type { AccountEnvelopeRepairCandidatesV1 } from '@happier-dev/protocol/account/profile';
 import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
@@ -3614,7 +3615,7 @@ class Sync {
             return projectSessionSystemRecordFetchFailure(error);
         } finally {
             unsubscribeCredentialChange();
-            await authority.release();
+            await releaseCompletedServerRequest(authority);
         }
     };
 
@@ -4817,7 +4818,7 @@ class Sync {
                     authority,
                 });
             } finally {
-                await authority.release?.();
+                await releaseCompletedServerRequest(authority);
             }
         };
 
@@ -5247,7 +5248,7 @@ class Sync {
                     retireSession: () => this.retireLocalSession(sessionId, serverId, { accountScope: authority.scope }),
                     deferHydration: () => this.markSessionStateHydrationDeferred(sessionId),
                 });
-            } finally { await authority.release(); }
+            } finally { await releaseCompletedServerRequest(authority); }
             return;
         }
         const target = this.getAppliedTransportTarget();
@@ -7707,7 +7708,7 @@ class Sync {
                     ),
                 };
             } catch (error) {
-                await owner.release();
+                await releaseCompletedServerRequest(owner);
                 throw error;
             }
         };
@@ -7730,7 +7731,7 @@ class Sync {
             const isCurrent = () => expectedAccountLifetime.isCurrent()
                 && areServerAccountScopesEqual(authority.scope, expectedAccountLifetime.scope);
             if (!isCurrent()) {
-                await authority.release();
+                await releaseCompletedServerRequest(authority);
                 throw new Error('Pending owner server-account scope changed');
             }
             return await withServerWireMode({
@@ -7757,7 +7758,7 @@ class Sync {
                     expectedActiveScope,
                 ) && areServerAccountScopesEqual(authority.scope, expectedActiveScope);
                 if (!isCurrent()) {
-                    await authority.release();
+                    await releaseCompletedServerRequest(authority);
                     throw new Error('Pending owner server-account scope changed');
                 }
                 return await withServerWireMode({
@@ -7841,7 +7842,7 @@ class Sync {
                     );
                     return areServerAccountScopesEqual(currentScope, outboxScope);
                 } finally {
-                    if (currentContext.scope === 'scoped') await currentContext.release?.();
+                    if (currentContext.scope === 'scoped') await releaseCompletedServerRequest(currentContext);
                 }
             },
         });
@@ -7870,7 +7871,7 @@ class Sync {
             // rejection; each operation gates its own local projection instead.
             return await operation(owner);
         } finally {
-            await owner.release();
+            await releaseCompletedServerRequest(owner);
         }
     }
 
@@ -8284,7 +8285,7 @@ class Sync {
                     const message = part?.status === 200 ? part.body.messages[0] : undefined;
                     return message && applySessionListLatestMessage(demand, message, authority.context.encryption, scope.isCurrent);
                 }));
-            } finally { await authority.release(); }
+            } finally { await releaseCompletedServerRequest(authority); }
         }));
     };
 
@@ -8324,7 +8325,7 @@ class Sync {
                         deferHydration: () => this.markSessionStateHydrationDeferred(sessionId),
                     })));
                     for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
-                } finally { currentness.dispose(); await authority.release(); }
+                } finally { currentness.dispose(); await releaseCompletedServerRequest(authority); }
             }));
             return;
         }
@@ -9407,7 +9408,7 @@ class Sync {
             });
         } finally {
             unsubscribe();
-            await authority?.release();
+            await releaseCompletedServerRequest(authority);
         }
     }
 
@@ -11849,7 +11850,7 @@ class Sync {
                         return response;
                     },
                 });
-            } finally { await authority.release(); }
+            } finally { await releaseCompletedServerRequest(authority); }
             // Releasing a scoped carrier can await: retirement during that release still
             // invalidates the result before it is disclosed or published by the caller.
             guard.check();
@@ -16874,7 +16875,7 @@ class Sync {
                     await this.ensureSessionVisibleForMessageRoute(sessionId, { serverId,
                         hydrateMessages: false, includeTurnsProjection: true,
                         authority, scopeCurrentness: currentDemand });
-                } finally { await authority.release(); }
+                } finally { await releaseCompletedServerRequest(authority); }
                 if (currentDemand() && areServerProfileIdentifiersEquivalent(storage.getState().sessions[sessionId]?.serverId, serverId)) {
                     this.ensureInitialSessionMessages(sessionId);
                     this.repairStaleTranscriptIfNeeded(sessionId);
@@ -17747,7 +17748,7 @@ class Sync {
             advanceReadCursor: isTranscriptHistorySession,
         });
         } finally {
-            await resolvedAuthority.release?.();
+            await releaseCompletedServerRequest(resolvedAuthority);
         }
     };
 

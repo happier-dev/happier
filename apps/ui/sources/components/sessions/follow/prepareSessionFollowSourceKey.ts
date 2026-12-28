@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { SessionFollowSourceKeyPrepareResponseV1Schema, buildSessionFollowSourceKeyPrepareRequestV1, resolveSessionFollowSourceKeyPreparationFailureV1, type SessionFollowSourceKeyPrepareAuthorizationV1, type SessionFollowSourceKeyPrepareRequestV1, type SessionFollowSourceKeyPreparationResultV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { supportsMachineSessionFollowContextV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -212,11 +213,6 @@ export async function prepareSessionFollowSourceKey(
             return resolveSessionFollowSourceKeyPreparationFailureV1(error);
         }
     } finally {
-        try {
-            await context.release();
-        } catch {
-            // The operation result is already decided; scoped transport cleanup
-            // cannot turn a receiver ACK into an unprepared edge.
-        }
+        await releaseCompletedServerRequest(context);
     }
 }

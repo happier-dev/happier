@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import {
     SessionMetadataActiveConflictV1Schema,
     SessionMetadataInactiveModelIntentOwnerPatchV1Schema,
@@ -454,6 +455,6 @@ export async function emitSessionMetadataUpdateWithServerScope(
         },
     });
     } finally {
-        if (ownsCarrierRelease && context.scope === 'scoped') await context.release?.();
+        if (ownsCarrierRelease && context.scope === 'scoped') await releaseCompletedServerRequest(context);
     }
 }

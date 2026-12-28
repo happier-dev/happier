@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import * as React from 'react';
@@ -1545,7 +1546,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
             return { ok: false };
         } finally {
             retirement.dispose();
-            await authority?.release();
+            await releaseCompletedServerRequest(authority);
         }
     }, [credentialBindings]);
 

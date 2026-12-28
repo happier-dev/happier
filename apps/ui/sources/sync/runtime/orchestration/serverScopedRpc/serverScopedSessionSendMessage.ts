@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { parseActionExecuteFailure, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hasRawSessionAttachmentSelectionV1, readIngressComposerAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { SessionInputAdmissionRejectionCodeV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
@@ -346,7 +347,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
         }
         throw error;
       } finally {
-        if (context.scope === 'scoped') await context.release?.();
+        if (context.scope === 'scoped') await releaseCompletedServerRequest(context);
       }
     },
   };

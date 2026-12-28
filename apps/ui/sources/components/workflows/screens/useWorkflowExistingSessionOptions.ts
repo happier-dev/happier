@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import type { SessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
 import * as React from 'react';
@@ -384,7 +385,7 @@ export function useWorkflowExistingSessionOptions(params: Readonly<{
                     await waitForServerReachable({ serverUrl: transport.canonicalServerUrl, token: credentials.token,
                         runtimeOrigin: transport.runtimeOrigin, homeCarrier: transport.homeCarrier ?? null, signal: controller.signal });
                 } finally {
-                    await transport.release();
+                    await releaseCompletedServerRequest(transport);
                 }
             }
             throwIfAborted(controller.signal);
@@ -531,7 +532,7 @@ export function useWorkflowExistingSessionOptions(params: Readonly<{
                 });
                 if (isCurrent()) setUnopened(previous => ({ binding, acquisition: snapshotAcquisition,
                     options: sameOptions(previous.options, options) ? previous.options : options, status: failed ? 'error' : 'ready' }));
-            } finally { currentness?.dispose(); await authority.release(); }
+            } finally { currentness?.dispose(); await releaseCompletedServerRequest(authority); }
         })().catch(() => {
             if (!controller.signal.aborted && binding.isCurrent()) setUnopened(previous => ({ ...previous, acquisition: snapshotAcquisition, status: 'error' }));
         });

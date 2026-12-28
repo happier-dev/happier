@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/sessions/follow/changes';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { parseSessionFollowActionResponse, resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
@@ -118,7 +119,7 @@ async function withCurrentFollowRequest<T>(params: Readonly<{
             }
             return UNAVAILABLE;
         } finally {
-            if (context?.scope === 'scoped') await context.release?.();
+            if (context?.scope === 'scoped') await releaseCompletedServerRequest(context);
         }
     });
 }

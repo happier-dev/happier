@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -460,7 +461,7 @@ export function createActivePluginAccountHostedArtifactReader(
         input.signal?.addEventListener('abort', abort, { once: true });
         let authority: AccountHostedArtifactRequestAuthority | null = null;
         const release = async () => {
-            await authority?.release?.();
+            await releaseCompletedServerRequest(authority);
             requestedRetirement.dispose();
             capturedRetirement?.dispose();
             input.signal?.removeEventListener('abort', abort);
@@ -687,7 +688,7 @@ export function createActivePluginAccountHostedArtifactPublisher(
         input.signal?.addEventListener('abort', abort, { once: true });
         let authority: AccountHostedArtifactRequestAuthority | null = null;
         const release = async () => {
-            await authority?.release?.();
+            await releaseCompletedServerRequest(authority);
             requestedRetirement.dispose();
             capturedRetirement?.dispose();
             input.signal?.removeEventListener('abort', abort);

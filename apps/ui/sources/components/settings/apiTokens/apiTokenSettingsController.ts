@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionOutputV1Schema, formatAccountApiTokenCredentialV1, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, parseAccountApiTokenBearerV1, type AccountApiTokenSummaryV1, type AccountApiTokensUpdateActionInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { ApiTokenGrantV1Schema, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -583,7 +584,7 @@ export function createApiTokenSettingsController(
             return await use({ credentials, currentness, serverId, serverUrl: profile.serverUrl,
                 serverIdentityId: profile.serverIdentityId, accountId: lifetime.scope.accountId }, authority.request);
         } finally {
-            await authority.release();
+            await releaseCompletedServerRequest(authority);
         }
     };
 

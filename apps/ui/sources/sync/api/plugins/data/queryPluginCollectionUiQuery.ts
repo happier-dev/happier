@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import type { PlannedKvAction } from '@/sync/runtime/orchestration/changesPlanner';
 import { PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { PluginCollectionUiQueryErrorV1Schema, PluginCollectionUiQueryRequestV1Schema, PluginCollectionUiQueryResultV1Schema, validatePluginCollectionUiQueryParametersV1, type NormalizedPluginCollectionUiQueryDescriptorV1, type PluginCollectionUiQueryErrorV1, type PluginCollectionUiQueryRequestV1, type PluginCollectionUiQueryResultV1 } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
@@ -382,7 +383,7 @@ async function executeCapturedActivePluginCollectionUiQuery(
         return validated;
     } finally {
         commitReadBasis?.();
-        await authority?.release?.();
+        await releaseCompletedServerRequest(authority);
         for (const signal of signals) signal?.removeEventListener('abort', abort);
         retirement.dispose();
     }

@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { createSessionOrganizationDisplayReaderV1, openSessionOrganizationDisplayEnvelopeV1, prepareSessionOrganizationDisplayEnvelopeForAccountModeV1, SessionOrganizationContentEnvelopeSchema, type SessionOrganizationContentEnvelope, type SessionOrganizationDisplayState as ProtocolSessionOrganizationDisplayState } from '@happier-dev/protocol/sessions/organization/content';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import type { AccountScopedContentCryptoMaterial, AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -46,7 +47,7 @@ function displayScopeRequest(scope: SessionOrganizationDisplayScope) {
             return await createServerFetchAtEndpoint({ ...transport, endpointUrl: transport.canonicalServerUrl, credentials })(
                 path, init, undefined, bufferResponse);
         } finally {
-            await transport.release();
+            await releaseCompletedServerRequest(transport);
         }
     };
 }

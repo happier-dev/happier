@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, PLUGIN_COLLECTION_GET_HTTP_PATH_V1, PLUGIN_COLLECTION_FORGET_HTTP_PATH_V1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, PLUGIN_COLLECTION_QUERY_HTTP_PATH_V1, PluginCollectionContractReadRequestV1Schema, PluginCollectionGetRequestV1Schema, PluginCollectionGetResultV1Schema, PluginCollectionForgetRequestV1Schema, PluginCollectionForgetResultV1Schema, PluginCollectionMutationErrorV1Schema, PluginCollectionMutationResultV1Schema, PluginCollectionQueryRequestV1Schema, PluginCollectionQueryResultV1Schema, PluginCollectionReadErrorV1Schema, resolveEffectivePluginCollectionLimitsV1, resolvePluginCollectionIdentityTagV1, type NormalizedPluginAccountCollectionContractV1, type PluginCollectionIndexScalarValueV1, type PluginCollectionMutationConflictV1, type PluginCollectionRelationRestrictionContinuationV1, type PluginCollectionEffectiveLimitsV1, type PluginCollectionMutationOperationV1, type PluginCollectionMutationRequestMeasurementV1, type PluginCollectionMutationResultEntryV1, type PluginCollectionProjectionV1, type PluginCollectionQueryRangeV1, type PluginCollectionQuotaDimensionV1, type PluginCollectionRowV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
@@ -428,7 +429,7 @@ export async function prepareCollectionOperation(
     callerSignal?.addEventListener('abort', abort, { once: true });
     let authority: Awaited<ReturnType<typeof captureServerRequestAuthorityForServerAccountScope>> | null = null;
     const release = async (): Promise<void> => {
-        await authority?.release?.();
+        await releaseCompletedServerRequest(authority);
         callerSignal?.removeEventListener('abort', abort);
         callerCancellation.dispose();
         retirement.dispose();

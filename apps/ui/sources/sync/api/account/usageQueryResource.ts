@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { hasUsageSharedQuotaSessionScope, withoutUsageCoach } from '@happier-dev/protocol/usage/projectUsageQueryDelivery';
@@ -1366,7 +1367,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             return { ids: sessionIds, inputs: extended };
         } finally {
             // A rejected capture already supplies the primary error.
-            await authority?.then(opened => opened.release(), () => undefined);
+            await authority?.then(releaseCompletedServerRequest, () => undefined);
         }
     };
     const discovered = new Map<string, SelectionInputs>();
@@ -1922,7 +1923,7 @@ function createUsageWorkTargetReader(context: UsageQueryAccountContext, signal?:
                         authority, sessionIds: missing, includeTurns: false, ownerMetadataOnly: true, includeMetadataTupleMutationSnapshot: false,
                         signal, isCurrent: context.accountLifetime.isCurrent,
                     });
-                } finally { await authority.release(); }
+                } finally { await releaseCompletedServerRequest(authority); }
             })();
             for (const id of missing) {
                 const observedMetadataVersion = readObservedWorkMetadataVersion(scope, id);
@@ -2006,7 +2007,7 @@ function createUsageQueryAccountContext(credentials: AuthCredentials, accountLif
             })(path, init, options);
             if (!accountLifetime.isCurrent()) throw Object.assign(new Error('Usage Account authority retired'), { code: 'stale_surface' });
             return response;
-        } finally { await transport.release(); }
+        } finally { await releaseCompletedServerRequest(transport); }
     };
     return { credentials, accountLifetime,
         request: bindCurrentAccountEncryptionObservation(request, () => captureAccountEncryptionObservationForHome({

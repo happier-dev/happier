@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { SessionStopOutcomeSchema, type SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
@@ -65,7 +66,7 @@ async function archiveRequestWithContext<T>(params: ArchiveRequestParams, consum
             release: context.scope === 'scoped' ? (context.release ?? (async () => undefined)) : async () => undefined,
         };
     } catch (error) {
-        if (context.scope === 'scoped') await context.release?.();
+        if (context.scope === 'scoped') await releaseCompletedServerRequest(context);
         throw error;
     }
 }
@@ -121,7 +122,7 @@ export async function sessionArchiveWithServerScope(
                 throwIfAborted(signal);
                 if (request.response.success) await applyArchivedAtToLocalSession(request.address, request.response.archivedAt ?? null);
                 return request.response;
-            } finally { await request.release(); }
+            } finally { await releaseCompletedServerRequest(request); }
         });
     } catch (error) {
         if (error instanceof SessionArchiveTimeoutError) return { success: false, code: 'session_archive_timeout' };
@@ -142,7 +143,7 @@ export async function sessionUnarchiveWithServerScope(
             await applyArchivedAtToLocalSession(request.address, null);
             return { success: true, archivedAt: null };
         } finally {
-            await request.release();
+            await releaseCompletedServerRequest(request);
         }
     } catch (error) {
         return { success: false, message: error instanceof Error ? error.message : 'Unknown error' };

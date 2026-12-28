@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import {
     PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityIntentReadActionOutputV1Schema,
@@ -575,7 +576,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             if (!returned && scopesEqual(trackedScope, lifetime.scope)) {
                 for (const pluginId of takenPluginIds) pendingPluginIds.add(pluginId);
             }
-            await authority?.release?.();
+            await releaseCompletedServerRequest(authority);
             retirement.dispose();
         }
     };
@@ -601,7 +602,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
             if (!lifetime.isCurrent()) return null;
             throw error;
         } finally {
-            await authority?.release?.();
+            await releaseCompletedServerRequest(authority);
             retirement.dispose();
         }
     };
@@ -648,7 +649,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
         } finally {
             retirement.dispose();
             signal.removeEventListener('abort', cancel);
-            await authority?.release?.();
+            await releaseCompletedServerRequest(authority);
         }
     };
 

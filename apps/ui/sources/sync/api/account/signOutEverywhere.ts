@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import {
     ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1,
     AccountSessionsSignOutEverywhereActionInputV1Schema,
@@ -104,7 +105,7 @@ export async function signOutEverywhere(
     } catch {
         return unavailable();
     } finally {
-        await authority?.release?.();
+        await releaseCompletedServerRequest(authority);
         options?.signal?.removeEventListener('abort', abort);
         retirement.dispose();
     }

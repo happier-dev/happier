@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { resolveServerAccountRequestContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
@@ -54,7 +55,7 @@ export async function emitSessionReadCursorUpdateWithServerScope(
             });
         } finally {
             socket?.disconnect();
-            if (!carrierCustodyTransferred && context?.scope === 'scoped') await context.release?.();
+            if (!carrierCustodyTransferred && context?.scope === 'scoped') await releaseCompletedServerRequest(context);
         }
     });
 }

@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import {
@@ -179,7 +180,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
   } finally {
     try {
       socketForCleanup?.disconnect();
-      if (!carrierCustodyTransferred) await params.context.release?.();
+      if (!carrierCustodyTransferred) await releaseCompletedServerRequest(params.context);
     } finally {
       releaseRequestLease();
     }
@@ -307,11 +308,7 @@ export async function sessionRpcWithServerAccountScope<R, A>(params: Readonly<{
   }
   const resolvedScope = createServerAccountScope(context.targetServerId, context.targetAccountId);
   if (!areServerAccountScopesEqual(resolvedScope, params.scope)) {
-    try {
-      await context.release?.();
-    } catch (error) {
-      throw markRpcRequestDisposition(error, 'notSent');
-    }
+    await releaseCompletedServerRequest(context);
     throw markRpcRequestDisposition(new Error('Exact pending dispatch authenticated account does not match persisted scope'), 'notSent');
   }
   return await callScopedSessionRpc({

@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { t } from '@/text';
 import { whenLaunchUsable } from '@/boot/launchCurtain';
@@ -886,6 +887,6 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     });
     } finally {
         ownedAccountCurrentnessSource?.dispose();
-        if (ownsContext && context.scope === 'scoped') await context.release?.();
+        if (ownsContext && context.scope === 'scoped') await releaseCompletedServerRequest(context);
     }
 }

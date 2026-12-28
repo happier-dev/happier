@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { normalizePluginProjectScopeV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { PLUGIN_PROJECT_SCOPE_SET_ACTION_ID } from '@happier-dev/protocol/actions/pluginAccountAdministrationActionIds';
@@ -232,7 +233,7 @@ export function createActivePluginAccountAvailabilityIntentSetter(
                 });
                 return Object.freeze({ kind: 'updated', intent: output.data.intent });
             } finally {
-                await authority?.release?.();
+                await releaseCompletedServerRequest(authority);
                 retirement.dispose();
             }
         },

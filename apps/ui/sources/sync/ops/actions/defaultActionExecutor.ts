@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { splitCommunityIndexPublisherRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -6688,7 +6689,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ...(signal ? { signal } : {}),
         });
       } finally {
-        await authority.release();
+        await releaseCompletedServerRequest(authority);
       }
     },
 
@@ -6746,7 +6747,7 @@ function deferActionPort<T>(create: () => T): () => T {
           ...(signal ? { signal } : {}),
         });
       } finally {
-        await authority.release();
+        await releaseCompletedServerRequest(authority);
       }
     },
 

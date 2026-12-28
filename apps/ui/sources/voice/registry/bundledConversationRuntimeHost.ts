@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { Platform } from 'react-native';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
@@ -1322,7 +1323,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         });
         await fixedCarrierAttempt.forget();
         } finally {
-          await authority.release?.();
+          await releaseCompletedServerRequest(authority);
         }
       });
     },

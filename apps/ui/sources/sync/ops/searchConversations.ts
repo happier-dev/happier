@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { isMemorySessionSearchHitV1, type MemorySearchQueryV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
@@ -60,7 +61,7 @@ export async function readConversationSearchSources(input: Readonly<{
                     sourceKey: resolveExternalSessionsSourceKeyForDeclaration(declaration, option.source),
                     contentSearch: resolveExternalSessionBrowseContentSearchSupported({ providerId: agentId, source: option.source, projection }) }] : [];
             }));
-    } finally { await authority?.release(); }
+    } finally { await releaseCompletedServerRequest(authority); }
 }
 
 /** One exact Account-bound operation shared by the palette, History hooks and mounted Actions. */
@@ -154,6 +155,6 @@ export async function searchConversationsForAccount(input: Readonly<{
     } finally {
         retirement.dispose();
         input.signal?.removeEventListener('abort', abort);
-        await authority?.release();
+        await releaseCompletedServerRequest(authority);
     }
 }

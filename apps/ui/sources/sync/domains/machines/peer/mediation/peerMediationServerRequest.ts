@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { serverFetch } from '@/sync/http/client';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -55,6 +56,6 @@ export async function requestPeerMediationServerJsonForCredential(params: Readon
             ...(params.timeoutMs ? { timeoutMs: params.timeoutMs } : {}),
         });
     } finally {
-        await authority.release();
+        await releaseCompletedServerRequest(authority);
     }
 }

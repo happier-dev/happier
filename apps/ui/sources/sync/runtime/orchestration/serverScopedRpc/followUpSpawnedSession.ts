@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY } from '@happier-dev/protocol/providers/model-selection';
 import { hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -310,7 +311,7 @@ export function createFollowUpSpawnedSessionWithServerScope(deps?: Readonly<{
                 throwForFailedFirstTurnSend(result);
             }
             } finally {
-                if (context.scope === 'scoped') await context.release?.();
+                if (context.scope === 'scoped') await releaseCompletedServerRequest(context);
             }
         } catch (error) {
             throw attachRecoverableFollowUpPayload(error, recoverablePayload);

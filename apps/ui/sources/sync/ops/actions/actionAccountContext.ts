@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import { isResourceDataKeyAuthoredByAccount } from '@/sync/encryption/resourceDataKey';
@@ -659,8 +660,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     if (!mutation) assertCurrent();
                     return response;
                 } finally {
-                    try { await transport.release(); }
-                    finally { if (!mutation) assertCurrent(); }
+                    await releaseCompletedServerRequest(transport);
+                    if (!mutation) assertCurrent();
                 }
             } catch (error) {
                 return rethrowActionRequestError(error);
@@ -721,8 +722,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             } catch (error) {
                 return rethrowActionRequestError(error);
             } finally {
-                try { await transport.release(); }
-                finally { cancellation.dispose(); }
+                await releaseCompletedServerRequest(transport);
+                cancellation.dispose();
                 assertCurrent();
             }
         };

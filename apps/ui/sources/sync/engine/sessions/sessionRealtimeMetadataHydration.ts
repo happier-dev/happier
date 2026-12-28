@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -95,7 +96,7 @@ export function hydrateSessionMetadataForHome(params: MetadataHydrationDemand): 
                         try {
                             if (currentDemand()) await demand.hydrate(authority, currentDemand,
                                 readDemandedSession(demand) ? 'session' : 'list-projection', fresh);
-                        } finally { await authority.release(); }
+                        } finally { await releaseCompletedServerRequest(authority); }
                     } catch (error) {
                         if (entry.latest === demand || !entry.isCurrent()) throw error;
                     }

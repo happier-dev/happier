@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { resolveServerScopedContext } from './resolveServerScopedContext';
 import { createEphemeralServerSocketClient } from './createEphemeralServerSocketClient';
 import { createScopedSocketConnectParams } from './createScopedSocketConnectParams';
@@ -151,7 +152,7 @@ export async function resolveServerScopedRelaySocket<TPayload>(params: Readonly<
             ...(params.sessionId ? { sessionId: params.sessionId } : {}),
         });
         if (!carrierCustodyTransferred) {
-            await context.release?.();
+            await releaseCompletedServerRequest(context);
             redundantCarrierReleased = true;
         }
         if (!isSourceCurrent()) throw new StaleServerGenerationError();
@@ -186,7 +187,7 @@ export async function resolveServerScopedRelaySocket<TPayload>(params: Readonly<
             socket?.disconnect();
         }
         if (!carrierCustodyTransferred && !redundantCarrierReleased) {
-            await context.release?.();
+            await releaseCompletedServerRequest(context);
         }
     }
 }

@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { resolveSessionReadStateActionRequest, projectSessionReadStateActionTransportFailure } from '@happier-dev/protocol/sessions/readState/actionTransport';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { SessionReadStateActionIdV1 } from '@happier-dev/protocol/sessions/readState/actionIds';
@@ -72,7 +73,7 @@ async function executeSessionReadStateAction<TActionId extends SessionReadStateA
         } catch {
             return UNAVAILABLE;
         } finally {
-            if (context?.scope === 'scoped') await context.release?.();
+            if (context?.scope === 'scoped') await releaseCompletedServerRequest(context);
         }
     });
 }

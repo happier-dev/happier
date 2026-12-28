@@ -1,3 +1,4 @@
+import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import * as React from 'react';
 
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -387,7 +388,7 @@ export function useSessionListMemorySearchAugmentationForContext(
                         resolveMemorySearchFailureReason(error),
                     ));
                 } finally {
-                    await authority?.release();
+                    await releaseCompletedServerRequest(authority);
                 }
             })();
         }, SESSION_LIST_MEMORY_SEARCH_DEBOUNCE_MS);
