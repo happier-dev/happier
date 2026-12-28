@@ -540,6 +540,26 @@ describe('a walkthrough reads findings before declaring a review complete', () =
         expect(hook.getCurrent()?.reviewedAtMs).toBe(2);
     });
 
+    it('offers retry only for a reviewer refused before creating a Run', async () => {
+        boundary.read = async () => response(true);
+        const onRetryReviewEngines = vi.fn();
+        const producer = { ...params.producer, launchFailures: [{ engineId: 'claude',
+            error: 'Reviewer unavailable', errorCode: 'target_unavailable' }] };
+        function Review() {
+            const review = useWalkthroughReview({ ...params, producer });
+            const presentation = useSessionWalkthroughReviewPresentation({ review, phase: 'complete', phone: true,
+                scope, sessionId: params.host.sessionId, onRetryReviewEngines });
+            return <>{presentation?.slots.notice}{presentation?.slots.afterStops}</>;
+        }
+        const screen = await renderScreen(<AppPaneProvider><Review /></AppPaneProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('walkthrough-finding-triage:finding:accept')).not.toBeNull());
+            expect(screen.findByTestId('walkthrough-notice-partial-review')).not.toBeNull();
+            await screen.pressByTestIdAsync('walkthrough-retry-review-engine');
+            expect(onRetryReviewEngines).toHaveBeenCalledWith(['claude']);
+        } finally { await screen.unmount(); }
+    });
+
     it('shows a recorded failed findings turn as partial even though its retained Run stays running', async () => {
         const got = response(false);
         boundary.read = async () => ({ run: { ...got.run, status: 'running', runClass: 'long_lived',
