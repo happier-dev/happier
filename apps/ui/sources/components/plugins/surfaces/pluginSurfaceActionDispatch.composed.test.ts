@@ -1,3 +1,5 @@
+import { applyAccountSettingsSavedSecretMutation } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { teamMembershipFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -5925,7 +5927,15 @@ describe('Account Action placement through the executable dispatcher', () => {
         // its own held settings, so a global-Account fallback cannot pass.
         getStorage().setState({ settingsScope: { ...accountLifetime.scope, accountId: 'other-focused-account' },
             settings: { ...previous.settings, askBeforeLoadingExternalGifs: false } });
-        saveAccountSettings(accountLifetime.scope, { ...previous.settings, askBeforeLoadingExternalGifs: false }, 1);
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const resourceId = 'klipy-app-key';
+        const ref = formatSharedSavedSecretRefV1(resourceId);
+        let requesterSettings = settingsParse({ ...(credential === 'personal' ? applyAccountSettingsSavedSecretMutation(previous.settings, {
+            kind: 'bindPluginSecret', target: { pluginId: klipy.manifest.id, localId: 'app-key' },
+            secretId: ref, expectedSecretId: null, expectedSecretUpdatedAt: null,
+        }).settings : previous.settings), askBeforeLoadingExternalGifs: false });
+        let settingsVersion = 1;
+        saveAccountSettings(accountLifetime.scope, requesterSettings, settingsVersion);
         const parsed = ingestPluginManifestV2(klipy.manifest);
         if (!parsed.ok) throw new Error(JSON.stringify(parsed.diagnostics));
         publishClientActionAvailabilityFixture(accountLifetime.scope, parsed.manifest);
@@ -5964,10 +5974,16 @@ describe('Account Action placement through the executable dispatcher', () => {
         // host-stamped surface, scoped setting and installed KLIPY handler are real.
         network.setHttpResponder(async (url, init) => {
             const endpoint = new URL(String(url));
-            if (endpoint.pathname === `/v1/account/plugin-settings/${klipy.manifest.id}`) return Response.json({
-                status: 'present', revision: 1, content: { t: 'plain', v: { v: 1,
-                    values: credential === 'personal' ? { 'app-key': 'synthetic-personal-media-key' } : {} } },
-            });
+            if (endpoint.pathname === '/v2/account/settings') {
+                return Response.json({ version: settingsVersion, content: { t: 'plain', v: requesterSettings } });
+            }
+            if (endpoint.pathname === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: [{
+                resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+                storedContent: { t: 'plain', v: { v: 1, name: 'KLIPY', kind: 'token', value: 'synthetic-personal-media-key' } },
+                entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'KLIPY', kind: 'token',
+                    revision: 1, materialStatus: 'ready',
+                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+            }] });
             if (endpoint.hostname === 'api.klipy.com') {
                 mediaHttp.push('personal');
                 return Response.json({ result: true, data: { data: [{ slug: 'hello', title: 'Hello', type: 'gif', file: {
@@ -5995,7 +6011,9 @@ describe('Account Action placement through the executable dispatcher', () => {
                 result: { kind: 'results', items: [{ itemRef: 'hello' }] } });
             expect(mediaHttp).toEqual([credential]);
             mediaHttp.length = 0;
-            saveAccountSettings(accountLifetime.scope, { ...previous.settings, askBeforeLoadingExternalGifs: true }, 2);
+            requesterSettings = { ...requesterSettings, askBeforeLoadingExternalGifs: true };
+            settingsVersion += 1;
+            saveAccountSettings(accountLifetime.scope, requesterSettings, settingsVersion);
             const outcome = await dispatch();
             expect({ outcome, mediaHttp }).toEqual({ outcome: { ok: true,
                 result: { kind: 'refused', code: 'consent_required' } }, mediaHttp: [] });

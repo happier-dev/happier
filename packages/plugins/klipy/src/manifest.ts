@@ -1,5 +1,7 @@
 import {
     definePlugin,
+    isPluginError,
+    PluginError,
     PluginMediaSourceAcquireInputV1Schema,
     PluginMediaSourceAcquireResultV1Schema,
     PluginMediaSourceSearchInputV1Schema,
@@ -22,9 +24,15 @@ const accountExecution = {
     account: { artifactId: 'account-runtime', exportName: 'activateAccount' },
 } as const;
 
-async function readAppKey(context: PluginAccountActionContext): Promise<string> {
-    const key = await context.services.settings.forScope({ kind: 'account' }).get<string>(APP_KEY_SETTING, { signal: context.signal });
-    return key?.trim() ?? '';
+async function readAppKey(context: PluginAccountActionContext): Promise<string | null> {
+    try {
+        const key = (await context.services.secrets.get(APP_KEY_SETTING, { signal: context.signal })).trim();
+        if (!key) throw new PluginError({ code: 'plugin_secret_unavailable' });
+        return key;
+    } catch (error) {
+        if (isPluginError(error) && error.code === 'plugin_secret_missing') return null;
+        throw error;
+    }
 }
 
 function gifRequestContext(context: PluginAccountActionContext): KlipyGifRequestContext {
@@ -58,6 +66,7 @@ const plugin = definePlugin({
                 title: { key: 'bundledPlugins.klipy.text.applicationKey', fallback: 'Application key' },
                 description: { key: 'bundledPlugins.klipy.text.setAKlipyApplicationKeyConfiguredFor', fallback: 'Set a KLIPY application key configured for family-safe GIFs. Clear it to use the Home’s key when one is configured.' },
                 schema: { type: 'string' },
+                secret: true,
             }],
         },
     },
@@ -75,7 +84,7 @@ const plugin = definePlugin({
                 if (!context.services.homeMedia) return { kind: 'refused', code: 'plugin_media_source_disabled' };
                 return context.services.homeMedia.searchKlipy(input, async () => {
                     const appKey = await readAppKey(context);
-                    return appKey ? searchKlipyGifs(input, appKey, gifRequestContext(context)) : { kind: 'refused', code: 'klipy_not_configured' };
+                    return appKey !== null ? searchKlipyGifs(input, appKey, gifRequestContext(context)) : { kind: 'refused', code: 'klipy_not_configured' };
                 });
             },
         },
@@ -92,7 +101,7 @@ const plugin = definePlugin({
                 if (!context.services.homeMedia) return { kind: 'refused', code: 'plugin_media_source_disabled' };
                 return context.services.homeMedia.acquireKlipy(input, async () => {
                     const appKey = await readAppKey(context);
-                    return appKey ? acquireKlipyGif(input.itemRef, appKey, gifRequestContext(context)) : { kind: 'refused', code: 'klipy_not_configured' };
+                    return appKey !== null ? acquireKlipyGif(input.itemRef, appKey, gifRequestContext(context)) : { kind: 'refused', code: 'klipy_not_configured' };
                 });
             },
         },

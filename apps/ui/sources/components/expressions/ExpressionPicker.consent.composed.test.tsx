@@ -63,12 +63,12 @@ it('Load once searches through the real handler and picks a GIF while the Accoun
                 md: { gif: { url: 'https://static.klipy.com/media.gif' } },
             } }], current_page: 1, has_next: false },
         })) });
-    const unused = (): never => { throw new Error('Unexpected plugin settings operation'); };
+    const unused = (): never => { throw new Error('Unexpected plugin secret operation'); };
     const kit = await createPluginTestkit({ manifest: klipy.manifest, module: klipy, services: {
         homeMedia: bound.services.homeMedia, http: createPluginHttpFixture({ request: vendor }),
         // Plugin-owned key persistence is separate from the real core Account consent setting above.
-        settings: { forScope: () => ({ get: vi.fn().mockResolvedValue('synthetic-personal-key'),
-            snapshot: unused, describe: unused, set: unused, reset: unused, watch: unused }) },
+        secrets: { get: vi.fn().mockResolvedValue('synthetic-personal-key'),
+            status: unused, set: unused, delete: unused, saveShared: unused, readSavedSecret: unused },
     } });
     onTestFinished(() => kit.dispose());
     const declared = klipy.manifest.contributes.mediaSource.find(source => source.kinds.includes('gif'));

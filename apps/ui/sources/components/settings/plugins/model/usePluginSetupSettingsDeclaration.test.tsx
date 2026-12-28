@@ -24,6 +24,6 @@ it('finds the settings of a plugin that comes with the App while no computer rep
     const hook = await renderHook(() => usePluginSetupSettingsDeclaration(manifest.id, null,
         usePluginAccountAvailabilityReader(scope, manifest.id, { observeOnly: true })));
     await vi.waitFor(() => expect(hook.getCurrent()?.contributes.settings).toMatchObject([
-        { scope: 'account', fields: [{ id: 'app-key' }] },
+        { scope: 'account', fields: [{ id: 'app-key', secret: true }] },
     ]));
 });

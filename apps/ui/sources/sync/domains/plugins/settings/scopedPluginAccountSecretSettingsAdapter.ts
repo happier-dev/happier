@@ -144,7 +144,7 @@ function secretName(pluginId: string, fieldId: string): string {
     return name.length <= 100 ? name : name.slice(0, 100);
 }
 
-function projectSecretSnapshot(input: ScopedPluginSettingsReadInput, snapshot: AccountPluginSecretSettingsSnapshot): ScopedPluginSettingsReadResult {
+export function projectAccountPluginSecretSettingsSnapshot(input: ScopedPluginSettingsReadInput, snapshot: AccountPluginSecretSettingsSnapshot): ScopedPluginSettingsReadResult {
     if (!isAccountSecretInput(input)) return unavailable('scope-mismatch');
     const secretStates: Record<string, 'configured' | 'missing'> = {};
     try {
@@ -179,7 +179,7 @@ function projectSecretConflict(
     input: ScopedPluginSettingsReadInput,
     snapshot: AccountPluginSecretSettingsSnapshot,
 ): ScopedPluginSettingsWriteResult {
-    const projected = projectSecretSnapshot(input, snapshot);
+    const projected = projectAccountPluginSecretSettingsSnapshot(input, snapshot);
     if (projected.status !== 'ready') return { status: 'conflict' };
     return { status: 'conflict', snapshot: projected.snapshot };
 }
@@ -206,7 +206,7 @@ export function createAccountPluginSecretSettingsAdapter(
     async function read(input: ScopedPluginSettingsReadInput): Promise<ScopedPluginSettingsReadResult> {
         if (!isAccountSecretInput(input)) return unavailable('scope-mismatch');
         const snapshot = boundary.readSnapshot({ target: input.target });
-        return snapshot ? projectSecretSnapshot(input, snapshot) : unavailable('transport');
+        return snapshot ? projectAccountPluginSecretSettingsSnapshot(input, snapshot) : unavailable('transport');
     }
 
     return Object.freeze({
@@ -241,7 +241,7 @@ export function createAccountPluginSecretSettingsAdapter(
                     localId: input.fieldId,
                 });
                 if ((input.mutation.kind === 'delete' || input.mutation.kind === 'unbind') && !existingBinding) {
-                    return projectSecretSnapshot(input, before);
+                    return projectAccountPluginSecretSettingsSnapshot(input, before);
                 }
                 if (!isWriteIntentCurrent(input)) return unavailable('transport');
                 if (typeof requestedSecretValue === 'string' && !boundary.createResource) return unavailable('transport');
@@ -318,12 +318,12 @@ export function createAccountPluginSecretSettingsAdapter(
                 }
                 if (result.status === 'outcomeUnknown') {
                     if (!result.snapshot) return { status: 'outcomeUnknown' };
-                    const projected = projectSecretSnapshot(input, result.snapshot);
+                    const projected = projectAccountPluginSecretSettingsSnapshot(input, result.snapshot);
                     return projected.status === 'ready'
                         ? { status: 'outcomeUnknown', snapshot: projected.snapshot }
                         : { status: 'outcomeUnknown' };
                 }
-                const projected = result.snapshot ? projectSecretSnapshot(input, result.snapshot) : null;
+                const projected = result.snapshot ? projectAccountPluginSecretSettingsSnapshot(input, result.snapshot) : null;
                 // Unbinding leaves the Saved Secret with its owner.
                 const released = producedSettings && input.mutation.kind !== 'unbind'
                     ? listUnreferencedPluginCreatedSecretResources(before.settings, producedSettings)

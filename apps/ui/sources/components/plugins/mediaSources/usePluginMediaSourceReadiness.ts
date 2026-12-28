@@ -5,7 +5,7 @@ import { resolveScopedPluginSettingsTarget } from '@/sync/domains/plugins/settin
 import { useScopedPluginSettingsProjection } from '@/sync/domains/plugins/settings/scopedPluginSettingsProjection';
 import {
     resolveScopedPluginSettingsServerIdentity,
-    scopedPluginSettingsAdapter,
+    scopedPluginAccountSecretSettingsAdapter,
 } from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import {
@@ -17,7 +17,7 @@ import {
 
 const KLIPY_SETTINGS_SCOPE = { kind: 'account' } as const;
 const KLIPY_KEY = 'app-key';
-const KLIPY_SETTINGS_FIELDS = [{ key: KLIPY_KEY, redacted: false }] as const;
+const KLIPY_SETTINGS_FIELDS = [{ key: KLIPY_KEY, redacted: true }] as const;
 const noSubscription = () => () => {};
 
 /** Project only provider readiness into the picker and reader. */
@@ -49,10 +49,9 @@ export function usePluginMediaSourceReadiness(
         observe: 'values',
         perActiveServerIdentityId: null,
         enabled: target !== null && homeReadiness !== 'off',
-        adapter: scopedPluginSettingsAdapter,
+        adapter: scopedPluginAccountSecretSettingsAdapter,
     });
-    const key = settings.state.values[KLIPY_KEY];
-    const configured = settings.state.ready && typeof key === 'string' && key.trim().length > 0;
+    const configured = settings.state.ready && settings.state.secretStates[KLIPY_KEY] === 'configured';
     const readiness = React.useRef({ lifetime, configured });
     readiness.current = { lifetime, configured };
     const readKlipyConfigured = React.useCallback(() =>

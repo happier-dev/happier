@@ -15,15 +15,15 @@ function echoedPayload(url: string) {
 
 it('keeps an echoed personal credential out of registered GIF Action results and HTTP diagnostics', async () => {
     const diagnostics: unknown[] = [];
-    const unused = (): never => { throw new Error('Unexpected settings operation'); };
+    const unused = (): never => { throw new Error('Unexpected secret operation'); };
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
         homeMedia: createPluginHomeMediaFixture({ isBundled: true, surface: 'ui',
             readAskBeforeLoadingExternalGifs: () => true,
             features: { features: { happierCloud: { builtInContentServices: { enabled: true } } },
                 capabilities: { mediaSources: { klipyConfigured: true } } },
             request: async () => { throw new Error('Unexpected Home fallback'); } }),
-        settings: { forScope: () => ({ get: vi.fn().mockResolvedValue(appKey), snapshot: unused, describe: unused,
-            set: unused, reset: unused, watch: unused }) },
+        secrets: { get: vi.fn().mockResolvedValue(appKey),
+            status: unused, set: unused, delete: unused, saveShared: unused, readSavedSecret: unused },
         http: createPluginHttpFixture({ async request(input) {
             diagnostics.push(createPluginHttpTraceDiagnostic({ request: input }));
             return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(echoedPayload(input.url))) };
