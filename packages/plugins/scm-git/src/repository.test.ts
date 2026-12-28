@@ -89,6 +89,26 @@ describe('Git repository worktree status enrichment', () => {
         });
     });
 
+    it.each(['facts', undefined] as const)('excludes the current linked checkout from alternatives in a nested directory (%s)', async (detail) => {
+        const repoRoot = await initRepoWithCommit('git-snapshot-nested-worktree-');
+        const workspace = await makeTempDir('git-snapshot-nested-worktrees-');
+        cleanups.push(() => rm(repoRoot, { recursive: true, force: true }), () => rm(workspace, { recursive: true, force: true }));
+        const current = join(workspace, 'current');
+        const alternate = join(workspace, 'alternate');
+        await runGit(repoRoot, ['worktree', 'add', '-b', 'current', current]);
+        await runGit(repoRoot, ['worktree', 'add', '-b', 'alternate', alternate]);
+        const cwd = join(current, 'nested');
+        await mkdir(cwd);
+
+        const detection = await runWithRealGitScmRuntime(() => detectGitRepo({ cwd }));
+        const result = await readSnapshot({ context: { cwd, detection, projectKey: `test:${cwd}` }, request: { detail } });
+        expect(result).toMatchObject({ success: true });
+        expect(result.snapshot?.repo.worktrees.find(worktree => worktree.isCurrent)?.branch).toBe('current');
+        expect(result.snapshot?.repo.worktrees
+            .filter(worktree => !worktree.isCurrent && !worktree.isMain)
+            .map(worktree => worktree.branch)).toEqual(['alternate']);
+    });
+
     it.each([false, true])('reads one-file snapshot metadata without repeated Git processes (linked worktree: %s)', async (linked) => {
         const repoRoot = await initRepoWithCommit('git-snapshot-process-count-');
         cleanups.push(() => rm(repoRoot, { recursive: true, force: true }));

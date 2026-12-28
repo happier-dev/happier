@@ -316,7 +316,6 @@ export async function getGitSnapshot(input: {
         projectKey: context.projectKey,
         fetchedAt,
         rootPath: context.detection.rootPath,
-        currentWorktreePath: context.cwd,
         mainWorktreePath,
         statusOutput: statusResult.stdout ?? '',
         ...(upstreamOidResult?.success ? { upstreamOid: upstreamOidResult.stdout.trim() } : {}),
@@ -461,7 +460,7 @@ export async function getGitWorktreesEnrichment(input: {
 
     const knownWorktrees = parseGitWorktreeListPorcelain({
         worktreesOutput: worktreesList.stdout ?? '',
-        currentWorktreePath: input.context.cwd,
+        currentWorktreePath: repoRoot,
         mainWorktreePath: repoRoot,
         fromCommandPath: readCurrentBackendRuntimeServices()?.repositoryFileSystem?.commandPaths?.fromCommandPath,
     });
