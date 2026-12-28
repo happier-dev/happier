@@ -128,6 +128,51 @@ describe('activated Devin Cloud Link and history', () => {
     },
   );
 
+  it('follows a final page that carries no cursor, one new message at a time', async () => {
+    const row = (id: string) => ({ event_id: id, source: 'devin', message: id, created_at: 1700000000 });
+    const page = (...ids: string[]) => ({ items: ids.map(row), has_next_page: false, end_cursor: null });
+    const { activation, history, after, paths } = await setup([
+      { items: [row('a')], has_next_page: true, end_cursor: 'vendor/next' },
+      page('b'), page('b'), page('b', 'c', 'd'), page('b', 'c', 'd'), page('x'),
+    ]);
+    try {
+      const first = await history();
+      if (!first.ok || !first.value.nextCursor) throw new Error('Expected a second page');
+      const last = await history(first.value.nextCursor);
+      if (!last.ok || !last.value.tailCursor) throw new Error('Expected a frontier on the final page');
+      expect(await after(last.value.tailCursor)).toMatchObject({ ok: true, value: { outcome: 'already_current' } });
+      const next = await after(last.value.tailCursor);
+      expect(next).toMatchObject({ ok: true, value: { outcome: 'advanced', items: [{ id: 'c' }], hasMore: true } });
+      if (!next.ok || next.value.outcome !== 'advanced') throw new Error('Expected the first new message');
+      expect(await after(next.value.nextCursor)).toMatchObject({ ok: true, value: {
+        outcome: 'advanced', items: [{ id: 'd' }], hasMore: false,
+      } });
+      expect(await after(next.value.nextCursor)).toMatchObject({ ok: true, value: { outcome: 'gap_or_cursor_expired' } });
+      expect(new URLSearchParams(paths.at(-1)!.split('?')[1]).get('after')).toBe('vendor/next');
+    } finally {
+      await activation.dispose();
+    }
+  });
+
+  it('reads on when nothing on a filled final page is new', async () => {
+    const row = (id: string) => ({ event_id: id, source: 'devin', message: id, created_at: 1700000000 });
+    const { activation, history, after, paths } = await setup([
+      { items: [row('last')], has_next_page: false, end_cursor: null },
+      { items: [row('last')], has_next_page: true, end_cursor: 'vendor/more' },
+      { items: [row('new')], has_next_page: false, end_cursor: null },
+    ]);
+    try {
+      const page = await history();
+      if (!page.ok || !page.value.tailCursor) throw new Error('Expected a frontier on the final page');
+      expect(await after(page.value.tailCursor)).toMatchObject({ ok: true, value: {
+        outcome: 'advanced', items: [{ id: 'new' }], hasMore: false,
+      } });
+      expect(paths).toHaveLength(3);
+    } finally {
+      await activation.dispose();
+    }
+  });
+
   it('continues past an empty tail when the hosted Session gets its first message', async () => {
     const { activation, history, after, paths } = await setup([
       { items: [], has_next_page: false },
