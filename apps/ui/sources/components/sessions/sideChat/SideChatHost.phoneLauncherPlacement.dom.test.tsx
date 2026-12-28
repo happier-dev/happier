@@ -64,7 +64,7 @@ vi.mock('./useSideChatSwitcherShortcut', () => ({
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { SideChatHost } from './SideChatHost';
-import { SideChatTitleRowLauncherSlot, SideChatTitleStripLauncherSlot } from './sideChatLauncherReserve';
+import { SideChatTitleRowLauncherSlot, SideChatTitleStripLauncherSlot, useSideChatLauncherReservePx } from './sideChatLauncherReserve';
 import { PhoneTabNavRowLine, PhoneTabNavRowProvider } from '@/components/navigation/shell/phoneTabNavRow';
 
 const LAUNCHER = '[data-testid="side-chat-launcher"]';
@@ -158,6 +158,17 @@ describe('SideChatHost phone launcher placement', () => {
             expect(container.querySelector('[data-testid="side-chat-launcher-slot"]')!.querySelectorAll(LAUNCHER)).toHaveLength(1);
         });
     });
+
+    // A phone held sideways is as wide as a small desktop window but draws no title strip: the launcher floated over
+    // the header's last control, which kept no room for it.
+    it.each([[390, false, true], [844, false, true], [1440, true, false]])(
+        'keeps room for the launcher at %i px only where no title strip holds it', async (width, strip, room) => {
+            function HeaderEnd() { return <div data-testid="header-end">{useSideChatLauncherReservePx()}</div>; }
+            await withHost(width, <>{strip ? <SideChatTitleStripLauncherSlot /> : null}<HeaderEnd /></>, async (container) => {
+                expect(container.querySelectorAll(LAUNCHER)).toHaveLength(1);
+                expect(Number(container.querySelector('[data-testid="header-end"]')!.textContent) > 0).toBe(room);
+            });
+        });
 
     it('never stands it in a page title row on a desktop window', async () => {
         await withHost(1440, titleRow, async (container) => {

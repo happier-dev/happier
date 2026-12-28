@@ -570,6 +570,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     // phone page that draws its own title row claims it for that row (R4-11).
     const inTitleStrip = launcherSlot !== null;
     const phoneLauncher = !desktop && !inTitleStrip;
+    // Outside the strip it floats over the page's corner at any width, a phone held sideways too, so headers keep room.
     const titleRow = useSideChatTitleRowClaims(Boolean(presentation && lifetime && phoneLauncher));
     const titleRowClaimant = titleRow.claimant;
     const inTitleRow = titleRowClaimant !== null;
@@ -604,7 +605,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 <View style={styles.page} testID="side-chat-page">
                     <SideChatDockedContext.Provider value={sideChatDocked}>
                         <SideChatLauncherSlotContext.Provider value={attachLauncherSlot}>
-                            <SideChatLauncherReserveBoundary reserveActive={Boolean(presentation && lifetime && phoneLauncher)}>
+                            <SideChatLauncherReserveBoundary reserveActive={Boolean(presentation && lifetime && !inTitleStrip)}>
                                 <SideChatInFlowLauncherContext.Provider value={inFlowLauncher}>
                                     {children}
                                 </SideChatInFlowLauncherContext.Provider>
