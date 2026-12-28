@@ -3,7 +3,7 @@ import { resolveSessionCliVersionNotice } from '@/components/sessions/sessionRun
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
 import { describeMachineRuntimePresence, projectMachineManagedPresence, type MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { resolveMachineFleetPresence, partitionMachineFleetPresence, type MachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
-import { describeMachineLockedReason, formatMachineDisplayNameParts, isMachineDisplayNamePending, readDisplayedMachineName, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
+import { describeMachineLockedReason, formatMachineDisplayNameParts, isMachineDisplayNamePending, readDisplayedMachineName, readManagedLaunchName, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
 import { buildMachineOwnershipGroups, describeMachineSharedOwnership, describeMachineSharedGroupTitle } from '@/sync/domains/machines/machineOwnershipGroups';
 import { t } from '@/text';
@@ -292,8 +292,8 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
         machineCount += membership.count;
         const names = resolveMachineDisplayNameParts([
             ...currentEnrolled.map(machine => ({ ...machine,
-                managedName: managedByMachineId.get(machine.id)?.launch?.name })),
-            ...[...standaloneManaged, ...archivedManaged].map(machine => ({ id: machine.id, managedName: machine.launch?.name })),
+                managedName: readManagedLaunchName(managedByMachineId.get(machine.id)) })),
+            ...[...standaloneManaged, ...archivedManaged].map(machine => ({ id: machine.id, managedName: readManagedLaunchName(machine) })),
         ]);
         let controllerRoster: ReadonlyMap<string, ActiveSelectionMachineGroup['machines'][number]> | undefined;
         const deletionController = (managed: ManagedMachineV1 | undefined) => {

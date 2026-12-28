@@ -33,8 +33,8 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'stopRefused'; cause: string }>
   | Readonly<{ kind: 'observationUnavailable' }>
   | Readonly<{ kind: 'creationCanceledCleanup'; cost?: ManagedCost }>
-  /** Canceled before any resource was made: nothing exists, so nothing "no longer exists". */
-  | Readonly<{ kind: 'creationCanceled'; refusal?: string }>
+  /** A canceled creation may already have reached the provider before its absence was confirmed. */
+  | Readonly<{ kind: 'creationCanceled'; observedAbsent?: boolean; refusal?: string }>
   /** Creation settled without a bound native resource. */
   | Readonly<{ kind: 'notCreated'; refusal?: string }>
   | Readonly<{ kind: 'stopPending' }>
@@ -285,7 +285,8 @@ export function describeManagedLifecycleState(
     case 'creationCanceled':
       return state.refusal
         ? { ...present('warning', { cause: state.refusal }, ['remove']), word: t('inbox.actionOperations.status.failed') }
-        : { ...present('neutral', { detail: t('managedMachines.creation.canceledBeforeCreate') }, [
+        : { ...present('neutral', { detail: state.observedAbsent
+          ? t('managedPower.resourceAbsent') : t('managedMachines.creation.canceledBeforeCreate') }, [
           'remove',
         ]), word: t('managedMachines.creation.canceledShort') };
     case 'notCreated':

@@ -1,15 +1,19 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
     buildAccountStoredContentCompatibilityHttpHeadersV1,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_HOME_CREATION_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import type { ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { readMachinePresetRecipientCensus } from './machinePresetService';
 import { storeOpaquePresetLaunch } from './managedRows';
 import { registerManagedMachineRoutes } from './managedRoutes';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
@@ -100,6 +104,37 @@ describe('Home-created computer reads the retained Plain start', () => {
             expect(empty.result.json()).toEqual({ creation: null });
             expect(pending.summary).toMatchObject({ ormCount: 1, txCount: 0 });
             expect(empty.summary).toMatchObject({ ormCount: 1, txCount: 0 });
+        });
+    });
+
+    it('reads an encrypted computer after its creator stopped it before enrollment', async () => {
+        const account = await createEnrolledE2eeFixtureAccount();
+        const homeId = await getOrCreateServerIdentityId();
+        const presetId = randomUUID();
+        const observation = { availability: 'absent', power: 'unknown', observedAt: Date.now() };
+        const census = await readMachinePresetRecipientCensus({ accountId: account.id,
+            input: { homeId, owner: { kind: 'account', accountId: account.id } } });
+        if (census?.kind !== 'ready') throw new Error('Expected the creator’s recipient census');
+        const sealed = await sealManagedMachinePresetContentV1({ presetId, homeId, mode: 'e2ee', actor: null, randomBytes,
+            content: { v: 1, name: 'Cloud café', funding: { kind: 'home', size: 'small' } },
+            recipientCensus: census.recipients });
+        const managed = await db.managedMachine.create({ data: {
+            homeId, custodianAccountId: account.id, admittedActionRequestId: randomUUID(),
+            admittedInput: { enrollmentAccountId: account.id, homeCreation: { errorCode: 'creation_canceled' } },
+            presetId, presetRevision: 2,
+            launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content, recipients: [...sealed.recipients] }),
+            allocation: 'confirmed-absent', creationState: 'canceled', desired: 'delete', desiredWhen: 'now', observation,
+            retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: false,
+        } });
+        await withAuthenticatedTestApp(registerManagedMachineRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: managedMachineActionEndpointPathV1('machines.managed.get'),
+                payload: { homeId, managedId: managed.id }, headers: { 'x-test-user-id': account.id } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({
+                machine: { id: managed.id, creationState: 'canceled', desired: 'delete', allocation: 'confirmed-absent',
+                    observation, homeCreation: { errorCode: 'creation_canceled' } },
+                presetContent: { content: sealed.content, recipientEnvelope: sealed.recipients[0]!.envelope },
+            });
         });
     });
 

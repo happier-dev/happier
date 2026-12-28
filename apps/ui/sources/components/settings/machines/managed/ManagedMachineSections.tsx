@@ -51,7 +51,7 @@ import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachabi
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { getMachineDisplayName, isMachineDisplayHydrating, readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
+import { getMachineDisplayName, isMachineDisplayHydrating, readDisplayedMachineName, readManagedLaunchName } from '@/utils/sessions/machineDisplayNames';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readRuntimeFetchHost } from '@/utils/system/runtimeFetch';
@@ -83,11 +83,12 @@ import { describeManagedActionFailureDiagnostic, presentManagedReadFailure } fro
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readMachineAvailabilityReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { ManagedMachineStateRow } from './ManagedMachineStateRow';
 import { describeManagedLifecycleState, describeManagedNativePower, resolveManagedDestructiveAction, resolveManagedNativeEndState } from './managedLifecyclePresentation';
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
 import { useMachineRecovery } from '@/hooks/machine/useMachineRecovery';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineDefinitelyAbsent, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, buildManagedInstallationRetryInput, isAssignedManagedController, readManagedDeletionController, type ManagedCreationContext } from './managedCreationPresentation';
+import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedMachineDefinitelyAbsent, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, buildManagedInstallationRetryInput, isAssignedManagedController, readManagedDeletionController, type ManagedCreationContext } from './managedCreationPresentation';
 import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from '@/hooks/inbox/useInboxMachineSignInItems';
 import type { InboxMachineSignInTarget } from '@/components/inbox/inboxItems';
 import { describeMachineSignInRefusal, useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
@@ -153,10 +154,16 @@ function controllerRequired(name: string | null | undefined): string {
 }
 
 export function ManagedMachineSections(props: SectionProps) {
-    if (isManagedOpaquePresetMachineV1(props.machine)) return <SurfaceStateCard
-        testID="managed-machine.private-content-state" kind="unavailable" title={t('managedMachines.detail.loadFailed')}
-        diagnosticCode="content_unavailable" action={{ label: t('common.retry'), onPress: props.onChanged }} />;
-    return <ManagedMachineFullSections {...props} machine={props.machine} />;
+    const { machine } = props;
+    if (!isManagedOpaquePresetMachineV1(machine)) return <ManagedMachineFullSections {...props} machine={machine} />;
+    if (machine.allocation === 'confirmed-absent') {
+        return <ItemGroup>
+            <ManagedMachineStateRow state={managedCreationState(machine)} ended mark={null} handlers={{}} testID="managed-machine.progress" />
+        </ItemGroup>;
+    }
+    return <SurfaceStateCard testID="managed-machine.private-content-state" kind="unavailable"
+        title={t('managedMachines.detail.loadFailed')} diagnosticCode="content_unavailable"
+        action={{ label: t('common.retry'), onPress: props.onChanged }} />;
 }
 
 export function ManagedMachineResizeResult({ output }: Readonly<{ output: ManagedMachineActionOutputV1<'machines.managed.resize'> }>) {
@@ -1157,8 +1164,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         {resourceConfirmedAbsent && managedConfirmedAbsenceState(machine).kind === 'absent' ? <ItemGroup testID="managed-machine.ended-record" surface="none"
             title={t('managedPower.endedRecordTitle')} description={workspaceComputer
                 ? t('managedPower.endedRecordKeepsWorkspace', { computer: workspaceComputer }) : t('managedPower.endedRecord')}>{null}</ItemGroup> : null}
-        {/* A request canceled before anything was made has no session rule to follow: its state row is the whole story. */}
-        {attached || isManagedCreationCanceledBeforeMade(machine) ? null
+        {/* A canceled creation without a retained native identity has no session rule to follow. */}
+        {attached || lifecycleState.kind === 'creationCanceled' ? null
             : <ManagedCreationScopeRuleSection machine={machine} serverId={props.serverId} binding={props.binding}
                 disabled={!canMutate || pending !== null} supportedEffects={offeredEffects}
                 onChange={effect => { fireAndForget(run('machines.managed.retention.update', { ...target,
@@ -1373,7 +1380,8 @@ export function useManagedMachineHeaderIdentity(machine: ManagedMachineReadSnaps
     // the preset owner's ready summary (no second freshness check).
     const olderImage = useManagedMachineOlderPresetImage(fullMachine, serverId);
     if (!machine) return null;
-    if (!fullMachine) return { name: t('common.machine'), mark: <Icon name="desktop" />, description: null, meta: [], presence };
+    if (!fullMachine) return { name: readManagedLaunchName(machine) ?? t('common.machine'),
+        mark: <Icon name="desktop" />, description: null, meta: [], presence };
     const provider = presentation.title;
     // The Home made it with its own account: this person never made a preset or chose a provider, so one line names it.
     if (readManagedMachineIncludedHours(fullMachine)) return { name: fullMachine.launch.name,

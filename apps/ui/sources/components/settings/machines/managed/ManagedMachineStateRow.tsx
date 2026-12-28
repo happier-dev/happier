@@ -34,7 +34,8 @@ export type ManagedLifecycleHandlers = Partial<
 export const ManagedMachineStateRow = React.memo(
   function ManagedMachineStateRow(
     props: Readonly<{
-      name: string;
+      /** The resource name, when the row should lead with that instead of the lifecycle word. */
+      name?: string;
       mark: React.ReactNode;
       state: ManagedLifecycleState;
       /** The provider's name, for "Open Hetzner". */
@@ -105,7 +106,7 @@ export const ManagedMachineStateRow = React.memo(
     return (
       <Item
         testID={props.testID}
-        title={leadWithLine ? presentation.line : props.name}
+        title={leadWithLine ? presentation.line : props.name ?? presentation.word}
         titleStyle={props.ended ? styles.ended : undefined}
         subtitle={
           leadWithLine ? props.asOf

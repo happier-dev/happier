@@ -697,6 +697,22 @@ describe('managed creation presentation', () => {
       expect(describeManagedCreation({ ...machine, resource: undefined, enrolledMachineId: undefined, allocation: 'confirmed-absent',
         homeCreation: { errorCode: 'insufficient_credits' } })).toMatchObject({ cause: t('session.startFailure.cause.insufficient_credits'), actions: ['remove'] });
     });
+    it('shows a person’s Stop as cancellation while the Home deletes the computer and afterwards', async () => {
+      const canceled = { enrolledMachineId: undefined, creationState: 'canceled', desired: 'delete',
+        homeCreation: { errorCode: 'creation_canceled' } } as const;
+      const removing = describeManagedCreation(await openHomeProvidedComputer({
+        ...canceled, cleanup: { disposition: 'pending', reason: 'creation_canceled' },
+      }));
+      expect.soft(removing.cause).toBeUndefined();
+      expect.soft(removing.detail).toBe(t('managedMachines.cleanup.running'));
+
+      const removed = await openHomeProvidedComputer({ ...canceled, allocation: 'confirmed-absent',
+        observation: { availability: 'absent', power: 'unknown', observedAt: 2 } });
+      expect(describeManagedCreation(removed)).toMatchObject({
+        tone: 'neutral', line: t('managedPower.resourceAbsent'),
+        word: t('managedMachines.creation.canceledShort'), actions: ['remove'],
+      });
+    });
     it('says why the Home gave a computer up, while it is removed and after', async () => {
       const givenUp = { enrolledMachineId: undefined, creationState: 'canceled', desired: 'delete', homeCreation: { errorCode: 'machine_registration_unconfirmed' } } as const;
       const cause = t('managedMachines.creation.registrationUnconfirmed');

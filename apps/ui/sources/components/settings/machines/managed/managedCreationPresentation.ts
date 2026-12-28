@@ -192,11 +192,6 @@ export function isManagedGuestPayloadStale(input: Readonly<{ installedVersion?: 
     return Boolean(installed && payload && installed !== payload);
 }
 
-/** A request canceled before any resource was bound never made anything: it did not end, it never began. */
-export function isManagedCreationCanceledBeforeMade(machine: Pick<ManagedMachineReadSnapshotV1, 'allocation' | 'creationState' | 'resource'>): boolean {
-    return machine.allocation === 'confirmed-absent' && managedConfirmedAbsenceState(machine).kind === 'creationCanceled';
-}
-
 /** A machine whose key Happier no longer has can only be ended at its provider, so this names both once they are known. */
 export function describeManagedComputerKeyUnavailable(machine: Partial<Pick<ManagedMachineReadSnapshotV1, 'launch'>>, provider: string | undefined): string {
     return machine.launch && provider ? t('managedMachines.creation.computerKeyUnavailableNamed', { name: machine.launch.name, provider })
@@ -220,8 +215,9 @@ function describeUnendedManagedMachine(machine: Partial<Pick<ManagedMachineReadS
 function managedStartRefusal(machine: Partial<Pick<ManagedMachineReadSnapshotV1, 'startRefusal' | 'homeCreation' | 'enrolledMachineId' | 'launch'>>, provider?: string): string | undefined {
     // A machine that joined may have worked since; how its creation went says nothing about why it is off now.
     const code = machine.startRefusal ?? (machine.enrolledMachineId ? undefined : machine.homeCreation?.errorCode);
+    if (code === undefined || code === 'creation_canceled') return undefined;
     if (code === 'computer_key_unavailable') return describeManagedComputerKeyUnavailable(machine, provider);
-    return code === undefined ? undefined : describeManagedAcquisitionRefusal(code) ?? describeManagedCreationFailureCode({ code })
+    return describeManagedAcquisitionRefusal(code) ?? describeManagedCreationFailureCode({ code })
         ?? t('managedMachines.creation.startFailed', { name: machine.launch?.name ?? t('common.machine') });
 }
 
@@ -237,7 +233,9 @@ export function managedConfirmedAbsenceState(machine: Pick<ManagedMachineReadSna
             ...(machine.creationState === 'canceled' && !machine.enrolledMachineId && refusal ? { refusal } : {}) };
     }
     return machine.creationState === 'canceled'
-        ? { kind: 'creationCanceled', ...(refusal ? { refusal } : {}) } : { kind: 'notCreated', ...(refusal ? { refusal } : {}) };
+        ? { kind: 'creationCanceled', ...(machine.observation?.availability === 'absent' ? { observedAbsent: true } : {}),
+            ...(refusal ? { refusal } : {}) }
+        : { kind: 'notCreated', ...(refusal ? { refusal } : {}) };
 }
 
 function managedBilling(machine: ManagedMachineReadSnapshotV1) {

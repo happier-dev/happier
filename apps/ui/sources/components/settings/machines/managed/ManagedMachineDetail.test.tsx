@@ -645,6 +645,75 @@ describe('managed Machine detail', () => {
             await screen.unmount();
         }
     });
+    it('opens the ended page of an encrypted Home computer stopped before enrollment', async () => {
+        const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { readManagedLaunchName } = await import('@/utils/sessions/machineDisplayNames');
+        const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const { ManagedOpaquePresetReadV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        const { projectManagedMachinePresetForRecipientV1, transitionManagedMachinePresetContentEncryptionModeV1 } = await import(
+            '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1'
+        );
+        const homeId = 'srv_stopped_cloud';
+        const accountId = 'member';
+        const presetId = 'cloud-computer';
+        const name = 'Cloud café';
+        const recoverySecret = new Uint8Array(32).fill(59);
+        const { verified } = await makeSignedAccountResourceRecipient({ homeId, accountId, recoverySecret });
+        const sealed = await transitionManagedMachinePresetContentEncryptionModeV1({
+            presetId, fromMode: 'plain', toMode: 'e2ee', accountId, targetAccountRecipient: verified,
+            randomBytes: length => new Uint8Array(length).fill(19),
+            source: { recipientEnvelope: null, content: { t: 'plain', v: {
+                v: 1, name, funding: { kind: 'home', size: 'small' },
+            } } },
+        });
+        if (!sealed) throw new Error('Expected sealed Home-funded content');
+        const target = await upsertAndActivateServer({ serverUrl: 'https://stopped-cloud.test', scope: 'tab' });
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, {
+            token: createAccountTokenForTests(accountId, { currentAccount: true }),
+            secret: encodeBase64(recoverySecret, 'base64url'),
+        });
+        const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: recoverySecret, homeId, accountId });
+        const read = ManagedOpaquePresetReadV1Schema.parse({
+            machine: { id: 'stopped-cloud', homeId, custodianAccountId: accountId, enrollmentAccountId: accountId,
+                allocation: 'confirmed-absent', creationState: 'canceled', desired: 'delete', desiredWhen: 'now', intentRevision: 2,
+                observation: { availability: 'absent', power: 'unknown', observedAt: 2 },
+                retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: false,
+                homeCreation: { errorCode: 'creation_canceled' },
+                preset: { id: presetId, revision: 2, contentEncryptionMode: 'e2ee' } },
+            presetContent: projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: accountId }),
+        });
+        installRuntimeFetch(async input => {
+            const path = new URL(String(input)).pathname;
+            const response = createServerAccountConnectionProbeHttpResponse(path) ?? (
+                path === '/v1/account/encryption/currentness' ? Response.json(currentness)
+                : path === '/v1/account/encryption' ? Response.json({ mode: 'e2ee', updatedAt: 1 })
+                : path === '/v2/account/settings' ? Response.json({ content: null, version: 0 })
+                : path === '/v1/machines/managed/actions/get' ? Response.json(read)
+                : Response.json({ error: 'not_found' }, { status: 404 })
+            );
+            httpFacts.push({ path, status: response.status });
+            return response;
+        });
+        const screen = await renderScreen(<ManagedMachineDetail serverId={target.id} managedId={read.machine.id}
+            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(httpFacts).toContainEqual({ path: '/v1/machines/managed/actions/get', status: 200 });
+                expect(readManagedLaunchName(screen.tree.findByType(ManagedMachineSections).props.machine)).toBe(name);
+                const card = screen.tree.findAllByType(SurfaceStateCard)
+                    .find(item => ['managed-machine.read-state', 'managed-machine.private-content-state'].includes(item.props.testID));
+                expect(card?.props.diagnosticCode).toBeUndefined();
+                expect(screen.getTextContent()).toContain(t('managedPower.resourceAbsent'));
+            });
+            expect(screen.getTextContent()).toContain(name);
+            expect(screen.getTextContent()).toContain(t('managedMachines.creation.canceledShort'));
+            expect(screen.getTextContent()).not.toContain(t('managedMachines.creation.startFailed', { name }));
+            expect(screen.getTextContent()).not.toContain(t('common.retry'));
+            expect(screen.findByTestId('managed-machine.progress:checkNow')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
     it('keeps an unreadable preset Machine visible with Retry instead of opening private receipt controls', async () => {
         const machine = ManagedMachineV1Schema.parse({ id: 'opaque-unreadable', homeId: 'home-unreadable', custodianAccountId: 'owner',
             preset: { id: 'preset-unreadable', revision: 1, contentEncryptionMode: 'e2ee' },

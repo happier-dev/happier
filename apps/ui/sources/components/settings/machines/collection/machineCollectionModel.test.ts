@@ -5,7 +5,8 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { ManagedMachinePublicFullV1Schema, ManagedOpaquePresetMachineV1Schema, type ManagedMachinePublicFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { getMachineDisplayName, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
-import { openHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
+import { answerHomeProvidedComputer, openHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
+import { openManagedMachineReadSnapshotsAtCustody } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { t } from '@/text';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -495,6 +496,24 @@ describe('buildMachineCollection', () => {
         expect(ids(false)).toEqual(['cleaning', 'live']);
         expect(ids(true)).toEqual(['gone', 'never']);
         expect(collection.machineCount).toBe(2);
+    });
+    it('keeps the opened name of canceled and ended Home computers without native launch facts', async () => {
+        const terminal = { allocation: 'confirmed-absent', desired: 'delete', enrolledMachineId: undefined,
+            observation: { availability: 'absent', power: 'unknown', observedAt: 2 } } as const;
+        const answers = [answerHomeProvidedComputer({ ...terminal, id: 'early-stop', creationState: 'canceled',
+            homeCreation: { errorCode: 'creation_canceled' } }),
+        answerHomeProvidedComputer({ ...terminal, id: 'ordinary-delete' })];
+        const rows = await openManagedMachineReadSnapshotsAtCustody(answers.map((answer, index) => ({
+            machine: answer.machine,
+            presetContent: { recipientEnvelope: null, content: { t: 'plain', v: {
+                v: 1, name: index === 0 ? 'Cloud café' : 'Build desk', funding: { kind: 'home', size: 'small' },
+            } } },
+        })), null);
+        const collection = buildMachineCollection({ groups: [group('a', [])], groupedByHome: false, managedByServerId: { a: rows } });
+        expect(collection.sections.find(section => section.archived)?.rows).toEqual(expect.arrayContaining([
+            expect.objectContaining({ managedId: 'early-stop', title: 'Cloud café', presenceWord: t('managedMachines.creation.canceledShort') }),
+            expect.objectContaining({ managedId: 'ordinary-delete', title: 'Build desk', presenceWord: t('managedPower.ended') }),
+        ]));
     });
     it('tells same-named created Machines apart across enrolled, pending and ended rows', () => {
         const collection = buildMachineCollection({ groups: [group('a', [machine('guest-1234', { host: 'provider-generated' })])],
