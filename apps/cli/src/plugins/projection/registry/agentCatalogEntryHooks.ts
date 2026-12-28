@@ -1326,6 +1326,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                     }
                     return await inspectWithJsonRpcClient({
                         exec,
+                        framing: declared.jsonRpcFraming,
                         launch: {
                             executable,
                             args,
@@ -1738,7 +1739,8 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 : {}),
             ...(contribution.probeModels
                 ? { probeModelsRaw: async (probeParams: PreflightSessionControlsProbeParams) =>
-                    await invoke(contribution.probeModels, probeParams) }
+                    await withProbeLifetime(probeParams, async (scopedParams, keepAtDeadline) =>
+                        contribution.probeModels!((await createContext(scopedParams)).context, keepAtDeadline)) }
                 : {}),
             ...(contribution.probeModes
                 ? { probeModesRaw: async (probeParams: PreflightSessionControlsProbeParams) =>
@@ -1760,6 +1762,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
 async function inspectWithJsonRpcClient<TResult>(params: Readonly<{
     exec: ExecService;
     launch: Parameters<ExecService['clients']['spawn']>[0]['launch'];
+    framing?: AgentPreflightSessionControlsCommandV1['jsonRpcFraming'];
     requestTimeoutMs?: number;
     signal: AbortSignal;
     assertCurrent(): void;
@@ -1770,7 +1773,7 @@ async function inspectWithJsonRpcClient<TResult>(params: Readonly<{
     const handle = await params.exec.clients.spawn({
         kind: 'jsonRpc',
         launch: params.launch,
-        framing: 'jsonLines',
+        framing: params.framing ?? 'jsonLines',
         maxFrameBytes: PREFLIGHT_JSON_RPC_MAX_FRAME_BYTES,
         requestTimeoutMs: params.requestTimeoutMs,
     }, { signal });

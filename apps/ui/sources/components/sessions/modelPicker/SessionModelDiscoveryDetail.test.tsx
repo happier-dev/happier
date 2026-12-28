@@ -10,6 +10,7 @@ import { isModelSelectableForSession } from '@/sync/domains/models/modelOptions'
 import type { SessionModelDetailState } from './SessionModelDiscoveryDetail';
 import { ANTHROPIC_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
+import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { sessionModelSelectionKey } from './sessionModelSelectionKey';
@@ -172,6 +173,39 @@ describe('SessionModelDiscoveryDetail', () => {
                 await screen.unmount();
             }
         });
+
+    it('shows launch-only choices from cached preflight alongside the newer live Copilot catalog', async () => {
+        const backendTarget = { kind: 'backend', backendId: 'copilot' } as const;
+        const agentTargetKey = resolveBackendTargetKeyV2(backendTarget);
+        const tier = { id: 'copilot-auto-tier:account-tier', name: 'GitHub account tier', preflightOnly: true };
+        invoke.mockResolvedValue({ ok: true, result: { availableModels: [
+            { id: 'previous', name: 'Previously available' }, tier,
+        ], supportsFreeform: true, observedAt: Date.now() - 10_000, source: 'dynamic' } });
+        const composerOptionsInput = projectComposerOptionsInputV1({ sessionModelsV1: {
+            v: 1, agentId: 'copilot', updatedAt: Date.now(), currentModelId: 'auto',
+            availableModels: [{ id: 'auto', name: 'Auto' }],
+        } });
+        const ref = { agentTargetKey, providerConnectionId: null, modelId: tier.id };
+        const testId = 'model-picker-overlay-option:' + sessionModelSelectionKey(ref);
+        const onSelect = vi.fn();
+        const screen = await renderScreen(<SessionModelDiscoveryDetail agentId="copilot"
+            composerOptionsInput={composerOptionsInput}
+            discovery={() => ({ ...discovery, backendTarget, probeContext: null })}
+            renderDetail={state => <SessionModelPicker declarationContext={{ kind: 'account' }}
+                agentTargetKey={agentTargetKey} nativeModels={state.modelOptions}
+                nativeSourceLabel="GitHub Copilot" providerGroups={[]} providerProjectionAuthoritative
+                selected={null} onSelect={onSelect} probe={state.probe} />} />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId(testId)).not.toBeNull());
+            expect(screen.getTextContent()).toContain(tier.name);
+            expect(screen.getTextContent()).toContain('Auto');
+            expect(screen.getTextContent()).not.toContain('Previously available');
+            await screen.pressByTestIdAsync(testId);
+            expect(onSelect).toHaveBeenLastCalledWith(ref);
+        } finally {
+            await screen.unmount();
+        }
+    });
 
     it('offers successful static Pi models for the selected Connected Account', async () => {
         const { PI_PREFLIGHT_SESSION_CONTROLS } = await import(new URL(

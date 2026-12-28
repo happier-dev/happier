@@ -1,10 +1,14 @@
 import { open, stat, type FileHandle } from 'node:fs/promises';
 
 import { isRecord, parseTimestampMs, PluginError } from '@happier-dev/plugin-sdk';
+import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 import { fitAgentExternalSessionsTranscriptPage, projectExternalSessionCandidateTitle } from '@happier-dev/plugin-sdk/sessions/external';
 import { computeFileBoundaryWitness, createExternalSessionUnsupportedTranscriptItem, readFileHandleRange, readJsonlFileBackwardPage, readJsonlFileForward, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsInvocation, AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsReadAfterTranscriptRequest, AgentExternalSessionsReadAfterTranscriptResult, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
+
+import { readCopilotReportedAutoTierModel } from '../acp/autoTiers.js';
+import { resolveCopilotSource, statCopilotSessionFile } from './source.js';
 
 // Copilot event schema v1: official SDK 374b77380700e550a39847445656369412f4005f,
 // generated/session-events.ts. Compaction changes model context, not the visible
@@ -80,6 +84,48 @@ function isCopilotSessionHeader(value: unknown, session: string): boolean {
 function isRootCopilotEvent(event: Record<string, unknown>): boolean {
   return event.ephemeral !== true && typeof event.agentId !== 'string';
 }
+
+/** Read the native tier, if reported by this open. Resume journals retain earlier activations. */
+export const prepareCopilotAutoTierReadback: NonNullable<AgentAcpRuntimeOptions['launchModel']>['prepareReadback'] =
+  async ({ environment, resumeProviderSessionId, signal }) => {
+    const source = await resolveCopilotSource({ kind: 'copilotHome' }, environment).catch(() => undefined);
+    if (!source) return async () => null;
+    const { root } = source;
+    const previous = resumeProviderSessionId
+      ? await statCopilotSessionFile(root, resumeProviderSessionId).catch(() => undefined) : undefined;
+    return async providerSessionId => {
+      try {
+        signal.throwIfAborted();
+        const { file, info } = await statCopilotSessionFile(root, providerSessionId);
+        // A missing/unreadable baseline cannot establish which bytes are from this resume.
+        if (resumeProviderSessionId && (!previous || providerSessionId !== resumeProviderSessionId
+          || info.dev !== previous.info.dev || info.ino !== previous.info.ino || info.size <= previous.info.size)) return null;
+        const offset = previous?.info.size ?? 0;
+        if (offset >= info.size) return null;
+        const lazy = createLazyFileHandle(file, signal);
+        try {
+          let opened = false;
+          let modelId: string | null = null;
+          const scan = await readJsonlFileForwardLines({
+            filePath: file, offsetBytes: offset, maxBytes: info.size - offset, maxItems: info.size - offset,
+            fileSystem: scannerFs(lazy, signal, info.size), signal,
+            onLine({ value }) {
+              if (!isRecord(value) || !isRecord(value.data) || !isRootCopilotEvent(value) || value.checkpoint === true) return;
+              if (value.type === 'session.start' || value.type === 'session.resume') {
+                opened = value.type === 'session.resume' || value.data.sessionId === providerSessionId;
+                modelId = opened ? readCopilotReportedAutoTierModel(value.data.autoTier) : null;
+              } else if (opened && value.type === 'session.model_change') {
+                modelId = value.data.newModel === 'auto' ? readCopilotReportedAutoTierModel(value.data.autoTier) : null;
+              }
+            },
+          });
+          return scan.reachedEnd && !scan.truncated && !scan.diagnostics?.length ? modelId : null;
+        } finally { await lazy.close(); }
+      } catch {
+        return null;
+      }
+    };
+  };
 
 /** Copilot forks strictly before the supplied native event ID. */
 export async function readCopilotForkBoundary(

@@ -762,6 +762,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
   };
   let describeExternalTranscriptSource: ReturnType<NonNullable<AgentAcpRuntimeOptions['prepareExternalTranscriptSource']>>;
+  let readOpenedLaunchModel: Awaited<ReturnType<NonNullable<AgentAcpRuntimeOptions['launchModel']>['prepareReadback']>> | undefined;
   const historyFork = options.definition?.history?.fork;
   const forkCommand = options.definition?.history?.forkCommand;
   const commandForkTarget = forkCommand?.kind === 'contentLengthJsonRpc' ? forkCommand.selectedTarget : undefined;
@@ -857,11 +858,16 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       ? (commandForkTarget ?? (historyFork?.kind === 'selectedOperation' ? historyFork : undefined))?.launchEnvironmentKeys
       : undefined;
     const prepareExternalTranscriptSource = executionRunRequest ? undefined : options.prepareExternalTranscriptSource;
-    if (launch.kind === 'stdio' && (prepareExternalTranscriptSource || selectedForkKeys)) {
+    if (launch.kind === 'stdio' && (prepareExternalTranscriptSource || selectedForkKeys || options.launchModel)) {
       const environment = launch.hostFinalizedLaunch ? launch.env : buildScopedProcessEnv({
         baseEnv: processEnv, explicitEnv: launch.env, unsetEnvKeys: launch.unsetEnv,
       });
       describeExternalTranscriptSource = prepareExternalTranscriptSource?.({ cwd: launch.cwd ?? request.cwd, environment });
+      readOpenedLaunchModel = await options.launchModel?.prepareReadback({
+        environment,
+        resumeProviderSessionId: request.kind === 'resume' && 'providerSessionId' in request ? request.providerSessionId : undefined,
+        signal: dependencies.signal,
+      });
       if (selectedForkKeys) {
         const permittedKeys = new Set(selectedForkKeys);
         const selected: Record<string, string> = {};
@@ -2699,6 +2705,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     const changed: string[] = [];
     const modeChanged = configurationFieldChanged(previous?.mode, update.mode);
     const modelChanged = configurationFieldChanged(previous?.model, update.model);
+    const modelSetAtLaunch = options.launchModel?.id === update.model.value
+      && (applyOptions?.initial || previous?.model.value === update.model.value);
     const permissionChanged = configurationFieldChanged(
       previous?.permissionIntent,
       update.permissionIntent,
@@ -2813,7 +2821,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         applyOptions?.signal?.throwIfAborted();
         await applyAcpRuntimeSessionConfigOption(controlContext, id, value.value);
       }
-      if (modelChanged && update.model.value !== null) {
+      if (modelChanged && update.model.value !== null && !modelSetAtLaunch) {
         try {
           if (applyOptions?.initial || backend.getSessionModelState()?.currentModelId !== update.model.value) {
             await applyAcpRuntimeSessionModel(controlContext, update.model.value, undefined, {
@@ -2931,7 +2939,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         } } : {}) },
       };
     }
-    return { status: 'applied', changed: Object.freeze(changed) };
+    const unconfirmedLaunchModel = modelSetAtLaunch && !applyOptions?.initial
+      && backend.getSessionModelState()?.currentModelId !== update.model.value;
+    return { status: unconfirmedLaunchModel ? 'deferred' : 'applied', changed: Object.freeze(changed) };
   };
   const session: PublicAcpSessionRuntime = Object.freeze({
     ...(describeExternalTranscriptSource || providerTurnSource ? {
@@ -3723,6 +3733,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         : await openFork();
     assertComposerCurrent(dependencies);
     providerSessionId = opened.sessionId;
+    const observedLaunchModel = await readOpenedLaunchModel?.(providerSessionId);
+    assertComposerCurrent(dependencies);
+    if (observedLaunchModel) backend.observeOpenedModel(observedLaunchModel);
     const rewind = history?.rewind;
     const minimumVersion = rewind?.minimumAgentVersion;
     const compatibleRewind = !minimumVersion || semver.satisfies(backend.getNegotiatedAgentVersion() ?? '', `>=${minimumVersion}`);

@@ -600,6 +600,15 @@ export class AcpBackend implements CatalogAcpBackend {
     return this.sessionModelState;
   }
 
+  observeOpenedModel(modelId: string): void {
+    this.sessionModelState = {
+      availableModels: this.sessionModelState?.availableModels ?? [],
+      currentModelId: modelId,
+      currentModelEvidence: 'provider_observed',
+    };
+    this.emit({ type: 'event', name: 'session_models_state', payload: this.sessionModelState });
+  }
+
   getSessionConfigOptionsState(): ReadonlyArray<SessionConfigOption> | null {
     return this.sessionConfigOptionsState;
   }

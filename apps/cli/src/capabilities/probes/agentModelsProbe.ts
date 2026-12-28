@@ -132,6 +132,7 @@ const ProbeDynamicModelInputSchema = lazyZodSchema(() => z.object({
   contextWindowTokens: z.optional(z.number().check(z.int(), z.positive(), z.maximum(100_000_000))),
   extendedContextModelId: z.optional(NonBlankOpaqueIdentifierSchema),
   modelOptions: z.optional(z.array(z.unknown())),
+  preflightOnly: z.optional(z.literal(true)),
   capabilities: ProviderModelDescriptorV1Schema.shape.capabilities,
   costTier: ProviderModelDescriptorV1Schema.shape.costTier,
   upstreamRef: ProviderModelDescriptorV1Schema.shape.upstreamRef,
@@ -250,6 +251,7 @@ function normalizeProbeModel(modelRaw: unknown): ProbedAgentModel | null {
       ? {}
       : { extendedContextModelId: parsed.data.extendedContextModelId }),
     ...(normalizedOptions && normalizedOptions.length > 0 ? { modelOptions: normalizedOptions } : {}),
+    ...(parsed.data.preflightOnly ? { preflightOnly: true } : {}),
     ...(parsed.data.capabilities ? { capabilities: parsed.data.capabilities } : {}),
     ...(parsed.data.costTier ? { costTier: parsed.data.costTier } : {}),
     ...(parsed.data.upstreamRef ? { upstreamRef: parsed.data.upstreamRef } : {}),

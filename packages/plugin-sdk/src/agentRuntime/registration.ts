@@ -628,6 +628,8 @@ export type AgentPreflightSessionControlsCommandV1 = AgentPreflightExecutableSel
   args: readonly string[];
   /** Static native launch values, selected through the same declared environment policy. */
   environment?: Readonly<Record<string, string>>;
+  /** JSON-RPC framing for this declared stdio peer. The default is JSON Lines. */
+  jsonRpcFraming?: 'jsonLines' | 'contentLength';
   /** Static native protocol input; the host writes UTF-8 and closes stdin. */
   stdin?: string;
   /** Host materializes prepared arguments; the declared tool and environment policy remain authoritative. */
@@ -874,6 +876,8 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
   observesConfiguredDefaultModel?: true;
   probeModels?: (
     context: AgentPreflightSessionControlsProbeContextV1,
+    /** Keep a usable partial model list if supplemental discovery reaches the probe deadline. */
+    observePartialModels?: (models: unknown) => void,
   ) => Promise<unknown | null> | unknown | null;
   probeModes?: (
     context: AgentPreflightSessionControlsProbeContextV1,

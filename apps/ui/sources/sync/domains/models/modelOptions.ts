@@ -41,6 +41,7 @@ export type PreflightModelList = Readonly<{
         searchRank?: number;
         extendedContextModelId?: string;
         modelOptions?: readonly AcpConfigOption[];
+        preflightOnly?: true;
         capabilities?: ProviderModelDescriptorV1['capabilities'];
         costTier?: ProviderModelDescriptorV1['costTier'];
         upstreamRef?: ProviderModelDescriptorV1['upstreamRef'];
@@ -253,10 +254,15 @@ function resolveSessionModelList(
         || sessionList.updatedAt > preflightUpdatedAt
     );
     if (preflight && !sessionListIsNewer) return preflight;
-    return sessionList ? {
-        availableModels: sessionList.availableModels.map(readSessionCatalogModel),
+    if (!sessionList) return null;
+    const availableModels = sessionList.availableModels.map(readSessionCatalogModel);
+    // Launch choices can be discovered only by preflight. The live catalog owns the rest.
+    const preflightOnly = preflight?.availableModels.filter(model => model.preflightOnly);
+    if (preflightOnly?.length) availableModels.push(...preflightOnly);
+    return {
+        availableModels,
         supportsFreeform: getAgentModelConfig(agentType)?.supportsFreeform === true,
-    } : null;
+    };
 }
 
 export function supportsFreeformModelSelectionForSession(

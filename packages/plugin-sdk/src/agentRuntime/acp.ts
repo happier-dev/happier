@@ -152,6 +152,15 @@ export type AgentAcpRuntimeOptions = Readonly<{
   transport: PluginAgentAcpTransport;
   /** Native argv flag whose following operand is the admitted skills plugin directory. */
   skillsPluginDirectoryFlag?: string;
+  /** The selected model is supplied by the native launch. Only the peer's readback confirms it. */
+  launchModel?: Readonly<{
+    id: string;
+    prepareReadback(launch: Readonly<{
+      environment: Readonly<Record<string, string | undefined>>;
+      resumeProviderSessionId?: string;
+      signal: AbortSignal;
+    }>): Promise<(providerSessionId: string) => Promise<string | null>>;
+  }>;
   /** Project the native transcript address from the exact process launch, before publishing its native ID. */
   prepareExternalTranscriptSource?: (launch: Readonly<{
     cwd: string;

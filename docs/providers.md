@@ -2105,6 +2105,13 @@ failure; the prompt is not dispatched through the previous model.
 Kilo uses its existing OpenAI model namespace policy for both initial and later
 model choices.
 
+In 0.3 development, the Copilot model picker includes the Auto routing tiers
+that the selected GitHub Copilot account advertises as enabled and visible.
+New and resumed Sessions pass the chosen tier to Copilot CLI at launch.
+An open Session uses the existing restart-on-next-prompt flow. The current model
+reports a tier when Copilot confirms it. Account-specific tiers use the
+[Copilot CLI 1.0.124 launch contract](https://github.com/github/copilot-cli/releases/tag/v1.0.124).
+
 The Claude, Codex, Kilo, Droid, Copilot, FX and CodeBuddy plugins consume Kimi
 Code keys through their existing native serializers. Kilo, Droid, Copilot, FX and
 CodeBuddy also consume paid xAI keys. Codex, Kilo, Droid, Copilot, FX, CodeBuddy

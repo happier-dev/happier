@@ -6,7 +6,7 @@ import { parseProviderTimestampMs, QuotaFetchError } from '@happier-dev/plugin-s
 import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
 
-import { COPILOT_ACP_COMMAND } from '../acp/command.js';
+import { COPILOT_HEADLESS_COMMAND } from '../acp/command.js';
 import { COPILOT_GITHUB_PURPOSE_ID } from '../auth/services/accountPurposes.js';
 import { COPILOT_GITHUB_HOST_ENV_VAR, COPILOT_GITHUB_TOKEN_ENV_VAR, COPILOT_NATIVE_HOME } from '../auth/services/copilotAuth.js';
 
@@ -48,9 +48,10 @@ async function readCopilotQuota(context: AgentSessionRuntimeContext, token: stri
   signal.throwIfAborted();
   const profile = createSecureTempDirectorySync({ prefix: 'copilot-account-quota' });
   try {
-    const peer = await context.services.exec.clients.spawn({ kind: 'jsonRpc', framing: 'contentLength', launch: {
-      executable: { kind: 'systemTool', id: COPILOT_ACP_COMMAND.toolId },
-      args: ['--headless', '--stdio', '--no-auto-update'], cwd: profile.path,
+    const peer = await context.services.exec.clients.spawn({
+      kind: 'jsonRpc', framing: COPILOT_HEADLESS_COMMAND.jsonRpcFraming, launch: {
+      executable: { kind: 'systemTool', id: COPILOT_HEADLESS_COMMAND.toolId },
+      args: COPILOT_HEADLESS_COMMAND.args, cwd: profile.path,
       // Copilot can ask gh when GitHub refuses its token; gh must answer with the same account.
       env: { [COPILOT_GITHUB_TOKEN_ENV_VAR]: token, GH_TOKEN: token, [COPILOT_NATIVE_HOME.environmentKey]: profile.path,
         [COPILOT_GITHUB_HOST_ENV_VAR]: 'github.com' },
