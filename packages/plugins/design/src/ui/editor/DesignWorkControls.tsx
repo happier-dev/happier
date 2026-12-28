@@ -753,25 +753,27 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
   const [starting, setStarting] = useState(false);
   const [startFailed, setStartFailed] = useState<string>();
   const failed = startFailed ?? models.failed;
-  // Until the person picks, the sheet opens on the model that drew the design, or the Session's own when
-  // nothing says which one did, and the Session's own as the reviewer.
+  // Keep explicit picks while they are usable. During a reload, neither role has a current model.
   const usable = engines?.filter((row) => !row.disabled) ?? [];
-  const pick = (value?: string) => usable.find((row) => row.value === value)?.value ?? (usable.find(isDesignPanelEngineReady) ?? usable[0])?.value ?? '';
+  const findUsable = (value?: string) => usable.find((row) => row.value === value);
+  const fallback = usable.find(isDesignPanelEngineReady) ?? usable[0];
   const drew = engines ? designPanelEngineFor(engines, setup.drewWith) : undefined;
   const sessionRow = engines?.find((row) => row.session);
-  const engine = picked || pick(drew?.value ?? sessionRow?.value);
-  const judge = pickedJudge || pick(sessionRow?.value);
+  const engine = findUsable(picked) ?? findUsable(drew?.value ?? sessionRow?.value) ?? fallback;
+  const judge = findUsable(pickedJudge) ?? findUsable(sessionRow?.value) ?? fallback;
   const detail = (row: DesignPanelEngine) => row.description ? row.description
     : row.value === drew?.value ? say('plugins.design.ui.drewThisDesign', 'Drew this design') : row.session ? say('plugins.design.ui.thisSessionsAgent', 'This session’s agent') : undefined;
-  const ready = Boolean(engine && judge && !starting);
+  const ready = engine && judge && !starting;
   const submit = () => {
     if (!ready) return;
     setStarting(true);
     setStartFailed(undefined);
-    const improveLabel = usable.find(row => row.value === engine)?.label;
-    const judgeLabel = usable.find(row => row.value === judge)?.label;
-    const engineLabels = improveLabel && judgeLabel ? { improve: improveLabel, judge: judgeLabel } : undefined;
-    setup.start({ engine: designPanelEngineInput(usable, engine), judge: designPanelEngineInput(usable, judge), rounds, engineLabels }).then(onClose, async (error: unknown) => {
+    setup.start({
+      engine: designPanelEngineInput(usable, engine.value),
+      judge: designPanelEngineInput(usable, judge.value),
+      rounds,
+      engineLabels: { improve: engine.label, judge: judge.label },
+    }).then(onClose, async (error: unknown) => {
       const message = await refusalText(error, say('plugins.design.ui.keepImprovingCouldNotBe', 'Keep improving could not be started.'));
       setStarting(false);
       setStartFailed(message);
@@ -793,9 +795,9 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
             <span className="dce-fbox quiet"><i className="dce-spin" />{say('plugins.design.ui.readingTheSessionsModels', "Reading the Session's models…")}</span>
           ) : engines.length ? (
             <>
-              <EngineField label={say('plugins.design.text.improveWith', 'Improve with')} engines={engines} value={engine} onPick={setEngine} detail={detail} machine={setup.machine}
-                help={!drew ? undefined : engine === drew.value ? say('plugins.design.ui.drewThisDesign', 'Drew this design') : say('plugins.design.ui.anotherModelThanTheOne', 'Another model than the one that drew it ({label})', { label: drew.label })} />
-              <EngineField label={say('plugins.design.text.reviewWith', 'Review with')} engines={engines} value={judge} onPick={setJudge} detail={detail} machine={setup.machine}
+              <EngineField label={say('plugins.design.text.improveWith', 'Improve with')} engines={engines} value={engine?.value ?? ''} onPick={setEngine} detail={detail} machine={setup.machine}
+                help={!drew ? undefined : engine?.value === drew.value ? say('plugins.design.ui.drewThisDesign', 'Drew this design') : say('plugins.design.ui.anotherModelThanTheOne', 'Another model than the one that drew it ({label})', { label: drew.label })} />
+              <EngineField label={say('plugins.design.text.reviewWith', 'Review with')} engines={engines} value={judge?.value ?? ''} onPick={setJudge} detail={detail} machine={setup.machine}
                 help={say('plugins.design.ui.seesEachRoundRenderedAnd', 'Sees each round rendered and leaves its notes on the design')} />
               <div className="dce-fld">
                 <span className="dce-lbl">{say('plugins.design.text.roundsAtMost', 'Rounds, at most')}</span>
