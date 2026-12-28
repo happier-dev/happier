@@ -201,9 +201,7 @@ async function renderNativeBackdrop(request: BackdropRenderRequest, signal: Abor
     const source = request.source;
     const encoded = 'data' in source ? await readPictureBase64(source.data) : null;
     if (signal.aborted) throw new Error('Atmosphere render cancelled');
-    const directory = 'data' in source && typeof source.data === 'string' && !source.data.startsWith('data:')
-        ? new File(source.data).parentDirectory
-        : new Directory(Paths.document, 'atmosphere', 'renders');
+    const directory = new Directory(Paths.cache, 'atmosphere', 'renders');
     const file = new File(directory, `render-${randomUUID()}.png`);
     const worker = backdropRuntime();
     const api = Skia;
