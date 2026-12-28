@@ -89,7 +89,7 @@ export type WalkthroughReviewSlots = Readonly<{
 
 export type WalkthroughViewProps = Readonly<{
   reading: WalkthroughReading;
-  presentFileEvidence?: (path: string) => void;
+  presentFileEvidence?: (path: string) => Promise<void> | undefined;
   restoreState?: ScmDiffSummaryRestoreState;
   onRetryRestore?: () => void;
   /** Unknown Start observation, separate from the still-admissible pending output. UI recovery must reread before an explicit new attempt. */
@@ -324,7 +324,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     if (target && isWalkthroughOtherFindKey(target.filePath))
       setRevealedOthers((previous) => previous.has(target.filePath) ? previous : new Set([...previous, target.filePath]));
   }, []);
-  const find = useWalkthroughFind(reading, revealFindTarget);
+  const find = useWalkthroughFind(reading, revealFindTarget, evidencePresentation?.present);
   const findOpen = React.useSyncExternalStore(find.subscribe, () => find.getSnapshot().open, () => find.getSnapshot().open);
   React.useEffect(() => { if (!findOpen) setRevealedOthers(EMPTY_KEYS); }, [findOpen]);
   const fallbackFindSurfaceId = React.useId();

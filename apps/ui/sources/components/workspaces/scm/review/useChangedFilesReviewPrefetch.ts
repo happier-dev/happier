@@ -27,7 +27,7 @@ export type ChangedFilesReviewPrefetchState = Readonly<{
     maxDiffLoadConcurrency: number;
 }>;
 
-const SCM_REVIEW_PREFETCH_CONCURRENCY = 3;
+export const SCM_REVIEW_PREFETCH_CONCURRENCY = 3;
 
 export function useChangedFilesReviewPrefetch(input: Readonly<{
     sessionId: string;

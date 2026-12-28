@@ -334,22 +334,28 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
     // Cards share the outstanding read even if one unmounts before its reply.
     const openCapturedFile = (lifetime: ServerAccountScopeLifetime, params: CaptureScmComparisonParams<Readonly<{
         cwd: string; comparisonId: string; source: ScmComparisonSource; path: string;
-    }>>): Promise<CapturedScmFileResponse> => {
+    }>>, deferredFile: ScmComparisonFile): Promise<CapturedScmFileResponse> => {
         const owner = readServerAccountScopeOwnerLifetime(lifetime);
         const { cwd, comparisonId, path } = params.input;
         const key = capturedScmFileReadKey(owner.scope, params, cwd, comparisonId, params.comparisonSessionId);
         const unavailable = { success: false as const, errorCode: 'result_unavailable' };
         if (!owner.isCurrent()) return Promise.resolve(unavailable);
         const existing = state.capturedFilesByKey?.[key]?.files.get(path);
-        if (existing) return Promise.resolve({ success: true, diff: existing.evidence.unifiedDiff ?? undefined, capturedFile: existing });
+        if (existing?.evidence.state === 'available') return Promise.resolve({ success: true, diff: existing.evidence.unifiedDiff, capturedFile: existing });
         const operationKey = JSON.stringify([key, path]);
         const pending = openingCapturedFiles.get(operationKey);
         if (pending?.isCurrent()) return pending.request;
         const request = readCapturedFile({ ...params, scope: owner.scope, signal: undefined, shouldContinue: owner.isCurrent })
             .then((result) => {
                 if (!owner.isCurrent()) return unavailable;
-                if (result.success && result.capturedFile?.path === path) {
+                if (!result.success) return result;
+                if (result.capturedFile?.path === path) {
                     retainCapturedFile(lifetime, { ...params, cwd }, key, result.capturedFile);
+                } else if (!result.capturedFile && typeof result.diff === 'string') {
+                    retainCapturedFile(lifetime, { ...params, cwd }, key,
+                        { ...deferredFile, evidence: { state: 'available', unifiedDiff: result.diff } });
+                } else {
+                    return unavailable;
                 }
                 return result;
             })

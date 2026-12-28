@@ -30,6 +30,7 @@ const boundary = vi.hoisted(() => ({
     savedResult: null as import('@happier-dev/protocol/scm').ScmDiffSummaryResult | null,
     savedSessionId: '',
     savedCwd: null as string | null,
+    readCapturedFile: null as ((request: unknown) => Promise<unknown>) | null,
     undoConflict: false,
     resultReadRefusal: null as string | null,
     listBarrier: null as (() => Promise<void>) | null,
@@ -81,6 +82,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
             await boundary.nativeRunBarrier?.();
             return boundary.runResponse;
         }
+        if (request.method === RPC_METHODS.SCM_DIFF_FILE && boundary.readCapturedFile) return boundary.readCapturedFile(request.payload);
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST) {
             const saved = boundary.savedResult;
             await boundary.listBarrier?.();
@@ -292,6 +294,7 @@ afterEach(async () => {
     boundary.savedResult = null;
     boundary.savedSessionId = '';
     boundary.savedCwd = null;
+    boundary.readCapturedFile = null;
     boundary.listBarrier = null;
     boundary.runResponse = null;
     boundary.nativeRunBarrier = null;
@@ -746,6 +749,152 @@ describe('SessionWalkthroughView retained offline reading through real Account m
         expect(screen.getTextContent()).toContain('GPT-6-Luna');
         expect(screen.getTextContent()).not.toContain('gpt-6-luna');
     });
+    it('Find searches cold changes outside the stops and settles failed patch coverage', async () => {
+        const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const { executeFindAction } = await import('@/keyboard/findActionRuntime');
+        const { stubBrowserEventWindowForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+        stubBrowserEventWindowForTests('https://cold-find.example.test');
+        const { WalkthroughView } = await import('./WalkthroughView');
+        const { SPECIMEN_COMPARISON, SPECIMEN_WALKTHROUGH } = await import('@/components/dev/changes/walkthroughSpecimenFixture');
+        const file = SPECIMEN_COMPARISON.inventory.files.find(file => file.path === 'yarn.lock')!;
+        const missing = SPECIMEN_COMPARISON.inventory.files.find(file => file.path === 'apps/ui/sources/text/en.ts')!;
+        const comparison = { ...SPECIMEN_COMPARISON, id: 'd'.repeat(64), source: { kind: 'workingTree' },
+            repository: { rootPath: '/repo/exact' }, inventory: { ...SPECIMEN_COMPARISON.inventory, files:
+                [file, missing].map(file => ({ ...file, evidence: { state: 'deferred', reason: 'Captured patch is read on demand.' } })) } };
+        boundary.savedSessionId = 'cold-find-session';
+        const resultId = 'cold-find-result';
+        const refs = SPECIMEN_WALKTHROUGH.otherChangeRefs;
+        boundary.savedResult = ScmDiffSummaryResultSchema.parse({ resultId, revision: 1, canUndo: false,
+            output: { success: true, resultId, revision: 1, sourceKey: comparison.id, comparison,
+                metadata: { sourceKey: comparison.id, source: comparison.source }, requestedOutputs: ['walkthrough'],
+                outputs: { walkthrough: { state: 'complete', value: { ...SPECIMEN_WALKTHROUGH, stops: [] } } },
+                analysis: { suppliedChangeRefs: refs, analysedChangeRefs: refs, remainingChangeRefs: [] } } });
+        const patch = createDeferred<void>();
+        const refusal = createDeferred<void>();
+        boundary.readCapturedFile = async request => {
+            const path = (request as { captured: { path: string } }).captured.path;
+            if (path === file.path) {
+                await patch.promise;
+                return { success: true, capturedFile: file, diff: file.evidence.unifiedDiff };
+            }
+            await refusal.promise;
+            return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Captured patch unavailable' };
+        };
+        const { screen } = await mount({ kind: 'workingTree' }, boundary.savedSessionId, null, undefined, true, undefined,
+            props => <KeyboardShortcutProvider><PluginSurfaceFocusEligibilityProvider active>
+                <SessionWalkthroughView {...props} />
+            </PluginSurfaceFocusEligibilityProvider></KeyboardShortcutProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(SPECIMEN_WALKTHROUGH.title));
+            const reads = () => boundary.calls.filter(call => call.method === RPC_METHODS.SCM_DIFF_FILE);
+            expect(reads()).toHaveLength(0);
+            const target = screen.tree.findByType(WalkthroughView).props.findSurfaceId;
+            const find = (input: { op: 'set'; query: string } | { op: 'read' | 'close' }) =>
+                executeFindAction({ actionId: 'ui.find', input: { ...input, target }, context: { surface: 'agent' } });
+            await act(async () => { await find({ op: 'set', query: '' }); });
+            expect(reads()).toHaveLength(0);
+            await act(async () => { expect(await find({ op: 'set', query: '0.4.2' })).toMatchObject({ result: { status: 'searching', total: 0 } }); });
+            await vi.waitFor(() => expect(reads().map(call => (call.payload as { captured: { path: string } }).captured.path).sort())
+                .toEqual([file.path, missing.path].sort()));
+            await act(async () => patch.resolve());
+            await vi.waitFor(async () => expect(await find({ op: 'read' })).toMatchObject({ result: { status: 'searching', total: 2 } }));
+            expect(screen.findByTestId(`walkthrough-other-code-${file.path}`)).toBeTruthy();
+            await act(async () => refusal.resolve());
+            await vi.waitFor(async () => expect(await find({ op: 'read' })).toMatchObject({ result: {
+                status: 'results', total: 2, coverage: 'partialErrors',
+            } }));
+            await act(async () => { await find({ op: 'close' }); });
+            expect(screen.findByTestId(`walkthrough-other-code-${file.path}`)).toBeNull();
+        } finally {
+            patch.resolve();
+            refusal.resolve();
+            await screen.unmount();
+        }
+    });
+
+    it.each([{ fileCount: 12, stop: 'close' }, { fileCount: 48, stop: 'clear' }] as const)(
+        'Find bounds concurrent reads across $fileCount deferred patches and stops queued reads on $stop', async ({ fileCount, stop }) => {
+            const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+            const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+            const { executeFindAction } = await import('@/keyboard/findActionRuntime');
+            const { stubBrowserEventWindowForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+            stubBrowserEventWindowForTests('https://find-patches.example.test');
+            const { WalkthroughView } = await import('./WalkthroughView');
+            const { SPECIMEN_COMPARISON, SPECIMEN_WALKTHROUGH } = await import('@/components/dev/changes/walkthroughSpecimenFixture');
+            const specimen = SPECIMEN_COMPARISON.inventory.files.find(file => file.path === 'apps/ui/sources/text/en.ts')!;
+            const files = Array.from({ length: fileCount }, (_, index) => {
+                const path = `src/module-${index}.ts`;
+                return { ...specimen, path,
+                    occurrences: specimen.occurrences.map(ref => ({ ...ref, path, id: `${path}:${ref.id}`, alias: `${path}:${ref.alias}` })),
+                    evidence: { ...specimen.evidence, unifiedDiff: specimen.evidence.unifiedDiff?.replaceAll(specimen.path, path) } };
+            });
+            const filesByPath = new Map(files.map(file => [file.path, file]));
+            const refs = files.flatMap(file => file.occurrences.map(ref => ref.id));
+            const comparison = { ...SPECIMEN_COMPARISON, id: 'b'.repeat(64), source: { kind: 'workingTree' },
+                repository: { rootPath: '/repo/exact' }, inventory: { ...SPECIMEN_COMPARISON.inventory,
+                    files: files.map(file => ({ ...file, evidence: { state: 'deferred', reason: 'Captured patch is read on demand.' } })) } };
+            boundary.savedSessionId = `search-patches-${stop}`;
+            const resultId = `search-patches-result-${stop}`;
+            boundary.savedResult = ScmDiffSummaryResultSchema.parse({ resultId, revision: 1, canUndo: false,
+                output: { success: true, resultId, revision: 1, sourceKey: comparison.id, comparison,
+                    metadata: { sourceKey: comparison.id, source: comparison.source }, requestedOutputs: ['walkthrough'],
+                    outputs: { walkthrough: { state: 'complete', value: { ...SPECIMEN_WALKTHROUGH, stops: [], otherChangeRefs: refs } } },
+                    analysis: { suppliedChangeRefs: refs, analysedChangeRefs: refs, remainingChangeRefs: [] } } });
+            const outstanding = new Set<ReturnType<typeof createDeferred<void>>>();
+            let started = 0;
+            let peak = 0;
+            boundary.readCapturedFile = async request => {
+                const file = filesByPath.get((request as { captured: { path: string } }).captured.path);
+                if (!file) throw new Error('Unexpected captured patch path');
+                const pending = createDeferred<void>();
+                outstanding.add(pending);
+                started++;
+                peak = Math.max(peak, outstanding.size);
+                try {
+                    await pending.promise;
+                    return { success: true, capturedFile: file, diff: file.evidence.unifiedDiff };
+                } finally {
+                    outstanding.delete(pending);
+                }
+            };
+            const { screen } = await mount({ kind: 'workingTree' }, boundary.savedSessionId, null, undefined, true, undefined,
+                props => <KeyboardShortcutProvider><PluginSurfaceFocusEligibilityProvider active>
+                    <SessionWalkthroughView {...props} />
+                </PluginSurfaceFocusEligibilityProvider></KeyboardShortcutProvider>);
+            const query = 'missing search phrase';
+            try {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(SPECIMEN_WALKTHROUGH.title));
+                const target = screen.tree.findByType(WalkthroughView).props.findSurfaceId;
+                const find = (input: { op: 'set'; query: string } | { op: 'read' | 'close' }) =>
+                    executeFindAction({ actionId: 'ui.find', input: { ...input, target }, context: { surface: 'agent' } });
+                await act(async () => { await find({ op: 'set', query }); });
+                await vi.waitFor(() => expect(started).toBeGreaterThanOrEqual(3));
+                expect(peak).toBe(3);
+                await act(async () => { outstanding.values().next().value!.resolve(); });
+                await vi.waitFor(() => expect(started).toBe(4));
+                expect(outstanding.size).toBe(3);
+
+                await act(async () => { await find(stop === 'close' ? { op: 'close' } : { op: 'set', query: '' }); });
+                await act(async () => { for (const pending of outstanding) pending.resolve(); });
+                expect(outstanding.size).toBe(0);
+                expect(started).toBe(4);
+
+                await act(async () => { await find({ op: 'set', query }); });
+                for (let completed = 4; completed < fileCount; completed += 3) {
+                    const expected = Math.min(fileCount, completed + 3);
+                    await vi.waitFor(() => expect(started).toBe(expected));
+                    await act(async () => { for (const pending of outstanding) pending.resolve(); });
+                }
+                await vi.waitFor(async () => expect(await find({ op: 'read' })).toMatchObject({ result: { status: 'results', total: 0, coverage: 'complete' } }));
+                expect(peak).toBe(3);
+            } finally {
+                await screen.unmount();
+                for (const pending of outstanding) pending.resolve();
+            }
+        },
+    );
+
     it.each([true, false])('opens a cold receipt destination with one exact saved read outside the carrier Session directory (explicit Home: %s)', async explicitHome => {
         const fixtureId = explicitHome ? 'explicit-home' : 'bare-session';
         const resultId = `receipt-result-${fixtureId}`;
