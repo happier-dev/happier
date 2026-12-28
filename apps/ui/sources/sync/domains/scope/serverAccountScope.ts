@@ -10,6 +10,13 @@ export type AdmittedAccountActionRequester = Readonly<{
     [admittedAccountActionRequester]?: ServerAccountScope;
 }>;
 
+/** Agent Session provenance from the App's authenticated Machine continuation. */
+export const admittedClientAgentSession = Symbol('admittedClientAgentSession');
+
+export type AdmittedClientAgentSession = Readonly<{
+    [admittedClientAgentSession]?: ServerAccountScope & Readonly<{ sessionId: string }>;
+}>;
+
 /** Currentness and synchronous retirement for one exact Home/Account scope. */
 export type ServerAccountScopeLifetime = Readonly<{
     scope: ServerAccountScope;

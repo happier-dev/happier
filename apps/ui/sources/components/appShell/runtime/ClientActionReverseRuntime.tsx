@@ -105,7 +105,7 @@ function useMachineClientActionBindings({
                                 && BrowserCaptureTargetRequestV1Schema.safeParse(params).success
                                 ? readBrowserCaptureSessionId() : null,
                         })
-                        : createUiClientActionReverseHandler({ ...binding, machineId });
+                        : createUiClientActionReverseHandler({ ...binding, machineId, sessionScoped });
                 const unregister = apiSocket.registerMachineScopedRpcHandler(machineId, method, handler, { settleInFlight: true });
                 registered.set(method, () => { mounted = false; unregister(); });
             }

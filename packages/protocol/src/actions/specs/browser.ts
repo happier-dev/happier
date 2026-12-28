@@ -360,7 +360,7 @@ export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runtim
   'browser.sandbox.install': 'Install an executable-scoped AppArmor userns profile for this machine’s managed Chromium. Approval is required by default; the human must separately authorize sudo on that machine.',
   'browser.control.takeControl': 'Interrupt browser automation and yield control to the human through the existing controller owner.',
   'browser.control.handBack': 'Return browser control to the Session after accepted input settles. The agent must observe again before its next mutation.',
-  'browser.workspace.open': 'Open a target in the exact answering-client workspace, before a Browser view exists. Requires the current Home and mounted workspace owner.',
+  'browser.workspace.open': 'Open a page in the Browser. While your Session is open in the App, use your own Session ID as scopeId. For a localhost page, use an externalUrl target with the complete address in target.url.',
   'browser.view.open': 'Open a browser view inside an existing browser session.',
   'browser.view.list': 'List the live browser views in the selected browser session, including page-created tabs.',
   'browser.view.openExternal': 'Open the exact mounted page in the answering client\'s system browser without replacing its view.',

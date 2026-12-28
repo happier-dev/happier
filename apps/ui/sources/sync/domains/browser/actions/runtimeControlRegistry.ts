@@ -4,7 +4,7 @@ import type {
     BrowserRuntimeControlAdapter,
     BrowserRuntimeWorkspaceOpeningAdapter,
 } from './runtimeActionExecutor';
-import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { admittedClientAgentSession, areServerAccountScopesEqual, serverAccountScopedResourceKey, type AdmittedClientAgentSession, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { isManagedBrowserView } from '../control/commands';
 import type { BrowserControlViewState } from '../control/state';
@@ -84,17 +84,21 @@ export function readClaimedBrowserRuntimeWorkspaceOpenRegion(
 export function readRegisteredBrowserRuntimeWorkspaceOpeningAdapter(
     scope: ServerAccountScope,
     scopeId: string,
-    context?: ActionExecutorContext,
+    context?: ActionExecutorContext & AdmittedClientAgentSession,
 ): BrowserRuntimeWorkspaceOpeningAdapter | null {
     const owners = workspaceOpeners.get(serverAccountScopedResourceKey(scope, scopeId)) ?? [];
     for (let index = owners.length - 1; index >= 0; index--) {
         if (owners[index].scopeId === scopeId && owners[index].accountLifetime?.isCurrent()) return owners[index];
     }
-    // Only the asker's own Session id is an additional address form. The validated
-    // replay origin retains the Agent caller after approval executes as the person.
+    // Allow the Agent's own Session address from either the replay origin
+    // or the admitted Machine continuation when no App approval was needed.
     const origin = context?.approvedActionReplay?.origin;
-    if (origin?.surface !== 'agent' || origin.accountId !== scope.accountId
-        || origin.caller?.kind !== 'session' || origin.caller.sessionId !== scopeId) return null;
+    const direct = context?.[admittedClientAgentSession];
+    const agentSessionId = origin
+        ? origin.surface === 'agent' && origin.accountId === scope.accountId && origin.caller?.kind === 'session'
+            ? origin.caller.sessionId : undefined
+        : areServerAccountScopesEqual(direct, scope) ? direct?.sessionId : undefined;
+    if (agentSessionId !== scopeId) return null;
     for (let index = owners.length - 1; index >= 0; index--) {
         const owner = owners[index];
         if (owner.accountLifetime?.isCurrent() && owner.sessionAddress?.sessionId === scopeId
