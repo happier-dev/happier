@@ -14294,6 +14294,12 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, bundled Cloud Social sends the reviewed one-shot trigger revision
+with the targeted Run now Action and V3 POST. Home returns `currentness_conflict`
+when the revision has changed before admission. Earlier requests may omit the field.
+Earlier strict readers require a matching App, daemon and Home for the revised
+request. The existing Run, receipt and idempotent retry formats are unchanged.
+
 In unreleased 0.3, contributed Actions may declare an Artifact approval target.
 Updated hosts carry the optional scope in target approval requests and the
 existing Session consent record. Requests and records with earlier scopes remain

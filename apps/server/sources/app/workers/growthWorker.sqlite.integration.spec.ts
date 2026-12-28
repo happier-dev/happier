@@ -1650,8 +1650,10 @@ describe('Growth worker SQLite execution', () => {
         { failure: 'activation', manual: false },
         { failure: 'final row write', manual: true },
         { failure: 'activation', manual: true },
+        { failure: 'edit before admission', manual: true },
+        { failure: 'group moved without this post', manual: true },
     ] as const)(
-        'reopens the Cloud Social copy after a failed $failure (manual: $manual)', async ({ failure, manual }) => {
+        'checks the Cloud Social copy across $failure (manual: $manual)', async ({ failure, manual }) => {
             const owner = await account('pro');
             const { siteId, store } = await cloudSite(owner.id);
             const ref = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' };
@@ -1688,6 +1690,7 @@ describe('Growth worker SQLite execution', () => {
                 cloudCredential: credential, automationId: automation.id, scheduledAt: startingTime, outcome: null })).toMatchObject({ ok: true });
 
             let refuseActivation = failure === 'activation';
+            let beforeManualAdmission: (() => Promise<unknown>) | undefined;
             const local = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id }).collection;
             const readAutomation = () => db.automation.findUniqueOrThrow({ where: { id: automation.id }, include: { triggers: true } });
             // The requester port connects the real Action host to Home's SQLite owners in-process.
@@ -1727,9 +1730,23 @@ describe('Growth worker SQLite execution', () => {
                             schedule: { kind: 'once', scheduledAt: trigger.scheduledAt!.getTime() } }],
                     }] };
                     if (action === 'workflow.trigger.run_now') {
-                        const { automationId, idempotencyKey, scheduledSocialPostId } = WorkflowTriggerRunNowRequestV1Schema.parse(raw);
-                        const run = await runAutomationNow({ accountId: owner.id, automationId, idempotencyKey, scheduledSocialPostId });
-                        return { run };
+                        const request = WorkflowTriggerRunNowRequestV1Schema.parse(raw);
+                        const beforeAdmission = beforeManualAdmission;
+                        beforeManualAdmission = undefined;
+                        await beforeAdmission?.();
+                        const { automationId, idempotencyKey, ...payload } = request;
+                        let receipt: unknown;
+                        await withAuthenticatedTestApp(automationRoutes, async app => {
+                            const result = await app.inject({
+                                method: 'POST', url: '/v3/automations/' + automationId + '/run-now',
+                                headers: { 'x-test-user-id': owner.id, 'idempotency-key': idempotencyKey },
+                                payload,
+                            });
+                            if (result.statusCode === 409) throw new PluginError({ code: result.json().error });
+                            expect(result.statusCode, result.body).toBe(200);
+                            receipt = result.json();
+                        });
+                        return receipt;
                     }
                     if (action === 'workflow.trigger.update') {
                         const { expectedRevision, patch, triggerId } = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
@@ -1757,6 +1774,44 @@ describe('Growth worker SQLite execution', () => {
             const update = (patch: Record<string, import('@happier-dev/plugin-sdk').JsonValue>) =>
                 host.invokeAction('scheduled-update', { scheduledPostId: id, account: ref, ...patch }, context);
             try {
+                if (failure === 'edit before admission' || failure === 'group moved without this post') {
+                    await worker.stop();
+                    const sent: string[] = [];
+                    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_request, init) => {
+                        sent.push(JSON.parse(String(init?.body)).text);
+                        return Response.json({ data: { id: '101' } }, { status: 201 });
+                    });
+                    const publish = (text: string) => host.invokeAction('post-publish', {
+                        account: ref, scheduledPostId: id, parts: [{ text }],
+                    }, context) as Promise<{ runId: string }>;
+                    const waitForSend = async (runId: string) => {
+                        worker = execution.startGrowthWorker({ env });
+                        await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({
+                            where: { id: runId }, select: { state: true, errorCode: true },
+                        })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
+                    };
+                    if (failure === 'group moved without this post') {
+                        await update({ parts: [{ text: 'New copy' }], scheduledAt: firstEditTime });
+                        await db.automationTrigger.updateMany({ where: { automationId: automation.id }, data: { revision: { increment: 1 } } });
+                        await waitForSend((await publish('New copy')).runId);
+                        expect(sent).toEqual(['New copy']);
+                        return;
+                    }
+                    beforeManualAdmission = () => update({ parts: [{ text: 'New copy' }], scheduledAt: firstEditTime });
+                    const stale = await publish('Original copy').then(receipt => ({ receipt }), error => ({ error }));
+                    if ('receipt' in stale) await waitForSend(stale.receipt.runId);
+                    expect.soft(sent).toEqual([]);
+                    expect(stale).toMatchObject({ error: { code: 'currentness_conflict' } });
+                    expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);
+                    const { runId } = await publish('New copy');
+                    await expect(update({ parts: [{ text: 'Edit while queued' }], scheduledAt: lastEditTime }))
+                        .rejects.toMatchObject({ code: 'scheduled_post_active' });
+                    await waitForSend(runId);
+                    expect(sent).toEqual(['New copy']);
+                    await expect(host.invokeAction('scheduled-list', { cursor: 'cloud:' }, context))
+                        .resolves.toMatchObject({ items: [{ parts: [{ text: 'New copy' }], outcome: { status: 'published' } }] });
+                    return;
+                }
                 const before = (await store.readScheduledSocialPost(id))!;
                 const patch = { parts: [{ text: 'Approved edit' }], scheduledAt: firstEditTime };
                 if (failure === 'final row write') {

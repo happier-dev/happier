@@ -611,7 +611,8 @@ export async function publish(request: ReturnType<typeof publishInput.parse>, co
         return publishImmediate(request, context);
     }
     const saved = await savedPost(scheduledPostId, context);
-    const { row, draftRevision } = await currentPublication(saved.value, context);
+    const cloudPostId = saved.value.siteId === undefined ? undefined : scheduledPostId;
+    const { row, draftRevision, reviewedRevision } = await currentPublication(saved.value, context, cloudPostId);
     const outcome = asObject(row.outcome);
     if (row.outcome !== null && (outcome.status !== 'partial' && outcome.status !== 'failed' || isReconciledFailure(outcome))) {
         throw refusal('already_settled');
@@ -631,6 +632,7 @@ export async function publish(request: ReturnType<typeof publishInput.parse>, co
         if (row.automationId === null) throw refusal('scheduled_automation_required');
         const receipt = await context.services.actions.execute('workflow.trigger.run_now', {
             automationId: row.automationId, idempotencyKey: randomUUID(), scheduledSocialPostId: scheduledPostId,
+            scheduledSocialDraftRevision: reviewedRevision,
         }, { signal: context.signal });
         if (isPluginActionApprovalRequestCreated(receipt)) return receipt;
         return jsonValue.parse({ scheduledPostId, runId: receipt.run.id });
@@ -725,13 +727,26 @@ function activeScheduledPost(value: SavedPostValue, triggerRevision: number | un
 }
 
 /** The copy and result the post's schedule would use, so sending or settling by hand and the schedule agree on one result. */
-async function currentPublication(value: SavedPostValue, context: PluginInvocationContext) {
-    if (!value.approvedDrafts || value.automationId === null) return { row: value, draftRevision: undefined };
-    const schedule = await readSchedule(value.automationId, context);
+async function currentPublication(value: SavedPostValue, context: PluginInvocationContext, cloudRunNowPostId?: string) {
+    const { automationId } = value;
+    if (automationId === null || (!value.approvedDrafts && cloudRunNowPostId === undefined)) {
+        return { row: value, draftRevision: undefined, reviewedRevision: undefined };
+    }
+    const schedule = await readSchedule(automationId, context);
     if (isPluginActionApprovalRequestCreated(schedule)) throw refusal('approval_required');
     const revision = oneShotSchedule(schedule)?.revision;
-    const draftRevision = value.approvedDrafts.some(draft => draft.triggerRevision === revision) ? revision : undefined;
-    return { row: activeScheduledPost(value, draftRevision), draftRevision };
+    // The initial row has no embedded revision. Read it after the trigger so a
+    // newly activated edit cannot lend its revision to the older copy.
+    const current = !value.approvedDrafts && cloudRunNowPostId !== undefined
+        ? (await savedPost(cloudRunNowPostId, context)).value : value;
+    const draft = revision === undefined ? null : selectedScheduledDraft(current, revision);
+    const draftRevision = draft ? revision : undefined;
+    // A settled post keeps its own active copy when the rest of its group is moved.
+    const reviewedRevision = draftRevision ?? current.activeDraftRevision;
+    if (cloudRunNowPostId !== undefined && (current.automationId !== automationId || reviewedRevision === undefined)) {
+        throw refusal('currentness_conflict');
+    }
+    return { row: activeScheduledPost(current, draftRevision), draftRevision, reviewedRevision };
 }
 
 function scheduledCalendarFilter(range: ScheduledCalendarRange) {

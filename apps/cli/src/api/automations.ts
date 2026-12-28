@@ -164,6 +164,7 @@ export async function runAutomationNowReceipt(params: Readonly<{
   automationId: string;
   idempotencyKey?: string | null;
   scheduledSocialPostId?: AutomationRunNowSocialTarget['scheduledSocialPostId'];
+  scheduledSocialDraftRevision?: AutomationRunNowSocialTarget['scheduledSocialDraftRevision'];
   privateProvisionPress?: AutomationRunNowBodyV1['privateProvisionPress'];
   authorization?: ExternalActionExecutionAuthorizationV1;
   requiresRequesterCustody?: boolean;
@@ -173,11 +174,13 @@ export async function runAutomationNowReceipt(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<AutomationV3RunMutationResponse> {
   const path = `/v3/automations/${encodeURIComponent(params.automationId)}/run-now`;
-  const { scheduledSocialPostId, privateProvisionPress } = params;
-  const body = scheduledSocialPostId === undefined && privateProvisionPress === undefined ? undefined : {
-    ...(scheduledSocialPostId === undefined ? {} : { scheduledSocialPostId }),
-    ...(privateProvisionPress === undefined ? {} : { privateProvisionPress }),
-  };
+  const { scheduledSocialPostId, scheduledSocialDraftRevision, privateProvisionPress } = params;
+  const body = scheduledSocialPostId === undefined && scheduledSocialDraftRevision === undefined && privateProvisionPress === undefined
+    ? undefined : {
+        ...(scheduledSocialPostId === undefined ? {} : { scheduledSocialPostId }),
+        ...(scheduledSocialDraftRevision === undefined ? {} : { scheduledSocialDraftRevision }),
+        ...(privateProvisionPress === undefined ? {} : { privateProvisionPress }),
+    };
   const root = params.authorization?.binding;
   const requester = params.authorization?.requesterHttpProjection;
   // The host stamp admits this child. Home checks the saved Social target under the requester's Account.
@@ -188,7 +191,8 @@ export async function runAutomationNowReceipt(params: Readonly<{
       root.actionId !== WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID
       || (root.automationId !== undefined && root.automationId !== params.automationId)
       || root.idempotencyKey !== (params.idempotencyKey ?? undefined)
-      || root.scheduledSocialPostId !== scheduledSocialPostId))) {
+      || root.scheduledSocialPostId !== scheduledSocialPostId
+      || root.scheduledSocialDraftRevision !== scheduledSocialDraftRevision))) {
     throw Object.assign(new Error('credential_scope_denied'), { code: 'credential_scope_denied' });
   }
   const headers = root && requester ? await requester.createRequestHeaders({

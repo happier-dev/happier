@@ -220,29 +220,35 @@ function didSocialPublicationSettle(
     return outcome != null && !isSocialPublicationInProgress(outcome) && !isDeepStrictEqual(outcome, previous);
 }
 
-/** Finish projecting a draft whose one-shot was activated before its history write completed. */
+/** Check the reviewed one-shot and finish projecting any activated draft before admitting the Run. */
 export async function projectActivatedScheduledSocialDraftInTx(
-    tx: Tx, accountId: string, automationId: string, id: string,
-): Promise<boolean> {
+    tx: Tx, accountId: string, automationId: string, id: string, reviewedRevision?: number,
+): Promise<'currentness_conflict' | 'target_unavailable' | undefined> {
     const row = await readScheduledSocialPostInTx(tx, accountId, id);
-    if (!row?.value.approvedDrafts || row.value.automationId !== automationId) return true;
+    if (!row || row.value.automationId !== automationId) {
+        return reviewedRevision === undefined ? undefined : 'target_unavailable';
+    }
+    if (!row.value.approvedDrafts && reviewedRevision === undefined) return;
     const schedule = await tx.automationTrigger.findFirst({
         where: { automationId, kind: 'schedule', scheduleKind: 'once', deletedAt: null },
         select: { revision: true },
     });
-    if (!schedule || (row.value.activeDraftRevision !== undefined && schedule.revision <= row.value.activeDraftRevision)
-        || !selectedScheduledDraft(row.value, schedule.revision)) return true;
+    const draft = schedule && selectedScheduledDraft(row.value, schedule.revision);
+    if (reviewedRevision !== undefined && (draft ? schedule.revision : row.value.activeDraftRevision) !== reviewedRevision) {
+        return 'currentness_conflict';
+    }
+    if (!schedule || !draft || !row.value.approvedDrafts
+        || (row.value.activeDraftRevision !== undefined && schedule.revision <= row.value.activeDraftRevision)) return;
     const outcome = row.value.outcome;
-    if (outcome && typeof outcome === 'object' && 'status' in outcome && outcome.status === 'cancelled') return true;
+    if (outcome && typeof outcome === 'object' && 'status' in outcome && outcome.status === 'cancelled') return;
     const next = withScheduledOutcome(row.value, selectedScheduledOutcome(row.value, schedule.revision), schedule.revision);
     const key = scheduledSocialKey(id);
     const updated = await tx.userKVStore.updateMany({
         where: { accountId, key, version: row.revision },
         data: { value: encryptString(keyPath(accountId, key), JSON.stringify(next)), version: { increment: 1 } },
     });
-    if (updated.count !== 1) return false;
+    if (updated.count !== 1) return 'target_unavailable';
     await signalSocialHistoryChanged(tx, accountId);
-    return true;
 }
 
 /** Restore the already published outcome while settling the admitted Cloud Run. */

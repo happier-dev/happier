@@ -1,7 +1,7 @@
 import { isWorkflowMachineVitalsReadActionIdV1 } from './specs/machineVitalsActionIdsV1.js';
 import { ExternalActionActionIdV1Schema, type ExternalActionActionIdV1 } from './externalActionRequestId.js';
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from './externalActionBindingAuthority.js';
-import { AutomationScheduledSocialPostIdSchema } from '../automations/automationApiV3.js';
+import { AutomationRunNowSocialTargetSchema } from '../automations/automationApiV3.js';
 import { EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, isBackgroundRunRequestV1, isKeptRunContinuationActionIdV1 } from './actionIds.js';
 import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 } from '../providers/providerActionIdsV1.js';
 import { isExternalSessionCloudReadActionIdV1 } from './actionIds.js';
@@ -1888,7 +1888,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     requestEnvelopeDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
     /** Exact run-now operand, stamped from the admitted plaintext request. */
     automationId: z.optional(ExternalActionTargetIdV1Schema),
-    scheduledSocialPostId: z.optional(AutomationScheduledSocialPostIdSchema),
+    scheduledSocialPostId: z.optional(AutomationRunNowSocialTargetSchema.shape.scheduledSocialPostId),
+    scheduledSocialDraftRevision: AutomationRunNowSocialTargetSchema.shape.scheduledSocialDraftRevision,
     teamCredentialResourceId: z.optional(TeamCredentialResourceRefV1Schema.shape.resourceId),
     /** Exact non-content Discussion root admitted by the encrypted or plaintext request. */
     discussionId: z.optional(DiscussionIdSchema),

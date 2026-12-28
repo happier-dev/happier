@@ -118,6 +118,7 @@ export type AutomationRunAdmissionIneligibleReason =
     | "account_scoped_write_policy_changed"
     | "observationOnly"
     | "seo_crawl_definition_changed"
+    | "currentness_conflict"
     | "concurrentRunLimitReached"
     | "hostedEventLimitReached"
     | typeof HOSTED_SQL_CONCURRENCY_UNAVAILABLE
@@ -180,6 +181,7 @@ export type AutomationRunAdmissionRequest = Readonly<{
     /** Run now only: the route verified that this Account's person pressed it. */
     invokedByOwner?: true;
     scheduledSocialPostId?: string;
+    scheduledSocialDraftRevision?: number;
     expectedCloudSeoTarget?: NonNullable<ReturnType<typeof readCloudSeoCrawlTarget>>;
     /** Set only by the Home deployment receipt publisher, never by an Event observer. */
     homeDeploymentEnvironmentId?: string;
@@ -981,9 +983,10 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     const sourceArtifactId = workflowDefinitionEnvelope !== null && workflowSource?.kind === "artifact"
         ? workflowSource.artifactId
         : null;
-    if (cause.kind === 'manual' && automation.cloudJobKind === 'social_publish' && automation.cloudScheduledPostId
-        && !await projectActivatedScheduledSocialDraftInTx(params.tx, params.accountId, automation.id, automation.cloudScheduledPostId)) {
-        return { kind: 'ineligible', reason: 'target_unavailable' };
+    if (cause.kind === 'manual' && automation.cloudJobKind === 'social_publish' && automation.cloudScheduledPostId) {
+        const refusal = await projectActivatedScheduledSocialDraftInTx(params.tx, params.accountId, automation.id,
+            automation.cloudScheduledPostId, request.scheduledSocialDraftRevision);
+        if (refusal) return { kind: 'ineligible', reason: refusal };
     }
     const inserted = await params.tx.automationRun.create({
         data: {

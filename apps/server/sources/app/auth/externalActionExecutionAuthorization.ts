@@ -7381,9 +7381,11 @@ export async function verifyExternalActionDomainExecutionRequest(
     } else if (verified.binding.actionId === 'workflow.trigger.run_now') {
         const match = /^\/v3\/automations\/([^/]+)\/run-now$/u.exec(proof.path);
         const selected = AutomationRunNowBodyV1Schema.safeParse(proof.body);
-        const approved = verified.binding.scheduledSocialPostId;
-        const matchesSelection = proof.body === undefined ? approved === undefined
-            : selected.success && selected.data.scheduledSocialPostId === approved;
+        const { scheduledSocialPostId, scheduledSocialDraftRevision } = verified.binding;
+        const matchesSelection = proof.body === undefined
+            ? scheduledSocialPostId === undefined && scheduledSocialDraftRevision === undefined
+            : selected.success && selected.data.scheduledSocialPostId === scheduledSocialPostId
+                && selected.data.scheduledSocialDraftRevision === scheduledSocialDraftRevision;
         if (proof.method.toUpperCase() !== 'POST' || !matchesSelection || !match
             || verified.effectActionId !== verified.binding.actionId
             || proof.idempotencyKey !== verified.binding.idempotencyKey) return refuse('automation_run_now_request');

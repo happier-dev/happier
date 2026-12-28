@@ -44,6 +44,8 @@ import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 }
 import { type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { ExternalActionExecutionAuthorizationBindingV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
+import { AutomationRunNowSocialTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
@@ -1126,8 +1128,16 @@ class AuthModule {
         }
         const automationId = input.actionId === 'workflow.trigger.run_now' && typeof inputRecord?.automationId === 'string'
             ? inputRecord.automationId : undefined;
-        const scheduledSocialPostId = input.actionId === 'workflow.trigger.run_now' && typeof inputRecord?.scheduledSocialPostId === 'string'
+        const scheduledSocialPostId = input.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID && typeof inputRecord?.scheduledSocialPostId === 'string'
             ? inputRecord.scheduledSocialPostId : undefined;
+        let scheduledSocialDraftRevision: number | undefined;
+        if (input.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID && inputRecord?.scheduledSocialDraftRevision !== undefined) {
+            const selected = AutomationRunNowSocialTargetSchema.safeParse({
+                scheduledSocialPostId, scheduledSocialDraftRevision: inputRecord.scheduledSocialDraftRevision,
+            });
+            if (!selected.success) throw refuse('automation_run_now_request');
+            scheduledSocialDraftRevision = selected.data.scheduledSocialDraftRevision;
+        }
         const nativeAdmission = context.deploymentNativeAdmission ?? projectDeploymentNativeAdmissionV1(input.actionId, context.input);
         if (input.deploymentCandidatePublication !== undefined) throw refuse('deployment_candidate_publication_supplied');
         if (input.deploymentEnvironmentOwnerAccountId !== undefined) throw refuse('deployment_environment_owner_supplied');
@@ -1408,6 +1418,7 @@ class AuthModule {
             ...(managedAccountExecutor ? { managedAccountExecutor } : {}),
             ...(automationId ? { automationId } : {}),
             ...(scheduledSocialPostId ? { scheduledSocialPostId } : {}),
+            ...(scheduledSocialDraftRevision === undefined ? {} : { scheduledSocialDraftRevision }),
             ...(environmentId ? { environmentId } : {}),
             ...(deploymentObservationReceiptId ? { deploymentObservationReceiptId } : {}),
             ...(deploymentStopReceipt ? { deploymentStopReceipt } : {}),

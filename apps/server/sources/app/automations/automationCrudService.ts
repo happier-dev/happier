@@ -7197,6 +7197,7 @@ export async function runAutomationNow(params: {
     /** This Account's person pressed Run now, as the route verified. */
     invokedByOwner?: true;
     scheduledSocialPostId?: string;
+    scheduledSocialDraftRevision?: number;
     expectedCloudSeoTarget?: NonNullable<ReturnType<typeof readCloudSeoCrawlTarget>>;
     io?: MachineDaemonPresenceSocketServer;
 
@@ -7237,6 +7238,7 @@ export async function runAutomationNow(params: {
             accountFence,
             expectedCloudSeoTarget: params.expectedCloudSeoTarget,
             scheduledSocialPostId: params.scheduledSocialPostId,
+            scheduledSocialDraftRevision: params.scheduledSocialDraftRevision,
             ...(idempotencyKey ? { manualIdempotencyKey: idempotencyKey } : {}),
             ...(presetPoolSelections ? { presetPoolSelections } : {}),
         });
@@ -7246,7 +7248,7 @@ export async function runAutomationNow(params: {
             if (admitted.reason === "automationDisabled") throw new AutomationDisabledError();
             if (admitted.reason === "featureDisabled") throw new AutomationRunTargetUnavailableError("feature_disabled");
             if (admitted.reason === "target_unavailable" || admitted.reason === "seo_crawl_definition_changed"
-                || admitted.reason === PRESET_MANAGED_BY_OTHER_MEMBER
+                || admitted.reason === "currentness_conflict" || admitted.reason === PRESET_MANAGED_BY_OTHER_MEMBER
                 || isMachinePoolRefusalCode(admitted.reason) || ManagedRefusalCodeV1Schema.safeParse(admitted.reason).success) {
                 throw new AutomationRunTargetUnavailableError(admitted.reason);
             }

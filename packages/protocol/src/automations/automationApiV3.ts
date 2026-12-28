@@ -273,12 +273,15 @@ export type AutomationCloudGrowthMediaHandoff = z.infer<typeof AutomationCloudGr
 export const AutomationScheduledSocialPostIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 export const AutomationRunNowSocialTargetSchema = lazyZodSchema(() => z.strictObject({
   scheduledSocialPostId: AutomationScheduledSocialPostIdSchema,
+  scheduledSocialDraftRevision: z.optional(AutomationTriggerRevisionSchema),
 }));
 export type AutomationRunNowSocialTarget = z.infer<typeof AutomationRunNowSocialTargetSchema>;
 export const AutomationRunNowBodyV1Schema = lazyZodSchema(() => z.strictObject({
-  scheduledSocialPostId: z.optional(AutomationScheduledSocialPostIdSchema),
+  scheduledSocialPostId: z.optional(AutomationRunNowSocialTargetSchema.shape.scheduledSocialPostId),
+  scheduledSocialDraftRevision: AutomationRunNowSocialTargetSchema.shape.scheduledSocialDraftRevision,
   privateProvisionPress: z.optional(PrivateProvisionBrokerPressV1Schema),
-}).check(z.refine(body => body.scheduledSocialPostId !== undefined || body.privateProvisionPress !== undefined)));
+}).check(z.refine(body => body.scheduledSocialPostId !== undefined
+    || (body.scheduledSocialDraftRevision === undefined && body.privateProvisionPress !== undefined))));
 export type AutomationRunNowBodyV1 = z.infer<typeof AutomationRunNowBodyV1Schema>;
 
 /** Older Homes rejected the extended body before admitting a Run. */

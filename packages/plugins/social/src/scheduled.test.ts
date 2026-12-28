@@ -881,7 +881,7 @@ describe('Social scheduled publication', () => {
                 : { parts: [{ text: 'Ready to ship' }, { text: 'Follow-up' }] }) }, fixture.context(1500)))
             .resolves.toMatchObject({ runId: 'manual-run' });
         expect(fixture.trigger).toHaveBeenCalledWith('workflow.trigger.run_now',
-            expect.objectContaining({ automationId }), expect.anything());
+            expect.objectContaining({ automationId, scheduledSocialPostId: scheduledPostId, scheduledSocialDraftRevision: 0 }), expect.anything());
         expect(fixture.cloudPosts.get(scheduledPostId)?.value.outcome).toEqual(mode === 'now' ? null :
             expect.objectContaining({ status: 'partial' }));
         expect(fixture.calls).toHaveLength(0);

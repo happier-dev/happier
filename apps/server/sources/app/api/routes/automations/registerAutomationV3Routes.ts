@@ -1023,6 +1023,7 @@ export function registerAutomationV3Routes(
                 automationId: request.params.id,
                 ...(isVerifiedPresentPersonRequest(request) ? { invokedByOwner: true } : {}),
                 scheduledSocialPostId: request.body?.scheduledSocialPostId,
+                scheduledSocialDraftRevision: request.body?.scheduledSocialDraftRevision,
                 privateProvisionPress: request.body?.privateProvisionPress,
                 ...(app.machineDaemonPresence ? { io: app.machineDaemonPresence } : {}),
                 ...(key

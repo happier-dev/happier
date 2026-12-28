@@ -404,10 +404,10 @@ export async function runAutomationDefinitionNow(
     context?: AutomationRequestContext,
     options?: Readonly<AutomationRunNowBodyV1 & { idempotencyKey?: string; authorityCeiling?: 'account_automation' }>,
 ): Promise<AutomationV3RunMutationResponse> {
-    const { privateProvisionPress } = options ?? {};
+    const { privateProvisionPress, scheduledSocialDraftRevision } = options ?? {};
     const scheduledSocialPostId = options?.scheduledSocialPostId || undefined;
-    const body = scheduledSocialPostId === undefined && privateProvisionPress === undefined ? undefined
-        : JSON.stringify({ scheduledSocialPostId, privateProvisionPress });
+    const body = scheduledSocialPostId === undefined && privateProvisionPress === undefined && scheduledSocialDraftRevision === undefined
+        ? undefined : JSON.stringify({ scheduledSocialPostId, scheduledSocialDraftRevision, privateProvisionPress });
     return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}/run-now`, {
         method: 'POST',
         headers: { ...getAutomationAuthHeaders(credentials), ...(options?.idempotencyKey === undefined
