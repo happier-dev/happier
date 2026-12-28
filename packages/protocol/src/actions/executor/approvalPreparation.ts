@@ -22,7 +22,7 @@ import { WidgetLayoutFragmentActionIdV1Schema } from '../../widgets/fragmentActi
 import { readWidgetLayoutFragmentActionAccountV1, readWidgetLayoutFragmentApprovalNameV1 } from '../../widgets/fragmentActionsV1.js';
 import { machineAccessApprovalDisclosure } from '../specs/machine/access.js';
 import type { ApprovalPresentationContext } from '../actionSpecs.js';
-import { prepareBrowserReviewedClick } from './browser.js';
+import { isBrowserStepOfPresentPerson, prepareBrowserReviewedClick, readBrowserFormBeforeInputApproval } from './browser.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { readMaintenanceDomainNames } from './deploymentAction.js';
@@ -454,6 +454,13 @@ export async function prepareApprovalRequest(params: Readonly<{
       context: params.context, runtimeActionExecute: params.deps.runtimeActionExecute });
     if (reviewed && 'ok' in reviewed) return reviewed;
     if (reviewed) params = { ...params, input: reviewed.input, actionArgs: reviewed.input };
+  }
+  // A tap or key that would send a form right away gets the form's own question, not this one and then that.
+  if ((params.actionId === 'browser.automation.tap' || params.actionId === 'browser.automation.press')
+    && params.deps.runtimeActionExecute && !isBrowserStepOfPresentPerson(params.context)) {
+    const form = await readBrowserFormBeforeInputApproval({ actionId: params.actionId, input: params.input,
+      context: params.context, runtimeActionExecute: params.deps.runtimeActionExecute });
+    if (form) return form;
   }
   if (params.actionId === PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1) {
     const proposal = PluginSessionHookInstallProposalInputV1Schema.safeParse(params.input);

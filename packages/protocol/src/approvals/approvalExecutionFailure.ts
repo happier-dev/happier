@@ -73,6 +73,7 @@ import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifie
 import { DeploymentInvalidV1Schema } from '../deployments/deploymentInvalidV1.js';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, deploymentOperationForRootActionV1, isDeploymentActionIdV1, isDeploymentBackupActionIdV1, isDeploymentDomainChildActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { DeploymentDomainFailureDetailsV1Schema } from '../deployments/deploymentDomainV1.js';
+import { BrowserAutomationActionResultV1Schema } from '../browser/automation/v1.js';
 import { MachineRebootResultV1Schema } from '../actions/specs/machine/reboot.js';
 import { DeploymentFailureRecoveryV1Schema, projectDeploymentDomainFailureStorageDetailsV1, readDeploymentMoveStorageFailureDetailsV1 } from '../deployments/deploymentFailureRecoveryV1.js';
 import { DeploymentExecutionFailureDetailsV1Schema, DeploymentReviewConflictFailureDetailsV1Schema, DeploymentSourceAdmissionFailureV1Schema } from '../deployments/deploymentReceiptEventsV1.js';
@@ -284,6 +285,13 @@ function parseStrictApprovalFailure(input: Readonly<{
       return (admittedReceipt || args.success && details.data.environmentId === args.data.environmentId)
         && expectedCode === input.failure.errorCode ? { ...input.failure, details: details.data } : null;
     }
+  }
+  if ((input.request.actionId === 'browser.automation.tap' || input.request.actionId === 'browser.automation.press')
+    && input.failure.errorCode === 'policy_denied') {
+    // The approved step stopped before a form. Whoever asked needs that form for its own question.
+    const details = (storedRead ? createStoredReadSchema(BrowserAutomationActionResultV1Schema)
+      : BrowserAutomationActionResultV1Schema).safeParse(input.failure.details);
+    return details.success && details.data.interactionResult?.kind === 'form' ? { ...input.failure, details: details.data } : null;
   }
   if (input.request.actionId === 'machines.reboot') {
     const details = (storedRead ? createStoredReadSchema(MachineRebootResultV1Schema) : MachineRebootResultV1Schema).safeParse(input.failure.details);

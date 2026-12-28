@@ -262,10 +262,10 @@ export type BrowserAutomationActionRequestV1 = z.infer<typeof BrowserAutomationA
 export const BrowserReviewedClickPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   reviewedClick: z.strictObject({
     locator: z.string().check(z.trim(), z.minLength(1), z.describe('The button that sends the form, as a locator.')),
-    field: z.strictObject({
+    field: z.optional(z.strictObject({
       locator: z.string().check(z.trim(), z.minLength(1), z.describe('One field you filled in that form, as a locator.')),
       value: z.string().check(z.describe('The value that field has now.')),
-    }),
+    })),
   }),
 }));
 

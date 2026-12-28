@@ -38,9 +38,9 @@ const PAGE = `
   const labelOf = field => {
     const labels = Array.from(field.labels ?? []).map(label => {
       const copy = label.cloneNode(true);
-      // A wrapping label may also hold the control and its error; neither names the field.
+      // A wrapping label may also hold the control, its value and its error; neither names the field.
       copy.querySelectorAll('*').forEach(nested => {
-        if (nested.matches('input,select,textarea,button,[role="alert"]') || describedIds(field).includes(nested.id)) nested.remove();
+        if (nested.matches('input,select,textarea,button,output,[role="alert"]') || describedIds(field).includes(nested.id)) nested.remove();
       });
       return text(copy.textContent);
     }).filter(Boolean).join(' ');
@@ -58,6 +58,22 @@ const PAGE = `
     const override = button ? attribute(button, 'formaction') : null;
     return new URL((override ?? attribute(control.form, 'action')) || location.href, document.baseURI);
   };
+  // What is sent and how, beyond what the question shows. This never leaves the page's isolated world.
+  const sentAs = (control, button) => {
+    const chosen = (own, from) => ((button && attribute(button, own)) ?? attribute(control.form, from) ?? '').toLowerCase();
+    const method = chosen('formmethod', 'method');
+    const values = field => field instanceof HTMLSelectElement
+      ? Array.from(field.selectedOptions).filter(option => !option.matches(':disabled')).map(option => option.value) : [field.value];
+    const choices = controlsOf(control.form).filter(field => field instanceof HTMLSelectElement
+      || ['checkbox', 'radio'].includes(field.type) && field.checked);
+    // A control without a name isn't sent.
+    return JSON.stringify([
+      submitAction(control, button).href,
+      // Whether a picked file's content goes along depends on the encoding of a posted form.
+      ...(method === 'post' ? [method, chosen('formenctype', 'enctype')] : [method === 'dialog' ? method : 'get']),
+      ...[...choices, ...(button ? [button] : [])].filter(field => attribute(field, 'name')).map(field => [attribute(field, 'name'), values(field)]),
+    ]);
+  };
   const readForm = (control, button, action) => {
     return {
       destination: /^https?:$/.test(action.protocol) ? action.origin + action.pathname : action.protocol,
@@ -70,10 +86,12 @@ const PAGE = `
   const rememberProposal = (control, id) => {
     const button = submitButton(control);
     const action = submitAction(control, button);
-    const previous = globalThis.happierFormProposal;
-    const formReviewId = previous?.action === action.href ? previous.id : id;
-    // Keep the full URL inside this document's isolated world. Only an opaque reference leaves it.
-    globalThis.happierFormProposal = { action: action.href, id: formReviewId };
+    // Every form that was read stays known, so a question that still waits survives a read of another form.
+    // Keep the full URL and the sent values inside this document's isolated world. Only an opaque reference leaves it.
+    const proposals = globalThis.happierFormProposals ??= new Map();
+    const sent = sentAs(control, button);
+    const formReviewId = [...proposals].find(([, known]) => known === sent)?.[0] ?? id;
+    proposals.set(formReviewId, sent);
     return { form: readForm(control, button, action), formReviewId };
   };
   const described = field => describedIds(field)
@@ -130,11 +148,12 @@ export function reviewedClickExpression(
 ): string {
   const check = 'form' in reviewed
     ? `const changed = ${JSON.stringify(reviewed.formReviewId === undefined ? 'policy_denied' : 'reviewed_form_changed')};
-    const proposal = globalThis.happierFormProposal;
+    const proposals = globalThis.happierFormProposals ?? new Map();
     const button = submitButton(control);
     const action = submitAction(control, button);
-    if (proposal?.action !== action.href) return changed;
-    ${reviewed.formReviewId === undefined ? '' : `if (proposal.id !== ${JSON.stringify(reviewed.formReviewId)}) return changed;`}
+    const sent = sentAs(control, button);
+    if (${reviewed.formReviewId === undefined ? '![...proposals.values()].includes(sent)'
+      : `proposals.get(${JSON.stringify(reviewed.formReviewId)}) !== sent`}) return changed;
     if (JSON.stringify(readForm(control, button, action)) !== ${JSON.stringify(serializeBrowserReviewedFormV1(reviewed.form))}) return changed;`
     : `const fields = ${locate(parseLocator(reviewed.field.locator))};
     if (fields.length !== 1) return 'selector_not_found';

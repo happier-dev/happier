@@ -1421,7 +1421,7 @@ export type ActionExecutorContext = Readonly<{
     approvedGatewayMove?: true;
     /** The validated grant approval retains its original publisher custody. */
     pluginPermissionGrantCallerMaterializationV1?: PluginMachineMaterializationRefV1;
-    origin?: Pick<ApprovalExecutionOriginV1, 'surface' | 'caller' | 'sessionId' | 'runId' | 'accountId'> }>;
+    origin?: Pick<ApprovalExecutionOriginV1, 'authority' | 'surface' | 'caller' | 'sessionId' | 'runId' | 'accountId'> }>;
 
   /** Host-only: the Profile version captured by the Session start or by the parent that prepares it. */
   approvedLaunchProfile?: import('../../profiles/launchProfileRevisionV1.js').ApprovedLaunchProfileV1;

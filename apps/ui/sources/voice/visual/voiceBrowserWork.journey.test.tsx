@@ -1913,6 +1913,81 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         }
     });
 
+    it.each([
+        ['which the person set to Ask', 'ask'],
+        ['which the share allows', 'allowed'],
+    ] as const)('shows the form that the first of two clicks uncovers, for a tap %s', async (_name, mode) => {
+        if (mode === 'ask') await home.setActionPolicy(draft.serverId, 'browser.automation.tap', 'voice', 'ask');
+        await draft.fill('#to', 'nora@example.test');
+        const send = document.querySelector('#send')!;
+        const next = document.createElement('button');
+        next.id = 'next';
+        next.type = 'button';
+        next.addEventListener('click', () => { next.replaceWith(send); });
+        send.replaceWith(next);
+        draft.site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        try {
+            const step = draft.call('browser.automation.tap', { payload: { locator: '#next', clickCount: 2 }, timeoutMs: 2_000 });
+            if (mode === 'ask') {
+                await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-approval-approve')).not.toBeNull());
+                await card.pressByTestIdAsync('voice-browser-work-approval-approve');
+            }
+            await vi.waitFor(() => expect(draft.work.read()).toMatchObject({ phase: 'review', review: { form: {
+                control: 'Send', fields: [{ label: 'To', value: 'nora@example.test' }, { label: 'Subject', value: '' }],
+            } } }));
+            expect(draft.sent).toEqual([]);
+            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-send')).not.toBeNull());
+            await card.pressByTestIdAsync('voice-browser-work-send');
+            await vi.waitFor(() => expect(draft.work.read()?.phase).toBe('accepted'));
+            expect(draft.sent).toEqual(['nora@example.test']);
+            expect(home.artifacts(draft.serverId).list()).toHaveLength(mode === 'ask' ? 1 : 0);
+            await step;
+        } finally {
+            await card.unmount();
+        }
+    });
+
+    it.each([
+        ['a tap on Send', 'tap', { locator: '#send' }, false],
+        ['Enter in a field', 'press', { locator: '#to', key: 'Enter' }, false],
+        ['a tap on Send that is asked about itself', 'tap', { locator: '#send' }, true],
+        ['an approved double click that uncovers Send', 'tap', { locator: '#next', clickCount: 2 }, true],
+    ] as const)('asks about the form for %s, also when reading the page is on Ask', async (_name, kind, payload, asked) => {
+        await draft.fill('#to', 'nora@example.test');
+        await home.setActionPolicy(draft.serverId, 'browser.automation.queryElements', 'voice', 'ask');
+        if (asked) await home.setActionPolicy(draft.serverId, `browser.automation.${kind}`, 'voice', 'ask');
+        const covered = payload.locator === '#next';
+        if (covered) {
+            const send = document.querySelector('#send')!;
+            const next = document.createElement('button');
+            next.id = 'next';
+            next.type = 'button';
+            next.addEventListener('click', () => { next.replaceWith(send); });
+            send.replaceWith(next);
+        }
+        draft.site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
+        const card = await renderScreen(<VoiceBrowserWorkCard onStop={() => {}} />);
+        try {
+            const step = draft.call(`browser.automation.${kind}`, { payload, timeoutMs: 2_000 });
+            if (covered) {
+                await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-approval-approve')).not.toBeNull());
+                await card.pressByTestIdAsync('voice-browser-work-approval-approve');
+            }
+            await vi.waitFor(() => expect(draft.work.read()).toMatchObject({ phase: 'review', review: { form: {
+                control: 'Send', fields: [{ label: 'To', value: 'nora@example.test' }, { label: 'Subject', value: '' }],
+            } } }));
+            expect(draft.sent).toEqual([]);
+            expect(home.artifacts(draft.serverId).list()).toHaveLength(covered ? 1 : 0);
+            await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-send')).not.toBeNull());
+            await card.pressByTestIdAsync('voice-browser-work-send');
+            await vi.waitFor(() => expect(draft.sent).toEqual(['nora@example.test']));
+            await step;
+        } finally {
+            await card.unmount();
+        }
+    });
+
     it('refuses edits in See without asking, then performs the edit when the same tab is shared with Use', async () => {
         allowSpokenApproval(true);
         expect(draft.shareAgain('see')).toBe(true);
