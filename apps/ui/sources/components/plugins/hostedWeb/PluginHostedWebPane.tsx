@@ -77,6 +77,7 @@ import {
     readPluginHostedWebUnavailableDiagnosticCode,
     type PluginHostedWebUnavailableDiagnosticCode,
 } from './PluginHostedWebUnavailable';
+import type { HostedInlineDocumentFrameUnavailableCode } from './hostedInlineDocumentFrameTypes';
 import type { PluginHostedWebSandboxPolicy } from './sandbox';
 import {
     createPluginHostedWebHostApiBridgeHandler,
@@ -749,10 +750,18 @@ export function PluginHostedWebPane(props: Readonly<{
         setNativeArtifactAdapterUnavailableHandle(handle);
         nativeArtifactAdoption?.dispose();
     }, [nativeArtifactAdoption, nativeArtifactHandle]);
-    const handleNativeHostedHtmlUnavailable = React.useCallback(() => {
-        setNativeInlineDocumentUnavailable(true);
+    const onArtifactCandidateFailure = props.onArtifactCandidateFailure;
+    const handleFrameLoadError = React.useCallback(() => {
+        onArtifactCandidateFailure?.('load_failed');
         lifecycle.fail('load_failed');
-    }, [lifecycle.fail]);
+    }, [lifecycle.fail, onArtifactCandidateFailure]);
+    const handleNativeHostedHtmlUnavailable = React.useCallback((code: HostedInlineDocumentFrameUnavailableCode) => {
+        if (code === 'native_inline_document_load_failed') {
+            handleFrameLoadError();
+            return;
+        }
+        setNativeInlineDocumentUnavailable(true);
+    }, [handleFrameLoadError]);
     const handleNativeArtifactLoadStart = React.useCallback(() => {
         const handle = nativeArtifactHandle;
         if (!handle || artifactCurrentnessRef.current !== handle || !handle.isCurrent()) return;
@@ -1428,10 +1437,8 @@ export function PluginHostedWebPane(props: Readonly<{
                     lifecycle.markLoaded();
                     props.onArtifactCandidateReady?.();
                 }}
-                onError={() => {
-                    props.onArtifactCandidateFailure?.('load_failed');
-                    lifecycle.fail('load_failed');
-                }}
+                // Native inline HTML reports its classified failure through onNativeHostedHtmlUnavailable.
+                onError={frameDocument && Platform.OS !== 'web' ? undefined : handleFrameLoadError}
                 testID="plugin-hosted-web-frame"
             />
             </View>

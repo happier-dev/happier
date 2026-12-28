@@ -3,6 +3,9 @@ import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/ar
 import renderer, { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { renderScreen } from '@/dev/testkit';
+import { createPluginSurfaceMountLifetimeFixture } from '@/dev/testkit/fixtures/pluginSurfaceMountLifetimeFixture';
+import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAuth';
 import '@/sync/ops/actions/defaultActionExecutor';
 // Compile the real lazy guest payload before assertions about native lifecycle settlement.
@@ -39,6 +42,8 @@ const randomIds = vi.hoisted(() => ({
         '44444444-4444-4444-8444-444444444444',
     ],
 }));
+
+vi.mock('@/components/plugins/hostedWeb/PluginHostedWebFrame', () => import('./PluginHostedWebFrame.native'));
 
 vi.mock('expo-modules-core', () => ({
     // Optional platform modules are absent in this renderer boundary.
@@ -644,6 +649,76 @@ describe('HostedArtifactFrame native adapter', () => {
         expect(onUnavailable).toHaveBeenCalledExactlyOnceWith('hosted_web_profile_isolation_unavailable');
         expect(nativeModuleMock.unregisterInlineDocument).toHaveBeenCalledExactlyOnceWith(token);
         expect(nativeViewMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { code: 'hosted_web_renderer_crashed', retryDocument: true },
+        { code: 'hosted_web_profile_isolation_unavailable', retryDocument: false },
+    ])('handles Retry after native inline HTML reports $code', async ({ code, retryDocument }) => {
+        randomIds.values.push(
+            '55555555-5555-4555-8555-555555555555',
+            '66666666-6666-4666-8666-666666666666',
+            '77777777-7777-4777-8777-777777777777',
+            '88888888-8888-4888-8888-888888888888',
+        );
+        const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
+        const { loadPluginUiHostSupport } = await import('@/components/plugins/hostApi/loadPluginUiHostSupport');
+        await loadPluginUiHostSupport();
+        const mountLifetime = createPluginSurfaceMountLifetimeFixture();
+        const onUnavailableRetry = vi.fn();
+        const pane = <PluginHostedWebPane
+            mountLifetime={mountLifetime}
+            contributionId="hostedWeb:acme.preview:preview-web"
+            projectedContribution={null}
+            inlineDocument={artifactHtmlBundleFromBodyV1('<main>Installed plugin</main>')}
+            surfaceContext={{
+                pluginId: 'acme.preview',
+                contributionId: 'preview-web',
+                surfaceId: 'sessionSurface:acme.preview:preview-pane',
+                placement: 'sessionPane',
+                platform: 'ios',
+                channel: 'internal',
+                resourceScope: [],
+                diagnostics: [],
+            }}
+            pluginUiProjection={EMPTY_PLUGIN_UI_PROJECTION}
+            platform="ios"
+            interactionEnabled
+            onUnavailableRetry={onUnavailableRetry}
+        />;
+        const screen = await renderScreen(pane);
+        try {
+            const currentToken = () => nativeViewMock.mock.calls.at(-1)?.[0]?.inlineDocumentHandleToken ?? '';
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(currentToken()).toMatch(/^hpa_[0-9a-f]{64}$/);
+            });
+            const failedFrame = nativeViewMock.mock.calls.at(-1)![0];
+            const failedToken = failedFrame.inlineDocumentHandleToken;
+            await act(async () => {
+                failedFrame.onLoadError?.({ nativeEvent: { code } });
+            });
+            expect(nativeModuleMock.unregisterInlineDocument).toHaveBeenCalledWith(failedToken);
+            expect(Boolean(screen.findByTestId('plugin-hosted-web-unavailable'))).toBe(true);
+            await screen.pressByTestIdAsync('plugin-hosted-web-unavailable-action');
+
+            if (retryDocument) {
+                await vi.waitFor(async () => {
+                    await act(async () => {});
+                    expect(currentToken()).toMatch(/^hpa_[0-9a-f]{64}$/);
+                    expect(currentToken()).not.toBe(failedToken);
+                });
+                expect(nativeModuleMock.registerInlineDocument.mock.calls.at(-1)?.[0].html).toContain('Installed plugin');
+                expect(onUnavailableRetry).not.toHaveBeenCalled();
+            } else {
+                expect(onUnavailableRetry).toHaveBeenCalledOnce();
+                expect(Boolean(screen.findByTestId('plugin-hosted-web-unavailable'))).toBe(true);
+                expect(nativeModuleMock.registerInlineDocument).toHaveBeenCalledOnce();
+            }
+        } finally {
+            await screen.unmount();
+            mountLifetime.dispose();
+        }
     });
 
     it('synchronously retires the old inline token on replacement and the current token on unmount', async () => {
