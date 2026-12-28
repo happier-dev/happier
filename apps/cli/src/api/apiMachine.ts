@@ -5011,6 +5011,8 @@ export class ApiMachineClient {
             if (!isConnectedServiceGenerationReconciliationNotAcknowledgeableError(error)) throw error;
             logger.debug('[API MACHINE] Connected-services generation reconciliation awaits another domain event', {
                 source: notification.source,
+                reason: error.reason,
+                errorCode: error.errorCode,
             });
         }
         signal.throwIfAborted();

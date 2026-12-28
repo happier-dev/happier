@@ -20111,7 +20111,8 @@ describe('startDaemonSessionControlRuntime', () => {
             poolMoveAgents[3],
         ] as const).flatMap(agent => (['idle pool edited', 'idle pool key changed'] as const)
             .map(scenario => ({ scenario, ...agent }))),
-        ...(['idle', 'active turn', 'Claude sign-in manually moved'] as const).map(scenario => ({
+        ...(['idle', 'active turn', 'Claude sign-in manually moved', 'Home moves Claude sign-in',
+            'Home moves Claude sign-in with a blocked peer'] as const).map(scenario => ({
             scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude',
             localId: 'claude-subscription', legacyService: 'claude-subscription' as const,
         })),
@@ -20175,8 +20176,11 @@ describe('startDaemonSessionControlRuntime', () => {
         const sharedClaudeHome = agent === 'claude' && legacyService === 'claude-subscription';
         const piRequestTime = agent === 'pi' && (legacyService === 'claude-subscription' || legacyService === 'openai-codex');
         const manualSignInMove = scenario === 'Claude sign-in manually moved';
+        const blockedPeer = scenario === 'Home moves Claude sign-in with a blocked peer';
+        const homeSignInMove = scenario === 'Home moves Claude sign-in' || blockedPeer;
+        const claudeSignIn = manualSignInMove || homeSignInMove;
         const staleRestart = scenario === 'automatic move with a stale restart';
-        const oauthCredential = legacyService === 'openai-codex' || manualSignInMove;
+        const oauthCredential = legacyService === 'openai-codex' || claudeSignIn;
         const authenticationModeId = oauthCredential ? 'oauth'
             : legacyService === 'claude-subscription' ? 'setup-token'
             : legacyService === 'github' ? 'fine-grained-pat' : 'api-key';
@@ -20214,8 +20218,8 @@ describe('startDaemonSessionControlRuntime', () => {
         const accountB = 'account-b';
         const { CLAUDE_CODE_REQUIRED_OAUTH_SCOPES } = await import('../../../../../packages/plugins/claude/src/agent/auth/services/native/scopes');
         const codexOAuth = (accountId: string) => ({
-            accessToken: (manualSignInMove ? 'fixture-key-for-' : 'fixture-access-for-') + accountId, refreshToken: 'fixture-refresh-for-' + accountId,
-            idToken: null, scope: manualSignInMove ? CLAUDE_CODE_REQUIRED_OAUTH_SCOPES.join(' ') : null,
+            accessToken: (claudeSignIn ? 'fixture-key-for-' : 'fixture-access-for-') + accountId, refreshToken: 'fixture-refresh-for-' + accountId,
+            idToken: null, scope: claudeSignIn ? CLAUDE_CODE_REQUIRED_OAUTH_SCOPES.join(' ') : null,
             tokenType: null, providerAccountId: accountId, providerEmail: null,
         });
         let revisionA = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
@@ -20248,6 +20252,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 }]) },
             },
         };
+        const peerSessionId = 'claude-blocked-pool-peer';
+        const peer: TrackedSession = { ...tracked, trackingKey: mintSessionTrackingKey(), happySessionId: peerSessionId,
+            spawnOptions: { ...tracked.spawnOptions!, existingSessionId: peerSessionId } };
         let pool: { accountId: string | null; generation: number } = { accountId: accountA, generation: accountChangeWake ? 2 : 1 };
         const otherGroupId = 'another-pool';
         let otherPool = changesOtherPool ? { accountId: accountA, generation: 1 } : null;
@@ -20265,13 +20272,13 @@ describe('startDaemonSessionControlRuntime', () => {
             if (request.pathname === '/v1/account/profile') {
                 return { status: 200, data: { id: 'pool-owner', connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [] } };
             }
-            if (request.pathname === '/v1/account/saved-secrets/resources/materials' && accountChangeWake) {
+            if (request.pathname === '/v1/account/saved-secrets/resources/materials' && (accountChangeWake || homeSignInMove)) {
                 return { status: 200, data: { resources: [] } };
             }
-            if (request.pathname === '/v2/changes' && accountChangeWake) {
+            if (request.pathname === '/v2/changes' && (accountChangeWake || homeSignInMove)) {
                 const after = Number(request.searchParams.get('after'));
                 const cursor = after + 1;
-                return { status: 200, data: accountChangePublished
+                return { status: 200, data: accountChangePublished && (!homeSignInMove || after === 0)
                     ? { changes: [{ ...buildConnectedServicesAccountChangeV1(service), cursor, changedAt: cursor }], nextCursor: cursor }
                     : { changes: [], nextCursor: after } };
             }
@@ -20308,7 +20315,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     ref, revisionSemantics: 'revisioned', credentialRevision: ref.accountId === accountB ? revisionB : revisionA,
                     authenticationModeId, configurationRevision: null, metadata: { scopes: [] },
                     content: { t: 'plain', v: oauthCredential ? buildConnectedServiceCredentialRecord({
-                        now: 1, serviceId: manualSignInMove ? 'claude-subscription' : 'openai-codex', profileId: ref.accountId, kind: 'oauth',
+                        now: 1, serviceId: claudeSignIn ? 'claude-subscription' : 'openai-codex', profileId: ref.accountId, kind: 'oauth',
                         expiresAt: null, oauth: codexOAuth(ref.accountId),
                     }) : legacyService ? buildConnectedServiceCredentialRecord({
                         now: 1, serviceId: legacyService, profileId: ref.accountId, kind: 'token',
@@ -20332,14 +20339,17 @@ describe('startDaemonSessionControlRuntime', () => {
         if (backgroundRun) await retainExecutionRunState(child);
         const vendor = vi.fn<(accountId: string, message: string) => void>();
         const stopInput = new AbortController();
-        const startRunner = () => {
+        const peerPending = blockedPeer ? [{ message: 'blocked prompt', status: 'blocked' as const }] : [];
+        const startRunner = (blocked = false) => {
             const queue = new MessageQueue2<{ mode: string }, string>(() => 'fixture-hash');
             const consumer = createSessionProviderInputConsumer({
                 messageQueue: queue,
                 session: {
-                    hasPendingProviderInput: () => pending.length > 0,
+                    hasPendingProviderInput: () => blocked ? peerPending.length > 0 : pending.length > 0,
                     waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
                     materializeNextPendingMessageSafely: async () => {
+                        // Home will not claim a blocked head entry without an explicit user decision.
+                        if (blocked) return { type: 'no_pending' };
                         const next = pending.shift();
                         if (!next) return { type: 'no_pending' };
                         queue.pushImmediate(next, { mode: 'default' });
@@ -20355,6 +20365,7 @@ describe('startDaemonSessionControlRuntime', () => {
             return { consumer, handleAdmission: (request: unknown) => handleAdmission(request) };
         };
         const predecessor = startRunner();
+        const blockedRunner = blockedPeer ? startRunner(true) : null;
         const claimed = claimedBeforeStartup ? await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal }) : null;
         if (claimedBeforeStartup) {
             expect(claimed?.message).toBe('birch');
@@ -20434,7 +20445,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     if (!signal?.aborted) await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
                     return { status: 'released' };
                 }
-                const result = await runner.handleAdmission(request);
+                const recipient = method.startsWith(`${peerSessionId}:`) ? blockedRunner! : runner;
+                const result = await recipient.handleAdmission(request);
                 if (staleRestart && action === 'enforce') {
                     // Input arrives after the runner has accepted the hold and
                     // before the daemon completes the final restart check.
@@ -20453,10 +20465,15 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             return { type: 'no_pending' };
         });
+        const sessionRecord = (id: string) => ({ ...createSessionRecordFixture({
+            id, encryptionMode: 'plain', metadata: JSON.stringify({}),
+        }), encryptionMode: 'plain' as const });
         fetchSessionByIdMock.mockResolvedValue({ id: sessionId, encryptionMode: 'plain' });
-        fetchSessionByIdCompatMock.mockResolvedValue({ ...createSessionRecordFixture({
-            id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify({}),
-        }), encryptionMode: 'plain' });
+        fetchSessionByIdCompatMock.mockResolvedValue(sessionRecord(sessionId));
+        if (blockedPeer) {
+            fetchSessionByIdMock.mockImplementation(async ({ sessionId: id }) => ({ id, encryptionMode: 'plain' }));
+            fetchSessionByIdCompatMock.mockImplementation(async ({ sessionId: id }) => sessionRecord(id));
+        }
         const exit = Promise.withResolvers<void>();
         const deferred = Promise.withResolvers<'turn boundary'>();
         const stopPredecessor = new AbortController();
@@ -20555,6 +20572,17 @@ describe('startDaemonSessionControlRuntime', () => {
             materializeAccount: async ({ request, account, observeMaterializationSecretValues }) => {
                 const value = fixtureKey(account.accountId);
                 observeMaterializationSecretValues?.([value]);
+                if (homeSignInMove && request.kind === 'files') {
+                    const { buildClaudeCodeCredentialPayload } = await import('../../../../../packages/plugins/claude/src/agent/auth/services/native/credentials');
+                    const record = buildConnectedServiceCredentialRecord({
+                        now: 1, serviceId: 'claude-subscription', profileId: account.accountId, kind: 'oauth',
+                        expiresAt: null, oauth: codexOAuth(account.accountId),
+                    });
+                    if (record.kind !== 'oauth') throw new Error('Missing fixture sign-in');
+                    const credential = buildClaudeCodeCredentialPayload(record);
+                    if (credential.status !== 'ok') throw new Error('Invalid fixture sign-in');
+                    return { kind: 'files', files: { '.credentials.json': Buffer.from(JSON.stringify(credential.payload)) } };
+                }
                 if (hotApply && request.kind === 'files') {
                     const oauth = codexOAuth(account.accountId);
                     observeMaterializationSecretValues?.([oauth.accessToken, oauth.refreshToken]);
@@ -20569,7 +20597,7 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         const plugins = await serveBundledAgentsWithAccounts(
             [`happier.agent.${agent}`, ...(legacyService === 'github' || piRequestTime ? [pluginId] : [])],
-            piRecovery || hotApply ? accounts : undefined,
+            piRecovery || hotApply || homeSignInMove ? accounts : undefined,
         );
         if (piRecovery) {
             // Startup materializes Pi's replacement against this machine's Run inventory.
@@ -20612,8 +20640,37 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
+        let launchedClaudeCredentialPath: string | undefined;
+        if (homeSignInMove) {
+            const { prepareDaemonConnectedServices } = await import('../spawn/prepareDaemonConnectedServices');
+            const launch = async (target: TrackedSession) => {
+                const sessionId = target.happySessionId!;
+                const prepared = await prepareDaemonConnectedServices({
+                    options: target.spawnOptions!, catalogAgentId: 'claude', normalizedExistingSessionId: sessionId,
+                    requestedSessionId: sessionId, effectiveResume: '', credentials: { token: 'token-daemon', encryption: null },
+                    api: { getAccountEncryptionMode: async () => 'plain' } as Parameters<typeof prepareDaemonConnectedServices>[0]['api'],
+                    connectedServiceRefreshCoordinator: null, connectedServicesMaterializationBaseDir: home,
+                    processEnv: {}, pluginRuntimeRegistry: plugins, connectedAccountsOwner: accounts,
+                    activatePurposeBindings: accounts.activatePurposeBindings,
+                });
+                if (!prepared.ok) throw new Error('Claude sign-in preparation failed: ' + JSON.stringify(prepared.result));
+                const materialized = prepared.auth;
+                onTestFinished(async () => {
+                    materialized?.materializationPurposeLease?.dispose();
+                    await materialized?.cleanupOnExit?.();
+                });
+                const nativeHome = materialized?.env.CLAUDE_CONFIG_DIR;
+                if (!nativeHome) throw new Error('Missing launched Claude configuration directory');
+                const options = target.spawnOptions!;
+                options.environmentVariables = { ...options.environmentVariables, ...materialized.env };
+                return join(nativeHome, '.credentials.json');
+            };
+            launchedClaudeCredentialPath = await launch(tracked);
+            if (blockedPeer) expect(await launch(peer)).toBe(launchedClaudeCredentialPath);
+        }
         let recoveredDuringAnswer: Awaited<ReturnType<typeof startRuntime>> | undefined;
         const trackedSessions = new Map([[tracked.trackingKey, tracked]]);
+        if (blockedPeer) trackedSessions.set(peer.trackingKey, peer);
         const runtime = await startRuntime(trackedSessions, registry,
             scenario === 'second move after reattachment' || piRecovery || hotApply ? accounts.activatePurposeBindings : undefined);
         onTestFinished(() => runtime.stopControlServer());
@@ -20745,13 +20802,69 @@ describe('startDaemonSessionControlRuntime', () => {
                         generation: 1, policy: null },
                 }, entry));
                 if (!root) throw new Error('Missing shared Claude home');
-                const credentialPath = join(root, '.credentials.json');
-                await mkdir(root, { recursive: true });
-                await writeFile(credentialPath, JSON.stringify({ claudeAiOauth: { accessToken: 'fixture-key-for-' + accountA } }));
+                const credentialPath = launchedClaudeCredentialPath ?? join(root, '.credentials.json');
+                if (!launchedClaudeCredentialPath) {
+                    await mkdir(root, { recursive: true });
+                    await writeFile(credentialPath, JSON.stringify({ claudeAiOauth: { accessToken: 'fixture-key-for-' + accountA } }));
+                }
                 readClaudeVendorAccount = async () => {
                     const { claudeAiOauth } = JSON.parse(await readFile(credentialPath, 'utf8')) as { claudeAiOauth: { accessToken: string } };
                     return [accountA, accountB].find(id => claudeAiOauth.accessToken === 'fixture-key-for-' + id) ?? 'unknown';
                 };
+            }
+            if (homeSignInMove) {
+                if (blockedRunner) {
+                    registry.registerTarget({ pid: peer.pid, sessionId: peerSessionId, agentId: agent,
+                        spawnTrackingKey: peer.trackingKey, connectedServicesBindingsRaw: bindings,
+                        connectedServiceSelectionsEnv: peer.spawnOptions?.environmentVariables,
+                        connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
+                    await blockedRunner.consumer.drainPending({ reason: 'pending-wake' });
+                }
+                const sendNativePrompt = async (prompt: string, seq: number) => {
+                    pending.push(prompt);
+                    await predecessor.consumer.drainPending({ reason: 'pending-wake' });
+                    expect(pending).toEqual([]);
+                    const input = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                    expect(input?.message).toBe(prompt);
+                    vendor(await readClaudeVendorAccount!(), input!.message);
+                    const turn = { sessionId, turnId: `turn-${seq}` };
+                    await lifecycle({ ...turn, event: 'task_started' });
+                    await lifecycle({ ...turn, event: 'assistant_message_end', terminalStatus: 'completed' });
+                };
+                pending.length = 0;
+                await sendNativePrompt('before pool move', 1);
+
+                resetInMemoryAccountSettingsContextForTests();
+                onTestFinished(resetInMemoryAccountSettingsContextForTests);
+                getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+                setActiveAccountSettingsSnapshot({
+                    scopeKey: resolveAccountSettingsScopeKeyForToken('token-daemon'), source: 'network', settingsVersion: 1,
+                    loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
+                });
+                const client = new ApiMachineClient('token-daemon', {
+                    id: 'machine-claude-hand-move', encryptionMode: 'plain',
+                    metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+                });
+                onTestFinished(() => client.shutdown());
+                const socket = createApiSessionSocketStub();
+                client['socket'] = socket as never;
+                client['installSocketEventHandlers'](socket as never, client['activeTransportGeneration']);
+                client.onConnectedServicesProjection(runtime.reconcileConnectedServicesProjection);
+
+                pool = { accountId: accountB, generation: 2 };
+                accountChangePublished = true;
+                socket.trigger('update', { id: 'pool-change', seq: 1, createdAt: 1, body: { t: 'account-change' } });
+                await vi.waitFor(() => {
+                    expect(logger.debug).toHaveBeenCalledWith(
+                        '[API MACHINE] Connected service Account page', expect.objectContaining({ phase: 'settled', nextCursor: 1 }),
+                    );
+                });
+                expect(homeRead).toHaveBeenCalledWith(expect.stringContaining('/v2/changes?'), expect.anything());
+                await sendNativePrompt('after pool move', 2);
+                expect(vendor.mock.calls).toEqual([[accountA, 'before pool move'], [accountB, 'after pool move']]);
+                if (blockedPeer) expect(peerPending).toEqual([{ message: 'blocked prompt', status: 'blocked' }]);
+                expect(spawn).not.toHaveBeenCalled();
+                return;
             }
             if (restartsDuringAnswer) {
                 const { persistAcceptedSpawnMarker } = await import('../spawn/persistAcceptedSpawnMarker');

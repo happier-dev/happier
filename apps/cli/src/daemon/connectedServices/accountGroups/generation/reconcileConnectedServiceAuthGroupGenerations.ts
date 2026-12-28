@@ -7,7 +7,10 @@ import {
   type ConnectedServiceGenerationExecutionAuthority,
   type ConnectedServiceProviderAdoptedGenerationTarget,
 } from '../../sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
-import type { ConnectedServiceAuthGroupGenerationConsumer } from './ConnectedServiceAuthGroupGenerationConsumer';
+import type {
+  ConnectedServiceAuthGroupGenerationConsumer,
+  ConnectedServiceAuthGroupGenerationConsumptionOutcome,
+} from './ConnectedServiceAuthGroupGenerationConsumer';
 import type { ConnectedServiceProjectedCredentialPresence } from './connectedServiceProjectionSnapshot';
 
 export type ConnectedServiceGenerationRuntimeTarget = Readonly<{
@@ -60,7 +63,14 @@ export function readRegisteredMaterializationAdoption(
 }
 
 export class ConnectedServiceGenerationReconciliationNotAcknowledgeableError extends Error {
-  constructor() {
+  constructor(readonly reason:
+    | ConnectedServiceAuthGroupGenerationConsumptionOutcome
+    | 'group_unavailable_admission_failed'
+    | 'adopted_target_settlement_superseded'
+    | 'registered_materialization_settlement_superseded',
+    /** Why the recipient could not take the change, when its apply said so. */
+    readonly errorCode: string | null = null,
+  ) {
     super('connected_service_generation_reconciliation_not_acknowledgeable');
     this.name = 'ConnectedServiceGenerationReconciliationNotAcknowledgeableError';
   }
@@ -232,7 +242,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
         groupId: scope.groupId,
         sessions: [{ sessionId, activity: 'live' }],
       });
-      if (!result.acknowledgeable) throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
+      if (!result.acknowledgeable) throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError('group_unavailable_admission_failed');
       sessionDispositionCount += result.recordedSessionCount;
       continue;
     }
@@ -256,7 +266,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
         providerAdoptedTarget: exactAdoptedTarget,
       });
       if (settlement?.status === 'superseded') {
-        throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
+        throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError('adopted_target_settlement_superseded');
       }
       continue;
     }
@@ -274,7 +284,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
       const settlement = await params.consumer.settleExactRecipientApplication({
         sessionId, providerAdoptedTarget: materializedAdoption,
       });
-      if (settlement?.status === 'superseded') throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
+      if (settlement?.status === 'superseded') throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError('registered_materialization_settlement_superseded');
       continue;
     }
     const terminalPoolAccountKnown = params.target.terminalRunner === true && appliedBinding !== null;
@@ -301,7 +311,8 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
         ...(params.target.isCurrent ? { isCurrent: params.target.isCurrent } : {}),
       }],
     });
-    if (!result.acknowledgeable) throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
+    if (!result.acknowledgeable) throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError(
+      result.outcome, result.failures[0]?.errorCode ?? null);
     reconciledGroupCount += 1;
     sessionDispositionCount += 1;
   }

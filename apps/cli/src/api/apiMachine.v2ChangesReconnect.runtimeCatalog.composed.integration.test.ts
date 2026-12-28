@@ -3976,7 +3976,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             axiosGet.mockClear();
             writeAccountChangesCursor.mockClear();
             const reconcile = vi.fn(async () => {
-                throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError();
+                throw new ConnectedServiceGenerationReconciliationNotAcknowledgeableError('retryable_not_acknowledged', 'recipient_code');
             });
             const client = new ApiMachineClient('token', machine);
             client.onConnectedServicesProjection(reconcile);
@@ -3985,6 +3985,10 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             await vi.waitFor(() => expect(writeAccountChangesCursor).toHaveBeenCalledWith('acc-1', 9));
             expect(reconcile).toHaveBeenCalledOnce();
             expect(axiosGet).toHaveBeenCalledWith(expect.stringContaining('/v2/changes'), expect.anything());
+            expect(logger.debug).toHaveBeenCalledWith(
+                '[API MACHINE] Connected-services generation reconciliation awaits another domain event',
+                { source: 'startup', reason: 'retryable_not_acknowledged', errorCode: 'recipient_code' },
+            );
 
             await vi.advanceTimersByTimeAsync(60_000);
             expect(reconcile).toHaveBeenCalledOnce();
