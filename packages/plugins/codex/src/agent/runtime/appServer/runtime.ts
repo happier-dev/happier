@@ -3470,9 +3470,14 @@ export function createCodexAppServerRuntime(
         throw createCodexAppServerTurnFailure({ value: error, phase: 'thread_open' });
       });
       await waitForConnectedServiceAuthApply();
-      if (pendingTurn) throw Object.assign(new Error('Codex app-server already has a turn in flight'), { code: 'codex_app_server_turn_in_flight' });
+      if (pendingTurn && !pendingTurn.compaction) {
+        throw Object.assign(new Error('Codex app-server already has a turn in flight'), { code: 'codex_app_server_turn_in_flight' });
+      }
       appServerClient = await ensureClient();
       await waitForConnectedServiceAuthApply();
+      while (pendingTurn?.compaction) await pendingTurn.promise;
+      options?.signal?.throwIfAborted();
+      if (disposed || unexpectedExitPublished) throw new Error('Codex app-server runtime has ended.');
       if (pendingTurn) throw Object.assign(new Error('Codex app-server already has a turn in flight'), { code: 'codex_app_server_turn_in_flight' });
     } catch (error) {
       const execNotStarted = isExecLaunchRefusal(error);

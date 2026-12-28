@@ -60,6 +60,47 @@ const { resolveToolCallsGroupSummary } = await import('../../../../ui/sources/co
 
 describeEngine('Codex', withCodexEngine, recording);
 
+it('delivers messages sent during native compaction once and in order', () => withCodexEngine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const session = await openSession(withRuntimeObserver(engine, event => events.push(event)), 'Before compaction');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    await session.send('/compact');
+    await vi.waitFor(() => expect(engine.vendor.permissionRequests('thread/compact/start')).toHaveLength(1));
+    const threadId = '$conversation';
+    const turnId = 'compact-turn';
+    const item = { type: 'contextCompaction', id: 'compact-item' };
+    await engine.vendor.replay!([
+      { method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } },
+      { method: 'item/started', params: { threadId, turnId, item } },
+    ]);
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'context-compaction', phase: 'started' })));
+    await session.send('First after compaction');
+    await session.send('Second after compaction');
+    await vi.waitFor(() => {
+      expect(session.readRefusals()).toEqual([]);
+      expect(engine.vendor.prompts).toHaveLength(1);
+    });
+    await engine.vendor.replay!([
+      { method: 'item/completed', params: { threadId, turnId, item } },
+      { method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } },
+    ]);
+    await vi.waitFor(() => expect({
+      prompts: engine.vendor.prompts.map(prompt => prompt.text), refusals: session.readRefusals(),
+    }).toEqual({ prompts: [expect.stringMatching(/Before compaction$/u), expect.stringMatching(/First after compaction$/u)], refusals: [] }));
+    await engine.vendor.finishTurn();
+    await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text)).toEqual([
+      expect.stringMatching(/Before compaction$/u), expect.stringMatching(/First after compaction$/u),
+      expect.stringMatching(/Second after compaction$/u),
+    ]));
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    expect(session.readRefusals()).toEqual([]);
+  } finally { await session.dispose(); }
+}));
+
 it.each([
   { surface: 'Session', reported: 'completed', expected: 'failed' },
   { surface: 'Run', reported: 'completed', expected: 'failed' },
