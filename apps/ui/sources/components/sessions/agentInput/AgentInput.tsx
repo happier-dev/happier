@@ -4475,7 +4475,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         if (handleCommandMenuKey(event)) return true;
 
         if (enterAction === 'send') {
-            handlePrimarySend();
+            handleEnterSend();
             return true;
         }
 
