@@ -136,6 +136,52 @@ test('an accepted exit releases close/quit interception and settles Iroh before 
     assert.equal(host.messages.length, 1);
 });
 
+for (const quit of ['Close after crash', 'Quit after crash', 'crash during Quit'] as const) {
+    test(`${quit} completes native shutdown once`, async () => {
+        const host = createHarness();
+        if (quit === 'crash during Quit') {
+            assert.equal(host.emit(host.app, 'before-quit'), true);
+            await Promise.resolve();
+            assert.equal(host.messages.length, 1);
+        }
+
+        host.senderEvents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+        if (quit !== 'crash during Quit') {
+            assert.equal(host.readState().quitCalls, 0);
+            const target = quit === 'Close after crash' ? host.window : host.app;
+            const event = quit === 'Close after crash' ? 'close' : 'before-quit';
+            assert.equal(host.emit(target, event), true);
+        }
+        await Promise.resolve();
+
+        assert.equal(host.eventBus.listenerCount('desktop_app_exit_requested'), 0);
+        assert.equal(host.readState().quitCalls, 1);
+        assert.equal(host.emit(host.app, 'before-quit'), false);
+        assert.equal(host.emit(host.window, 'close'), false);
+        host.emit(host.window, 'closed');
+        assert.equal(host.emit(host.app, 'will-quit'), true);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        assert.equal(host.readState().shutdownCount, 1);
+        assert.deepEqual(host.readState().exitCodes, [0]);
+    });
+}
+
+test('reloading after a crash restores the quit handoff even if Quit precedes the new listener', async () => {
+    const host = createHarness();
+    host.senderEvents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+    assert.equal(host.readState().quitCalls, 0);
+
+    host.senderEvents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    assert.equal(host.emit(host.app, 'before-quit'), true);
+    await Promise.resolve();
+    assert.equal(host.readState().quitCalls, 0);
+    assert.deepEqual(host.messages, []);
+
+    host.eventBus.listen('desktop_app_exit_requested', 11, host.sender);
+    host.lifecycle.rendererListening('desktop_app_exit_requested');
+    assert.equal(host.messages.length, 1);
+});
+
 test('a destroyed renderer listener cannot consume a pending quit request', async () => {
     const host = createHarness({ senderDestroyed: true });
     host.emit(host.app, 'before-quit');

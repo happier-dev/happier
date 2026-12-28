@@ -7,6 +7,7 @@ export class DesktopQuitLifecycle {
     private pending = false;
     private dispatched = false;
     private exiting = false;
+    private rendererLost = false;
 
     constructor(private readonly dependencies: Readonly<{
         app: Pick<App, 'on' | 'quit' | 'exit'>;
@@ -41,6 +42,7 @@ export class DesktopQuitLifecycle {
     }
 
     attachWindow(window: BrowserWindow): void {
+        this.rendererLost = false;
         const sender = window.webContents;
         const senderId = sender.id;
         const releaseRenderer = () => {
@@ -48,16 +50,26 @@ export class DesktopQuitLifecycle {
             this.dependencies.releaseHttpRequests(senderId);
             this.dispatched = false;
         };
-        sender.on('render-process-gone', releaseRenderer);
+        sender.on('render-process-gone', () => {
+            releaseRenderer();
+            this.rendererLost = true;
+            this.finishShutdown();
+        });
         sender.on('did-start-navigation', (details) => {
-            if (details.isMainFrame && !details.isSameDocument) releaseRenderer();
+            if (details.isMainFrame && !details.isSameDocument) {
+                this.rendererLost = false;
+                releaseRenderer();
+            }
         });
         window.on('close', (event) => {
             if (this.exiting) return;
             event.preventDefault();
             this.requestQuit();
         });
-        window.on('closed', releaseRenderer);
+        window.on('closed', () => {
+            this.rendererLost = false;
+            releaseRenderer();
+        });
     }
 
     /** Called after the event bridge registers the shared renderer's quit listener. */
@@ -81,6 +93,10 @@ export class DesktopQuitLifecycle {
     private requestQuit(): void {
         if (this.pending || this.exiting) return;
         this.pending = true;
+        if (this.rendererLost) {
+            this.finishShutdown();
+            return;
+        }
         void this.dependencies.ensureMainWindow()
             .then(() => this.dispatchPendingRequest())
             .catch((error: unknown) => {
