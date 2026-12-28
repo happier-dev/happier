@@ -47,7 +47,7 @@ import { StorePresetEditorHandoff, type StorePresetChoice } from '@/components/s
 import type { StorePresetDoorItem } from '@/components/store/presets/storePresetDoor';
 import { PluginDetailGenericSettingsSection } from '../detail/PluginDetailGenericSettingsSection';
 import { useInstalledPluginSetup, usePluginSettingSetupObservations, usePluginSetupSettingsDeclaration } from '../model/useInstalledPluginSetup';
-import { settledInstalledPluginSetupKinds, type InstalledPluginSettledSetupKind } from '../model/installedPluginSetup';
+import type { InstalledPluginSettledSetupKind } from '../model/installedPluginSetup';
 
 /**
  * A marketplace listing before install (lab PL4): identity, what it is for and what it adds; beside
@@ -355,7 +355,6 @@ function InstalledPluginListingSetup({ pluginId, title, host, project, state, on
         serverId: state.executionServerId,
         settings: projection || declaration ? setupSettings.settings : null,
     });
-    const settledSetupKinds = React.useMemo(() => settledInstalledPluginSetupKinds(setup.steps), [setup.steps]);
     return (
         <>
             <PluginDetailGenericSettingsSection
@@ -381,7 +380,7 @@ function InstalledPluginListingSetup({ pluginId, title, host, project, state, on
             />
             {/* Who can use it and Manage sit between Setup and what it adds. */}
             {children}
-            {renderAdds(settledSetupKinds)}
+            {renderAdds(setup.settledKinds)}
         </>
     );
 }

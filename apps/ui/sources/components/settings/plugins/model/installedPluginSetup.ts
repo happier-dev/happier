@@ -10,7 +10,7 @@ import { mcpPluginItemIdV1, type McpPluginItemMetadataV1 } from '@happier-dev/pr
 
 import { mcpSignInGrantView, type McpSignInGrantDiagnostics } from '@/components/settings/mcpServers/signIn/mcpSignInGrantView';
 import { connectedAccountPurposeServiceTargets } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
-import { isConnectedAccountSignedOut } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
+import { resolveConnectedAccountPurposeTargetEligibility, type ConnectedAccountPurposeTargetEligibility } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetEligibility';
 
 import { requiresPluginSettingSetup, type PluginSettingSetupObservation, type SettingsSetupField } from './pluginSettingSetupObservation';
 
@@ -32,6 +32,7 @@ export type InstalledPluginSetup = Readonly<{
     steps: readonly InstalledPluginSetupStep[];
     progress: Readonly<{ done: number; total: number }>;
     observationsPending: boolean;
+    settledKinds: ReadonlySet<InstalledPluginSettledSetupKind>;
 }>;
 
 type ConnectionStep = Extract<SetupStepDetails, { kind: 'connectedAccount' }>;
@@ -72,6 +73,7 @@ export function projectInstalledPluginSetup(input: Readonly<{
         profiles: readonly QualifiedConnectedAccountProfileV4[];
         groups: readonly QualifiedConnectedAccountGroupV4[];
     }> | null;
+    resolveAuthentication: Parameters<typeof resolveConnectedAccountPurposeTargetEligibility>[0]['resolveAuthentication'];
     mcpGrants?: ReadonlyMap<string, QualifiedConnectedAccountProfileV4>;
     mcpDiagnostics?: Readonly<Record<string, McpSignInGrantDiagnostics | undefined>>;
     settings: readonly PluginSettingSetupObservation[] | null;
@@ -90,12 +92,31 @@ export function projectInstalledPluginSetup(input: Readonly<{
         if (status === 'pending') rows.push(observed);
     };
     const { pluginId, connections } = input;
-    let observationsPending = input.settings === null || (connections === null && declarations.mcpServers.length > 0);
+    let observationsPending = input.settings === null || (connections === null
+        && (declarations.connections.length > 0 || declarations.mcpServers.length > 0));
     if (connections) {
         for (const { key, ...step } of declarations.connections) {
-            const targets = connectedAccountPurposeServiceTargets(connections.profiles, connections.groups, step.service);
-            addStep(step, [step.kind, key], targets.groups.length > 0
-                || targets.accounts.some(account => !isConnectedAccountSignedOut(account.status)));
+            const { accounts, groups } = connectedAccountPurposeServiceTargets(connections.profiles, connections.groups, step.service);
+            const targets = [
+                ...accounts.map(account => ({ kind: 'account' as const, account: account.ref })),
+                ...groups.map(group => ({ kind: 'group' as const, service: group.ref.service, groupId: group.ref.groupId })),
+            ];
+            let eligibility: ConnectedAccountPurposeTargetEligibility = 'unusable';
+            for (const target of targets) {
+                const result = resolveConnectedAccountPurposeTargetEligibility({
+                    target, declaredServices: [step.service], accounts, groups, resolveAuthentication: input.resolveAuthentication,
+                });
+                if (result === 'usable') {
+                    eligibility = result;
+                    break;
+                }
+                if (result === 'unknown') eligibility = result;
+            }
+            if (eligibility === 'unknown') {
+                observationsPending = true;
+                continue;
+            }
+            addStep(step, [step.kind, key], eligibility === 'usable');
         }
         for (const server of declarations.mcpServers) {
             const grant = input.mcpGrants?.get(server.id) ?? null;
@@ -135,7 +156,10 @@ export function projectInstalledPluginSetup(input: Readonly<{
             ['machineRecipe', input.machineId, ref.recipeId, ref.revision], satisfiedRecipes.get(ref.recipeId) === ref.revision);
     }
 
-    return { rows, steps, progress: { done: steps.length - rows.length, total: steps.length }, observationsPending };
+    return {
+        rows, steps, progress: { done: steps.length - rows.length, total: steps.length }, observationsPending,
+        settledKinds: settledInstalledPluginSetupKinds(steps, declarations.connections.length),
+    };
 }
 
 /** A Setup step kind that a plugin's What it adds can name as finished. */
@@ -145,10 +169,14 @@ export type InstalledPluginSettledSetupKind = Extract<InstalledPluginSetupStep['
  * The step kinds whose every step is done: the live "signed in", "connected" and "set up" facts What it adds reads.
  * A kind with a pending or skipped step is not settled; one with no steps says nothing.
  */
-export function settledInstalledPluginSetupKinds(steps: readonly InstalledPluginSetupStep[]): ReadonlySet<InstalledPluginSettledSetupKind> {
+function settledInstalledPluginSetupKinds(
+    steps: readonly InstalledPluginSetupStep[],
+    requiredConnectionCount: number,
+): ReadonlySet<InstalledPluginSettledSetupKind> {
     const settled = new Set<InstalledPluginSettledSetupKind>();
     for (const kind of ['connectedAccount', 'mcpSignIn', 'machineRecipe'] as const) {
         const ofKind = steps.filter(step => step.kind === kind);
+        if (kind === 'connectedAccount' && ofKind.length !== requiredConnectionCount) continue;
         if (ofKind.length > 0 && ofKind.every(step => step.status === 'done')) settled.add(kind);
     }
     return settled;
