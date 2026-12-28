@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { SessionHandoffPrepareTargetRequest } from '@happier-dev/protocol';
+import { SessionHandoffPrepareTargetResultGetResponseSchema, type SessionHandoffPrepareTargetRequest } from '@happier-dev/protocol';
 import { HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, type HandoffFiniteExportPrepareV1 } from '@happier-dev/protocol/socketRpc';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -15,6 +15,7 @@ import {
 } from '@/session/handoff/agentBundle/transferPublication';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
+import { logger } from '@/ui/logger';
 import { prepareSessionHandoffFiniteSourceExport } from './prepareFiniteSourceExport';
 import { createSessionHandoffPrepareTargetResultGetActionHandler } from './prepareTargetResultGet';
 import { runSessionHandoffPrepareTargetJob } from './prepareTargetRunJob';
@@ -79,7 +80,8 @@ describe('handoff finite payload transport', () => {
     }
   });
 
-  it.each(['bundle and seed', 'source refusal'] as const)('settles handoff with the real finite transfer for %s', async mode => {
+  it.each(['bundle and seed', 'source refusal', 'carrier closed', 'missing admission', 'stream closed'] as const)(
+    'settles handoff with the real prepare result for %s', async mode => {
     const listener = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-handoff-transport-result-'));
     const code = 'filesystem_identity_custody_unavailable';
@@ -88,6 +90,9 @@ describe('handoff finite payload transport', () => {
     const openManifests: unknown[] = [];
     const fetchHttp = globalThis.fetch;
     const httpBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
+      if (mode === 'stream closed') {
+        throw new TypeError('fetch failed', { cause: Object.assign(new Error(activeServerDir), { code: 'UND_ERR_SOCKET' }) });
+      }
       const response = await fetchHttp(request, init);
       if (response.ok && new URL(String(request)).pathname.endsWith('/open')) {
         openManifests.push(await response.clone().json());
@@ -95,6 +100,7 @@ describe('handoff finite payload transport', () => {
       }
       return response;
     });
+    const log = vi.spyOn(logger, 'warnLocalFile');
     let tunnel: Awaited<ReturnType<typeof startAdmittedTransferTcpProxy>> | undefined;
     try {
       const payloadSource = mode === 'source refusal' ? { ...bundle, assertCurrentAuthority: async () => {
@@ -106,13 +112,18 @@ describe('handoff finite payload transport', () => {
       });
       // The native TCP tunnel and Home request are the transport boundaries. The actual HTTP
       // listener, on-demand seed publication, encrypted stream, and receiving file sink run here.
-      const transport = await acquireHandoffPayloadTransport({ request,
+      const acquireTransport = () => acquireHandoffPayloadTransport({ request,
         openCarrier: async input => {
           if (input.flow !== 'file_transfer') throw new Error('Expected finite transfer');
           await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
+          if (mode === 'carrier closed') throw Object.assign(new Error(activeServerDir), { code: 'transport_closed' });
+          if (mode === 'missing admission') return { localPort: 0, close: async () => {} };
           tunnel = await startAdmittedTransferTcpProxy(() => listener.resolveFiniteTransferApplicationTarget(admission.grantId, new AbortController().signal, admission));
-          const lease = { ...tunnel, finiteAdmission: admission };
-          return lease;
+          return { ...tunnel, finiteAdmission: admission,
+            ...(mode === 'stream closed' ? { readFailureDiagnostic: async () => ({
+              closingSide: 'peer_or_transport', closingStage: 'stream_decision',
+            } as const) } : {}),
+          };
         },
         prepare: async carrierPublicKey => {
           expect(carrierPublicKey).toBe('receiver-proof-key');
@@ -121,23 +132,40 @@ describe('handoff finite payload transport', () => {
               expiresAt: publication.expiresAt, endpointCandidates: [...publication.endpointCandidates] } };
         },
       });
-      expect(transport.strategy).toBe('direct_peer');
-      if (mode === 'source refusal') {
+      if (mode !== 'bundle and seed') {
         const jobId = 'prepare-finite-handoff';
         const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
         await runSessionHandoffPrepareTargetJob({
           activeServerDir, jobId, handoffId: request.handoffId, createdAtMs: 1, request,
-          actualTransportStrategy: transport.strategy,
+          actualTransportStrategy: 'direct_peer',
           pendingStatus: { handoffId: request.handoffId, jobId, status: 'pending', phase: 'staging_target', recoveryActions: [] },
           prepareJobStore, sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir }),
-          prepareTargetJobLeaseOwnerId: `test:${process.pid}`, acquirePayloadTransport: async () => transport,
+          prepareTargetJobLeaseOwnerId: `test:${process.pid}`, acquirePayloadTransport: acquireTransport,
           importSessionBundle: async () => { throw new Error('The peer refused the bundle'); },
         });
         const readResult = createSessionHandoffPrepareTargetResultGetActionHandler({ prepareJobStore,
           readPersistedPrepareJob, isTerminalHandoffStatus, invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }) });
-        await expect(readResult({ handoffId: request.handoffId })).resolves.toMatchObject({ ok: false, errorCode: code });
+        const result = await readResult({ handoffId: request.handoffId });
+        if (mode === 'source refusal') {
+          expect(result).toMatchObject({ ok: false, errorCode: code });
+          return;
+        }
+        const [stage, originalCode] = mode === 'carrier closed' ? ['carrier_open', 'transport_closed']
+          : mode === 'missing admission' ? ['envelope_binding', 'machine_carrier_unavailable']
+            : ['stream_decision', 'UND_ERR_SOCKET'];
+        const phase = `session_handoff.prepare_transport.${stage}`;
+        expect(SessionHandoffPrepareTargetResultGetResponseSchema.parse(result)).toMatchObject({
+          ok: false, errorCode: 'transport_unavailable', error: 'The handoff transfer is unavailable',
+          failureCause: { phase, errorCode: originalCode } });
+        expect(await prepareJobStore.read(jobId)).toMatchObject({ failureCause: { phase, errorCode: originalCode } });
+        expect(log.mock.calls.filter(([line]) => line === '[session-handoff] Target prepare transport failed')).toEqual([
+          ['[session-handoff] Target prepare transport failed', { handoffId: request.handoffId, stage: phase, code: originalCode }],
+        ]);
+        expect(JSON.stringify(result)).not.toContain(activeServerDir);
         return;
       }
+      const transport = await acquireTransport();
+      expect(transport.strategy).toBe('direct_peer');
       await expectPayloads(transport);
       expect(openManifests).toHaveLength(2);
       for (const [manifest, transferId] of [[openManifests[0], bundleId], [openManifests[1], managedSeedId]] as const) {
@@ -145,6 +173,7 @@ describe('handoff finite payload transport', () => {
         expect(manifest).toHaveProperty('encryptedDataKeyEnvelopeBase64', expect.any(String));
       }
     } finally {
+      log.mockRestore();
       httpBoundary.mockRestore();
       await tunnel?.close();
       await listener.stop();

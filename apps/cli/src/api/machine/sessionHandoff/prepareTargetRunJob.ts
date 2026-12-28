@@ -354,9 +354,11 @@ export async function runSessionHandoffPrepareTargetJob(
       const failedAtMs = Date.now();
       const currentJob = await prepareJobStore.read(jobId);
       const typedImportFailure = resolveTypedImportFailure(error);
-      const cause = projectActionFailureCauseV1(error, 'session_handoff.target_import', { allowUnknownErrorCode: true });
-      const serviceCause = cause.phase.startsWith('managed_service.') ? cause : undefined;
       const lastErrorCode = typedImportFailure?.code ?? resolvePrepareTargetFailureCode(error);
+      const transportFailure = lastErrorCode === 'transport_unavailable' || lastErrorCode === 'handoff_admission_mismatch';
+      const cause = projectActionFailureCauseV1(error, transportFailure ? 'session_handoff.prepare_transport' : 'session_handoff.target_import',
+        { allowUnknownErrorCode: true });
+      const serviceCause = cause.phase.startsWith('managed_service.') ? cause : undefined;
       const missingAgent = lastErrorCode === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
       const lastErrorMessage = typedImportFailure
         ? resolveTypedImportFailureMessage(typedImportFailure)
@@ -386,9 +388,12 @@ export async function runSessionHandoffPrepareTargetJob(
         ...(lastErrorCode ? { lastErrorCode } : {}),
         lastErrorMessage,
         ...(error instanceof SessionHandoffTypedImportError ? { diagnostics: error.diagnostics } : {}),
-        ...(typedImportFailure || missingAgent || serviceCause ? { failureCause: cause } : {}),
+        ...(typedImportFailure || missingAgent || serviceCause || transportFailure ? { failureCause: cause } : {}),
         status: failedStatus,
       }));
+      if (transportFailure) {
+        logger.warnLocalFile('[session-handoff] Target prepare transport failed', { handoffId, stage: cause.phase, code: cause.errorCode });
+      }
       if (typedImportFailure) {
         logger.debug('[session-handoff] Target import failed', {
           phase: 'session_handoff.target_import', code: typedImportFailure.code,

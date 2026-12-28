@@ -110,8 +110,10 @@ export function presentWorkspaceSyncFailure(error: unknown, placement?: Workspac
     const failure = received ?? readActionFailureEnvelope({ ...record, ok: false, errorCode: code })!;
     const failureCause = failure.failureCause;
     const presentation = presentActionExecutionFailure(failure, fallbackMessage, { closedCodesOnly: true });
+    // Transport closure details belong in the disclosure. The transport refusal owns the message.
     // Home's Manage refusal arrives as credential_scope_denied with the typed machine_manage_required cause.
-    const causeKey = failureCause?.errorCode ? resolveWorkspaceSyncErrorTranslationKey(failureCause.errorCode) : null;
+    const causeKey = code !== 'transport_unavailable' && failureCause?.errorCode
+        ? resolveWorkspaceSyncErrorTranslationKey(failureCause.errorCode) : null;
     const shownCode = causeKey && failureCause?.errorCode ? failureCause.errorCode : code;
     let key = causeKey ?? resolveWorkspaceSyncErrorTranslationKey(code);
     if (failureCause?.phase === 'rpc.handler' && failureCause.errorCode === 'peer_unavailable'

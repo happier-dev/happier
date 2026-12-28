@@ -248,6 +248,22 @@ describe('SessionHandoffProgressModal', () => {
         expect(screen.getTextContent()).toContain('route_unavailable');
     });
 
+    it.each([undefined, {
+        phase: 'session_handoff.prepare_transport.envelope_binding', errorClass: 'Error',
+        errorCode: 'machine_carrier_unavailable', httpStatus: null,
+    }] as const)('keeps the transport refusal message when prepare reports %j', async (failureCause) => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()}
+            requestFailure={{ ok: false, error: 'The handoff transfer is unavailable', errorCode: 'transport_unavailable',
+                ...(failureCause && { failureCause }) }} />);
+
+        expect(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel)
+            .toContain('settingsPlugins.targetSelection.unreachableThisHome');
+        await expandProgressDetails(screen);
+        expect(screen.getTextContent()).toContain('transport_unavailable');
+        if (failureCause) expect(screen.getTextContent()).toContain(failureCause.errorCode);
+    });
+
     it.each([
         ['target', 'workspaceSync.error.ownFolderOnly', true],
         ['another-target', 'workspaceSync.error.needsAttention', false],
