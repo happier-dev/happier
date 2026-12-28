@@ -1058,6 +1058,50 @@ describe('DesignCanvasEditor', () => {
     ).toEqual([{ 'z-index': null, filter: 'blur(4px)' }]);
   });
 
+  it('reopens a layer with blank Blend as Normal and can change it again', async () => {
+    const frameId = 'pricing-page';
+    const initial = createPricingWork();
+    const layerId = layerIdByName(initial, frameId, 'Start a Team');
+    let work = initial;
+    const onEdit = (id: string, operations: DesignLayerEditV1[]) => {
+      work = editDesignWorkLayers(work, id, operations, work.frames[id]!.frameRevision + 1).work;
+    };
+    const open = () => mount({ work, chrome: 'studio', initialSelection: { frameId, layerId }, onEdit });
+    const editor = await open();
+    try {
+      await act(async () => editor.button('Edit CSS')!.click());
+      const input = editor.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="CSS"]')!;
+      await act(async () => {
+        const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+        setValue.call(input, `${input.value}
+mix-blend-mode: ;`);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => editor.button('Apply')!.click());
+    } finally {
+      await editor.unmount();
+    }
+    const node = work.frames[frameId]!.layerTree.nodes[layerId]!;
+    if (node.kind !== 'element') throw new Error('Expected styled layer');
+    expect(node.styles['mix-blend-mode']).toBe('');
+
+    const reopened = await open();
+    try {
+      const blend = reopened.button('Blend mode')!;
+      expect(blend.textContent).toContain('Normal');
+      await act(async () => blend.click());
+      const options = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+      expect(options.find(option => option.textContent === 'Normal')?.getAttribute('aria-checked')).toBe('true');
+      await act(async () => options.find(option => option.textContent === 'Multiply')!.click());
+      const edited = work.frames[frameId]!.layerTree.nodes[layerId]!;
+      if (edited.kind !== 'element') throw new Error('Expected styled layer');
+      expect(edited.styles['mix-blend-mode']).toBe('multiply');
+      expect(reopened.button('Edit CSS')).toBeDefined();
+    } finally {
+      await reopened.unmount();
+    }
+  });
+
   it('applies a CSS declaration reorder and restores the original cascade on Undo', async () => {
     const frameId = 'pricing-page';
     const original = createPricingWork();

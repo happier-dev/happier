@@ -333,6 +333,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
   const open = (name: string) =>
     setAdded((current) => new Set(current).add(name));
 
+  const blendMode = styles['mix-blend-mode']?.trim() || 'normal';
   const filter = parseDesignFilter(styles.filter);
   const entries = designShadowEntries(styles, filter ?? null);
   const writeShadows = (next: readonly DesignShadowEntry[]) =>
@@ -1301,7 +1302,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
               <>
                 <DesignIcon name="blend" size={14} />
                 <span className="v">
-                  {label(styles['mix-blend-mode'] ?? 'normal')}
+                  {label(blendMode)}
                 </span>
                 <DesignIcon name="chevD" size={12} />
               </>
@@ -1309,7 +1310,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
           >
             {(close) =>
               DESIGN_BLEND_MODES.map((mode) => {
-                const on = (styles['mix-blend-mode'] ?? 'normal') === mode;
+                const on = blendMode === mode;
                 return (
                   <button
                     key={mode}
