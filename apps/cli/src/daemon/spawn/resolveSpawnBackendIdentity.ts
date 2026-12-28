@@ -50,6 +50,7 @@ export function mapExistingSessionAttachFailureToSpawnError(
         errorMessage: 'Existing session not found or access denied for resume.',
       };
     case 'fetchFailed':
+      if (failure.modeRefusal) return projectSpawnValidationFailure(failure.modeRefusal.code, failure.modeRefusal.message);
       return {
         type: 'error',
         errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,

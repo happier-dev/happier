@@ -134,6 +134,22 @@ export function resolveSessionStoredContentEncryptionMode(
     dataEncryptionKey: rawSession?.dataEncryptionKey, admittedE2ee });
 }
 
+/** The retained mode, when supplied, belongs to the exact Session the caller is rejoining. */
+export function admitSessionCreateReceiptMode(
+  rawSession: Readonly<{ encryptionMode?: unknown; dataEncryptionKey?: unknown }>,
+  requestedMode: SessionStoredContentEncryptionMode,
+  rejoining: boolean,
+  retainedE2ee?: boolean,
+): SessionStoredContentEncryptionMode {
+  const rejoiningKnownPlain = rejoining && retainedE2ee === false;
+  const admittedE2ee = retainedE2ee === true || (requestedMode === 'e2ee' && !rejoiningKnownPlain);
+  const mode = resolveSessionStoredContentEncryptionMode(rawSession, admittedE2ee);
+  if (!rejoining && mode !== requestedMode) {
+    throw new SessionStoredContentError('session_content_mode_mismatch');
+  }
+  return mode;
+}
+
 function createSessionDataKeyEncryptionContext(dataEncryptionKey: Uint8Array): SessionEncryptionContext | null {
   if (!(dataEncryptionKey instanceof Uint8Array) || dataEncryptionKey.length !== ENCRYPTED_DATA_KEY_V1_BYTES) return null;
   return { encryptionKey: new Uint8Array(dataEncryptionKey), encryptionVariant: 'dataKey' };

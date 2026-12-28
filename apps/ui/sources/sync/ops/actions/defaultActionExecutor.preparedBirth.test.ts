@@ -227,7 +227,7 @@ it.each([
     { mode: 'plain', outcome: 'rejoined' }, { mode: 'plain', outcome: 'retired' },
     { mode: 'e2ee', outcome: 'accepted' }, { mode: 'e2ee', outcome: 'unconfirmed_installation' }, { mode: 'e2ee', outcome: 'team' },
     { mode: 'e2ee', outcome: 'own_root' }, { mode: 'e2ee', outcome: 'own_root_known_folder' },
-    { mode: 'e2ee', outcome: 'own_root_team' },
+    { mode: 'e2ee', outcome: 'own_root_team' }, { mode: 'e2ee', outcome: 'plain_rejoin_receipt' },
     { mode: 'e2ee', outcome: 'unrelated_key' },
     { mode: 'e2ee', outcome: 'own_root_current' },
     { mode: 'e2ee', outcome: 'restricted' }, { mode: 'e2ee', outcome: 'ephemeral' },
@@ -238,7 +238,8 @@ it.each([
     const teamAudience = outcome === 'team' || outcome === 'own_root_team' || outcome === 'unrelated_key';
     const currentOwner = outcome === 'own_root_current';
     const knownOwnFolder = outcome === 'own_root_known_folder';
-    const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner || knownOwnFolder;
+    const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner || knownOwnFolder
+        || outcome === 'plain_rejoin_receipt';
     const initialTrigger = buildBotMemoryUpkeepInitialTriggerV1(false);
     const protectedBirth = ownRoot;
     let targetAccount = 'recipient';
@@ -451,6 +452,12 @@ it.each([
             body.session.dataEncryptionKey = other.dataEncryptionKey;
             body.session.metadata = other.metadata;
         }
+        if (outcome === 'plain_rejoin_receipt') {
+            body.created = false;
+            body.session.encryptionMode = 'plain';
+            body.session.dataEncryptionKey = null;
+            body.session.metadata = JSON.stringify({ v: 1 });
+        }
         sessionDataEncryptionKey = body.session.dataEncryptionKey;
         return { status: response.status, body, headers: Object.fromEntries(response.headers) };
     } });
@@ -496,6 +503,11 @@ it.each([
         await expect(run()).rejects.toMatchObject({ code: 'access_denied' });
         expect(events).toEqual([]);
         expect(postedBootstraps).toEqual([]);
+        return;
+    }
+    if (outcome === 'plain_rejoin_receipt') {
+        await expect(run()).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+        expect(events).toEqual(['birth']);
         return;
     }
     if (outcome === 'unrelated_key') {

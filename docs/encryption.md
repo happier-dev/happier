@@ -1310,6 +1310,13 @@ writers keep consuming those owners and add no check of their own. Custody comes
 the credential the caller holds; a CLI caller that holds only a bearer reads the
 stored credential for that bearer.
 
+In 0.3 development, this admission also applies before a Home's plaintext-only
+policy can select the mode for a new CLI Session. An encrypted start requires an
+encrypted receipt. A CLI rejoin by a known plain Session ID or an App rejoin by a
+fixed hosted system Session tag can keep its historical plain mode. A plain
+request can still rejoin an encrypted Session. A known encrypted Session stays
+locked when a later read reports it as plain.
+
 In unreleased 0.3, the unrestricted Account Sync socket receives an initial
 `update-account.encryptionCurrentness` snapshot after registering for committed
 Account updates. The observation borrows a snapshot already received before demand

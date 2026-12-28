@@ -33,6 +33,7 @@ import { readPendingExecutionRunIds } from '@/api/session/pendingQueueState';
 import { isSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
 
 const EXISTING_SESSION_ATTACH_DETAIL_CONCURRENCY = 4;
 let activeExistingSessionAttachDetailReads = 0;
@@ -68,6 +69,7 @@ export type ExistingSessionAttachContextFailureReason =
 export type ExistingSessionAttachContextFailure = Readonly<{
   ok: false;
   reason: ExistingSessionAttachContextFailureReason;
+  modeRefusal?: AccountModeDowngradeUnverifiedError;
   diagnostic?: ReturnType<typeof readUnexpectedActionErrorDiagnosticV1> & Readonly<{
     sessionDetailValidation?: Pick<SessionDetailInvalidResponseError, 'schema' | 'issues'>;
   }>;
@@ -111,12 +113,13 @@ function readNonNegativeInteger(value: unknown): number | null {
 }
 
 function tryReadExistingSessionMetadataRecord(params: Readonly<{
-  rawSession: Readonly<{ metadata?: unknown; encryptionMode?: unknown; metadataLayoutVersion?: unknown }>;
+  rawSession: Readonly<{ metadata?: unknown; metadataLayoutVersion?: unknown }>;
+  mode: 'plain' | 'e2ee';
   sessionCrypto?: SessionEncryptionContext;
 }>): Record<string, unknown> | null {
   const rawMetadata = typeof params.rawSession.metadata === 'string' ? params.rawSession.metadata.trim() : '';
   if (!rawMetadata) return null;
-  if (params.rawSession.encryptionMode === 'plain') return tryParseJsonRecord(rawMetadata);
+  if (params.mode === 'plain') return tryParseJsonRecord(rawMetadata);
   if (!params.sessionCrypto) return null;
   try {
     return tryReadSessionMetadataRecordForLayout(
@@ -129,14 +132,14 @@ function tryReadExistingSessionMetadataRecord(params: Readonly<{
 }
 
 function tryReadExistingSessionAgentState(params: Readonly<{
-  rawSession: Readonly<{ agentState?: unknown; encryptionMode?: unknown }>;
+  rawSession: Readonly<{ agentState?: unknown }>;
+  mode: 'plain' | 'e2ee';
   sessionCrypto?: SessionEncryptionContext;
 }>): AgentState | null | undefined {
   const rawAgentState = typeof params.rawSession.agentState === 'string' ? params.rawSession.agentState.trim() : '';
   if (!rawAgentState) return null;
 
-  const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
-  const ctx = params.sessionCrypto;
+  const { mode, sessionCrypto: ctx } = params;
   if (mode === 'e2ee' && !ctx) return undefined;
   try {
     return readAttachAgentState(decryptStoredSessionPayload({
@@ -170,6 +173,7 @@ function buildAttachSnapshot(params: Readonly<{
     pendingExecutionRunIds?: unknown;
   }>;
   metadataRecord: Record<string, unknown> | null;
+  mode: 'plain' | 'e2ee';
   sessionCrypto?: SessionEncryptionContext;
   openedBirth?: OpenedSessionBirth;
   ownerMetadata?: SessionOwnerMetadataV1;
@@ -186,6 +190,7 @@ function buildAttachSnapshot(params: Readonly<{
     ? (params.rawSession.agentState ? readAttachAgentState(params.openedBirth.agentState) : null)
     : tryReadExistingSessionAgentState({
         rawSession: params.rawSession,
+        mode: params.mode,
         sessionCrypto: params.sessionCrypto,
       });
   if (agentState === undefined) return undefined;
@@ -256,6 +261,8 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
     pendingExecutionRunIds?: unknown;
   }>;
   credentials: StoredCredentials | null;
+  /** The caller already admitted E2EE for this exact Session. */
+  admittedE2ee?: boolean;
   openedBirth?: OpenedSessionBirth;
   /** Existing owner metadata already opened for this exact Session detail by Pending admission. */
   openedOwnerMetadata?: SessionOwnerMetadataV1;
@@ -270,7 +277,9 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   | Readonly<{ accountEncryptionMode: AccountEncryptionCurrentnessResponse['mode']; sessionCrypto?: never }>
   | Readonly<{ sessionCrypto: SessionEncryptionContext; accountEncryptionMode?: never }>
 )): Promise<ExistingSessionAttachContext | ExistingSessionAttachContextFailure> {
-  const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
+  const mode = resolveSessionStoredContentEncryptionMode(
+    params.rawSession, params.admittedE2ee || Boolean(params.sessionCrypto ?? params.openedBirth?.crypto),
+  );
   if (!isSessionEncryptionModeAllowedByEffectiveClientRequirement(mode)) {
     return { ok: false, reason: 'clientE2eeRequired' };
   }
@@ -284,7 +293,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
       : undefined);
   const metadataRecord = params.openedBirth
     ? tryReadSessionMetadataRecordForLayout(params.openedBirth.metadata, metadataLayoutVersion)
-    : tryReadExistingSessionMetadataRecord({ rawSession: params.rawSession, sessionCrypto });
+    : tryReadExistingSessionMetadataRecord({ rawSession: params.rawSession, mode, sessionCrypto });
   const parsedOwnerMetadataEnvelope =
     metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
       ? SessionOwnerMetadataEnvelopeV1Schema.safeParse(
@@ -363,6 +372,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   const snapshot = buildAttachSnapshot({
     rawSession: params.rawSession,
     metadataRecord,
+    mode,
     sessionCrypto,
     restrictedRuntimeAdmission: params.restrictedRuntimeAdmission,
     ...(params.openedBirth ? { openedBirth: params.openedBirth } : {}),
@@ -429,6 +439,8 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
   rawSession?: Parameters<typeof buildExistingSessionAttachContext>[0]['rawSession'];
   /** Already-observed Account encryption mode from the same caller operation; skips a duplicate currentness read. */
   accountEncryptionMode?: AccountEncryptionCurrentnessResponse['mode'];
+  /** The caller already admitted E2EE for this exact Session. */
+  admittedE2ee?: boolean;
   openedBirth?: OpenedSessionBirth;
   /** A read-only caller's recovery-history lease (see `buildExistingSessionAttachContext`). */
   history?: ResourceDataKeyHistory;
@@ -499,6 +511,7 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
       rawSession: raw,
       credentials: _params.credentials,
       accountEncryptionMode,
+      ...(_params.admittedE2ee ? { admittedE2ee: true } : {}),
       ...(_params.openedBirth ? { openedBirth: _params.openedBirth } : {}),
       ...(_params.history ? { history: _params.history } : {}),
     });
@@ -513,7 +526,9 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
       sessionId,
       ...diagnostic,
     });
-    return { ok: false, reason: 'fetchFailed', diagnostic };
+    return { ok: false, reason: 'fetchFailed', diagnostic,
+      ...(error instanceof AccountModeDowngradeUnverifiedError ? { modeRefusal: error } : {}),
+    };
   } finally {
     logger.debug('[DAEMON RUN] Existing Session attach timing', {
       sessionId,

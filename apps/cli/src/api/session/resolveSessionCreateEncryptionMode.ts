@@ -1,6 +1,8 @@
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { admitAccountWritePolicy, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
+import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
+import type { StoredCredentials } from '@/persistence';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
   AccountEncryptionCurrentnessUnavailableError,
@@ -32,7 +34,7 @@ export type SessionCreateEncryptionModeResolution =
     }>;
 
 export async function resolveSessionCreateEncryptionMode(params: Readonly<{
-  token: string;
+  credentials: StoredCredentials;
   serverBaseUrl: string;
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
   signal?: AbortSignal;
@@ -45,7 +47,8 @@ export async function resolveSessionCreateEncryptionMode(params: Readonly<{
       ...(params.signal ? { signal: params.signal } : {}) }),
     params.accountEncryptionCurrentness
       ? Promise.resolve(params.accountEncryptionCurrentness)
-      : fetchAccountEncryptionCurrentness({ token: params.token, serverBaseUrl: params.serverBaseUrl,
+      : fetchAccountEncryptionCurrentness({ token: params.credentials.token, credentials: params.credentials,
+        serverBaseUrl: params.serverBaseUrl,
         ...(params.signal ? { signal: params.signal } : {}) }),
   ]);
   params.signal?.throwIfAborted();
@@ -69,6 +72,12 @@ export async function resolveSessionCreateEncryptionMode(params: Readonly<{
     : storagePolicy === 'optional'
       ? accountEncryptionCurrentness.mode
       : 'e2ee';
+  // A plain Account observation has already passed admission. The Home's separate
+  // storage policy can also request plain even when the Account reports E2EE.
+  if (desiredSessionEncryptionMode === 'plain' && accountEncryptionCurrentness.mode !== 'plain') {
+    await admitCliReportedAccountMode(desiredSessionEncryptionMode, params.credentials);
+    params.signal?.throwIfAborted();
+  }
   assertSessionEncryptionModeAllowedByEffectiveClientRequirement(desiredSessionEncryptionMode);
   return {
     status: 'resolved',

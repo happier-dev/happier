@@ -33,6 +33,8 @@ import {
   readConnectedServiceMaterializationIdentityFromMetadata,
   resolveConnectedServiceMaterializationIdentityForSpawn,
 } from '../connectedServices/materialization/identity';
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
+import { SessionStoredContentError } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { buildExistingSessionAttachContext, resolveExistingSessionAttachContext } from '../sessionEncryption/resolveExistingSessionAttachContext';
 import type { OpenedBirthOwnerMetadata } from '../sessionEncryption/requesterSessionCredentials';
 import { buildSessionCreationTerminalSpawnErrorResult } from '../sessions/onHappySessionWebhook';
@@ -381,6 +383,11 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     });
   } catch (error) {
     starting?.releasePreparation();
+    if (error instanceof AccountModeDowngradeUnverifiedError || error instanceof SessionStoredContentError) {
+      await starting?.discard().catch(() => undefined);
+      await prepared?.releaseUnusedCustody?.().catch(() => undefined);
+      return { ok: false, result: projectSpawnValidationFailure(error.code, error.message) };
+    }
     const errorDetail = readSessionCreationTerminalSpawnErrorDetail(error);
     if (errorDetail) await starting?.discard().catch(() => undefined);
     if (errorDetail) {
@@ -429,6 +436,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       })
     : await resolveExistingSessionAttachContext({
         token: input.credentials.token, sessionId, credentials: input.credentials,
+        admittedE2ee: created.encryptionMode === 'e2ee',
       });
   const acceptedTeamModel = attach.ok ? attach.attachPayload.snapshot?.acceptedTeamCredentialBinding : null;
   const missingTeamModelWitness = requestedTeamResourceId !== undefined

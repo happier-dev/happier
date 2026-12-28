@@ -399,6 +399,7 @@ async function readKnownSessionAccountEncryptionCurrentness(
     const currentness = options?.forWrite
       ? await fetchAccountEncryptionCurrentness({
           token: params.credentials.token,
+          credentials: params.credentials,
           ...(params.signal ? { signal: params.signal } : {}),
         })
       : await readAccountEncryptionCurrentnessForRead({
@@ -1376,6 +1377,7 @@ async function createSpawnedSessionInTransportScope(
           credentials: params.credentials,
           tag: params.sessionCreationTag,
           retainedSessionId: existing.id,
+          retainedSessionE2ee: existing.encryptionMode !== 'plain',
           metadata: buildCommittedLaunchMetadata({ options: spawnRequest, directory: params.directory,
             ...(params.accountSettings ? { accountSettings: params.accountSettings } : {}),
           }),

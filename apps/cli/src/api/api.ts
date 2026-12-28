@@ -238,7 +238,9 @@ import { readCliAccountPredecessorHistory, resolveCliAccountContentStorageContex
 import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
 import { forgetStalePairedInstallationBinding, readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
-import { openSessionEncryptionContextFromCredentials, tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { admitSessionCreateReceiptMode, openSessionEncryptionContextFromCredentials, tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { SessionStoredContentError } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
 import {
   buildSessionMetadataEnvelopeFields,
   SESSION_METADATA_PRIVACY_UPGRADE_REQUIRED_CODE,
@@ -739,7 +741,7 @@ export class ApiClient {
     const serverBaseUrl = resolveServerHttpBaseUrl();
     const birthServerId = configuration.activeServerId;
     const encryptionModeResolution = await resolveSessionCreateEncryptionMode({
-      token: this.credential.token,
+      credentials: this.credential,
       serverBaseUrl,
       ...(opts.signal ? { signal: opts.signal } : {}),
     });
@@ -933,6 +935,10 @@ export class ApiClient {
 
         logger.debug(`Session created/loaded: ${response.data.session.id} (tag: ${opts.tag})`)
         const raw = response.data.session;
+        const sessionEncryptionMode = admitSessionCreateReceiptMode(
+          raw, desiredSessionEncryptionMode, response.data.created === false,
+        );
+        assertSessionEncryptionModeAllowedByEffectiveClientRequirement(sessionEncryptionMode);
         const manager = SessionManagerV1Schema.safeParse(raw.manager);
         const origin = SessionAwarenessOriginV1Schema.safeParse(raw.origin);
         const parsedOrganizationPlacement = SessionOrganizationPlacementV1Schema.safeParse(
@@ -975,9 +981,6 @@ export class ApiClient {
           preparingSessionAccess = false;
         };
 
-        const sessionEncryptionMode: 'e2ee' | 'plain' =
-          raw.encryptionMode === 'plain' ? 'plain' : 'e2ee';
-        assertSessionEncryptionModeAllowedByEffectiveClientRequirement(sessionEncryptionMode);
         const metadataLayoutVersion = readSessionMetadataLayoutVersion(raw.metadataLayoutVersion);
         const rawOwnerMetadata = raw.ownerMetadata;
         const parsedOwnerMetadataEnvelope =
@@ -1161,7 +1164,8 @@ export class ApiClient {
           throw unresolvedCreationError ?? error;
         }
         const terminalCreationDetail = readSessionCreationTerminalSpawnErrorDetail(error);
-        if (error instanceof SessionCreationCorrespondenceConflictError
+        if (error instanceof AccountModeDowngradeUnverifiedError || error instanceof SessionStoredContentError
+          || error instanceof SessionCreationCorrespondenceConflictError
           || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGED_TARGET_BUSY) {
           throw error;
         }

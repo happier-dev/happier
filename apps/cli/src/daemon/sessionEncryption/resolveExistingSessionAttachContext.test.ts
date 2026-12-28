@@ -779,6 +779,22 @@ describe('resolveExistingSessionAttachContext', () => {
     expect(Array.from(opened)).toEqual(Array.from(dataKey));
     expect(out.attachPayload.encryptionVariant).toBe('dataKey');
     expect(vi.mocked(fetchSessionByIdCompat)).toHaveBeenCalledTimes(1);
+
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(createSessionRecordFixture({
+      id: 'sess_e2ee',
+      encryptionMode: 'plain',
+      dataEncryptionKey: null,
+      metadata: JSON.stringify({ path: '/tmp/e2ee', codexSessionId: 'vendor-e2ee-1' }),
+    }));
+    await expect(resolveExistingSessionAttachContext({
+      token: 't',
+      sessionId: 'sess_e2ee',
+      credentials,
+      admittedE2ee: out.attachPayload.encryptionMode === 'e2ee',
+    })).resolves.toMatchObject({
+      ok: false,
+      modeRefusal: { code: 'account_mode_downgrade_unverified' },
+    });
   });
 
   it('returns a missing-credentials failure when an encrypted session needs a DEK but credentials are unavailable', async () => {

@@ -971,6 +971,7 @@ async function ensureExternalSessionLinkMeasured(
       accountEncryptionCurrentness,
       tag: existingSession.persistedTag,
       retainedSessionId: existingSession.sessionId,
+      retainedSessionE2ee: existingSession.rawSession.encryptionMode !== 'plain',
       metadata,
       agentState: null,
       currentStorageState: 'machine_only',

@@ -75,7 +75,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     Object.assign(configuration, { clientEncryptionRequirement: 'require_e2ee' });
     try {
       await expect(resolveSessionCreateEncryptionMode({
-        token: 'token-1',
+        credentials: { token: 'token-1', encryption: null },
         serverBaseUrl: 'https://server.example',
       })).rejects.toMatchObject({ code: 'CLIENT_E2EE_REQUIRED', retryable: false });
     } finally {
@@ -92,7 +92,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 3 });
 
     await expect(resolveSessionCreateEncryptionMode({
-      token: 'token-1',
+      credentials: { token: 'token-1', encryption: null },
       serverBaseUrl: 'https://server.example',
     })).resolves.toMatchObject({
       status: 'resolved',
@@ -129,7 +129,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 3 });
 
     await expect(resolveSessionCreateEncryptionMode({
-      token: 'token-1',
+      credentials: { token: 'token-1', encryption: null },
       serverBaseUrl: 'https://server.example',
     })).resolves.toMatchObject({
       status: 'resolved',
@@ -165,7 +165,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     });
 
     await expect(resolveSessionCreateEncryptionMode({
-      token: 'token-1',
+      credentials: { token: 'token-1', encryption: null },
       serverBaseUrl: 'https://server.example',
     })).resolves.toMatchObject({
       status: 'resolved',
@@ -175,6 +175,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     expect(fetchAccountEncryptionCurrentness).toHaveBeenCalledOnce();
     expect(fetchAccountEncryptionCurrentness).toHaveBeenCalledWith({
       token: 'token-1',
+      credentials: { token: 'token-1', encryption: null },
       serverBaseUrl: 'https://server.example',
     });
   });
@@ -189,7 +190,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     // The caller owns the transport-failure classification (offline mode, stable
     // auth errors); the preflight must hand it the failure rather than decide.
     await expect(resolveSessionCreateEncryptionMode({
-      token: 'token-1',
+      credentials: { token: 'token-1', encryption: null },
       serverBaseUrl: 'https://server.example',
     })).resolves.toEqual({ status: 'currentness_unavailable', error: unavailable });
   });
@@ -199,7 +200,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     fetchAccountEncryptionCurrentness.mockRejectedValue(new Error('boom'));
 
     await expect(resolveSessionCreateEncryptionMode({
-      token: 'token-1',
+      credentials: { token: 'token-1', encryption: null },
       serverBaseUrl: 'https://server.example',
     })).rejects.toThrow('boom');
   });

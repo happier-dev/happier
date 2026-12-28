@@ -23,7 +23,7 @@ import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLo
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders, readCliClientUpgradeRequired } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveSessionCreateEncryptionMode } from '@/api/session/resolveSessionCreateEncryptionMode';
 import { resolveSessionEncryptionContext } from '@/api/client/encryptionKey';
-import { resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { admitSessionCreateReceiptMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { assertSessionEncryptionModeAllowedByEffectiveClientRequirement } from '@/settings/accountSettings/resolveEffectiveClientEncryptionRequirement';
 import { encodeBase64 } from '@/api/encryption';
 import { createSessionContentRootUpgradePendingError, readOlderSessionFormatRefusal, resolveSessionBirthEncryption, resolveSessionLaunchInstallation, type OlderSessionFormatRefusal } from '@/api/session/rotatedSessionBirth';
@@ -185,6 +185,8 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   shouldCommit?: () => boolean;
   /** The caller already proved this Session's tag and is restoring the retained row. */
   retainedSessionId?: string;
+  /** Whether the authenticated row named by retainedSessionId was E2EE. */
+  retainedSessionE2ee?: boolean;
   initialAccess?: SessionInitialAccessDraftV1;
   initialTriggers?: readonly import('@happier-dev/protocol').SessionInitialTriggerAdmissionV1[];
   preparedFinalSessionId?: string;
@@ -206,7 +208,7 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   const serverUrl = resolveServerHttpBaseUrl();
 
   const encryptionModeResolution = await resolveSessionCreateEncryptionMode({
-    token: params.credentials.token,
+    credentials: params.credentials,
     serverBaseUrl: serverUrl,
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.accountEncryptionCurrentness
@@ -372,7 +374,11 @@ export async function getOrCreateSessionByTag(params: Readonly<import('@happier-
   if (params.retainedSessionId !== undefined && parsed.session.id !== params.retainedSessionId) {
     throw new SessionCreationCorrespondenceConflictError();
   }
-  const returnedMode = resolveSessionStoredContentEncryptionMode(parsed.session);
+  const rejoining = parsed.created === false || (parsed.created === undefined && params.retainedSessionId !== undefined);
+  const returnedMode = admitSessionCreateReceiptMode(
+    parsed.session, desiredSessionEncryptionMode, rejoining,
+    params.retainedSessionId === undefined ? undefined : params.retainedSessionE2ee,
+  );
   assertSessionEncryptionModeAllowedByEffectiveClientRequirement(returnedMode);
   await prepareSessionInitialAccessDataKeyEnvelopes({
     fields: initialAccessFields,
