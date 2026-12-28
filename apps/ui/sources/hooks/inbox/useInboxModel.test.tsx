@@ -232,6 +232,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
     it.each([
         { availability: 'ready', status: 'ready' },
         { availability: 'unavailable', status: 'unavailable' },
+        { availability: 'coverage-only', status: 'ready' },
     ])('advertises the Voice Inbox read without starting its Home sources until a tool call ($availability)', async ({ availability, status }) => {
         listRuns.mockResolvedValue(page([]));
         const { VoiceSessionRuntimeHost } = await import('@/voice/session/VoiceSessionRuntimeHost');
@@ -244,8 +245,10 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         );
         const { AppShellPluginUiProjectionProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
-        const { failPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } =
+        const { failPluginAccountAvailabilityProjection, readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } =
             await import('@/sync/domains/plugins/availability/projection');
+        const { createAppShellPluginUiProjectionPublication } =
+            await import('@/components/appShell/plugins/appShellPluginUiProjectionPublication');
         const {
             buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeRequestSchema,
             DaemonContributionRegistryProjectionDescribeResponseSchema,
@@ -285,9 +288,24 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const lifetime = new AbortController();
         const readerLifetime = new AbortController();
         const demand = acquireVoiceProviderRuntimeDemand('happier.test.voice', lifetime.signal);
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Inbox requires a current Account');
+        const publication = availability === 'coverage-only' ? createAppShellPluginUiProjectionPublication() : null;
+        const sections = ['resourcesById', 'actionsById', 'familiesById.pluginUi'] as const;
+        const report = { pluginUiProjection: null, pluginBrowserProjection: null, phase: 'establishing' as const,
+            interactionEnabled: false, machineId, serverId, platform: 'web' as const, accountLifetime };
+        if (publication) {
+            publication.publishSources({ accountLifetime, availabilityInputs: readPluginAccountAvailability(scope).readUiProjectionInputs(),
+                hostBundledUiEnabled: false, activeServerId: serverId, serverProfilesGeneration: 1, activeInventoryLoaded: true,
+                onlineMachineIds: [machineId], selectableMachineIds: [machineId] });
+            publication.publishMachineCurrentness(machineId, accountLifetime, { ...report, currentPresentationSections: sections.slice(0, -1) });
+        }
         try {
+            const host = <VoiceSessionRuntimeHost />;
             const screen = await renderScreen(<AppShellPluginUiProjectionProvider>
-                <VoiceSessionRuntimeHost />
+                {publication ? <AppShellPluginUiProjectionValueProvider publication={publication} value={{
+                    ...report, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {}, reloadConnectedAccountProjection() {},
+                }}>{host}</AppShellPluginUiProjectionValueProvider> : host}
             </AppShellPluginUiProjectionProvider>);
             try {
                 const methods = () => getMountedWorkReadAddresses().filter(({ actionId }) => actionId === 'inbox.get');
@@ -320,7 +338,21 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 await act(async () => cancelled.abort());
                 await cancelledRead;
                 expect(settled).toBe(false);
-                await act(async () => held.resolve());
+                if (publication) {
+                    const committed = vi.fn();
+                    const release = publication.subscribe(committed, 'committed');
+                    try {
+                        await act(async () => publication.publishMachineCurrentness(machineId, accountLifetime, {
+                            ...report, currentPresentationSections: sections,
+                        }));
+                        expect(publication.getSnapshot().projectionUnion.phase).toBe('establishing');
+                        expect(committed).toHaveBeenCalledTimes(0);
+                    } finally {
+                        release();
+                    }
+                } else {
+                    await act(async () => held.resolve());
+                }
                 await vi.waitFor(() => expect(settled).toBe(true));
                 expect(await read).toMatchObject({ ok: true, status });
                 expect(described.filter(request => request.selection !== undefined || !request.sectionRead)).toHaveLength(1);
@@ -331,7 +363,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 held.resolve();
                 await screen.unmount();
             }
-        } finally { demand.release(); bridge.dispose(); }
+        } finally { publication?.dispose(); demand.release(); bridge.dispose(); }
     });
 
     it('serves the real Voice agent Inbox Action from the mounted canonical owner', async () => {

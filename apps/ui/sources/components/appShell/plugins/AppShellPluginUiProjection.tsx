@@ -1187,7 +1187,7 @@ export function useAppShellMachineProjectionPublication() {
     return React.useContext(MachineProjectionPublicationContext);
 }
 
-/** A finite presentation reader waits on the exact Machine answers the union has committed. */
+/** A finite presentation reader waits for the requested sections from each Machine. */
 export function useAppShellMachinePresentationCoverage(
     lifetime: ActiveServerAccountScopeLifetime | null,
     machineIds: readonly string[],
@@ -1197,7 +1197,7 @@ export function useAppShellMachinePresentationCoverage(
     const presented = useLayoutPresentationActive();
     usePluginAccountAvailabilityDemand(lifetime?.scope ?? null, presented && publication !== null);
     const subscribe = React.useCallback((listener: () => void) =>
-        publication?.subscribe(listener, 'committed') ?? noProjectionSubscription(),
+        publication?.subscribe(listener) ?? noProjectionSubscription(),
     [publication]);
     const read = () => {
         if (!publication) return 'complete';

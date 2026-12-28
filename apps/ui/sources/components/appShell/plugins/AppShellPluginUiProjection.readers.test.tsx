@@ -141,3 +141,50 @@ it('does not allocate number or date formatters for empty or set-only lists', as
         numbers.mockRestore();
     }
 });
+
+it('delivers the last Inbox section while the Machine catalog is still establishing', async () => {
+    const { useAppShellMachinePresentationCoverage } = await import('./AppShellPluginUiProjection');
+    const { createAppShellPluginUiProjectionPublication } = await import('./appShellPluginUiProjectionPublication');
+    const { createPluginAccountAvailabilityReaderStore } = await import('@/sync/domains/plugins/availability/reader');
+    const scope = { serverId: 'inbox-home', accountId: 'inbox-account' };
+    const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+    const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: [] });
+    store.replace({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    const owner = createAppShellPluginUiProjectionPublication();
+    const machineIds = ['inbox-machine'];
+    const sections = ['resourcesById', 'actionsById', 'familiesById.pluginUi'] as const;
+    owner.publishSources({ accountLifetime: lifetime, availabilityInputs: store.bind(scope).readUiProjectionInputs(),
+        hostBundledUiEnabled: false, activeServerId: scope.serverId, serverProfilesGeneration: 1, activeInventoryLoaded: true,
+        onlineMachineIds: machineIds, selectableMachineIds: machineIds });
+    const report = { pluginUiProjection: null, pluginBrowserProjection: null, phase: 'establishing' as const,
+        interactionEnabled: false, machineId: machineIds[0]!, serverId: scope.serverId, platform: 'web' as const,
+        accountLifetime: lifetime };
+    await act(async () => owner.publishMachineCurrentness(report.machineId, lifetime, {
+        ...report, currentPresentationSections: sections.slice(0, -1),
+    }));
+    const committed = vi.fn();
+    const release = owner.subscribe(committed, 'committed');
+    function InboxCoverage() {
+        return <span>{useAppShellMachinePresentationCoverage(lifetime, machineIds, sections)}</span>;
+    }
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<AppShellPluginUiProjectionValueProvider
+            value={{ ...COLLECTION_VALUE, accountLifetime: lifetime, serverId: scope.serverId }} publication={owner}>
+            <InboxCoverage />
+        </AppShellPluginUiProjectionValueProvider>));
+        expect(container.textContent).toBe('pending');
+        await act(async () => owner.publishMachineCurrentness(report.machineId, lifetime, {
+            ...report, currentPresentationSections: sections,
+        }));
+        expect(owner.getSnapshot().projectionUnion.phase).toBe('establishing');
+        expect(committed).toHaveBeenCalledTimes(0);
+        expect(container.textContent).toBe('complete');
+    } finally {
+        await act(async () => root.unmount());
+        release();
+        owner.dispose();
+        store.clear();
+    }
+});
