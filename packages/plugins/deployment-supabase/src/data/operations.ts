@@ -418,7 +418,7 @@ export async function run<K extends Operation>(operation: K, value: JsonValue, c
     case 'branches-create': {
       const operand = input as Scope & Operands<'branches-create'>;
       // Supabase identifies the source database by its project ref, including child databases.
-      const selected = { projectRef: operand.parentBranchRef?.branchId ?? resource(input).projectRef };
+      const selected = { projectRef: operand.parentBranchRef?.branchId ?? resource(input).branchRef };
       let response: unknown;
       try {
         response = await request(context, `/v1/projects/${encode(selected.projectRef)}/branches`, 'POST', {

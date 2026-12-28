@@ -586,18 +586,23 @@ describe('activated Supabase managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('creates from the linked branch project ref instead of the root project ref', async () => {
-    const parentBranchRef = { providerProjectId: 'root-project', branchId: 'saved-parent-project' };
+  it.each([
+    { path: 'manual Preview', override: undefined, reportedParent: 'saved-parent-project', status: 'provisioned' },
+    { path: 'manual Preview with a root reply', override: undefined, reportedParent: 'root-project', status: 'outcome_unknown' },
+    { path: 'workflow Preview', override: 'workflow-parent-project', reportedParent: 'workflow-parent-project', status: 'provisioned' },
+  ])('uses the exact parent for $path', async ({ override, reportedParent, status }) => {
+    const parent = override ?? 'saved-parent-project';
     const h = await host(() => ({ id: 'created-uuid', name: 'Preview', project_ref: 'created-ref',
-      parent_project_ref: parentBranchRef.branchId, persistent: false, preview_project_status: 'ACTIVE_HEALTHY' }));
+      parent_project_ref: reportedParent, persistent: false, preview_project_status: 'ACTIVE_HEALTHY' }));
     try {
       const result = await h.kit.invokeAction('branches-create', { ...linked,
         providerEnvironment: { kind: 'native', selection: { branchId: 'saved-parent-project' } },
         providerIdentity: { ...linked.providerIdentity, providerResourceId: 'root-project', providerEnvironment: 'saved-parent-project' },
-        name: 'Preview', withData: false, parentBranchRef });
-      expect(result).toMatchObject({ status: 'provisioned', projectRef: 'created-ref', parentProjectRef: 'saved-parent-project',
-        providerIdentity: { providerResourceId: 'saved-parent-project', providerEnvironment: 'created-ref' } });
-      expect(h.requests[0]?.url).toBe('https://api.supabase.com/v1/projects/saved-parent-project/branches');
+        name: 'Preview', withData: false, ...(override ? { parentBranchRef: { providerProjectId: 'root-project', branchId: override } } : {}) });
+      expect(result).toMatchObject({ status, parentProjectRef: parent, ...(status === 'provisioned' ? {
+        projectRef: 'created-ref', providerIdentity: { providerResourceId: parent, providerEnvironment: 'created-ref' },
+      } : {}) });
+      expect(h.requests[0]?.url).toBe(`https://api.supabase.com/v1/projects/${parent}/branches`);
       expect(JSON.parse(new TextDecoder().decode(h.requests[0]?.body))).toEqual({ branch_name: 'Preview', persistent: false, with_data: false });
     } finally { await h.kit.dispose(); }
   });
