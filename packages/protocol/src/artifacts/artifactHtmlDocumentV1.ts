@@ -306,11 +306,16 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     }
     return result + suffix;
   };
-  const rewriteCss = (css: string, from: string): string => css
-    .replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]*))\s*\)/giu,
-      (_match, double: string | undefined, single: string | undefined, bare: string | undefined) => `url("${assetUrl(double ?? single ?? bare ?? '', from)}")`)
-    .replace(/@import\s+(?:"([^"]*)"|'([^']*)')/giu,
-      (_match, double: string | undefined, single: string | undefined) => `@import url("${assetUrl(double ?? single ?? '', from)}")`);
+  const rewriteCss = (css: string, from: string): string => css.replace(
+    /\/\*[\s\S]*?(?:\*\/|$)|url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]*))\s*\)|@import\s+(?:"([^"]*)"|'([^']*)')|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'/giu,
+    (match, doubleUrl: string | undefined, singleUrl: string | undefined, bareUrl: string | undefined,
+      doubleImport: string | undefined, singleImport: string | undefined) => {
+      const imported = doubleImport ?? singleImport;
+      if (imported !== undefined) return `@import url("${assetUrl(imported, from)}")`;
+      const url = doubleUrl ?? singleUrl ?? bareUrl;
+      return url === undefined ? match : `url("${assetUrl(url, from)}")`;
+    },
+  );
   // Materialize all files once for runtime resource reads as well as static
   // references. Module identities are virtual URLs; maps preserve cycles.
   for (const path of Object.keys(bundle.files)) assetUrl(virtualUrl(path), bundle.entrypoint);

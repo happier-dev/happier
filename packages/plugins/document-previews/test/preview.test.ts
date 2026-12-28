@@ -260,4 +260,31 @@ describe('mounted document preview', () => {
         expect(document.match(/img-src [^;]*/)?.[0]).not.toContain('https:');
         expect(host.readOpenableContent).toHaveBeenCalledTimes(1);
     });
+
+    it('opens EPUB chapters with commented CSS references and still rejects live missing assets', async () => {
+        const image = 'cover';
+        const host = fileHost(zip([
+            ['META-INF/container.xml', '<container><rootfiles><rootfile full-path="Book/package.opf"/></rootfiles></container>'],
+            ['Book/package.opf', '<package><manifest><item id="good" href="good.xhtml" media-type="application/xhtml+xml"/><item id="bad" href="bad.xhtml" media-type="application/xhtml+xml"/><item id="style" href="page.css" media-type="text/css"/><item id="image" href="cover.png" media-type="image/png"/></manifest><spine><itemref idref="good"/><itemref idref="bad"/></spine></package>'],
+            ['Book/good.xhtml', '<html><head><link rel="stylesheet" href="page.css"/></head><body><h1>Chapter</h1></body></html>'],
+            ['Book/bad.xhtml', '<html><head><style>body{background:url(missing.png)}</style></head><body>Chapter</body></html>'],
+            ['Book/page.css', `/* @import "absent.css"; */
+                /* body { background: url('absent.png'); } */
+                h1::after { content: "/* url(ignored.png)"; }
+                h1 { background: url("cover.png"); }`],
+            ['Book/cover.png', image],
+        ]), 'epub');
+        const result = await readDocumentPreview(host, ref, withFormat('epub'));
+        if (result.status !== 'ready') throw new Error('Expected a ready preview');
+        const good = await result.preview.select(result.preview.parts[0].id);
+        const bad = await result.preview.select(result.preview.parts[1].id);
+        if (good.kind !== 'document' || bad.kind !== 'document') throw new Error('Expected EPUB chapters');
+
+        const document = buildArtifactHtmlDocumentV1(good.bundle);
+        const stylesheet = document.match(/href="data:text\/css;base64,([^"]+)"/)?.[1];
+        const css = Buffer.from(stylesheet ?? '', 'base64').toString('utf8');
+        expect(css).toContain(`url("data:image/png;base64,${Buffer.from(image).toString('base64')}")`);
+        expect(css).toContain('content: "/* url(ignored.png)"');
+        expect(() => buildArtifactHtmlDocumentV1(bad.bundle)).toThrow('missing.png');
+    });
 });
