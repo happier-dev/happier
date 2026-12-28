@@ -156,7 +156,8 @@ it('names an unresolved Folder starter after closing its setup (LAB-PARITY D8)',
   } })!;
   const screen = await renderScreen(
     <WorkflowTriggerSection testIDPrefix="folder" set={null} draft={{ adds: [], updates: {}, removes: [] }}
-      onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()} stepsUnsaved whereTarget={null} whereSummary={null}
+      onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()} stepsUnsaved
+      whereTarget={{ machineId: 'target-machine', directory: '/work' }} whereSummary={null}
       inputs={[]} incomplete={{ state: incomplete, onChange: vi.fn() }} />,
   );
   const clientId = incomplete.pending[0]!.clientId;
