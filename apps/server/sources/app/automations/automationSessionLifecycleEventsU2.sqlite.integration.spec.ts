@@ -405,7 +405,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         await finishTurn(current, "turn-opened-and-merged", { prAction: "merged", prActions: ["opened", "merged"] });
 
         const turnId = "turn-opened-a-updated-b";
-        const lifecycle = createSessionTurnLifecycle({ session: {
+        const lifecycle = createSessionTurnLifecycle({ classifyTurnFailure: () => { throw new Error("Unexpected turn failure"); }, session: {
             sessionId: current.sessionId,
             enqueueSessionTurnMutation: async (mutation) => {
                 const result = await applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
@@ -440,7 +440,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         const trigger = await createLifecycleTrigger({ ...current, events: ["turnCommitted"] });
         await finishTurn(current, current.turnId, {});
         const turnId = "turn-with-two-commits";
-        const lifecycle = createSessionTurnLifecycle({ session: {
+        const lifecycle = createSessionTurnLifecycle({ classifyTurnFailure: () => { throw new Error("Unexpected turn failure"); }, session: {
             sessionId: current.sessionId,
             enqueueSessionTurnMutation: async (mutation) => {
                 const apply = () => applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
