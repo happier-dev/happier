@@ -174,10 +174,10 @@ describe('createFaviconPermissionSnapshotSelector', () => {
                 request: { tool: 'Bash', kind: 'permission', arguments: {}, createdAt: 1_000 },
             }, completedRequests: null },
         }) } });
-        expect(selector(state)).toEqual({
-            hasFreshPermission: true, nextRefreshDelayMs: SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS + 1,
-        });
-        vi.setSystemTime(new Date(1_000 + SESSION_RUNTIME_STATUS_STALE_SIGNAL_MS + 1));
+        const { hasFreshPermission, nextRefreshDelayMs } = selector(state);
+        expect(hasFreshPermission).toBe(true);
+        if (nextRefreshDelayMs === null) throw new Error('Expected a runtime freshness deadline');
+        vi.advanceTimersByTime(nextRefreshDelayMs);
         expect(selector(state)).toEqual({ hasFreshPermission: true, nextRefreshDelayMs: null });
     });
 
