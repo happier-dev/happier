@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -170,6 +170,46 @@ describe('git worktree operations', () => {
             expect(git(response.worktreePath, ['symbolic-ref', '--short', 'HEAD'])).toBe('feature/my--branch');
         } finally {
             rmSync(repo, { recursive: true, force: true });
+        }
+    });
+
+    it('creates a checkout at the shared root with the linked source’s include files and tip', async () => {
+        const fixture = realpathSync(mkdtempSync(join(tmpdir(), 'happier-linked-worktree-include-')));
+        const repo = join(fixture, 'main');
+        const source = join(fixture, 'linked');
+        const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+        try {
+            mkdirSync(repo);
+            git(repo, 'init', '-b', 'main');
+            writeFileSync(join(repo, '.gitignore'), '*.local\n.worktreeinclude\n');
+            git(repo, 'add', '.gitignore');
+            git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'base');
+            git(repo, 'worktree', 'add', '-b', 'source', source);
+            git(source, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'linked tip');
+            writeFileSync(join(repo, '.worktreeinclude'), 'main.local\n');
+            writeFileSync(join(repo, 'main.local'), 'main config');
+            writeFileSync(join(source, '.worktreeinclude'), 'linked.local\n');
+            writeFileSync(join(source, 'linked.local'), 'linked config');
+
+            const response = await runWithRealGitScmRuntime(() => gitWorktreeCreate({
+                context: { cwd: source, projectKey: 'project', detection: { isRepo: true, rootPath: source, mode: '.git' } },
+                request: { cwd: source, displayName: 'new-checkout' },
+            }));
+            const target = join(repo, '.dev', 'worktree', 'new-checkout');
+
+            expect(response).toMatchObject({
+                success: true,
+                sourceRootPath: source,
+                repositoryRootPath: repo,
+                worktreePath: target,
+                worktreeInclude: { copiedPaths: ['linked.local'] },
+            });
+            expect(git(target, 'rev-parse', 'HEAD')).toBe(git(source, 'rev-parse', 'HEAD'));
+            expect(readFileSync(join(target, 'linked.local'), 'utf8')).toBe('linked config');
+            expect(existsSync(join(target, 'main.local'))).toBe(false);
+        } finally {
+            rmSync(fixture, { recursive: true, force: true });
         }
     });
 

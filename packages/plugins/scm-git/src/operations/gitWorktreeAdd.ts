@@ -65,6 +65,7 @@ export type GitWorktreeAddResult = ScmExecResult & Readonly<{
  */
 export async function runGitWorktreeAdd(input: Readonly<{
     repoRoot: string;
+    includeSourceRoot?: string;
     worktreePath: string;
     branchName: string;
     branchMode: GitWorktreeBranchModeV1;
@@ -99,7 +100,7 @@ export async function runGitWorktreeAdd(input: Readonly<{
     let worktreeInclude: WorktreeIncludeCopySummary | undefined;
     try {
         worktreeInclude = await copyWorktreeIncludeFiles({
-            repoRoot: input.repoRoot,
+            repoRoot: input.includeSourceRoot ?? input.repoRoot,
             worktreePath: resolvedWorktreePath,
         });
     } catch {

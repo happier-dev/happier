@@ -136,6 +136,7 @@ export async function gitWorktreeCreate(input: {
     try {
         const materialized = await createGitWorkspaceCheckoutAtDefaultPath({
             repoRoot: resolvedPaths.repositoryRootPath,
+            includeSourceRoot: resolvedPaths.sourceRootPath,
             displayName,
             baseRef: resolvedBaseRef,
             branchMode,

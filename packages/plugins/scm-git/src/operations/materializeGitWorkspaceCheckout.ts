@@ -41,6 +41,7 @@ import type { WorktreeIncludeCopySummary } from './worktreeInclude.js';
 
 type GitWorkspaceCheckoutCreationInput = Readonly<{
     repoRoot: string;
+    includeSourceRoot?: string;
     /** The checkout whose `.dev/worktree` holds the new one, when `repoRoot` is itself a worktree. */
     worktreesRoot?: string;
     displayName: string;
@@ -488,6 +489,7 @@ async function moveCleanGitWorktreeToObservedHead(input: Readonly<{
  */
 async function addGitWorktree(input: Readonly<{
     repoRoot: string;
+    includeSourceRoot?: string;
     targetPath: string;
     branchName: string;
     baseRef: string | null;
@@ -499,6 +501,7 @@ async function addGitWorktree(input: Readonly<{
 
     const result = await runCanonicalGitWorktreeAdd({
         repoRoot: input.repoRoot,
+        includeSourceRoot: input.includeSourceRoot,
         worktreePath: input.targetPath,
         branchName: input.branchName,
         branchMode: input.branchMode,
@@ -772,6 +775,7 @@ async function inspectGitWorktreeBranchRegistration(input: Readonly<{
 
 export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
     repoRoot: string;
+    includeSourceRoot?: string;
     targetPath: string;
     displayName: string;
     baseRef: string | null;
@@ -849,6 +853,7 @@ export async function materializeGitWorkspaceCheckoutAtPath(input: Readonly<{
 
     const worktreeInclude = await addGitWorktree({
         repoRoot: input.repoRoot,
+        includeSourceRoot: input.includeSourceRoot,
         targetPath: input.targetPath,
         branchName,
         baseRef: normalizedBaseRef,
@@ -1043,6 +1048,7 @@ export async function createGitWorkspaceCheckoutAtDefaultPath(
     if (input.branchMode === 'existing') {
         return await materializeGitWorkspaceCheckoutAtPath({
             repoRoot: input.repoRoot,
+            includeSourceRoot: input.includeSourceRoot,
             targetPath: await resolveGitExistingBranchWorktreePath({
                 worktreesRoot: input.worktreesRoot ?? input.repoRoot,
                 branchName,
@@ -1063,6 +1069,7 @@ export async function createGitWorkspaceCheckoutAtDefaultPath(
         try {
             const materialized = await materializeGitWorkspaceCheckoutAtPath({
                 repoRoot: input.repoRoot,
+                includeSourceRoot: input.includeSourceRoot,
                 targetPath: candidateTargetPath,
                 displayName: candidateBranchName,
                 baseRef: normalizedBaseRef,
