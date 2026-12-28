@@ -99,6 +99,12 @@ export type BundledPluginTranslationKey =
     | 'discord.automation.messageSource.setup.description'
     | 'discord.automation.messageSource.setup.submit'
     | 'discord.automation.messageSource.setup.title'
+    | 'forgeCi.annotations.more'
+    | 'forgeCi.artifacts.more'
+    | 'forgeCi.jobs.more'
+    | 'forgeCi.log.copyLoaded'
+    | 'forgeCi.log.jumpLoadedEnd'
+    | 'forgeCi.log.more'
     | 'forgeCi.state.rateLimited.reset'
     | 'forgeCi.state.rateLimited.title'
     | 'forgeCi.state.rateLimited.waiting'
@@ -11894,6 +11900,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "discord.automation.messageSource.setup.description",
   "discord.automation.messageSource.setup.submit",
   "discord.automation.messageSource.setup.title",
+  "forgeCi.annotations.more",
+  "forgeCi.artifacts.more",
+  "forgeCi.jobs.more",
+  "forgeCi.log.copyLoaded",
+  "forgeCi.log.jumpLoadedEnd",
+  "forgeCi.log.more",
   "forgeCi.state.rateLimited.reset",
   "forgeCi.state.rateLimited.title",
   "forgeCi.state.rateLimited.waiting",

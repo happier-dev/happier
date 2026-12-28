@@ -503,7 +503,6 @@ export const SETTINGS_DISCOVERY_ENGLISH_TITLE_ALIASES: Readonly<Record<string, s
   "server.retention.automationRuns": "Workflow runs",
   "session.clearStatus": "Clear status",
   "session.follow.editor.title": "Follow this session",
-  "session.toolCallActions.title": "Tool calls",
   "session.transcriptNavigation.title": "Navigate",
   "session.workState.goal.resume": "Resume",
   "sessionCoordinator.menu.answers": "Answers questions",
