@@ -192,9 +192,11 @@ function validate(
         }
         seen.add(environment.teamUuid);
     }
-    if (!isValidWindowPolicy(configuration.scanWindowPolicy)
-        || !isValidWindowPolicy(configuration.detailWindowPolicy)) {
-        return 'invalidWindowPolicy';
+    for (const window of [configuration.scanWindowPolicy, configuration.detailWindowPolicy]) {
+        if (!isValidWindowPolicy(window)
+            || (window.kind === 'exact' && Date.parse(window.from) > Date.parse(window.to))) {
+            return 'invalidWindowPolicy';
+        }
     }
     return null;
 }

@@ -338,6 +338,83 @@ describe('the mounted PostHog PRs & Issues settings page', () => {
     }));
   });
 
+  it.each(['scanWindowPolicy', 'detailWindowPolicy'] as const)(
+    'blocks a reversed exact window for %s and reopens the corrected window',
+    async policy => {
+      const initial = { kind: 'exact', from: '2026-07-01', to: '2026-07-15' };
+      if (policy === 'scanWindowPolicy') configuredScanWindow = initial;
+      else configuredDetailWindow = initial;
+
+      const open = async () => {
+        const page = await mountSettings();
+        await act(async () => { await page.press(await page.getByRole('button', { name: 'Add Example organization to PRs & Issues' })); });
+        return page;
+      };
+      const fromField = () => document.querySelector<HTMLInputElement>('input[aria-label^="From ("]')!;
+      const updateFrom = async (value: string) => {
+        const field = fromField();
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      };
+      const page = await open();
+      await updateFrom('2026-07-16');
+      expect((await page.getByRole('button', { name: 'Save selection' })).state?.disabled).toBe(true);
+      await updateFrom('2026-07-02');
+      await act(async () => { await page.press(await page.getByRole('button', { name: 'Save selection' })); });
+      const write = recorded.find(entry => (entry.action as { localId?: string }).localId === 'sources/administer-v1');
+      const { draft } = write?.input as { draft: { configuration: { token: string } } };
+      const saved = JSON.parse(draft.configuration.token);
+      expect(saved[policy]).toEqual({ ...initial, from: '2026-07-02' });
+
+      // The settings host returns the saved source token when the editor mounts again.
+      configuredScanWindow = saved.scanWindowPolicy;
+      configuredDetailWindow = saved.detailWindowPolicy;
+      await page.dispose();
+      mounted.splice(mounted.indexOf(page), 1);
+      await open();
+      expect(fromField().value).toBe('2026-07-02');
+    },
+  );
+
+  it('opens a saved reversed window in the existing editor and saves the corrected dates', async () => {
+    const sourceInstanceId = 'c60446a3-7915-4902-9517-2e36703a8832';
+    const organizationUuid = '00000000-0000-4000-8000-0000000000a1';
+    const reversed = { kind: 'exact', from: '2026-07-16', to: '2026-07-15' };
+    const page = await mountSettings(async ({ action, input, signal }) => {
+      if (typeof action !== 'string' && action.localId === TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1.localId) {
+        return { kind: 'read', status: 'complete', instances: [{
+          v: 1, lifecycle: 'active', configured: {
+            v: 1, instance: { source: { pluginId: POSTHOG_PLUGIN_ID, localId: POSTHOG_SOURCE_CONTRIBUTION_ID }, sourceInstanceId },
+            binding: accountBinding, localInstanceKey: `posthog-org:https://eu.posthog.com:${organizationUuid}`,
+            locator: { v: 1, displayLabel: 'Example organization' },
+            configuration: { v: 1, token: JSON.stringify({
+              v: 1, organizationUuid, include: { kind: 'all' }, environments: [],
+              scanWindowPolicy: reversed, detailWindowPolicy: configuredDetailWindow,
+            }) },
+          },
+        }] };
+      }
+      return executeAction({ action, input, signal });
+    });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Update Example organization from the provider' })); });
+
+    const from = document.querySelector<HTMLInputElement>('input[aria-label^="From ("]');
+    expect(from?.value).toBe(reversed.from);
+    expect(document.querySelector<HTMLInputElement>('input[aria-label^="Until ("]')?.value).toBe(reversed.to);
+    expect((await page.getByRole('button', { name: 'Save selection' })).state?.disabled).toBe(true);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(from, '2026-07-14');
+      from?.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Save selection' })); });
+    const write = recorded.find(entry => (entry.action as { localId?: string }).localId === 'sources/administer-v1');
+    expect(write?.input).toMatchObject({ kind: 'reconfigure', sourceInstanceId });
+    const { draft } = write?.input as { draft: { configuration: { token: string } } };
+    expect(JSON.parse(draft.configuration.token).scanWindowPolicy).toEqual({ ...reversed, from: '2026-07-14' });
+  });
+
   it('loads a later organization page only when the user asks', async () => {
     const page = await mountSettings();
     await act(async () => {
