@@ -1,3 +1,4 @@
+import type { SshCommandFailurePhase } from '@happier-dev/protocol/ssh/commandFailure';
 import { createHash, randomUUID } from 'node:crypto';
 import { readDatabaseUpgradeOutput } from '../firstPartyRuntime/databaseUpgradeProgress.js';
 import { existsSync } from 'node:fs';
@@ -192,6 +193,7 @@ type RemoteDeps = Readonly<{
   runRemoteText: (params: Readonly<{
     ssh: SystemTaskSshConnectionConfig;
     remoteCommand: string;
+    phase?: SshCommandFailurePhase;
     knownHostsMode?: 'app' | 'system';
     timeoutMs?: number | null;
     signal?: AbortSignal;
@@ -2301,14 +2303,16 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     } : {};
 
     const { buildRemoteBootstrapCommand } = await loadRemoteBootstrapCommandBuilder();
+    const phase = 'relay.runtime.install';
     const result = await deps.runRemoteText({
+      phase,
       ssh: params.ssh,
       knownHostsMode,
       onStderrChunk: readDatabaseUpgradeOutput(params.parsed.onDatabaseUpgradeLine),
       // Let the remote installer finish its migrations or report its own result.
       timeoutMs: null,
       remoteCommand: buildRemoteBootstrapCommand({
-        label: 'relay.runtime.install',
+        label: phase,
         serverUrl: DEFAULT_HAPPIER_CLOUD_SERVER_URL,
         channel: getReleaseRingPublicLabel(channel),
         installedBinaryPath: installedCli.binaryPath,
@@ -2321,23 +2325,35 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         },
       }),
       ...(params.parsed.signal ? { signal: params.parsed.signal } : {}),
+    }).catch(async (error: unknown) => {
+      const { OpenSshExecutionError } = await import('../ssh/openSshRunner.js');
+      if (!(error instanceof OpenSshExecutionError)) throw error;
+      const { sshCommandFailure } = await import('../systemTasks/ssh/sshCommandFailure.js');
+      throw sshCommandFailure(error, undefined, phase);
     });
-
     const envelope = parseJsonLinesBestEffort<{
       ok?: unknown;
       kind?: unknown;
+      error?: { code?: unknown; message?: unknown };
       data?: { relayUrl?: unknown; mode?: unknown; keptInstalledVersion?: unknown };
-      error?: { message?: unknown };
     }>(result.stdout);
-    if (result.status !== 0 || envelope?.ok !== true || envelope.kind !== 'relay_host_install') {
-      const remoteMessage = typeof envelope?.error?.message === 'string'
-        ? envelope.error.message.trim()
-        : '';
-      throw new Error(
-        remoteMessage
-        || result.stderr.trim()
-        || 'Installing the Home on the remote computer failed',
-      );
+    if (envelope?.ok === false && typeof envelope.error?.message === 'string' && envelope.error.message.trim()) {
+      const [{ readActionErrorCodeV1 }, { redactSshText }, { SystemTaskExecutionError }] = await Promise.all([
+        import('@happier-dev/protocol/actions/actionErrorClassV1'),
+        import('../ssh/openSshTransport.js'),
+        import('../systemTasks/runSystemTask.js'),
+      ]);
+      const code = readActionErrorCodeV1(envelope.error) ?? 'unknown_error';
+      const message = redactSshText(envelope.error.message.trim());
+      throw new SystemTaskExecutionError(code, `${message} (phase ${phase}; exitStatus ${result.status})`);
+    }
+    if (result.status !== 0) {
+      const { sshCommandFailure } = await import('../systemTasks/ssh/sshCommandFailure.js');
+      throw sshCommandFailure(result.stderr || result.stdout, result, phase);
+    }
+    if (envelope?.ok !== true || envelope.kind !== 'relay_host_install') {
+      const { sshCommandError } = await import('../systemTasks/ssh/sshCommandFailure.js');
+      throw sshCommandError('ssh_invalid_response', result, phase);
     }
 
     const relayUrl = typeof envelope.data?.relayUrl === 'string'

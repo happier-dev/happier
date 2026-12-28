@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
+import type { OpenSshExecutionErrorCode } from '@happier-dev/protocol/ssh/commandFailure';
 
 import {
   buildOpenScpCommand,
@@ -15,27 +16,25 @@ export type OpenSshCommandResult = Readonly<{
   stderr: string;
 }>;
 
-export type OpenSshExecutionErrorCode =
-  | 'aborted'
-  | 'timed_out'
-  | 'input_limit_exceeded'
-  | 'output_limit_exceeded'
-  | 'spawn_failed'
-  | 'command_failed';
+export type { OpenSshExecutionErrorCode } from '@happier-dev/protocol/ssh/commandFailure';
 
 export class OpenSshExecutionError extends Error {
   readonly code: OpenSshExecutionErrorCode;
   readonly status?: number;
+  readonly stdoutPresent?: boolean;
+  readonly stderrPresent?: boolean;
 
   constructor(
     code: OpenSshExecutionErrorCode,
     message: string,
-    options: Readonly<{ status?: number; cause?: unknown }> = {},
+    options: Readonly<{ status?: number; stdoutPresent?: boolean; stderrPresent?: boolean; cause?: unknown }> = {},
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'OpenSshExecutionError';
     this.code = code;
     if (options.status !== undefined) this.status = options.status;
+    if (options.stdoutPresent !== undefined) this.stdoutPresent = options.stdoutPresent;
+    if (options.stderrPresent !== undefined) this.stderrPresent = options.stderrPresent;
   }
 }
 
@@ -121,15 +120,19 @@ export async function runOpenSshCommand(params: Readonly<{
         // The process may already have exited. The terminal event remains authoritative.
       }
     };
-    const rejectOnce = (error: OpenSshExecutionError) => {
+    const observedOutput = () => ({
+      stdoutPresent: stdoutBytes > 0 ? true : undefined,
+      stderrPresent: stderrBytes > 0 ? true : undefined,
+    });
+    const rejectOnce = (code: OpenSshExecutionErrorCode, message: string) => {
       if (settled) return;
       settled = true;
       cleanup();
       kill();
-      rejectPromise(error);
+      rejectPromise(new OpenSshExecutionError(code, message, observedOutput()));
     };
     const onAbort = () => {
-      rejectOnce(new OpenSshExecutionError('aborted', `${params.errorPrefix}: cancelled.`));
+      rejectOnce('aborted', `${params.errorPrefix}: cancelled.`);
     };
     const capture = (stream: 'stdout' | 'stderr', chunk: Buffer | string) => {
       if (settled) return;
@@ -137,10 +140,10 @@ export async function runOpenSshCommand(params: Readonly<{
       if (stream === 'stdout') {
         stdoutBytes += bytes.length;
         if (stdoutBytes > maxStdoutBytes) {
-          rejectOnce(new OpenSshExecutionError(
+          rejectOnce(
             'output_limit_exceeded',
             `${params.errorPrefix}: stdout exceeded the ${maxStdoutBytes}-byte capture limit.`,
-          ));
+          );
           return;
         }
         stdoutChunks.push(bytes);
@@ -160,10 +163,10 @@ export async function runOpenSshCommand(params: Readonly<{
       }
       stderrBytes += bytes.length;
       if (stderrBytes > maxStderrBytes) {
-        rejectOnce(new OpenSshExecutionError(
+        rejectOnce(
           'output_limit_exceeded',
           `${params.errorPrefix}: stderr exceeded the ${maxStderrBytes}-byte capture limit.`,
-        ));
+        );
         return;
       }
       stderrChunks.push(bytes);
@@ -181,10 +184,10 @@ export async function runOpenSshCommand(params: Readonly<{
       child.stdin?.end(params.input);
     }
     child.once('error', (error) => {
-      rejectOnce(new OpenSshExecutionError(
+      rejectOnce(
         'spawn_failed',
         `${params.errorPrefix}: ${redactSshText(error.message || params.redactedLabel || params.command)}`,
-      ));
+      );
     });
     child.once('close', (code, signal) => {
       if (settled) return;
@@ -194,6 +197,7 @@ export async function runOpenSshCommand(params: Readonly<{
         rejectPromise(new OpenSshExecutionError(
           'command_failed',
           `${params.errorPrefix}: process terminated${signal ? ` (${signal})` : ' without an exit status'}.`,
+          observedOutput(),
         ));
         return;
       }
@@ -210,7 +214,7 @@ export async function runOpenSshCommand(params: Readonly<{
           redactedDetail
             ? `${params.errorPrefix}: ${redactedDetail}`
             : `${params.errorPrefix}: ${params.redactedLabel ?? params.command}`,
-          { status },
+          { status, stdoutPresent: Boolean(stdout.trim()), stderrPresent: Boolean(stderr.trim()) },
         ));
         return;
       }
@@ -232,10 +236,10 @@ export async function runOpenSshCommand(params: Readonly<{
     }
     if (timeoutMs !== null) {
       timeout = setTimeout(() => {
-        rejectOnce(new OpenSshExecutionError(
+        rejectOnce(
           'timed_out',
           `${params.errorPrefix}: timed out after ${timeoutMs} ms.`,
-        ));
+        );
       }, timeoutMs);
     }
   });

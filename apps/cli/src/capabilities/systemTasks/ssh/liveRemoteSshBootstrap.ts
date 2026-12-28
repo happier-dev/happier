@@ -331,6 +331,7 @@ async function runSshPosixCommandResult(params: Readonly<{
   knownHostsPath?: string;
   knownHostsMode?: 'app' | 'system';
   shellCommand: string;
+  phase?: SshCommandFailurePhase;
   signal?: AbortSignal;
   timeoutMs?: number | null;
   onStdoutChunk?: (text: string) => void;
@@ -344,6 +345,7 @@ async function runSshPosixCommandResult(params: Readonly<{
     knownHostsPath: params.knownHostsPath,
     knownHostsMode: params.knownHostsMode,
     remoteCommand: ['bash', '-lc', safeBashSingleQuote(params.shellCommand)],
+    phase: params.phase,
     signal: params.signal,
     timeoutMs: params.timeoutMs,
     onStdoutChunk: params.onStdoutChunk,
@@ -411,7 +413,7 @@ async function installRemoteRelayRuntimeUsingSharedEngine(params: Readonly<{
         arch: systemTasks.normalizeRemoteReleaseArch(preflight.arch),
       };
     },
-    runRemoteText: async ({ ssh, remoteCommand, knownHostsMode, onStderrChunk, timeoutMs }) => {
+    runRemoteText: async ({ ssh, remoteCommand, knownHostsMode, phase, onStderrChunk, timeoutMs }) => {
       const transportKnownHostsPath = knownHostsMode === 'app' ? params.knownHostsPath : undefined;
       return runSshPosixCommandResult({
         ssh,
@@ -419,6 +421,7 @@ async function installRemoteRelayRuntimeUsingSharedEngine(params: Readonly<{
         knownHostsPath: transportKnownHostsPath,
         knownHostsMode,
         shellCommand: remoteCommand,
+        phase,
         signal: params.signal,
         timeoutMs,
         onStderrChunk,

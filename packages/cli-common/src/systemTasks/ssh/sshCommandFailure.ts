@@ -25,9 +25,10 @@ export function sshCommandFailure(failure: string | Error, result?: RemoteFirstP
   }>): SystemTaskExecutionError {
   const diagnostic = failure instanceof Error ? failure.message : failure;
   const code = readOpenSshSignInFailure(diagnostic, options?.login)?.code ?? 'ssh_command_failed';
-  if (!result && failure instanceof OpenSshExecutionError && failure.status !== undefined) {
+  if (!result && failure instanceof OpenSshExecutionError) {
     return new SystemTaskExecutionError(code, formatSshCommandFailure(code, {
-      phase: phase ?? 'ssh.command', exitStatus: failure.status,
+      phase, exitStatus: failure.status, stdoutPresent: failure.stdoutPresent, stderrPresent: failure.stderrPresent,
+      ...(code === 'ssh_command_failed' ? { reason: failure.code } : {}),
     }));
   }
   return sshCommandError(code, result, phase, code === 'ssh_command_failed' ? options?.serviceReason : undefined);

@@ -195,7 +195,7 @@ function sanitizeRelocationTransferError(error: unknown, uploadLocator: string):
 function explainSilentRelocationSshFailure(error: unknown, step: string): unknown {
   if (!(error instanceof SystemTaskExecutionError) || error.code !== 'ssh_command_failed'
     || !/; exitStatus unknown[;)]/u.test(error.message)
-    || /; (?:stdout|stderr)Present true\b/u.test(error.message)) return error;
+    || /; (?:stdout|stderr)Present true\b|; reason /u.test(error.message)) return error;
   return new SystemTaskExecutionError(error.code,
     `${error.message} The move stopped while ${step}. Check that you can sign in to the destination over SSH and that its Home storage has free space.`,
     { cause: error, details: error.details },

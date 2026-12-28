@@ -50,7 +50,9 @@ const phases = ['ssh.command', 'preflight.platform', 'server.configure', 'auth.s
     'daemon.service.stop', 'daemon.service.restart', 'relay.runtime.install', 'relay.host.uninstall'] as const;
 export type SshCommandFailurePhase = typeof phases[number];
 const launchctlReasons = ['launchctl_io_error', 'launchctl_domain_unsupported', 'launchctl_service_missing'] as const;
-export type SshCommandFailureReason = typeof launchctlReasons[number];
+const openSshExecutionReasons = ['aborted', 'timed_out', 'input_limit_exceeded', 'output_limit_exceeded', 'spawn_failed', 'command_failed'] as const;
+export type OpenSshExecutionErrorCode = typeof openSshExecutionReasons[number];
+export type SshCommandFailureReason = typeof launchctlReasons[number] | OpenSshExecutionErrorCode;
 type ProcessFacts = Partial<Pick<ManagedBootstrapFailureDetailsV1, 'exitStatus' | 'stdoutPresent' | 'stderrPresent'>>;
 
 // Identifiers are admitted from known CLI producers, never arbitrary JSON code fields.
@@ -279,13 +281,14 @@ export function readSshCommandFailure(code: unknown, message?: unknown): Readonl
     const match = /^ \(phase ([a-zA-Z.]+); exitStatus (-?\d+|unknown); stdoutPresent (true|false|unknown); stderrPresent (true|false|unknown)(?:; reason ([a-z_]+))?(?:; guestCliCode ([A-Za-z][A-Za-z0-9_.-]{1,63})(?:; serviceStep ([a-z_]+); serviceStepStatus ([a-z_]+)(?:; serviceReason ([a-z_]+))?)?)?\)$/u.exec(suffix);
     const phase = match && phases.find(phase => phase === match[1]);
     const exitStatus = match?.[2] === 'unknown' ? undefined : match ? Number(match[2]) : NaN;
-    const reason = launchctlReasons.find(reason => reason === match?.[5]);
+    const reason = member(openSshExecutionReasons, match?.[5])
+        ?? (phase?.startsWith('daemon.service.') ? member(launchctlReasons, match?.[5]) : undefined);
     const guestCliCode = member(serviceCodes, match?.[6]);
     const serviceStep = member(serviceSteps, match?.[7]);
     const serviceStepStatus = member(serviceStatuses, match?.[8]);
     const serviceReason = member(serviceReasons, match?.[9]);
     if (!match || !phase || exitStatus !== undefined && !Number.isSafeInteger(exitStatus)
-        || match[5] && (!reason || known !== 'ssh_command_failed' || !phase.startsWith('daemon.service.'))
+        || match[5] && (!reason || known !== 'ssh_command_failed')
         || match[6] && (!guestCliCode || known !== 'ssh_command_failed' || !phase.startsWith('daemon.service.'))
         || match[7] && (!serviceStep || !serviceStepStatus) || match[9] && !serviceReason) return { code: known, message: base };
     return { code: known, message: formatSshCommandFailure(known, { phase, exitStatus, reason, guestCliCode, serviceStep, serviceStepStatus, serviceReason,
