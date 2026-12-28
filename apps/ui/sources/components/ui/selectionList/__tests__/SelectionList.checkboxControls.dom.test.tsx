@@ -4,6 +4,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { SessionServerStartSpawnDraftV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { installWebLayoutBridge } from '@/dev/testkit/render/measureWebLayout';
 
 import type { SelectionListOption, SelectionListStep, SelectionListVirtualizedOptionSource } from '../_types';
@@ -28,6 +30,8 @@ vi.mock('@legendapp/list/react-native', async () =>
 installWebLayoutBridge();
 const { ACTION_FAMILIES, ActionPickerConsumer, EMPTY_DRAFT, familyTitle, isGrantable } = await import('./actionPickerConsumer.testSupport');
 const { SelectionList } = await import('../SelectionList');
+const { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSource } =
+    await import('@/components/sessions/authoring/ContextualStartComposer');
 const { View } = await import('react-native');
 const { GRID_CELL_ROLE } = await import('../buildSelectionListOptionA11yProps');
 const { IconButton } = await import('@/components/ui/buttons/IconButton');
@@ -462,6 +466,39 @@ describe('a checkbox list whose options keep their own mark', () => {
         who.key(who.input(), ' ');
         expect(who.showAll).toHaveBeenCalledTimes(1);
     });
+});
+
+it('moves from the second added reviewer to its Change control with ArrowDown and Tab', () => {
+    const accountLifetime: ServerAccountScopeLifetime = {
+        scope: { serverId: 'review-home', accountId: 'owner' },
+        isCurrent: () => true,
+        onRetire: () => ({ dispose() {} }),
+    };
+    const selected = ['First reviewer', 'Second reviewer'].map(title => ({
+        kind: 'model' as const,
+        launch: SessionServerStartSpawnDraftV1Schema.parse({
+            executionTarget: { serverId: accountLifetime.scope.serverId, machineId: 'review-machine' },
+            directory: { kind: 'path', path: '/review' }, permissionMode: 'read-only', title,
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        }),
+    }));
+    function Reviewers() {
+        const source = useContextualStartParticipantSource({
+            accountLifetime, enabled: true, selected, query: 'reviewer', sessionsContext: '',
+            showWhere: false, question: '', onChoose() {}, onReplace() {}, onProject() {}, onQuestionChange() {},
+        });
+        const model = useContextualStartComposer(source, { who: ['newAgent'], machine: 'fixed', folder: 'fixed' });
+        return <ContextualStartComposerBody model={model} form="short" />;
+    }
+    const dom = mount(<Reviewers />);
+    const second = dom.must('contextual-start-who:contextual-start-who:option-wrapper:who:added:1');
+    const change = second.querySelector('[data-testid="second-opinion.change-model"]');
+    expect(change).not.toBeNull();
+    const search = dom.must('contextual-start-who:header:input');
+    search.focus();
+    expect(dom.key(search, 'ArrowDown').defaultPrevented).toBe(true);
+    expect(dom.key(search, 'Tab').defaultPrevented).toBe(true);
+    expect(change!.contains(document.activeElement)).toBe(true);
 });
 
 describe('SelectionList multiple selection without inline controls', () => {

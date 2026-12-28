@@ -400,7 +400,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             const shown = resolveExecutableModelParticipantDisplay(launch, addedMachines ?? []);
             const recipeSummary = formatRecipeSummary(launch, addedMachines ?? []);
             return {
-                id: `who:added:${index}`, testID: 'second-opinion.selected-model-row',
+                id: `who:added:${index}`,
                 icon: <SessionAgentCatalogIdentityIcon agentId={shown.agentId ?? launch.agentTarget.identity.localId}
                     machineId={launch.executionTarget.machineId} serverId={launch.executionTarget.serverId} size={ICON_SIZE.md} />,
                 label: addedLabels[index] ?? t('session.collaboration.discussion.heldParticipant'),
