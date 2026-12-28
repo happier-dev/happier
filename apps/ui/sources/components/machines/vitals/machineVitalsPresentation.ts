@@ -641,8 +641,8 @@ export function buildMachineVitalsTimeline(
 }
 
 /**
- * A service's CPU and memory over a range (service page), from the history's per-service points: drawn through the
- * Machine's own timeline rules (gaps, buckets, range start). Null when the answer carries no point for this service.
+ * A service's CPU and memory use the daemon's fixed history buckets, including unobserved buckets.
+ * Null when the answer carries no measurement for this service.
  * A service's CPU may exceed one core (100%); its network is the Machine's and is never drawn as the service's.
  */
 export function buildMachineServiceTimeline(input: Readonly<{
@@ -650,16 +650,17 @@ export function buildMachineServiceTimeline(input: Readonly<{
   serviceId: string;
   history: MachineVitalsHistoryV1 | null;
 }>): MachineVitalsTimeline | null {
-  const service = input.history?.service;
-  if (!input.history || !service || service.serviceId !== input.serviceId) return null;
-  return buildMachineVitalsTimeline({
-    range: input.range,
-    samples: NO_LIVE_TIMELINE_SAMPLES,
-    history: { ...input.history, points: service.points.map((point) => point && {
+  const { history, range, serviceId } = input;
+  const service = history?.service;
+  if (history?.range !== range || service?.serviceId !== serviceId) return null;
+  const { points, lastMeasuredT } = projectHistoryPoints(range, {
+    ...history,
+    points: service.points.map((point) => point && {
       t: point.t, cpu: point.cpuPercent, cpuMax: point.cpuMaxPercent, mem: point.memoryBytes, memMax: point.memoryMaxBytes,
       lvl: 'not_reported' as const, swp: null, rx: null, tx: null,
-    }) },
+    }),
   });
+  return lastMeasuredT === -1 ? null : { start: points[0]!.t, end: points.at(-1)!.t, points };
 }
 
 /** A service chart's scale: CPU at least one core (0–100 %) and up to the next round step above it; memory to its round step. */
