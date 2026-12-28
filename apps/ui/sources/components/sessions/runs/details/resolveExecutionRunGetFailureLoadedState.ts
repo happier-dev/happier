@@ -1,4 +1,5 @@
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { isSessionRunHostAbsentFailure } from '@/sync/ops/sessionExecutionRuns';
 
 import type {
     ExecutionRunDaemonFallback,
@@ -29,19 +30,13 @@ function readExecutionRunGetErrorLike(input: unknown): ExecutionRunGetErrorLike 
     };
 }
 
-function isRunHostUnavailableError(input: unknown): boolean {
-    const errorLike = readExecutionRunGetErrorLike(input);
-    if (String(errorLike.errorCode ?? '') === 'RPC_METHOD_NOT_AVAILABLE') return true;
-    if (errorLike.errorCode === 'target_unavailable') return true;
-    return /rpc method not available/i.test(String(errorLike.error ?? ''));
-}
-
 export function resolveExecutionRunGetFailureLoadedState(params: Readonly<{
     result: unknown;
     transcriptFallback?: ExecutionRunTranscriptFallback | null;
     daemonFallback?: ExecutionRunDaemonFallback | null;
 }>): ExecutionRunDetailsLoadedFallbackState | null {
-    if (isRunHostUnavailableError(params.result)) {
+    const { errorCode, error } = readExecutionRunGetErrorLike(params.result);
+    if (isSessionRunHostAbsentFailure(errorCode) || (errorCode === undefined && /rpc method not available/i.test(error ?? ''))) {
         if (params.daemonFallback) {
             return {
                 status: 'loaded',
@@ -61,8 +56,7 @@ export function resolveExecutionRunGetFailureLoadedState(params: Readonly<{
         return null;
     }
 
-    const errorLike = readExecutionRunGetErrorLike(params.result);
-    if (String(errorLike.errorCode ?? '') === 'execution_run_not_found' && params.transcriptFallback) {
+    if (errorCode === 'execution_run_not_found' && params.transcriptFallback) {
         return {
             status: 'loaded',
             run: params.transcriptFallback.run,

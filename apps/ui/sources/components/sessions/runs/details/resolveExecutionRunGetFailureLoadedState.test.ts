@@ -36,7 +36,8 @@ describe('resolveExecutionRunGetFailureLoadedState', () => {
         });
     });
 
-    it('prefers daemon fallback when execution.run.get is unavailable and daemon state exists', () => {
+    it.each(['RPC_METHOD_NOT_AVAILABLE', 'execution_run_target_unavailable'])(
+        'retains transcript output alongside daemon state when the Run host returns %s', (errorCode) => {
         const daemonFallback = {
             run: {
                 ...transcriptFallback.run,
@@ -47,8 +48,7 @@ describe('resolveExecutionRunGetFailureLoadedState', () => {
 
         expect(resolveExecutionRunGetFailureLoadedState({
             result: {
-                error: 'RPC method not available',
-                errorCode: 'RPC_METHOD_NOT_AVAILABLE',
+                errorCode,
             },
             transcriptFallback,
             daemonFallback,

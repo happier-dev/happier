@@ -3220,6 +3220,20 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(mutationMethods.flatMap(method => calls(method))).toEqual([]);
         expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toEqual([]);
     });
+    it('opens retained evidence when an attached Run host is unavailable', async () => {
+        runState = liveRun();
+        publishMarker('succeeded');
+        getReply = async () => ({
+            ok: false, error: 'Run target unavailable', errorCode: 'execution_run_target_unavailable',
+        });
+        await mount();
+        await vi.waitFor(() => expect(screen.findByTestId('session-run-details-loading')).toBeNull());
+        expect(screen.findByTestId('session-run-details-load-error-action')).toBeNull();
+        expect(info().run).toMatchObject({ runId: 'run_1', status: 'succeeded' });
+        expect(screen.findAllByType(SessionMessageDetailsView)).toHaveLength(1);
+        expect(composer()).toHaveLength(0);
+        expect(info().stopAction).toBeNull();
+    });
     it.each(['panel', 'screen'] as const)('opens a stopped Run from Work transcript evidence in the %s after its parent stops', async presentation => {
         runState = createRun({ status: 'cancelled', finishedAtMs: 2 });
         publishMarker('cancelled');
