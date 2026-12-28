@@ -60,8 +60,8 @@ export function createCuaLocalSandbox(native: CuaNativeClient) {
                 const forked = await native.effect(['--embedded', 'sandbox', 'fork',
                     cuaPreparedNames(launch.preparedOperationId).checkpoint, name], signal);
                 if (forked.kind !== 'success') return { kind: 'unknown' as const, recovery };
-                const observed = await inspect(resource, signal);
-                return observed.existence === 'present' && observed.power === 'running' && cuaLocalImageMatches('sandbox', observed.imageId, launch.imageId)
+                const observed = await inspect(resource, signal).catch(() => undefined);
+                return observed?.existence === 'present' && observed.power === 'running' && cuaLocalImageMatches('sandbox', observed.imageId, launch.imageId)
                     ? { kind: 'bound' as const, resource } : { kind: 'unknown' as const, recovery };
             }
             // Native open() otherwise follows CUA_DAEMON or daemon discovery.

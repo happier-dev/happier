@@ -873,7 +873,7 @@ describe('portable managed reconciliation', () => {
                 nativeCause: { httpStatusClass: '5xx' } } })]);
     });
 
-    it.each(['absent', 'present', 'unavailable'] as const)('settles a recovered identity from its exact %s inspection in one Home report', async availability => {
+    it.each(['absent', 'present', 'unavailable'] as const)('keeps a recovered identity bound with its exact %s inspection in one Home report', async availability => {
         const initial = ManagedMachineFullV1Schema.parse({ ...machine, allocation: 'may-exist' });
         const run = boundary(initial);
         const reports: unknown[] = [];
@@ -890,10 +890,10 @@ describe('portable managed reconciliation', () => {
                 ? { kind: 'bound', resource } : { observedAt: 20, availability,
                     ...(availability === 'unavailable' ? { reason: 'provider_unavailable' } : {}) } }),
         });
-        expect(result.allocation).toBe(availability === 'absent' ? 'confirmed-absent' : 'bound');
+        expect(result).toMatchObject({ allocation: 'bound', resource });
         expect(result.observation).toMatchObject({ availability,
             ...(availability === 'absent' ? { reason: 'managed_not_found' } : {}) });
-        expect(reports).toHaveLength(1); // One exact read decides the recovered fact before persistence.
+        expect(reports).toHaveLength(1);
     });
 
     it.each<AcquireResultV1>([

@@ -35,13 +35,14 @@ function countInputAdmissions<T extends object>(input: T, key: keyof T) {
 }
 async function harness(options: { lostCreateReply?: boolean; cleanupFailure?: 'registry' | 'delete-reply'; cliVersion?: string;
     cliMissing?: boolean; cliStatusFailed?: boolean; noAccount?: boolean; cloudConnected?: boolean; cloudStatusUnreadable?: boolean;
-    authoredFailure?: PluginError; failCommand?: 'create' | 'status' } = {}) {
+    failFirstStatusAfterCreate?: boolean; authoredFailure?: PluginError; failCommand?: 'create' | 'status' } = {}) {
     const actions = new Map<string, ActionHandler>();
     const processRequests: PluginExecSpawnRequest[] = [];
     const copiedBytes: Buffer[] = [];
     const purposes: string[] = [];
     let created = false, suspended = false;
     let hideCreatedOnce = false;
+    let failedStatus = false;
     const row = { provider: 'aws', id: 'i-owned', type: 'instance', sandbox: `aws:${name}`,
         machine: options.cleanupFailure ? 'relay-owned' : '', region: 'us-west-2', state: 'running', expires: '', expired: false };
     // Registration, captured accounts and native processes are external host
@@ -64,6 +65,10 @@ async function harness(options: { lostCreateReply?: boolean; cleanupFailure?: 'r
             const args = request.args ?? [];
             if (options.authoredFailure && options.failCommand && args.includes(options.failCommand)) throw options.authoredFailure;
             if (args.includes('status')) {
+                if (created && options.failFirstStatusAfterCreate && !failedStatus) {
+                    failedStatus = true;
+                    throw new PluginError({ code: 'host_access_denied' });
+                }
                 if (options.cloudStatusUnreadable) throw new Error('Native status unavailable');
                 if (options.cloudConnected === false) return processResult({ providers: [{ ...nativeProvider, connected: false }], resources: [] });
                 const resources = created && !hideCreatedOnce ? [row] : [];
@@ -114,6 +119,16 @@ describe('activated Cua remote contributions', () => {
         await expect(acquire.invoke('byoc-acquire', { launch: byocLaunch, managedId })).rejects.toBe(refusal);
         const recovery = await harness({ authoredFailure: refusal, failCommand: 'status' });
         await expect(recovery.invoke('byoc-reconcile', { nativeOperation: { launch: byocLaunch, sandboxId: `aws:${name}` } })).rejects.toBe(refusal);
+    });
+    it('retains accepted BYOC compute when the first native status read fails', async () => {
+        const h = await harness({ failFirstStatusAfterCreate: true });
+        const acquired = await h.invoke('byoc-acquire', { launch: byocLaunch, managedId }) as {
+            kind: string; nativeOperationRef: { value: unknown };
+        };
+        expect(acquired).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { sandboxId: `aws:${name}` } } });
+        expect(await h.invoke('byoc-reconcile', { nativeOperation: acquired.nativeOperationRef.value }))
+            .toMatchObject({ kind: 'bound', resource: { value: { sandboxId: `aws:${name}`, nativeResourceId: 'i-owned' } } });
+        expect(h.processRequests.filter(request => request.args?.includes('create'))).toHaveLength(1);
     });
     it('qualifies the offered BYOC launch through its registered acquire role', async () => {
         const h = await harness();

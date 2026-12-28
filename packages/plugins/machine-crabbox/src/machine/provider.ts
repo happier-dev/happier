@@ -52,9 +52,7 @@ export function createCrabboxProvider(options: Readonly<{
           return { kind: 'bound', resource: { origin: 'created' as const, contributionRef, schemaVersion: 1, value: observed.resource } };
         }
         return { ...pending(), ...(observed.nativeCause ? { nativeCause: observed.nativeCause } : {}) };
-      } catch (error) { return projectMachineProvisionerActionFailure(error, () => {
-        return crabboxErrorCode(error) === 'native_identity_mismatch' ? { kind: 'rejected', code: 'resource_mismatch' } : pending(error);
-      }); }
+      } catch (error) { return projectMachineProvisionerActionFailure(error, () => pending(error)); }
     },
     async acquire(input: Readonly<{ launch: CrabboxLaunchV1; managedId?: string; bootstrapPublicKey?: string }>): Promise<MachineProvisionerAcquireResultV1<CrabboxResourceV1, CrabboxResourceV1>> {
       const parsed = CrabboxLaunchV1Schema.safeParse(input.launch);

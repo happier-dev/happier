@@ -177,6 +177,27 @@ describe('credential-free native Cua preparation', () => {
         expect(native.state()).toEqual({ checkpoint: false, builder: false });
         expect(native.requests.some(request => request.args?.includes('prune'))).toBe(false);
     });
+    it.each(['sandbox', 'space'] as const)('retains the accepted prepared %s when its first info read fails', async prefix => {
+        const native = preparationHarness();
+        let failed = false;
+        const h = await activated(true, async request => {
+            if (!failed && request.args?.includes('info') && request.args.includes('local:happier-warm')) {
+                failed = true;
+                throw new PluginError({ code: 'host_access_denied' });
+            }
+            return native.run(request);
+        });
+        const built = await h.action(`${prefix}-prepare-build`)({ operationId: 'one', input: preparationInput(prefix) }, h.context);
+        expect(built).toMatchObject({ kind: 'ready' });
+        const { artifact } = built as { artifact: { value: { launch: unknown } } };
+        const acquired = await h.action(`${prefix}-acquire`)({ managedId: 'warm', launch: artifact.value.launch }, h.context);
+        expect(acquired).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { resource: { sandboxId: 'local:happier-warm' } } } });
+        if (acquired.kind !== 'pending') throw new Error('Expected retained sandbox');
+        expect(await h.action(`${prefix}-reconcile`)({ nativeOperation: acquired.nativeOperationRef.value }, h.context))
+            .toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'local:happier-warm' } } });
+        expect(native.requests.filter(request => request.args?.includes('fork') || request.args?.includes('--name=happier-warm'))).toHaveLength(1);
+    });
+
     it('preserves a Space preset with a grown QEMU disk during clean preparation', async () => {
         const native = preparationHarness();
         const h = await activated(true, native.run);
@@ -453,6 +474,36 @@ describe('consumed Cua local provisioner roles', () => {
             .toMatchObject({ kind: 'pending', nativeOperationRef: { value: { resource: {
                 sandboxId: `local:happier-${managedId}`, spaceId: `local:happier-${managedId}`, runtimeId,
             }, imageId: launch.imageId } } });
+    });
+    it('retains the created container Space when its registration reply fails', async () => {
+        const id = `local:happier-${managedId}`;
+        let registered = false;
+        const requests: PluginExecSpawnRequest[] = [];
+        const h = await activated(true, async request => {
+            requests.push(request);
+            const args = request.args ?? [];
+            if (args.includes('doctor')) return result({ ...doctor, container: { reachable: true, gvisor: false, runtimes: ['runc'] },
+                backends: [{ backend: 'container', ready: true, provisionable: false }] });
+            if (args.includes('images')) return result([{ ...images[0], local: 'container' }]);
+            if (args.includes('create') || args.includes('info')) return result({
+                id, name: `happier-${managedId}`, location: 'local', runtime: 'runc', kind: 'container',
+                image: launch.imageId, status: 'ready', state: 'running', ephemeral: false,
+            });
+            if (args.includes('add')) {
+                expect(args).toContain(id);
+                registered = true;
+                throw new PluginError({ code: 'host_access_denied' });
+            }
+            if (args.includes('ls')) return result({ spaces: registered ? [{ id, provider: 'local', image: launch.imageId }] : [] });
+            throw new Error('Unexpected native operation');
+        });
+        const acquired = await h.action('space-acquire')({ launch: { ...launch, runtimeId: 'runc' }, managedId }, h.context);
+        expect(acquired).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { resource: { sandboxId: id, spaceId: id } } } });
+        if (acquired.kind !== 'pending') throw new Error('Expected retained operation');
+        expect(await h.action('space-reconcile')({ nativeOperation: acquired.nativeOperationRef.value }, h.context))
+            .toMatchObject({ kind: 'bound', resource: { value: { sandboxId: id, spaceId: id } } });
+        expect(requests.filter(request => request.args?.includes('create'))).toHaveLength(1);
+        expect(requests.filter(request => request.args?.includes('add'))).toHaveLength(1);
     });
     it('reconciles a dropped local reply through qualified reads without another create', async () => {
         const h = await activated();

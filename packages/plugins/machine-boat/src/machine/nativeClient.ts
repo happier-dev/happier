@@ -217,7 +217,7 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
       if (operation.sandboxId) {
         const observed = await this.inspect({ sandboxId: operation.sandboxId });
         if (observed.kind === 'present' && observed.power === 'running') return { kind: 'bound', resource: { sandboxId: operation.sandboxId }, ready: true };
-        if (observed.kind === 'failed') return { kind: 'refused', code: 'native_acquire_failed' };
+        if (observed.kind === 'failed') return { kind: 'bound', resource: { sandboxId: operation.sandboxId }, ready: false };
         return observed.kind === 'pending' ? { kind: 'pending', operation }
           : { kind: 'unknown', code: 'native_resource_unavailable' };
       }

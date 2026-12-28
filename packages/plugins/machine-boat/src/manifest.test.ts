@@ -17,7 +17,7 @@ const DESTROY_RESULT_SCHEMA = defineMachineProvisionerReconciliationSchemas({
   nativeOperation: BoatNativeOperationV1Schema,
 }).destroyResult;
 
-async function activated(loseAcquireReply = false, snapshotCount = 0, createdSandbox: unknown = { id: 'bx_23456789', state: 'provisioning' }, createFailure?: { status: number; code: string }, observedState = 'ready', observedFacts: Readonly<Record<string, unknown>> = {}) {
+async function activated(loseAcquireReply = false, snapshotCount = 0, createdSandbox: unknown = { id: 'bx_23456789', state: 'provisioning' }, createFailure?: { status: number; code: string }, observedState = 'ready', observedFacts: Readonly<Record<string, unknown>> = {}, failFirstRead = false) {
   const handlers = new Map<string, ActionHandler>();
   await exports.PLUGIN.activateAccount({ actions: { register(id: string, handler: ActionHandler) { handlers.set(id, handler); return { dispose() {} }; } },
     connectedAccounts: { register() { return { dispose() {} }; } },
@@ -31,6 +31,11 @@ async function activated(loseAcquireReply = false, snapshotCount = 0, createdSan
       if (loseAcquireReply && request.method === 'POST') throw new Error('Allocation committed; reply lost');
       if (createFailure && request.method === 'POST') return { status: createFailure.status, finalUrl: request.url, headers: {},
         body: new TextEncoder().encode(JSON.stringify({ ok: false, code: createFailure.code, message: 'private vendor content' })) };
+      if (failFirstRead && path.endsWith('/sandboxes/bx_23456789') && request.method === 'GET') {
+        failFirstRead = false;
+        return { status: 429, finalUrl: request.url, headers: {},
+          body: new TextEncoder().encode(JSON.stringify({ ok: false, code: 'rate_limited' })) };
+      }
       const value = path.endsWith('/saved-snapshots') ? { ok: true, type: 'snapshot.saved.list', snapshots: Array.from({ length: snapshotCount }, (_, index) => ({
         name: `ready-${index}`, status: 'ready', sourceSandboxId: 'bx_23456789', createdAt: '2026-10-12T00:00:00Z',
       })) }
@@ -338,6 +343,21 @@ describe('Boat machine provisioner contract', () => {
     });
     expect(runtime.requests.map(request => ({ path: new URL(request.url).pathname, method: request.method })))
       .toEqual([{ path: '/api/v1/sandboxes/bx_23456789', method: 'GET' }]);
+  });
+
+  it('retains a known Boat sandbox across a throttled read and binds it even if guest startup failed', async () => {
+    const runtime = await activated(false, 0, undefined, undefined, 'error', {}, true);
+    const acquired = ROLE_SCHEMAS.acquireResult.parse(await runtime.handlers.get('acquire')!({
+      managedId: 'managed-retained', launch: { size: 'small', source: { kind: 'blank' } },
+    }, runtime.context));
+    if (acquired.kind !== 'bound') throw new Error('Expected accepted sandbox');
+    // Older acquire results retain the accepted sandbox ID in the operation.
+    const nativeOperation = { kind: 'acquire', idempotencyKey: 'managed-retained', sandboxId: acquired.resource.value.sandboxId };
+    expect(await runtime.handlers.get('reconcile')!({ nativeOperation }, runtime.context))
+      .toMatchObject({ kind: 'pending', nativeOperationRef: { value: nativeOperation } });
+    expect(await runtime.handlers.get('reconcile')!({ nativeOperation }, runtime.context))
+      .toMatchObject({ kind: 'bound', resource: { value: { sandboxId: nativeOperation.sandboxId } } });
+    expect(runtime.requests.map(request => request.method)).toEqual(['POST', 'GET', 'GET']);
   });
 
   it('keeps lost-response and correlation-only recovery read-only after the vendor window', async () => {

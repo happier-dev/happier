@@ -21,8 +21,8 @@ type Destruction = ReturnType<typeof RECONCILIATION.destroyResult.parse>;
 const invalid = () => new PluginError({ code: 'agent37_invalid_response' });
 const pathOf = (resource: Agent37Resource) => '/v1/instances/' + encodeURIComponent(resource.instanceId);
 const safeCode = (error: unknown) => error instanceof Error && error.message === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable';
-const unknown = (operation: Agent37Operation): Acquisition => ({ kind: 'unknown', recovery: {
-  reference: operation.managedId, reason: 'agent37_acquisition_unconfirmed', consoleUrl: 'https://www.agent37.com/dashboard',
+const unknown = (operation: Agent37Operation, reason = 'agent37_acquisition_unconfirmed'): Acquisition => ({ kind: 'unknown', recovery: {
+  reference: operation.managedId, reason, consoleUrl: 'https://www.agent37.com/dashboard',
 } });
 
 export function createAgent37NativeClient(request: typeof fetch, signal: AbortSignal, observedAt: number) {
@@ -99,8 +99,8 @@ export function createAgent37NativeClient(request: typeof fetch, signal: AbortSi
       throw error;
     }
   }
-  async function instances(): Promise<readonly unknown[]> {
-    const value = await json(await http('/v1/instances'));
+  async function instances(response: Response): Promise<readonly unknown[]> {
+    const value = await json(response);
     if (!value || typeof value !== 'object' || !('data' in value) || !Array.isArray(value.data)) throw invalid();
     return value.data;
   }
@@ -111,7 +111,11 @@ export function createAgent37NativeClient(request: typeof fetch, signal: AbortSi
   /** Finds the one instance a create made, by the managed id it was made with. */
   async function recover(operation: Agent37Operation): Promise<Acquisition> {
     try {
-      const matches = (await instances()).filter(entry => {
+      const response = await http('/v1/instances');
+      if (!response.ok) return unknown(operation, readMachineProvisionerCredentialRefusal(response.status) ?? 'provider_unavailable');
+      const listed = await instances(response).catch(() => undefined);
+      if (!listed) return unknown(operation, 'agent37_invalid_response');
+      const matches = listed.filter(entry => {
         const own = tagged.safeParse(entry);
         return own.success && own.data.metadata['happier-managed-id'] === operation.managedId;
       });
@@ -177,7 +181,7 @@ export function createAgent37NativeClient(request: typeof fetch, signal: AbortSi
   return {
     async check(): Promise<MachineProvisionerCheckResultV1> {
       try {
-        await instances();
+        await instances(await http('/v1/instances'));
         return { available: true };
       } catch (error) { signal.throwIfAborted(); return projectMachineProvisionerActionFailure(error, () => ({ available: false, code: safeCode(error), status: 'Agent37 unavailable' })); }
     },
@@ -191,8 +195,9 @@ export function createAgent37NativeClient(request: typeof fetch, signal: AbortSi
           metadata: { 'happier-managed-id': managedId } });
         const credentialRefusal = readMachineProvisionerCredentialRefusal(response.status);
         if (credentialRefusal) return { kind: 'rejected', code: credentialRefusal };
-        if (isMachineProvisionerCreateRefusal(response.status)) return { kind: 'rejected', code: 'provider_unavailable' };
-        const native = identity.safeParse(await json(response));
+        if (isMachineProvisionerCreateRefusal(response.status, [429])) return { kind: 'rejected', code: 'provider_unavailable' };
+        if (!response.ok) return unknown(operation);
+        const native = identity.safeParse(await response.json().catch(() => undefined));
         return native.success ? acquired(native.data, operation) : unknown(operation);
       } catch (error) { return projectMachineProvisionerActionFailure(error, () => safeCode(error) === 'credential_unavailable' ? { kind: 'rejected', code: 'credential_unavailable' } : unknown(operation)); }
     },

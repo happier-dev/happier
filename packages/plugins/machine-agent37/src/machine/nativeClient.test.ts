@@ -218,7 +218,8 @@ describe('Agent37 native HTTP lifecycle', () => {
   });
   it('reports why the list could not be read instead of claiming that no computer exists', async () => {
     const h = vendor({ listStatus: 503 });
-    await expect(h.client.recover({ kind: 'acquire', launch, managedId: resource.managedId })).rejects.toMatchObject({ code: 'provider_unavailable' });
+    expect(await h.client.recover({ kind: 'acquire', launch, managedId: resource.managedId }))
+      .toMatchObject({ kind: 'unknown', recovery: { reference: resource.managedId, reason: 'provider_unavailable' } });
   });
   it('lost create remains unknown with console recovery, without replay or guessed binding', async () => {
     const h = vendor({ lostCreate: true });

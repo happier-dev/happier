@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import { MachineProvisionerCheckResultV1Schema, MachineProvisionerOptionsResultV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
 import * as entry from './index.js';
+import { RECONCILIATION } from './machine/schemas.js';
 import { readMachineProvisionerHostAvailability } from '@happier-dev/cli-common/machines/managed/provisioners';
 
 it('admits the complete HTTP bootstrap recipe on a browser host', () => {
@@ -36,6 +37,42 @@ it.each(['network', 'credential'] as const)('keeps Check unavailable and static 
     const options = MachineProvisionerOptionsResultV1Schema.parse(await kit.invokeAction('options', {}, { surface: 'plugin' }));
     expect(options.base?.launch).toEqual({ snapshot: 'daytona-small' });
     expect(JSON.stringify({ check, options })).not.toContain('private-');
+  } finally { await kit.dispose(); }
+});
+
+it.each([400, 201])('retains a possibly accepted sandbox across a throttled name read (create HTTP %s)', async status => {
+  const requests: string[] = [];
+  let firstRead = true;
+  const services = {
+    connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } }) },
+    http: { request: async (request: { url: string; method: string }) => {
+      requests.push(`${request.method} ${new URL(request.url).pathname}`);
+      const creating = request.method === 'POST';
+      const responseStatus = creating ? status : firstRead ? 429 : 200;
+      if (!creating) firstRead = false;
+      const body = responseStatus !== 200 ? 'unreadable reply' : JSON.stringify({
+        id: 'sandbox-owned', name: 'happier-managed', state: 'started', organizationId: 'org',
+        labels: { 'happier-managed-id': 'managed' }, toolboxProxyUrl: 'https://proxy.app.daytona.io/toolbox',
+      });
+      return { status: responseStatus, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(body) };
+    } },
+  } as unknown as PluginTestServicesFixture;
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services });
+  try {
+    const acquired = RECONCILIATION.result.parse(await kit.invokeAction('acquire',
+      { managedId: 'managed', launch: { snapshot: 'daytona-small' } }, { surface: 'plugin' }));
+    if (status === 400) {
+      expect(acquired).toMatchObject({ kind: 'rejected' });
+      expect(requests).toEqual(['POST /api/sandbox']);
+      return;
+    }
+    expect(acquired).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { managedId: 'managed', name: 'happier-managed' } } });
+    if (acquired.kind !== 'pending') throw new Error('Expected retained operation');
+    const retained = { nativeOperation: acquired.nativeOperationRef.value };
+    expect(await kit.invokeAction('reconcile', retained, { surface: 'plugin' })).toEqual(acquired);
+    expect(await kit.invokeAction('reconcile', retained, { surface: 'plugin' }))
+      .toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'sandbox-owned' } } });
+    expect(requests).toEqual(['POST /api/sandbox', 'GET /api/sandbox/happier-managed', 'GET /api/sandbox/happier-managed']);
   } finally { await kit.dispose(); }
 });
 

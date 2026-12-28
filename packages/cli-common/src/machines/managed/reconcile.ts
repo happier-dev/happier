@@ -290,7 +290,8 @@ export async function reconcileManagedAcquisitionIdentity(input: Pick<ManagedMac
             }
             const absent = observation.availability === 'absent';
             return await input.home.row('report', { ...input.home.correlation(machine),
-                result: absent ? { kind: 'rejected', code: 'managed_not_found' } : result,
+                // The recovered identity establishes custody. This later read only updates its observation.
+                result,
                 observation: withManagedBootstrapObservation(machine,
                     absent ? { ...observation, reason: observation.reason ?? 'managed_not_found' } : observation, input.provisioner) }, null);
         }
