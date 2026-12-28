@@ -3153,7 +3153,6 @@
     "sources/sync/domains/sessionHandoff/sessionHandoffRuntimeConfig.ts",
     "sources/sync/domains/sessionHandoff/useWorkspaceSyncEngineReadiness.ts",
     "sources/sync/domains/sessionHandoff/workspaceSyncConflictReviewModel.ts",
-    "sources/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore.ts",
     "sources/sync/domains/sessionHandoff/workspaceSyncRelationshipModel.ts",
     "sources/sync/domains/sessionInitialPrompt/sessionInitialPromptV1.ts",
     "sources/sync/domains/sessionList/sessionListIndexIdentity.ts",

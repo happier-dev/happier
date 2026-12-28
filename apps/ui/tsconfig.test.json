@@ -9435,7 +9435,6 @@
     "sources/sync/domains/sessionHandoff/useSessionHandoffExistingStateAvailability.test.tsx",
     "sources/sync/domains/sessionHandoff/workspaceSyncConflictReviewModel.test.ts",
     "sources/sync/domains/sessionHandoff/workspaceSyncConflictStore.test.ts",
-    "sources/sync/domains/sessionHandoff/workspaceSyncEngineReadinessStore.test.ts",
     "sources/sync/domains/sessionHandoff/workspaceSyncPresentation.test.ts",
     "sources/sync/domains/sessionHandoff/workspaceSyncReadLifetimes.test.ts",
     "sources/sync/domains/sessionHandoff/workspaceSyncRelationshipModel.test.ts",

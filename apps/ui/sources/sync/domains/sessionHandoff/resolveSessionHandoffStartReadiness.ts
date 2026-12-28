@@ -2,7 +2,13 @@ import {
     resolveWorkspaceSyncErrorTranslationKey,
     type WorkspaceSyncErrorTranslationKey,
 } from './workspaceSyncPresentation';
-import type { WorkspaceSyncEngineReadinessSnapshot } from './workspaceSyncEngineReadinessStore';
+
+export type WorkspaceSyncEngineReadinessSnapshot = Readonly<{
+    phase: 'idle' | 'probing' | 'ready' | 'unavailable';
+    errorCode: string | null;
+    carrierPhase: 'unknown' | 'ready' | 'unavailable';
+    carrierErrorCode: string | null;
+}>;
 
 export type SessionHandoffStartBlockedReason =
     | 'target_machine_not_selected'
