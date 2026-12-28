@@ -628,6 +628,7 @@ describe('setSessionModel', () => {
         expectedResourceRevision: 7,
         deliveryMode: 'brokered',
         teamId: 'team-1',
+        providerModelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' },
       }],
     }));
     const update = updateSessionMetadataWithRetry.mock.calls[0]?.[0]?.updater;

@@ -3035,6 +3035,8 @@ For a Restricted Session, the daemon reads the stored model grant whenever the
 Agent reopens the Direct binding, including after `/clear`. If the member's
 device has yet to publish replacement material for that Session, the daemon
 continues with the grant it already opened.
+Home's accepted binding names the exact Direct or brokered model. A stopped Session on another
+person's computer resumes on that model; its kept start may still name an earlier one.
 These checks add no idle timer or release retry loop.
 
 In 0.3 development, Home checks access to the Session's accepted Team model

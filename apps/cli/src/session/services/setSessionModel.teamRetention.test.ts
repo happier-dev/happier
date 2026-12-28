@@ -51,7 +51,7 @@ it.each([
   const patch = patchSessionMetadataEnvelopeTuple.mock.calls[0]?.[0]?.patch;
   expect(patch).toMatchObject({ mode: 'owner_team_credential_binding', teamCredentialBindings: [{
     resourceId: ref.resourceId, teamId: ref.teamId, deliveryMode: ref.deliveryMode,
-    ...(deliveryMode === 'direct' ? { providerModelSelection: { agentTargetKey: ref.agentTargetKey, modelId: 'muse-spark-1.3' } } : {}),
+    ...(deliveryMode !== 'vendor-native' ? { providerModelSelection: { agentTargetKey: ref.agentTargetKey, modelId: 'muse-spark-1.3' } } : {}),
   }] });
   expect(readSessionModelSelectionV2FromMetadata(projectSessionOwnerCompatibilityViewV1({
     sharedMetadata: { v: 1 }, ownerMetadata: patch.ownerMetadata.v,
@@ -66,7 +66,7 @@ it.each([
       code: 'session_team_credential_binding_rejected', reason: 'model_not_allowed',
     });
     expect(patchSessionMetadataEnvelopeTuple.mock.lastCall?.[0]?.patch).toMatchObject({
-      teamCredentialBindings: [{ deliveryMode, ...(deliveryMode === 'direct' ? { providerModelSelection: { modelId: 'excluded-model' } } : {}) }],
+      teamCredentialBindings: [{ deliveryMode, ...(deliveryMode !== 'vendor-native' ? { providerModelSelection: { modelId: 'excluded-model' } } : {}) }],
     });
   }
 });

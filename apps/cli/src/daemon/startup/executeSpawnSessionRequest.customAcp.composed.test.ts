@@ -110,6 +110,7 @@ import { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '@/agent/run
 import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '../agentRuntime/sessionBridgeAuthorization';
 import { createManagedProviderAuthorityError } from '../agentRuntime/managedProviderAuthorityError';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
+import { deserializeSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { logger } from '@/ui/logger';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -5969,6 +5970,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
     /** The start picks a Team's model; its Home records the pick unless it says otherwise. */
     teamModel?: 'direct' | 'brokered'; recorded?: false | 'unavailable'; subscriptionEndsAtMs?: number;
     otherTeamModelAgent?: true;
+    /** Their message opens this stopped Session again; its kept start still names the first model. */
+    reopens?: Readonly<{ session: ReturnType<typeof createSessionRecordFixture>; kept: { resourceId: string; modelId: string } }>;
     plainAccount?: true;
     /** The person has Restricted access here, so their sign-in stays on their device. */
     restricted?: true;
@@ -6106,7 +6109,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
 
     const claude = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
     const executable = await writeExecutableShim({ dir: storage.home, fileName: 'claude', contents: '#!/bin/sh\necho 2.1.322\n' });
-    let bornSession: ReturnType<typeof createSessionRecordFixture> | undefined;
+    let bornSession: ReturnType<typeof createSessionRecordFixture> | undefined = input.reopens?.session;
+    let runnerArgs: readonly string[] = [];
     const homeCalls: string[] = [];
     const settledAs: { path: string; sent: string }[] = [];
     const homeWrites = vi.mocked(axios.post);
@@ -6197,8 +6201,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const bootstrapDirectory = join(storage.home, 'tmp', 'runner-agent-session-bootstraps');
       const [file] = await readdir(bootstrapDirectory);
       storage.runnerBootstrapPath = join(bootstrapDirectory, file!);
-      storage.runnerSpawn = (_args, env) => {
+      storage.runnerSpawn = (args, env) => {
         launched = env;
+        runnerArgs = args;
         if (!input.runs) throw new Error('Observed picked-account launch boundary');
         runner = new ChildProcess();
         Object.defineProperty(runner, 'pid', { value: storage.runnerWrapperPid });
@@ -6217,6 +6222,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         connectedServiceRuntimeRegistry: accountTargets, deviceLocalSecretStorage,
         connectedAccountRequestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), connectedAccountRequestAuthHttpPort: 18_765,
         ...(input.modelSelection || input.teamModel ? { resolveProvidersFeatureEnabled: () => true } : {}),
+        ...(input.reopens ? { readMachineMetadataSnapshot: () => ({ status: 'ready' as const, metadataVersion: 1, metadata: {} }) } : {}),
         resolveManagedPurposeBindingIntentSelection: input.resolveManagedPurposeBindingIntentSelection,
         ...(input.openManagedSessionTarget ? { openManagedSessionTarget: input.openManagedSessionTarget } : {}),
         ...(input.resolveRequesterSessionRuntimeContext ? { resolveRequesterSessionRuntimeContext: input.resolveRequesterSessionRuntimeContext } : {}),
@@ -6226,7 +6232,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
         processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'sk-ant-machine-owner' },
         options: { ...prepared.options, agentTarget: claude, terminal: { mode: 'plain' },
           ...(input.openManagedSessionTarget ? { managedTargetPlacement: { managedId: 'picked-sandbox', workspaceRoot: '/workspace' } } : {}),
-          ...(input.teamModel ? { modelSelection: teamModelSelection } : {}),
+          ...(input.teamModel ? { modelSelection: input.reopens
+            ? { ...teamModelSelection, ref: { ...teamModelSelection.ref, ...input.reopens.kept } } : teamModelSelection } : {}),
+          ...(input.reopens ? { scopedSessionReopen: { sessionId, waitingMessageId: 'their-next-message', requestedAt: 1,
+            requester: { homeServerIdentityId: homeId, start: { v: 1 as const, token: authorization.token, binding },
+              attribution: { serverId: homeId, accountId: binding.accountId, machineId, installationId: identity.installationId } } } } : {}),
           ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
           connectedServices: { v: 2, bindingsByServiceId: input.teamModel ? {} : { [`happier.agent.claude/${pickedService}`]: teamPick ? teamSelection
             : { source: 'connected', selection: 'profile', profileId: 'member-work' } } },
@@ -6250,7 +6260,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         await report(sessionId, { hostPid: tracked.pid, path: storage.home, startedBy: 'daemon' } as Parameters<typeof report>[1],
           undefined, undefined, tracked.trackingKey);
       }
-      return { result: await request, launched, homeCalls, settledAs, ownerReads, accountTargets, teamReads,
+      return { result: await request, launched, runnerArgs, bornSession, homeCalls, settledAs, ownerReads, accountTargets, teamReads,
         teamModelMaterial: [...prepared.trackedSessionsByKey.values()][0]?.lentTeamModelMaterial,
         lentAccounts: [...prepared.trackedSessionsByKey.values()][0]?.lentConnectedAccounts,
         secretCustody: [...prepared.trackedSessionsByKey.values()][0]?.commandSecretCustody };
@@ -6442,6 +6452,18 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
     expect({ teamReads, ownerReads, teamModelMaterial }).toEqual({ teamReads: [], ownerReads: [], teamModelMaterial: undefined });
     expect(Object.values(launched ?? {})).not.toContain(teamKey);
+  });
+
+  it("opens a member's stopped Session again on the brokered Team model their Home has now", async () => {
+    const start = { grant: 'served', teamModel: 'brokered', plainAccount: true } as const;
+    const { bornSession } = await launchWithPickedAccount(start);
+    if (!bornSession) throw new Error('Expected the first start to create the Session');
+    const { result, runnerArgs, homeCalls } = await launchWithPickedAccount({ ...start, runs: true,
+      reopens: { session: bornSession, kept: { resourceId: 'first-team-key', modelId: 'first-model' } } });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
+    expect(homeCalls).not.toContain('birth');
+    const selected = runnerArgs[runnerArgs.indexOf('--model-selection-v1') + 1]!;
+    expect(deserializeSessionModelSelection(selected).ref).toMatchObject({ resourceId: 'team-anthropic-key', modelId: 'team-claude', deliveryMode: 'brokered' });
   });
 
   it.each([{ teamModel: 'brokered' }, { teamModel: 'direct' }, { teamModel: 'direct', plainAccount: true }, { teamModel: 'direct', restricted: true },

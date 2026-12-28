@@ -4843,7 +4843,8 @@ describe("external Action execution authorization", () => {
                 : (room === getUserMachinesSocketRoom(input.custodianAccountId) || room === getMachineSocketRoom(input.custodianAccountId, machineId))
                     ? [{ data: { clientType: 'machine-scoped', userId: input.custodianAccountId, machineId } }] : [] }) };
 
-            const recorded = { v: 1, slot: { kind: 'provider_model' }, teamId: team.id, resourceId: resource.id, expectedResourceRevision: resource.revision, deliveryMode };
+            const recorded = { v: 1, slot: { kind: 'provider_model' }, teamId: team.id, resourceId: resource.id, expectedResourceRevision: resource.revision, deliveryMode,
+                ...(input.broker ? { providerModelSelection: { agentTargetKey, modelId: 'model-b' } } : {}) };
             const brokerRequest = { v: 1 as const, resourceId: resource.id, expectedResourceRevision: resource.revision,
                 modelId: 'model-b', sourceRevision: sourceVersion, initiatorMachineId: machineId,
                 consumer: { kind: 'session' as const, sessionId }, application: { ...application, agentTargetKey } };
@@ -4916,9 +4917,13 @@ describe("external Action execution authorization", () => {
                         const reopened = open === 0 ? signed : await readSignedStart();
                         if (!reopened) throw new Error('Expected the retained start to authorize reopening');
                         const reopenedReads = createScopedSessionTeamModelReads({ authority: reopened.authority, token: input.installedBearer, sessionId });
-                        expect(await reopenedReads.readRecorded()).toEqual(recorded);
-                        const bound = await openDaemonSessionTeamCredentialProviderBinding({ sessionId, agentId, agentTargetKey, modelId: 'model-b',
-                            teamId: team.id, resourceId: resource.id, expectedResourceRevision: resource.revision, deliveryMode,
+                        const accepted = await reopenedReads.readRecorded();
+                        expect(accepted).toEqual(recorded);
+                        if (!accepted?.resourceId || !accepted.providerModelSelection) throw new Error('Expected the Home to record the exact brokered model');
+                        const { modelId, agentTargetKey } = accepted.providerModelSelection;
+                        const bound = await openDaemonSessionTeamCredentialProviderBinding({ sessionId, agentId, agentTargetKey, modelId,
+                            teamId: accepted.teamId, resourceId: accepted.resourceId,
+                            expectedResourceRevision: accepted.expectedResourceRevision, deliveryMode: 'brokered',
                             homeDomainAction: reopenedReads.homeDomainAction, brokerAuthority: reopenedReads.brokerAuthority,
                             signal: new AbortController().signal,
                         }, { machineId, accountId: input.custodianAccountId, serverId: homeId, serverHttpBaseUrl: origin,

@@ -6202,7 +6202,7 @@ function deferActionPort<T>(create: () => T): () => T {
             ...(observedActive ? {} : { sessionExpectation: { kind: 'inactive_model_intent' } }),
             teamCredentialBinding: {
               operation: 'session.model.set',
-              teamCredentialBindings: [requested.deliveryMode === 'direct'
+              teamCredentialBindings: [requested.deliveryMode !== 'vendor-native'
                 ? sessionModelSelectionV2TeamBindingIntent(selection)
                 : { v: 1, slot: { kind: 'provider_model' }, resourceId: requested.resourceId,
                     expectedResourceRevision: requested.expectedResourceRevision, deliveryMode: requested.deliveryMode, teamId: requested.teamId,

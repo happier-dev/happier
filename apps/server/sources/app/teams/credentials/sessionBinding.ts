@@ -429,8 +429,8 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
                 resourceId: intent.resourceId,
                 resourceRevision: intent.expectedResourceRevision,
                 nativeManagedId: native?.safeFacet.managedId ?? null,
-                // Slot kind identifies the payload. Direct bindings retain just the person's exact model.
-                nativeDeliveryJson: native ? JSON.stringify(native) : intent.deliveryMode === 'direct' && intent.providerModelSelection
+                // Slot kind identifies the payload. Direct and brokered bindings retain just the person's exact model.
+                nativeDeliveryJson: native ? JSON.stringify(native) : intent.deliveryMode !== 'vendor-native' && intent.providerModelSelection
                     ? JSON.stringify({ agentTargetKey: intent.providerModelSelection.agentTargetKey, modelId: intent.providerModelSelection.modelId })
                     : intent === replacement ? retainedDirect?.nativeDeliveryJson ?? null : null,
             });
@@ -1406,12 +1406,12 @@ export async function readAcceptedSessionTeamCredentialProviderModelBindingsInTx
                 if (!deliveryMode) throw new Error('Invalid accepted Session Provider-model binding');
                 const native = deliveryMode === 'vendor-native' ? readSessionTeamCredentialNativeDeliveryRow(row) : null;
                 if (native && !native.ok) throw new Error('Invalid accepted native Session Provider-model binding');
-                const directSelection = deliveryMode === 'direct' && row.nativeDeliveryJson !== null
+                const modelSelection = deliveryMode !== 'vendor-native' && row.nativeDeliveryJson !== null
                     ? SessionTeamCredentialProviderModelSelectionV1Schema.parse(JSON.parse(row.nativeDeliveryJson))
                     : undefined;
                 result.set(id, { status: 'fulfilled', value: { v: 1, slot: { kind: 'provider_model' }, resourceId: row.resourceId,
                     expectedResourceRevision: native ? row.resourceRevision : row.resource.revision, deliveryMode, teamId: row.resource.teamId,
-                    ...(directSelection ? { providerModelSelection: directSelection } : {}),
+                    ...(modelSelection ? { providerModelSelection: modelSelection } : {}),
                     ...(native?.ok ? { providerModelSelection: native.binding.providerModelSelection, nativeDelivery: native.binding.safeFacet } : {}) } });
             } catch (reason) { result.set(id, { status: 'rejected', reason }); }
         }

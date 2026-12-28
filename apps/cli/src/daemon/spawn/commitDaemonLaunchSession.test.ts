@@ -1092,6 +1092,26 @@ describe('commitDaemonLaunchSession', () => {
                   }, options: { modelSelection: { ref: { resourceId: replacement.resourceId, modelId: 'model-b' } } } },
                 });
 
+                // The signed Home row changed while the saved launch still names A.
+                const brokeredFirst = { ...first, deliveryMode: 'brokered' as const };
+                const brokeredReplacement = { ...replacement, deliveryMode: 'brokered' as const };
+                await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
+                  respawn: { version: 1, directory: '/repo', backendTarget: { kind: 'backend', backendId: 'codex' },
+                    teamCredentialBindings: [brokeredFirst],
+                    modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', teamId: brokeredFirst.teamId,
+                      resourceId: brokeredFirst.resourceId, expectedResourceRevision: brokeredFirst.expectedResourceRevision,
+                      deliveryMode: brokeredFirst.deliveryMode, ...brokeredFirst.providerModelSelection } } }, scopedSessionRequester: requester });
+                await removeSessionMarker(trackingKey);
+                teamModelGrants = [];
+                bornSession = { ...bornSession!, acceptedTeamCredentialBinding: brokeredReplacement };
+                const resumedBrokered = await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1));
+                expect(resumedBrokered).toMatchObject({
+                  ok: true, session: { sessionId, created: false, options: { modelSelection: { ref: {
+                    resourceId: brokeredReplacement.resourceId, modelId: 'model-b', deliveryMode: 'brokered',
+                  } } } },
+                });
+                if (resumedBrokered?.ok) expect(resumedBrokered.session.restrictedTeamModelMaterial).toBeUndefined();
+
                 // The sign-in their device brings again is kept for a Session whose start had one, and only when its own key sealed it.
                 const home = { token, serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://home.test' };
                 const start = requester.start!;

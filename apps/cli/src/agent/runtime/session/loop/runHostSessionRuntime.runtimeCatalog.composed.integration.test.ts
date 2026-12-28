@@ -13170,7 +13170,7 @@ describe('runHostSessionRuntime', () => {
     expect(ownerMetadata.modelSelectionIntentV1).toMatchObject({ selection });
   });
 
-  it.each(['another model', 'Agent process exit'] as const)('reopens on the accepted brokered Team credential after %s', async reason => {
+  it.each(['another model', 'Agent process exit', 'choices made in the App on a computer without the person\'s sign-in'] as const)('reopens on the accepted brokered Team credential after %s', async reason => {
     const harness = createHarness();
     const agentId = 'acme-team-model-reopen';
     const target = { kind: 'backend', backendId: agentId } as const;
@@ -13181,7 +13181,8 @@ describe('runHostSessionRuntime', () => {
     });
     const first = teamModel('credential-a', 'shared-model');
     const chosen = teamModel('credential-b', first.modelId);
-    const next = reason === 'another model' ? teamModel(chosen.resourceId, 'another-model') : chosen;
+    const chosenInApp = reason.startsWith('choices made in the App');
+    const next = chosenInApp ? first : reason === 'another model' ? teamModel(chosen.resourceId, 'another-model') : chosen;
     const selection = { v: 2 as const, ref: first, updatedAt: 1 };
     const acceptedAtLaunch = sessionModelSelectionV2TeamBindingIntent(selection);
     harness.config.flavor = agentId;
@@ -13189,6 +13190,7 @@ describe('runHostSessionRuntime', () => {
     harness.opts.backendTarget = target;
     harness.opts.modelSelection = selection;
     harness.session.canWriteOwnerMetadata.mockReturnValue(false);
+    if (chosenInApp) harness.session.hasOwnerMetadataAuthority.mockReturnValue(false);
     // Session metadata transport is the existing offline fixture. The accepted
     // binding is held and read by the real client, initially from its Home tuple.
     const client = createTestApiSessionClient(ApiSessionClient, harness.opts.credentials!.token,
@@ -13210,6 +13212,7 @@ describe('runHostSessionRuntime', () => {
 
     const contributions = createExternalContributionFixtures(agentId);
     const opened: Array<{ resourceId: string; modelId: string }> = [];
+    const answered: typeof opened = [];
     const plan = await createNativeAgentRuntimeSessionPlanFixture({
       backend: contributions.backend, agent: contributions.agent, lease: createReplacementLease(agentId),
       createSessionHostServiceOwners: createReplacementHostOwners,
@@ -13255,18 +13258,34 @@ describe('runHostSessionRuntime', () => {
       harness.session, { logPrefix: '[TeamModelReopen]' });
     harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
       const reopen = () => params.runtime.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
-      const choose = (ref: typeof chosen) => params.transitionModelSelectionBeforePrompt!(ref, async transfer => {
-        await transfer({ abortSignal: new AbortController().signal, dispatch: async () => {} });
-      }, { run: reopen });
+      const choose = (ref: typeof chosen, accepted = true) => {
+        // The App saves the choice at the Home, which tells this runner nothing. Only the message brings it here.
+        if (chosenInApp && accepted) homeBinding = sessionModelSelectionV2TeamBindingIntent({ v: 2, updatedAt: 2, ref });
+        return params.transitionModelSelectionBeforePrompt!(ref, async transfer => {
+          await transfer({ abortSignal: new AbortController().signal, dispatch: async () => {
+            answered.push(opened.at(-1)!);
+          } });
+        }, { run: reopen });
+      };
       await expect(choose(chosen)).resolves.toMatchObject({ ok: true, status: 'applied' });
-      if (reason === 'another model') {
+      if (chosenInApp) {
+        // A model the Home did not accept opens nothing, whatever the message names.
+        await expect(choose(teamModel('credential-withdrawn', 'shared-model'), false)).resolves.toMatchObject({ ok: false });
+        expect(opened).toHaveLength(2);
+        // Afterwards the accepted model still opens, also when the Agent's process ended meanwhile.
+        await reopen();
+        expect(opened.at(-1)).toEqual({ resourceId: chosen.resourceId, modelId: chosen.modelId });
+      }
+      if (reason !== 'Agent process exit') {
         await expect(choose(next)).resolves.toMatchObject({ ok: true, status: 'applied' });
       } else {
         await reopen();
       }
     };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-    expect(opened).toEqual([first, chosen, next].map(({ resourceId, modelId }) => ({ resourceId, modelId })));
+    const names = (refs: Array<typeof chosen>) => refs.map(({ resourceId, modelId }) => ({ resourceId, modelId }));
+    expect(opened).toEqual(names(chosenInApp ? [first, chosen, chosen, next] : [first, chosen, next]));
+    expect(answered).toEqual(names(reason === 'Agent process exit' ? [chosen] : [chosen, next]));
   });
 
   it('applies a model choice where nobody can write the owner record, and hands it back to be saved', async () => {

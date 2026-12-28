@@ -361,7 +361,7 @@ export async function setSessionModel(params: Readonly<{
         accountEncryptionCurrentness: sessionTarget.accountEncryptionCurrentness,
         updater: candidate.update,
         sessionExpectation: observedActive ? undefined : { kind: 'inactive_model_intent' },
-        teamCredentialBindings: [requested.deliveryMode === 'direct' ? sessionModelSelectionV2TeamBindingIntent(selection) : {
+        teamCredentialBindings: [requested.deliveryMode !== 'vendor-native' ? sessionModelSelectionV2TeamBindingIntent(selection) : {
           v: 1,
           slot: { kind: 'provider_model' },
           resourceId: requested.resourceId,

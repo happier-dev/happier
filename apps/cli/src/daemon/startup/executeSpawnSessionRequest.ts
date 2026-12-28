@@ -1641,7 +1641,8 @@ export async function executeSpawnSessionRequest(
                 diagnosticSessionId = committed.session.sessionId;
                 launchSessionAttachPayload = committed.session.attachPayload;
                 launchOptions = committed.session.options;
-                if (options.scopedSessionReopen && committed.session.restrictedTeamModelMaterial) {
+                // The Home's record replaced the kept start's Team model.
+                if (options.scopedSessionReopen && launchOptions.modelSelection !== optionsWithProviderIsolation.modelSelection) {
                     modelSelection = launchOptions.modelSelection;
                 }
                 if (committed.session.restrictedEnvironment) {

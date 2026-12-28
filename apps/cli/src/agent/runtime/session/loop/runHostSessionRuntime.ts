@@ -6,7 +6,7 @@ import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { unavailableWidgetMentions } from '@/agent/runtime/turns/resolveWidgetMentionReferences';
 import { resolvePermissionModeForQueueingUserMessage } from '@/agent/runtime/permissions/modeFromUserMessage';
-import { areConnectedAccountSessionModelRefsEqual, createPersonalSessionModelSelection, isSessionModelRefSourceBound, SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId, sessionModelSelectionV2TeamBindingIntent, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { areConnectedAccountSessionModelRefsEqual, createPersonalSessionModelSelection, isSessionModelRefSourceBound, SessionModelSelectionSchema, readSessionModelSelectionProviderConnectionId, sessionModelSelectionV2TeamBindingIntent, type SessionModelRef, type ConnectedAccountSessionModelRefV2, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { resolveSessionMcpNativeLaunchMaterial } from '@/mcp/runtime/sessionMcpNativeLaunchMaterial';
 import { resolveAgentLaunchNativeHomeDirectory } from '@/daemon/agentIsolation/agentLaunchNativeHome';
@@ -4072,6 +4072,11 @@ async function runHostedSessionRuntime(
     snapshot?.currentModelEvidence === 'request_ack'
       ? null
       : readNonBlankOpaqueIdentifier(snapshot?.currentModelId);
+  const recordTeamCredentialBinding = (ref: SessionModelRef): void => {
+    modelTransitionMetadataSession.recordAcceptedTeamCredentialBinding('source' in ref
+      ? sessionModelSelectionV2TeamBindingIntent({ v: 2, ref, updatedAt: 0 })
+      : { v: 1, slot: { kind: 'provider_model' }, resourceId: null });
+  };
   modelTransitionCoordinator = createSessionModelTransitionCoordinator({
     runId: sessionTag,
     agentTargetKey: modelTargetKey,
@@ -4119,13 +4124,11 @@ async function runHostedSessionRuntime(
           // The protected runner cannot read the accepted intent from the owner's envelope.
           // Keep the exact choice and the matching sidecar for the next native open.
           const metadata = clearModelIntentSessionMetadata(modelTransitionMetadataSession.getMetadataSnapshot() ?? runtimeMetadata);
+          recordTeamCredentialBinding(selection);
           if ('source' in selection) {
-            const intent = { v: 2 as const, ref: selection, updatedAt: state.updatedAt };
-            modelTransitionMetadataSession.recordAcceptedTeamCredentialBinding(sessionModelSelectionV2TeamBindingIntent(intent));
-            heldModelIntent = { ...metadata, modelSelectionIntentV2: intent };
+            heldModelIntent = { ...metadata, modelSelectionIntentV2: { v: 2 as const, ref: selection, updatedAt: state.updatedAt } };
           } else {
             const { modelSelectionIntentV2: _previous, ...rest } = metadata;
-            modelTransitionMetadataSession.recordAcceptedTeamCredentialBinding({ v: 1, slot: { kind: 'provider_model' }, resourceId: null });
             heldModelIntent = applyModelIntentSessionMetadata(rest, { v: 1, selection, updatedAt: state.updatedAt });
           }
         }),
@@ -4135,6 +4138,8 @@ async function runHostedSessionRuntime(
         const candidate = createSessionModelIntentCandidate(modelIntent, modelMutationScope);
         heldModelIntent = candidate.update(heldModelIntent ?? currentLifecycleSession.getMetadataSnapshot() ?? {} as Metadata);
         state = candidate.readState();
+        // The next native open asks the daemon for this choice. The daemon opens it only if the Home has accepted it.
+        if (state.accepted) recordTeamCredentialBinding(selection);
       }
       if (state.accepted && state.updatedAt !== null) {
         lastAcceptedModelIntentUpdatedAt = Math.max(

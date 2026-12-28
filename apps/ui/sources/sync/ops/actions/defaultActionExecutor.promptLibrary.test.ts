@@ -1648,6 +1648,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         expect(remote.writes.map(input => SessionTeamCredentialBindingMetadataPatchV1Schema.parse(input)))
             .toEqual([expect.objectContaining({ teamCredentialBindings: [expect.objectContaining({
                 resourceId: ref.resourceId, teamId: ref.teamId, deliveryMode: ref.deliveryMode,
+                providerModelSelection: { agentTargetKey: ref.agentTargetKey, modelId: 'muse-spark-1.3' },
             })] })]);
         expect(rpc.session).not.toHaveBeenCalled();
     });
@@ -1671,7 +1672,7 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         expect(result).toMatchObject({ ok: false, errorCode: 'restart_required' });
         expect(SessionModelSelectionV2Schema.parse(remote.readMetadata().modelSelectionIntentV2).ref).toEqual({ ...ref, modelId: 'muse-spark-1.3' });
         const [write] = remote.writes.map(input => SessionTeamCredentialBindingMetadataPatchV1Schema.parse(input));
-        if (deliveryMode === 'direct') {
+        if (deliveryMode !== 'vendor-native') {
             expect(write?.teamCredentialBindings[0]).toMatchObject({
                 resourceId: ref.resourceId, providerModelSelection: { agentTargetKey: ref.agentTargetKey, modelId: 'muse-spark-1.3' },
             });

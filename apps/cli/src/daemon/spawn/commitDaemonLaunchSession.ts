@@ -186,16 +186,16 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     let admittedOptions = options;
     const retainedTeamModel = scopedSessionReopen && readTeamCredentialProviderModelSelection(options);
     let readAcceptedTeamModel = readRecordedTeamModel;
-    if (scopedSessionReopen && retainedTeamModel?.deliveryMode === 'direct') {
-      // Resume reads grants for the accepted resource. The kept start describes the Agent and may name its old model.
-      const accepted = await readRecordedTeamModel(scopedSessionReopen.sessionId, signal);
-      const oldRecordOfSameResource = accepted?.resourceId === retainedTeamModel.resourceId && accepted.teamId === retainedTeamModel.teamId;
-      if (accepted?.slot.kind !== 'provider_model' || accepted.resourceId === null || accepted.deliveryMode !== 'direct' || !accepted.teamId) {
+    const accepted = scopedSessionReopen && await readRecordedTeamModel(scopedSessionReopen.sessionId, signal);
+    if (scopedSessionReopen && ((accepted?.resourceId && accepted.deliveryMode === 'brokered') || (retainedTeamModel && retainedTeamModel.deliveryMode !== 'vendor-native'))) {
+      // The Home's record names the model to resume on. The kept start describes the Agent and may name its old model.
+      if (accepted?.slot.kind !== 'provider_model' || accepted.resourceId === null || accepted.deliveryMode === 'vendor-native' || !accepted.teamId) {
         return { ok: false, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
       }
       const { slot, ...binding } = accepted;
+      const oldRecordOfSameResource = accepted.resourceId === retainedTeamModel?.resourceId && accepted.teamId === retainedTeamModel.teamId;
       const selection = accepted.providerModelSelection ?? (oldRecordOfSameResource ? retainedTeamModel : undefined);
-      if (!selection || selection.agentTargetKey !== retainedTeamModel.agentTargetKey) {
+      if (!selection || (retainedTeamModel && selection.agentTargetKey !== retainedTeamModel.agentTargetKey)) {
         return { ok: false, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
       }
       admittedOptions = { ...options,
