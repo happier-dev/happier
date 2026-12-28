@@ -1220,10 +1220,11 @@ it.each(['no Home', 'the signed-out Home'] as const)('opens a bare address on th
     }
 });
 
-it('keeps the drawn Session page when the Home of its bare address becomes known', async () => {
+it('keeps one drawn Session page after committing the Home of a bare address', async () => {
     installShippedNativeFrameScheduler();
     const id = 'late-home';
     coldOpenId = id;
+    coldOpenRequests.length = 0;
     coldOpenRead = createDeferred<void>();
     coldOpenRead.resolve();
     serveColdTranscriptInBatch = true;
@@ -1233,21 +1234,29 @@ it('keeps the drawn Session page when the Home of its bare address becomes known
     expect(createSessionRouteServerScope({ id }, storage.getState(), { homeServerIds: listSessionRouteHomeServerIds() }).serverId).toBe(runtime.serverId);
     const counts = createCommittedFiberRenderCounter();
     let readRoot: (() => ReturnType<ReturnType<typeof readTestRendererRoot>>) | null = null;
-    const navigation = { push: () => {}, replace: () => {}, back: () => {} };
+    const navigation = { push: () => {}, replace: vi.fn(), back: () => {}, isFocused: () => true };
     const body = <SessionDestinationBody />;
-    const tab = (serverId?: string) => <React.Profiler id="session-tab" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
+    const tab = (serverId?: string, focused = true) => <React.Profiler id="session-tab" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
         <DestinationInstanceHost tabId="late-home-tab" ref={{ kind: 'session', params: { id, ...(serverId ? { serverId } : {}) } }}
-            pathname={`/session/${id}`} focused visible navigation={navigation}>
+            pathname={`/session/${id}`} focused={focused} visible={focused} navigation={navigation}>
             {body}
         </DestinationInstanceHost>
     </React.Profiler>;
     const screen = await renderScreen(tab(), { wrapper: runtime.Wrapper });
     try {
         expect(screen.findByTestId('session-home-chooser')).toBeNull();
+        await act(async () => {
+            await waitForHomeGovernance(() => expect(navigation.replace.mock.calls).toEqual([[`/session/${id}?serverId=${runtime.serverId}`]]));
+        });
+        expect([...coldOpenRequests, ...httpRequests.filter(request => new URL(request).pathname.includes(id))]).toEqual([]);
+        expect(screen.findAllByType(SessionDestinationBody)).toHaveLength(0);
+        await screen.update(tab(runtime.serverId));
         await act(async () => { await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Turn 1')); });
+        expect(screen.findAllByType(SessionDestinationBody)).toHaveLength(1);
         await flushHookEffects({ cycles: 3, turns: 3 });
         readRoot = readTestRendererRoot(screen.tree.root);
         counts.start();
+        await screen.update(tab(runtime.serverId, false));
         await screen.update(tab(runtime.serverId));
         await flushHookEffects({ cycles: 5, turns: 5 });
         counts.stop();
