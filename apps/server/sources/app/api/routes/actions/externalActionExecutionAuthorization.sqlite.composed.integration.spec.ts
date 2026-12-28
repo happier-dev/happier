@@ -10408,7 +10408,7 @@ describe("external Action execution authorization", () => {
         const actionId = 'teams.credentials.usage.export';
         const pat = await auth.createApiToken({ accountId: fixture.account.id, tokenId: crypto.randomUUID(),
             label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'Usage export'), grant: { ...API_TOKEN_FULL_GRANT_V1,
-                actions: { families: [], ids: [actionId] }, targets: { sessions: [], machines: [fixture.machine.id] } } });
+                actions: { families: [], ids: [actionId] } } });
         const { app } = await createApp(fixture.team.id);
         const query = { resourceId: 'resource', startMs: 0, endMs: 1000, granularity: 'day', costMode: 'auto' };
         try {
