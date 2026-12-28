@@ -1,5 +1,6 @@
 
 import axios from '@/api/client/credentialAxios';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema, AutomationV3RunListResponseSchema,
@@ -18,6 +19,7 @@ import {
   createHttpStatusError,
   isAuthenticationStatus,
 } from '@/api/client/httpStatusError';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -140,6 +142,15 @@ export async function listAutomationDefinitionDetails(params: Readonly<Partial<A
     ...(signal === undefined ? {} : { signal }),
     timeout: AUTOMATION_HTTP_TIMEOUT_MS,
     validateStatus: () => true,
+  }).catch((cause: unknown) => {
+    const { kind } = classifyServerEndpointError(cause, { allowMessageHeuristics: false });
+    if (kind !== 'network' && kind !== 'timeout') throw cause;
+    throw createActionExecuteFailureError({
+      ok: false,
+      errorCode: 'server_unreachable',
+      error: 'server_unreachable',
+      failureCause: projectActionFailureCauseV1(cause, 'automation.query'),
+    });
   });
   if (response.status < 200 || response.status >= 300) {
     throw automationHttpError(response.status, response.data);

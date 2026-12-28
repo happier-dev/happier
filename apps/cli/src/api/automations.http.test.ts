@@ -9,9 +9,10 @@ import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps }
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createCliWorkflowTriggerActions } from '@/session/actions/workflowTriggers';
+import { normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { runWithServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
@@ -38,6 +39,69 @@ describe('Automation HTTP transport', () => {
       await expect(runWithServerHttpBaseUrl(address, () => listAutomationDefinitions({ token: 'test-token', ...selection })))
         .resolves.toEqual(attachedPage);
       expect(requests).toEqual(['GET /v3/automations?limit=100', 'POST /v3/automations/query']);
+    } finally { await server.close(); }
+  });
+
+  it('tells the CLI that Home could not be reached when the trigger-set lookup loses its connection', async () => {
+    const server = Fastify();
+    const workflow = 'd39e9177-9acf-4e20-b65c-7f7cf8c69c5a';
+    const requests: string[] = [];
+    server.addHook('onRequest', async request => { requests.push(request.method); });
+    server.post('/v3/automations/query', async (request, reply) => {
+      reply.hijack();
+      request.raw.socket.destroy();
+    });
+    const address = await server.listen({ host: '127.0.0.1', port: 0 });
+    try {
+      const unexpectedPersistence = async (): Promise<never> => { throw new Error('Unexpected persistence operation'); };
+      const triggers = createCliWorkflowTriggerActions({ credentials: { token: 'test-token', encryption: null },
+        serverHttpBaseUrl: address, resolveWorkflow: unexpectedPersistence });
+      const definitions = createWorkflowDefinitionActions({
+        artifactStore: { read: unexpectedPersistence, list: unexpectedPersistence, create: unexpectedPersistence,
+          update: unexpectedPersistence, delete: unexpectedPersistence },
+        encodeListCursor: row => row.artifactId, assertDefinitionWriteAllowed: unexpectedPersistence,
+      });
+      const executor = createActionExecutor({
+        ...createUnavailableActionTransportDeps(),
+        actionAutomations: createEmptyActionAutomationPort('account'),
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({
+          v: 1, approvalWaivedSurfaces: { [WORKFLOW_TRIGGER_ADD_ACTION_ID]: ['cli'] },
+        }),
+        workflowAction: createWorkflowActionExecutor({
+          definitions, triggers, isWorkflowFeatureEnabled: () => true, runs: { execute: unexpectedPersistence },
+        }),
+      });
+      const result = await executor.execute(WORKFLOW_TRIGGER_ADD_ACTION_ID, {
+        workflow, project: { machineId: '23ce14cd-644e-4be6-b014-b20a6a5991df', directory: '/work' },
+        trigger: { kind: 'schedule', enabled: false,
+          schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: 'UTC' } },
+      }, { serverId: 'home', surface: 'cli' });
+      expect(requests, JSON.stringify(result)).toEqual(['POST']);
+      expect(normalizeActionExecuteResult(result, { actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID })).toMatchObject({
+        ok: false, errorCode: 'server_unreachable', failureCause: { phase: 'automation.query' },
+        errorMessage: 'Home could not be reached. Try again when Home is available.',
+      });
+    } finally { await server.close(); }
+  });
+
+  it('retains an unknown outcome when the Home receives a trigger-set write and drops the reply', async () => {
+    const server = Fastify();
+    let received = false;
+    server.put('/v3/automations/:id', async (request, reply) => {
+      received = true;
+      reply.hijack();
+      request.raw.socket.destroy();
+    });
+    const address = await server.listen({ host: '127.0.0.1', port: 0 });
+    try {
+      const result = await runWithServerHttpBaseUrl(address, () => reconcileAutomationDefinition({
+        token: 'test-token', automationId: 'schedule',
+        input: { expectedTemplateVersion: 8, name: 'Schedule', description: null, enabled: true,
+          assignments: [], triggers: [], removedTriggers: [] },
+      })).catch(error => normalizeWorkflowActionThrownError(error));
+      expect(received).toBe(true);
+      expect(result).toMatchObject({ ok: false, errorCode: 'workflow_outcome_unresolved' });
+      expect(result).not.toMatchObject({ effectAttempted: false });
     } finally { await server.close(); }
   });
 

@@ -1477,7 +1477,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
     details: z.object({ machineId: z.string(), recovery: z.literal('restart_daemon') }),
   }),
   z.extend(envelope, {
-    errorCode: z.literal('cancelled'),
+    errorCode: z.enum(['cancelled', 'server_unreachable']),
   }),
   z.extend(envelope, {
     errorCode: z.literal('client_required'),
