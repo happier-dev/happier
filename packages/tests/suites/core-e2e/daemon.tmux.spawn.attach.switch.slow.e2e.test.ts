@@ -1,8 +1,10 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -11,15 +13,14 @@ import { startServerLight, type StartedServer } from '../../src/testkit/process/
 import { createTestAuth } from '../../src/testkit/auth';
 import { sleep, waitFor } from '../../src/testkit/timing';
 import { repoRootDir } from '../../src/testkit/paths';
-import { runLoggedCommand } from '../../src/testkit/process/spawnProcess';
-import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
-import { pnpmCommand } from '../../src/testkit/process/commands';
-import { fakeClaudeFixturePath, type FakeClaudeInvocation, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
-import { postEncryptedUiTextMessage } from '../../src/testkit/uiMessages';
+import { fakeClaudeFixturePath, readFakeClaudeLogEvents, type FakeClaudeInvocation, waitForFakeClaudeInvocation } from '../../src/testkit/fakeClaude';
+import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
-import { requestSessionSwitchRpc } from '../../src/testkit/sessionSwitchRpc';
+import { callSessionScopedRpc } from '../../src/testkit/providers/scenarios/sessionRuntime';
+import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 
 type TerminalAttachmentInfoV1 = {
@@ -110,9 +111,6 @@ describe('core e2e: daemon tmux spawn → attach → Claude remote↔local switc
     const fakeClaudePath = fakeClaudeFixturePath();
     const fakeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
 
-    // Legacy encryption secret shared by the daemon + spawned session process.
-    const secret = Uint8Array.from(randomBytes(32));
-
     // Seed daemon credentials + settings to avoid interactive auth flows.
     await seedCliAuthForTestAccount({ cliHome: daemonHomeDir, serverUrl: serverBaseUrl, auth, mode: 'legacy' });
 
@@ -131,24 +129,13 @@ describe('core e2e: daemon tmux spawn → attach → Claude remote↔local switc
       },
     });
 
-    // Ensure the CLI is built because the daemon spawns child sessions via dist/index.mjs.
-    const cliDistEntrypoint = resolve(repoRootDir(), 'apps/cli/dist/index.mjs');
-    if (!existsSync(cliDistEntrypoint)) {
-      await runLoggedCommand({
-        command: pnpmCommand(),
-        args: ['--filter', '@happier-dev/cli', 'run', '--silent', 'build'],
-        cwd: repoRootDir(),
-        env: { ...process.env, CI: '1' },
-        stdoutPath: resolve(join(testDir, 'cli.build.stdout.log')),
-        stderrPath: resolve(join(testDir, 'cli.build.stderr.log')),
-        timeoutMs: 240_000,
-      });
-    }
+    const launch = await resolveCliTestLaunchSpec({ testDir, env: process.env }, { preferSourceEntrypoint: true });
 
     try {
       daemon = await startTestDaemon({
         testDir,
         happyHomeDir: daemonHomeDir,
+        cliLaunchSpec: launch,
         env: {
           ...process.env,
           CI: '1',
@@ -187,6 +174,7 @@ describe('core e2e: daemon tmux spawn → attach → Claude remote↔local switc
           environmentVariables: {
             // Prove env propagation into the tmux window (fake Claude writes logs only when this is set).
             HAPPIER_E2E_FAKE_CLAUDE_LOG: fakeLogPath,
+            HAPPIER_E2E_FAKE_CLAUDE_RECORD_MCP_SERVER_NAMES: '1',
             // Keep the spawned session isolated from the developer machine.
             HAPPIER_HOME_DIR: daemonHomeDir,
             HAPPIER_SERVER_URL: server.baseUrl,
@@ -210,79 +198,92 @@ describe('core e2e: daemon tmux spawn → attach → Claude remote↔local switc
       expect(typeof target).toBe('string');
       if (typeof target !== 'string' || target.length === 0) throw new Error('Missing terminal.tmux.target in attachment info');
 
-      // Attach non-interactively: emulate being already inside the same isolated tmux server.
-      const uid = (process as any).getuid() as number;
+      // A real control client exercises same-server attachment without an interactive terminal.
+      const uid = process.getuid!();
       const socketPath = `${tmuxTmpDir}/tmux-${uid}/default`;
       expect(existsSync(socketPath)).toBe(true);
+      const tmux = (...args: string[]) => spawnSync('tmux', ['-S', socketPath, ...args], { encoding: 'utf8' });
+      const startingWindow = tmux('new-window', '-t', `=${tmuxSessionName}:`, '-n', 'attach-fixture', '-P', '-F', '#{pane_id}');
+      expect(startingWindow.status, 'create the invoking client window').toBe(0);
+      const startingPane = startingWindow.stdout.trim();
+      expect(startingPane).toMatch(/^%\d+$/);
 
-      const attachRes = spawnSync(
-        process.execPath,
-        [cliDistEntrypoint, 'attach', sessionId],
-        {
-          cwd: repoRootDir(),
-          env: {
-            ...process.env,
-            CI: '1',
-            HAPPIER_VARIANT: 'dev',
-            HAPPIER_HOME_DIR: daemonHomeDir,
-            // "Inside tmux" (this isolated server) to avoid interactive attach-session.
-            TMUX: `${socketPath},0,0`,
-            TMUX_PANE: '%0',
-          },
-          encoding: 'utf8',
-        },
-      );
-      expect(attachRes.status).toBe(0);
-
-      // Assert tmux now has the target window active.
-      const parts = target.split(':');
-      expect(parts.length).toBeGreaterThanOrEqual(2);
-      const windowName = parts[1];
-      expect(windowName.length).toBeGreaterThan(0);
-      const windows = spawnSync('tmux', ['list-windows', '-t', tmuxSessionName, '-F', '#{window_active} #{window_name}'], {
-        env: { ...process.env, TMUX_TMPDIR: tmuxTmpDir, TMUX: `${socketPath},0,0` },
-        encoding: 'utf8',
+      const client = spawn('tmux', ['-S', socketPath, '-C', 'attach-session', '-t', `=${tmuxSessionName}`], {
+        stdio: ['pipe', 'pipe', 'ignore'],
       });
-      expect(windows.status).toBe(0);
-      const active = (windows.stdout || '')
-        .split('\n')
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .find((l) => l.startsWith('1 '));
-      expect(active).toBe(`1 ${windowName}`);
+      const clientExit = once(client, 'close');
+      try {
+        const lines = createInterface({ input: client.stdout });
+        for await (const line of lines) {
+          if (line.startsWith('%session-changed ')) break;
+        }
+        const clientWindow = () => tmux('list-clients', '-F', '#{window_name}').stdout.trim();
+        expect(clientWindow(), 'control client starts in the fixture window').toBe('attach-fixture');
+
+        const attachRes = spawnSync(
+          launch.command,
+          [...launch.args, 'attach', sessionId],
+          {
+            cwd: launch.cwd ?? repoRootDir(),
+            env: {
+              ...process.env,
+              ...launch.env,
+              CI: '1',
+              HAPPIER_VARIANT: 'dev',
+              HAPPIER_HOME_DIR: daemonHomeDir,
+              TMUX: `${socketPath},0,0`,
+              TMUX_PANE: startingPane,
+            },
+            encoding: 'utf8',
+          },
+        );
+        expect(attachRes.status).toBe(0);
+        const windowName = target.split(':')[1];
+        expect(windowName).toBeTruthy();
+        expect(clientWindow()).toBe(windowName);
+      } finally {
+        client.stdin.end();
+        await clientExit;
+      }
 
       // Switch remote → local via encrypted RPC, then verify local Claude spawn occurred (fake logs).
-      const ui = createUserScopedSocketCollector(server.baseUrl, auth.token);
-      ui.connect();
-      await waitFor(() => ui.isConnected(), { timeoutMs: 20_000 });
-
-      await requestSessionSwitchRpc({ ui, sessionId, to: 'local', secret, timeoutMs: 25_000 });
+      const content = await readDecryptedSessionMetadataV2({
+        baseUrl: serverBaseUrl, token: auth.token, sessionId,
+        credentials: { token: auth.token, encryption: { type: 'legacy', secret: auth.accountSigningSeed } },
+      });
+      if (!content.selectedSecret || !content.selectedUsesDataKeyVariant) {
+        throw new Error('Expected the spawned Session to have its own content key');
+      }
+      const sessionRpcTarget = {
+        baseUrl: serverBaseUrl, token: auth.token, sessionId,
+        secret: content.selectedSecret, encryptionVariant: 'dataKey' as const,
+      };
+      await callSessionScopedRpc({ ...sessionRpcTarget, method: 'switch', payload: { to: 'local' }, timeoutMs: 25_000 });
 
       const localInvocation: FakeClaudeInvocation = await waitForFakeClaudeInvocation(
         fakeLogPath,
         (i) => i.mode === 'local' && i.argv.includes('--settings'),
         { timeoutMs: 45_000, pollMs: 150 },
       );
-      expect(Object.prototype.hasOwnProperty.call(localInvocation.mergedMcpServers, 'happier')).toBe(true);
+      expect(localInvocation.mcpServerNames?.includes('happier')).toBe(true);
 
-      // Trigger a UI message to force local → remote switch, then ensure the SDK runner invokes fake Claude.
-      await postEncryptedUiTextMessage({
-        baseUrl: server.baseUrl,
-        token: auth.token,
+      // Trigger a UI message to force local → remote switch and require a new SDK invocation.
+      const priorSdkInvocationIds = new Set((await readFakeClaudeLogEvents(fakeLogPath))
+        .filter((event) => event.type === 'invocation' && event.mode === 'sdk')
+        .map((event) => event.invocationId));
+      await sendUserMessage({
+        fixture: { serverBaseUrl, auth, accountSecret: auth.accountSigningSeed },
         sessionId,
-        secret,
         text: 'E2E_SWITCH_BACK_TO_REMOTE',
       });
 
       const sdkInvocation: FakeClaudeInvocation = await waitForFakeClaudeInvocation(
         fakeLogPath,
-        (i) => i.mode === 'sdk',
+        (i) => i.mode === 'sdk' && typeof i.invocationId === 'string' && !priorSdkInvocationIds.has(i.invocationId),
         { timeoutMs: 45_000, pollMs: 150 },
       );
-      expect(Object.prototype.hasOwnProperty.call(sdkInvocation.mergedMcpServers, 'happier')).toBe(true);
+      expect(sdkInvocation.mcpServerNames?.includes('happier')).toBe(true);
       expect(sdkInvocation.argv).toContain('--setting-sources');
-
-      ui.close();
     } finally {
       if (daemonPort && sessionId) {
         await daemonControlPostJson({ port: daemonPort, path: '/stop-session', body: { sessionId }, controlToken: (daemon?.state as any)?.controlToken }).catch(() => {});

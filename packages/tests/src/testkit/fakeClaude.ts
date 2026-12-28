@@ -17,6 +17,7 @@ export type FakeClaudeInvocation = {
   argv: string[];
   mcpConfigs?: unknown[];
   mergedMcpServers?: Record<string, unknown>;
+  mcpServerNames?: string[];
   [key: string]: unknown;
 };
 

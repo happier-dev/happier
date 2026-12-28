@@ -101,7 +101,8 @@ const scenario = process.env.HAPPIER_E2E_FAKE_CLAUDE_SCENARIO || process.env.HAP
 const echoesAndDrivesSessionMcp = scenario === 'echo-user-text-with-session-mcp';
 const drivesSessionMcp = scenario === 'session-mcp-tool' || echoesAndDrivesSessionMcp;
 const hostedAskTool = scenario === 'permission-prompt-mcp' ? process.env.HAPPIER_E2E_FAKE_CLAUDE_ASK_TOOL : undefined;
-const mcpConfigs = parseMcpConfigs(argv, drivesSessionMcp || Boolean(hostedAskTool));
+const recordsMcpServerNames = process.env.HAPPIER_E2E_FAKE_CLAUDE_RECORD_MCP_SERVER_NAMES === '1';
+const mcpConfigs = parseMcpConfigs(argv, drivesSessionMcp || Boolean(hostedAskTool) || recordsMcpServerNames);
 const mergedMcpServers = mergeMcpServers(mcpConfigs);
 
 const outputFormat = findArgValue(argv, '--output-format');
@@ -212,7 +213,9 @@ safeAppendJsonl(logPath, {
   // launch arguments and any advertised relay configuration out of its log.
   argv: drivesSessionMcp || hostedAskTool ? [] : argv,
   claudeConfigDir: resolveClaudeConfigDir(),
-  ...(drivesSessionMcp || hostedAskTool ? {} : { mcpConfigs, mergedMcpServers }),
+  // A file-backed configuration can contain credentials. The invocation observer only needs its server names.
+  ...(recordsMcpServerNames ? { mcpServerNames: Object.keys(mergedMcpServers) }
+    : drivesSessionMcp || hostedAskTool ? {} : { mcpConfigs, mergedMcpServers }),
   // The fake vendor uses the Session-issued MCP transport, never a synthetic admission.
   sessionMcpContextFile: process.env.HAPPIER_SESSION_MCP_CONTEXT_FILE,
   environmentAttestation: captureEnvironmentAttestation(),
