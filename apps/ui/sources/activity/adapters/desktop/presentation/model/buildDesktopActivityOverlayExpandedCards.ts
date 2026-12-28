@@ -186,16 +186,6 @@ export function buildDesktopActivityOverlayExpandedCards(
     snapshot: DesktopActivityOverlaySnapshot,
     rows: readonly DesktopActivityOverlaySessionRowModel[],
 ): readonly DesktopActivityOverlayExpandedCard[] {
-    if (snapshot.state === 'idle') {
-        return [
-            {
-                id: 'idle',
-                kind: 'idle_state',
-                title: snapshot.labels.emptyTitle,
-            },
-        ];
-    }
-
     const cards: DesktopActivityOverlayExpandedCard[] = [];
     const sessionsByAddress = new Map(snapshot.sessions.map(session => [
         buildSessionScopedCardId('session', session.sessionId, session.serverId), session,
@@ -260,6 +250,16 @@ export function buildDesktopActivityOverlayExpandedCards(
             denyActionIdentifier: request.denyActionIdentifier,
             actions: buildUserQuestionActions(request, directOptions),
         });
+    }
+
+    if (snapshot.state === 'idle') {
+        return cards.length > 0 ? cards : [
+            {
+                id: 'idle',
+                kind: 'idle_state',
+                title: snapshot.labels.emptyTitle,
+            },
+        ];
     }
 
     for (const summary of snapshot.quotaSummaries) {

@@ -650,6 +650,20 @@ describe('DesktopActivityOverlayRuntime', () => {
         expect(readMountedSessionRealtimeTranscriptConsumerSessionIds('server-1')).toEqual(['session-2']);
         expect((syncDesktopActivityOverlayMock.mock.calls.at(-1)?.[0] as DesktopActivityOverlaySyncPayload)
             .model.expanded.cards?.some(card => card.kind === 'permission_request')).toBe(true);
+        const muteReadCount = () => desktopHomes.requests.filter(request =>
+            request.serverId === 'server-1' && request.path === '/v2/account/session-delivery-mutes').length;
+        const priorMuteReads = muteReadCount();
+        desktopHomes.answer('server-1', '/v2/account/session-delivery-mutes', {
+            body: { scopes: ['session-1', 'session-2'].map(sessionId => ({ kind: 'source', source: { kind: 'session', sessionId } })) },
+        });
+        await act(async () => publishHomeAccountChange('server-1', ['session-follows']));
+        await waitForHomeGovernance(() => expect(muteReadCount()).toBeGreaterThan(priorMuteReads));
+        await waitForHomeGovernance(() => expect((syncDesktopActivityOverlayMock.mock.calls.at(-1)?.[0] as DesktopActivityOverlaySyncPayload)
+            .model.expanded.rows.map(row => row.sessionId)).toEqual(['session-2']));
+        expect(syncDesktopActivityOverlayMock.mock.calls.at(-1)?.[0]).toMatchObject({ model: { expanded: { cards: [
+            expect.objectContaining({ kind: 'permission_request', sessionId: 'session-2' }),
+        ] } } });
+
         syncDesktopActivityOverlayMock.mockClear();
         await act(async () => { storage.getState().applyLocalSettings({ activitySurfacePrivacyMode: 'status_only' }, { persist: false }); });
         expect(syncDesktopActivityOverlayMock).toHaveBeenCalled();
@@ -660,14 +674,6 @@ describe('DesktopActivityOverlayRuntime', () => {
             const cards = (payload as DesktopActivityOverlaySyncPayload).model.expanded.cards ?? [];
             expect(cards.some(card => card.kind === 'permission_request' || card.kind === 'user_question')).toBe(false);
         }
-        const muteReadCount = () => desktopHomes.requests.filter(request =>
-            request.serverId === 'server-1' && request.path === '/v2/account/session-delivery-mutes').length;
-        const priorMuteReads = muteReadCount();
-        desktopHomes.answer('server-1', '/v2/account/session-delivery-mutes', {
-            body: { scopes: [{ kind: 'source', source: { kind: 'session', sessionId: 'session-2' } }] },
-        });
-        await act(async () => publishHomeAccountChange('server-1', ['session-follows']));
-        await waitForHomeGovernance(() => expect(muteReadCount()).toBeGreaterThan(priorMuteReads));
         expect(syncDesktopActivityOverlayMock.mock.calls.at(-1)?.[0]).toMatchObject({ model: {
             conversation: { sessionId: 'session-2', reply: { state: 'hidden', messages: [] } },
         } });
