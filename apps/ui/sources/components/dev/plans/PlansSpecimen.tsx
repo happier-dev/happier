@@ -9,6 +9,7 @@ import type {
 
 import { PlanSupporterBody } from '@/components/settings/plans/PlanSupporterScreen';
 import type { AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 
 export const PLANS_SPECIMEN_STATES = ['plus', 'ended', 'free', 'selfhosted', 'lowering-one', 'lowering-several', 'yearly-offer', 'yearly-monthly', 'yearly', 'yearly-ending', 'yearly-no-estimate', 'full'] as const;
 export type PlansSpecimenState = (typeof PLANS_SPECIMEN_STATES)[number];
@@ -120,6 +121,8 @@ function estimate(state: PlansSpecimenState, data: AccountPlanResponseV1) {
     };
 }
 
+const refuse = async () => ({ ok: false, errorCode: 'checkout_unavailable', error: 'checkout_unavailable' } as const);
+
 /** A Free person on a Home whose Plus and Team seats take no new subscriptions (plan B "Beta full"). */
 function full(nowMs: number): AccountPlanResponseV1 {
     const free = response('free', nowMs);
@@ -215,7 +218,9 @@ export function PlansSpecimen(props: Readonly<{ state: PlansSpecimenState }>) {
         const data = response(state, nowMs);
         return { entry: { data, status: 'ready', readAtMs: nowMs } satisfies AccountPlanEntry, loadSwitchEstimate: estimate(state, data) };
     }, [state]);
+    // Sample prices must not start a change of the signed-in Account's own plan.
+    const actions = React.useMemo(() => ({ ...createDefaultActionExecutor(), execute: refuse, executeConfirmed: refuse }), []);
     const paidPlans = state !== 'selfhosted';
-    return <PlanSupporterBody plans={paidPlans} supporter entry={entry} loadSwitchEstimate={loadSwitchEstimate}
+    return <PlanSupporterBody plans={paidPlans} supporter entry={entry} loadSwitchEstimate={loadSwitchEstimate} actions={actions}
         paidPlans={paidPlans} isOfficialCloud={paidPlans} supporterRingVisible={entry.data.supporterRing} />;
 }

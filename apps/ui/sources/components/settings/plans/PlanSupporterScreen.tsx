@@ -151,6 +151,8 @@ export type PlanSupporterBodyProps = PlanSupporterScreenProps & Readonly<{
     supporterRingVisible: boolean;
     loadSwitchEstimate?: typeof fetchAccountPlanSwitchEstimate;
     loadCheckoutPrice?: typeof fetchAccountPlanCheckoutPrice;
+    /** What the page's plan, billing and checkout buttons run. Without it they act on the signed-in Account. */
+    actions?: ReturnType<typeof createDefaultActionExecutor>;
     /** The Home offers paid plans or Team seats. */
     paidPlans: boolean;
     focused?: boolean;
@@ -163,7 +165,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const router = useRouter();
     const { entry, paidPlans, focused = true, isOfficialCloud } = props;
     const requestedSetting = useRequestedSettingAnchor();
-    const actions = React.useMemo(() => createDefaultActionExecutor(), []);
+    const accountActions = React.useMemo(() => createDefaultActionExecutor(), []);
+    const actions = props.actions ?? accountActions;
     const accountId = useStorage(selectPlanSupporterProfileId, PLAN_SUPPORTER_PROFILE_ID_SCOPE);
     const firstName = useStorage(selectPlanSupporterProfileFirstName, PLAN_SUPPORTER_PROFILE_FIRST_NAME_SCOPE);
     const hostedCheckout = supportsHostedCheckout();

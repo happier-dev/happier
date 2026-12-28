@@ -1782,6 +1782,26 @@ describe('PlanSupporterScreen', () => {
         }
     });
 
+    it('changes nothing on the signed-in Account when the sample Plans page confirms a switch', async () => {
+        const changeRequests: unknown[] = [];
+        const cleanup = await bindPlanCheckout(() => freeOnCloud([yearlyPlus]), changeRequests);
+        try {
+            const { PlansSpecimen } = await import('@/components/dev/plans/PlansSpecimen');
+            const screen = await renderScreen(<PlansSpecimen state="yearly-monthly" />);
+            await screen.pressByTestIdAsync('plan-interval:year');
+            const before = modal.show!.mock.calls.length;
+            await screen.pressByTestIdAsync('plan-ladder-switch-interval');
+            const sheet = sheetSince(before);
+            let result: unknown;
+            await act(async () => { result = await (sheet.onConfirm as (interval: string) => Promise<unknown>)('year'); });
+            expect(result).toBe('unavailable');
+            expect(changeRequests).toEqual([]);
+            await screen.unmount();
+        } finally {
+            await cleanup();
+        }
+    });
+
     it('celebrates the settled checkout with its edition even if another plan arrives first', async () => {
         const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
         let current = freeOnCloud([plus]);
