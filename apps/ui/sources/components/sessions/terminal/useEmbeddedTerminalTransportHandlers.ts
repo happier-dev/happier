@@ -41,8 +41,8 @@ export function useEmbeddedTerminalTransportHandlers(params: Readonly<{
     const discardInputCountRef = React.useRef<number | null>(null);
     const [inputRecoveryAvailable, setInputRecoveryAvailable] = React.useState(false);
     // Input held for a process that an explicit Open replaced. It never blocks typing into the
-    // replacement and is typed there only when the person resends it.
-    const inputDraftRef = React.useRef('');
+    // replacement and is sent there only when the person resends it.
+    const inputDraftRef = React.useRef<QueuedInput['event'][]>([]);
     const [inputDraftAvailable, setInputDraftAvailable] = React.useState(false);
     const inputFlushTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const drainInputRef = React.useRef<() => void>(() => {});
@@ -64,14 +64,14 @@ export function useEmbeddedTerminalTransportHandlers(params: Readonly<{
         const terminalId = params.terminalIdRef.current;
         const carrier = params.terminalStreamCarrierRef.current;
         if (!terminalId) return;
-        // Retained input belongs to its process. A replacement supersedes it: the held lines become
+        // Retained input belongs to its process. A replacement supersedes it: the held events become
         // the person's draft, never typed into the new process and never blocking its live input.
         const belongsElsewhere = (input: QueuedInput) => Boolean((input.machineId && input.machineId !== params.machineId)
             || (input.terminalId && input.terminalId !== terminalId));
         let superseded = 0;
         while (superseded < queuedInputRef.current.length && belongsElsewhere(queuedInputRef.current[superseded]!)) superseded += 1;
         if (superseded > 0) {
-            inputDraftRef.current += queuedInputRef.current.splice(0, superseded).map(input => input.event.text).join('');
+            for (const { event } of queuedInputRef.current.splice(0, superseded)) inputDraftRef.current.push(event);
             setInputDraftAvailable(true);
             discardInputCountRef.current = null;
             inputRecoveryRef.current = false;
@@ -178,17 +178,17 @@ export function useEmbeddedTerminalTransportHandlers(params: Readonly<{
     }, [flushPendingInput, sendInputEvent]);
 
     const readInputRecovery = React.useCallback(() => queuedInputRef.current.map(input => input.event.text).join(''), []);
-    const readInputDraft = React.useCallback(() => inputDraftRef.current, []);
+    const readInputDraft = React.useCallback(() => inputDraftRef.current.map(event => event.text).join(''), []);
     const discardInputDraft = React.useCallback(() => {
-        inputDraftRef.current = '';
+        inputDraftRef.current = [];
         setInputDraftAvailable(false);
     }, []);
-    /** The person's explicit choice to type the superseded draft into the current process. */
+    /** The person's explicit choice to send the superseded draft into the current process. */
     const resendInputDraft = React.useCallback(() => {
-        const text = inputDraftRef.current;
-        if (readOnlyRef.current || !text) return;
+        const events = inputDraftRef.current;
+        if (readOnlyRef.current || events.length === 0) return;
         discardInputDraft();
-        sendInputEvent({ t: 'text', text });
+        for (const event of events) sendInputEvent(event);
     }, [discardInputDraft, sendInputEvent]);
     const discardInputRecovery = React.useCallback(() => {
         if (readOnlyRef.current || !inputRecoveryRef.current || discardInputCountRef.current !== null) return;

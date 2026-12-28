@@ -191,13 +191,24 @@ describe('embedded terminal input delivery through the real carrier', () => {
         terminalStreamCarrierRef.current = createMachineRpcTerminalStreamCarrier({ machineId: 'machine' });
         act(() => hook.getCurrent().flushPendingInput());
         await flushHookEffects();
+        const paste = 'line one\nline two';
+        await act(async () => { await hook.getCurrent().onPaste(paste); });
+        act(() => hook.getCurrent().onInput(' tail'));
         terminalIdRef.current = 'replacement';
         terminalStreamCarrierRef.current = createMachineRpcTerminalStreamCarrier({ machineId: 'machine' });
         act(() => hook.getCurrent().flushPendingInput());
         await flushHookEffects();
         expect(boundary.rpc).toHaveBeenCalledTimes(1);
         expect(hook.getCurrent()).toMatchObject({ inputRecoveryAvailable: false, inputDraftAvailable: true });
-        expect(hook.getCurrent().readInputDraft()).toBe('held\r');
+        expect(hook.getCurrent().readInputDraft()).toBe(`held\r${paste} tail`);
+        act(() => hook.getCurrent().resendInputDraft());
+        await flushHookEffects({ runOnlyPendingTimers: true });
+        expect(boundary.rpc.mock.calls.slice(1).map(([request]) => request.payload)).toEqual([
+            { terminalId: 'replacement', event: { t: 'text', text: 'held\r' } },
+            { terminalId: 'replacement', event: { t: 'paste', text: paste, bracketed: true } },
+            { terminalId: 'replacement', event: { t: 'text', text: ' tail' } },
+        ]);
+        expect(hook.getCurrent().inputDraftAvailable).toBe(false);
         await hook.unmount();
     });
 
