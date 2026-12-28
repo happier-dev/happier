@@ -277,7 +277,7 @@ function EditorScene(props: Readonly<{ scene: string }>) {
         { key: 'inUse', text: 'In use' },
       ],
       mark: preview,
-      save: { disabled: false, onPress: NOOP },
+      save: { disabled: false, onPress: async () => {} },
       onShare: NOOP,
       menu: [
         { id: 'duplicate', title: 'Duplicate', onSelect: NOOP },

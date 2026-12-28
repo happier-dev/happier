@@ -10,11 +10,6 @@ import {
 import type { DecryptedArtifact } from './artifactTypes';
 import type { InboxExpectedHealthOperationV1 } from '@happier-dev/protocol/actions/appShellActionFamily';
 
-export type OpenUsageNoticeArtifact = Readonly<{
-    artifact: DecryptedArtifact;
-    header: UsageNoticeArtifactHeaderV1;
-}>;
-
 /** Readable operation navigation is transient presentation, never C1 identity or persisted expectation. */
 export type ExpectedHealthOperation = InboxExpectedHealthOperationV1;
 export type AccountNoticeArtifact = Readonly<{ artifact: DecryptedArtifact; header: AccountNoticeArtifactHeaderV1;

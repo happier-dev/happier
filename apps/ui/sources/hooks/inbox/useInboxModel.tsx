@@ -10,7 +10,7 @@ import { useActivityOverview } from '@/activity/source/useActivityOverview';
 
 import type { InboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { readAccountNoticeArtifactHeader, isOpenAccountNotice,
-    type AccountNoticeArtifact, type OpenUsageNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+    type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { buildInboxItems, selectInboxItemsForView, type InboxItem, type InboxItemView } from '@/components/inbox/inboxItems';
 import { alertInboxNoticeDismissalFailure } from '@/components/inbox/noticeDismissalFailure';
@@ -108,8 +108,8 @@ export type InboxModel = Readonly<{
     invokePluginSessionControl: InboxPluginSessionControlInvoker;
     source: ReturnType<typeof useActivityOverview>['source'];
     openApprovals: readonly DecryptedArtifact[];
-    openUsageNotices: readonly OpenUsageNoticeArtifact[];
-    dismissUsageNotice: (entry: OpenUsageNoticeArtifact) => Promise<void>;
+    openUsageNotices: readonly AccountNoticeArtifact[];
+    dismissUsageNotice: (entry: AccountNoticeArtifact) => Promise<void>;
     /** Includes resolved records so an already-open detail can report its owner's current state. */
     accountNotices: readonly AccountNoticeArtifact[];
     openAccountNotices: readonly AccountNoticeArtifact[];
@@ -502,7 +502,7 @@ function useCreateInboxModel(
     }, []);
 
     const [noticeWrites] = React.useState(() => ({ current: new Map<string, Promise<void>>() }));
-    const updateNotice = React.useCallback((entry: OpenUsageNoticeArtifact | AccountNoticeArtifact, intent: 'read' | 'dismiss'): Promise<void> => {
+    const updateNotice = React.useCallback((entry: AccountNoticeArtifact, intent: 'read' | 'dismiss'): Promise<void> => {
         const key = JSON.stringify([profileScope?.serverId, profileScope?.accountId, entry.artifact.id,
             entry.artifact.headerVersion, entry.artifact.bodyVersion, intent]);
         const pending = noticeWrites.current.get(key);
@@ -556,7 +556,7 @@ function useCreateInboxModel(
         void write.then(clear, clear);
         return write;
     }, [profileScope]);
-    const dismissUsageNotice = React.useCallback((entry: OpenUsageNoticeArtifact) => updateNotice(entry, 'dismiss'), [updateNotice]);
+    const dismissUsageNotice = React.useCallback((entry: AccountNoticeArtifact) => updateNotice(entry, 'dismiss'), [updateNotice]);
     const dismissAccountNotice = React.useCallback((entry: AccountNoticeArtifact) => updateNotice(entry, 'dismiss'), [updateNotice]);
     const setAccountNoticeReminder = React.useCallback(async (entry: AccountNoticeArtifact, remindAt: number | null) => {
         const result = await executeInboxAction('inbox.notice.reminder.set', {

@@ -1,10 +1,13 @@
 import { workflowChangesAccount } from './accountChangingInput.js';
-import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { lazyActionSpecArray, lazyActionSpecRecord } from '../lazyActionSpecValue.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './definition.js';
 import { phrase } from './approvalPhrase.js';
 import type { ActionExecutorContext } from '../executor/types.js';
 import type { ApprovalActionReference } from '../actionApprovalPresentation.js';
+import type { ActionInputHints } from '../actionInputHints.js';
+import { zodSchemaToJsonSchemaObject } from '../actionInputJsonSchema.js';
+import { deriveActionInputHints } from '../schemaInputHints.js';
 import { ApprovalProfileIdV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '../approvalProfileIdV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { readRecord } from '../../inputs/inputRecords.js';
@@ -332,10 +335,15 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       // A start preallocates its new Run's id: nothing exists to name yet, so it waits in Technical details.
       // Its saved revision only pins what was reviewed; the Workflow's name is the reading.
       ...(actionId === 'workflow.run.start' ? {
-        inputHints: { ...inputHints, fields: [...inputHints.fields,
-          { path: 'workspaceTarget.project.machineId', title: 'Computer', widget: 'text' },
-          { path: 'workspaceTarget.project.directory', title: 'Folder', widget: 'text' },
-        ] },
+        inputHints: lazyActionSpecRecord(() => {
+          // A review override replaces the regular hints, so retain the schema-derived fields.
+          const reviewHints: ActionInputHints = { ...inputHints, fields: [...inputHints.fields,
+            { path: 'workspaceTarget.project.machineId', title: 'Computer', widget: 'text' },
+            { path: 'workspaceTarget.project.directory', title: 'Folder', widget: 'text' },
+          ] };
+          return deriveActionInputHints(zodSchemaToJsonSchemaObject(WorkflowRunStartRequestV1Schema, { unrepresentable: 'any' }), reviewHints)
+            ?? reviewHints;
+        }),
         leadInputPaths: ['metadata.title', 'inputs', 'workspaceTarget.project.machineId', 'workspaceTarget.project.directory', 'executionTarget'],
         technicalInputPaths: ['runId', 'source.revision'],
       } : {}),

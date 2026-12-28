@@ -9,7 +9,7 @@ import type { AccountNoticeArtifactHeaderV1, OwnedNoticeArtifactAdmissionV1 } fr
 import { hasOpenApprovalInboxCandidate, readOpenApprovalInboxAdmission, readOpenApprovalInboxEntry, listOpenApprovalInboxArtifactHydrationRequests,
     readListedOpenApproval, type ListedOpenApproval, type OpenApprovalInboxEntry } from './approvalArtifactAdmission';
 import { readAccountNoticeArtifactAdmission, readAccountNoticeListHeader, isOpenAccountNotice, isUnreadAccountNotice,
-    type AccountNoticeArtifact, type OpenUsageNoticeArtifact } from './usageNoticeArtifacts';
+    type AccountNoticeArtifact } from './usageNoticeArtifacts';
 import type { DecryptedArtifact } from './artifactTypes';
 import { deleteInboxTree, getInboxTree, inboxTreeArray, inboxTreeSize, setInboxTree, type InboxTree } from './inboxArtifactTree';
 
@@ -24,7 +24,7 @@ export type InboxArtifactEntry = Readonly<{
     noticeFamily: boolean;
     notice: AccountNoticeArtifact | null;
     noticeCountHeader: AccountNoticeArtifactHeaderV1 | null;
-    usageNotice: OpenUsageNoticeArtifact | null;
+    usageNotice: AccountNoticeArtifact | null;
     /**
      * An open approval known only from its header index; its body is not read yet. It counts (the
      * header is the index), but it is not a presentable row until a presenting consumer demands its body.
@@ -56,12 +56,12 @@ export function readInboxArtifactEntry(artifact: DecryptedArtifact): InboxArtifa
     const noticeFamily = typeof kind === 'string' && INBOX_NOTICE_ARTIFACT_KINDS.includes(kind);
     const noticeCountHeader = header ?? (noticeFamily && artifact.body === undefined
         ? readAccountNoticeListHeader(artifact, artifact.ownerAccountId) : null);
-    const usageHeader = header ? projectOpenUsageNoticeHeaderV1(header) : null;
+    const usageNotice = notice && projectOpenUsageNoticeHeaderV1(notice.header) ? notice : null;
     const complete = isInboxArtifactAdmissionComplete(artifact, artifact.ownerAccountId, noticeAdmission);
     if (complete && !openApproval && !notice) return null; // Settled receipts have no Inbox consumer.
     const indexedOpenApproval = !openApproval && isIndexedOpenApproval(artifact);
     return { artifact, openApproval, noticeFamily,
-        notice, noticeCountHeader, usageNotice: usageHeader ? { artifact, header: usageHeader } : null,
+        notice, noticeCountHeader, usageNotice,
         indexedOpenApproval, listedApproval: openApproval || indexedOpenApproval ? readListedOpenApproval(artifact, openApproval) : null,
         complete };
 }
@@ -74,7 +74,7 @@ type ReminderKey = Readonly<{ entry: EntryKey; unread: boolean; remindAt: number
 type NoticeItems = Readonly<{
     all: EntryTree<AccountNoticeArtifact>;
     open: EntryTree<AccountNoticeArtifact>;
-    usage: EntryTree<OpenUsageNoticeArtifact>;
+    usage: EntryTree<AccountNoticeArtifact>;
     unread: number;
     needsYou: number;
     reminders: InboxTree<ReminderKey, true>;
@@ -213,7 +213,7 @@ export type InboxArtifactItems = Readonly<{
     openApprovals: readonly DecryptedArtifact[];
     accountNotices: readonly AccountNoticeArtifact[];
     openAccountNotices: readonly AccountNoticeArtifact[];
-    openUsageNotices: readonly OpenUsageNoticeArtifact[];
+    openUsageNotices: readonly AccountNoticeArtifact[];
     count: number;
     needsYouCount: number;
     /** The next persisted reminder deadline; the shared Activity boundary hook owns its wake. */

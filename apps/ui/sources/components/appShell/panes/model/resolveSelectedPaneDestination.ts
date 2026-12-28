@@ -70,23 +70,24 @@ export function resolveSelectedPaneDestination(input: Readonly<{
     if (!selected || selected.kind === 'builtin') {
         return { kind: 'builtin' };
     }
-    const scopeIsAvailable = (input.projectionPhase === 'current' || input.projectionPhase === 'retainedOffline')
-        && input.projection != null;
+    const scopeProjection = input.projectionPhase === 'current' || input.projectionPhase === 'retainedOffline'
+        ? input.projection : null;
+    const appProjection = input.appProjection ?? scopeProjection;
     // A scoped sidebar also lists App tabs. Their producer can be current while the checkout is offline.
     const appPanelsListed = input.container === 'rightSidebarTab' && input.targetKind !== 'app';
-    const appPlacements = appPanelsListed
-        ? selectPluginSurfacePlacementsByDestination(input.appProjection ?? (scopeIsAvailable ? input.projection : null), selected.destination)
+    const appPlacements = appPanelsListed && appProjection
+        ? selectPluginSurfacePlacementsByDestination(appProjection, selected.destination)
             .filter((placement) => placement.binding.container === 'rightSidebarTab' && placement.binding.targetKind === 'app')
         : [];
     const appPhase = appPlacements.length === 1 ? readPluginUiContributionOrigin(appPlacements[0])?.phase : undefined;
     if ((appPhase ?? input.projectionPhase) === 'establishing') {
         return { kind: 'unresolved' };
     }
-    const projectionIsAvailable = appPhase === undefined ? scopeIsAvailable : appPhase === 'current' || appPhase === 'retainedOffline';
+    const projectionIsAvailable = appPhase === undefined ? scopeProjection != null : appPhase === 'current' || appPhase === 'retainedOffline';
     if (!projectionIsAvailable) {
         return { kind: 'unavailable', reason: 'pane_destination_projection_unavailable' };
     }
-    const scopePlacements = scopeIsAvailable ? selectPluginSurfacePlacementsByDestination(input.projection, selected.destination) : [];
+    const scopePlacements = scopeProjection ? selectPluginSurfacePlacementsByDestination(scopeProjection, selected.destination) : [];
     const destinationPlacements = [...scopePlacements, ...appPlacements];
     const slotPlacements = [
         ...scopePlacements.filter((placement) => (

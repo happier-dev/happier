@@ -458,7 +458,7 @@ function ConnectedServicesUsageScope({ children }: React.PropsWithChildren) {
 
 /** Only the visible empty-state explanation needs live Machine presence, never the saved index or setup flow. */
 function ConnectedServicesEmptyState(props: Readonly<{
-  navigate: (href: Parameters<ReturnType<typeof useRouter>['push']>[0], tag: string) => void;
+  navigate: (href: Parameters<ReturnType<typeof useRouter>['push']>[0]) => void;
 }>) {
   return useLayoutPresentationActive() ? <ConnectedServicesEmptyMachineState {...props} /> : null;
 }
