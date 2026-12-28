@@ -57,6 +57,8 @@ const CARRIER_REPLY_ENVELOPE_BYTES = 160;
 const CARRIER_MULTIPAGE_BASE_BYTES = 176;
 const CARRIER_ESCAPE_NUMERATOR = 5;
 const CARRIER_ESCAPE_DENOMINATOR = 4;
+/** A 4.3 MB plugin page then waits for 13 replies in a row instead of 89, with at most 384 KiB in flight. */
+const PARALLEL_BODY_STRETCHES = 8;
 
 /**
  * Packs omitted peer digests into one section-read request within the frame
@@ -164,9 +166,7 @@ export async function readDeferredProjection(params: Readonly<{
     };
     const readBody = async (digest: string, includeDigests: readonly string[], frame: boolean,
         revealIncluded: (repack: boolean) => void): Promise<readonly string[]> => {
-        const chunks: string[] = [];
-        let offset = 0;
-        for (;;) {
+        const readPage = async (offset: number) => {
             const response = await params.read(digest, offset, offset === 0 ? includeDigests : []);
             if (response && typeof response === 'object' && 'errorCode' in response
                 && response.errorCode === DAEMON_PROJECTION_SECTION_STALE_CODE) {
@@ -177,7 +177,6 @@ export async function readDeferredProjection(params: Readonly<{
             const page = admitted.data;
             if (page.digest !== digest || page.offset !== offset || !page.chunk.length
                 || (page.nextOffset !== null && page.nextOffset !== offset + page.chunk.length)) throw new InvalidDaemonProjectionSection('section-page-position');
-            chunks.push(page.chunk);
             const extras = page.bodies ?? [];
             if (extras.some(extra => !includeDigests.includes(extra.digest))) throw new InvalidDaemonProjectionSection('included-section');
             const extraDigests = await Promise.all(extras.map(extra => computeSectionDigest(extra.body)));
@@ -190,11 +189,33 @@ export async function readDeferredProjection(params: Readonly<{
             // The first frame has answered the peer inclusion question. An
             // omitted digest can start now, independently of this body's pages.
             if (offset === 0) revealIncluded(page.nextOffset === null || Boolean(page.bodies?.length));
-            if (page.nextOffset === null) break;
-            offset = page.nextOffset;
+            return page;
+        };
+        // A plugin page can be a hundred frames. Frames may start anywhere, so a body of known size is read in stretches
+        // side by side. Its size counts bytes, an offset characters: a stretch that starts past the end (or fails) is
+        // read by the stretch before it. The digest admits the joined text.
+        const starts = [0];
+        const frames = (peerBytes.get(digest) ?? 0) / DAEMON_PROJECTION_SECTION_FRAME_BYTES;
+        const stretch = Math.ceil(frames / PARALLEL_BODY_STRETCHES) * DAEMON_PROJECTION_SECTION_FRAME_BYTES;
+        if (frames > PARALLEL_BODY_STRETCHES) {
+            while (starts.length < PARALLEL_BODY_STRETCHES) starts.push(starts.length * stretch);
         }
+        const heads = starts.map((start, index) => index === 0 ? readPage(start) : readPage(start).catch(() => null));
+        const texts = await Promise.all(heads.map(async (head, index) => {
+            let page = await head;
+            let text = '';
+            for (let next = index + 1; page;) {
+                text += page.chunk;
+                const end = page.offset + page.chunk.length;
+                while (next < starts.length && end >= starts[next]! && !await heads[next]) next++;
+                if (next < starts.length && end >= starts[next]!) return text.slice(0, starts[next]! - starts[index]!);
+                if (page.nextOffset === null) return text;
+                page = await readPage(page.nextOffset);
+            }
+            return text;
+        }));
         // An index frame travels as its raw index text; bodies travel as their span array.
-        const value = frame ? [chunks.join('')] : json(chunks.join(''));
+        const value = frame ? [texts.join('')] : json(texts.join(''));
         if (!Array.isArray(value) || !value.every((span): span is string => typeof span === 'string')) {
             throw new InvalidDaemonProjectionSection('section-spans');
         }
