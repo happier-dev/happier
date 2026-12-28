@@ -45,7 +45,6 @@ const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read bef
 // order they asked (--queue-first): everybody needs their lists, and reads them here instead of making them again.
 const APPS = [['apps/server', 'apps/ui'], ['apps/cli']];
 export const LARGE = [...APPS, ['packages/tests']]; // each group has a loop of its own
-const TURN = 600; // seconds, by what each package took the last time
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
@@ -296,9 +295,6 @@ export async function types({ entry, sha, tell, large }) {
   const last = folder => entry.packages[folder];
   due = due.sort((a, b) => large ? (last(a.folder).began ?? 0) - (last(b.folder).began ?? 0) || large.indexOf(a.folder) - large.indexOf(b.folder)
     : Boolean(last(a.folder).reason) - Boolean(last(b.folder).reason) || b.changed - a.changed || Boolean(last(a.folder).sha) - Boolean(last(b.folder).sha) || (last(a.folder).began ?? 0) - (last(b.folder).began ?? 0)).map(({ folder }) => folder);
-  // The ordinary tests wait for the same place, and all small packages take 50 minutes.
-  let planned = 0;
-  if (!large) due = due.filter(folder => { const goes = planned < TURN; planned += last(folder).seconds ?? 10; return goes; });
   const finish = (folder, started, run) => {
     const found = diagnostics(run.output, folder);
     // The compiler runner says itself when a project did not get to its end. A failure without any message never got to the compiler.
@@ -927,14 +923,8 @@ async function follow(folder) {
     if (events?.length) appendFileSync(join(folder, 'LANDED.log'), events.map(event => `${clock(Date.now())} ${event}\n`).join(''));
     publish();
   };
-  // The types of the small packages and the ordinary tests take turns: the check holds one small place that others could use.
-  let turn = Promise.resolve();
-  const local = async (name, step, revision, own = name, shares = false) => {
+  const local = async (name, step, revision, own = name) => {
     for (;;) {
-      let done;
-      const before = turn;
-      if (shares) turn = new Promise(resolve => { done = resolve; });
-      if (shares) await before;
       const entry = state[name] ??= { failures: {} };
       running[own] = { since: Date.now() };
       try {
@@ -946,7 +936,6 @@ async function follow(folder) {
       }
       delete running[own];
       publish();
-      done?.();
       await new Promise(next => setTimeout(next, MINUTE));
     }
   };
@@ -989,13 +978,13 @@ async function follow(folder) {
       await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
     }
   };
-  const loops = { generated: () => remote('generated'), tests: () => Promise.all([true, false].map(quick => local('tests', options => tests({ ...options, quick }), () => git('rev-parse', NEWEST).trim(), quick ? 'tests' : 'tests that need more', quick))),
+  const loops = { generated: () => remote('generated'), tests: () => Promise.all([true, false].map(quick => local('tests', options => tests({ ...options, quick }), () => git('rev-parse', NEWEST).trim(), quick ? 'tests' : 'tests that need more'))),
     // One group that waits long for a place holds up no other.
     types: () => Promise.all([...LARGE, undefined].map(large => local('types', options => types({ ...options, large }), () => {
       const sha = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];
       state.types.source = git('merge-base', NEWEST, sha).slice(0, 11);
       return sha;
-    }, large ? `types (${large})` : 'types (small packages)', !large))) };
+    }, large ? `types (${large})` : 'types (small packages)'))) };
   // What Stacks built on a worker is none of the launcher's files, so no run cleans it up.
   const sweep = async worker => {
     for (;;) {
@@ -1004,8 +993,7 @@ async function follow(folder) {
       await new Promise(next => setTimeout(next, 60 * MINUTE));
     }
   };
-  // The tests of new landings take the first turn after a start, before the types of the small packages.
-  await Promise.all([...steps.toSorted((a, b) => (b === 'tests') - (a === 'tests')).map(name => loops[name]()), ...get('Sweeps').split(' ').filter(Boolean).map(sweep)]);
+  await Promise.all([...steps.map(name => loops[name]()), ...get('Sweeps').split(' ').filter(Boolean).map(sweep)]);
 }
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 

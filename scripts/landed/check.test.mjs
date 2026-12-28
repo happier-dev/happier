@@ -249,25 +249,6 @@ test('names a regular expression that the setup package refuses, with file, line
   assert.deepEqual((await types()).failures, {});
 });
 
-test('a turn of the small packages ends after about ten minutes, and the next one begins with those read longest ago', async t => {
-  const { entry, write, commit, start, types } = repository(t);
-  const names = ['a', 'b', 'c', 'd'];
-  for (const name of names) write(`packages/${name}/package.json`, JSON.stringify({ name, scripts: { typecheck: 'true' } }));
-  start();
-  await types();
-  for (const name of names) entry.packages[`packages/${name}`].seconds = 400;
-  write('pnpm-workspace.yaml', "packages: ['packages/*']\n");
-  for (const name of names) write(`packages/${name}/tsconfig.json`, '{}');
-  commit('chore: change all', 'TWO');
-  const first = (await types()).checked;
-  assert.equal(first.length, 2, first.join());
-  for (const name of names) entry.packages[`packages/${name}`].seconds = 400;
-  for (const name of names) write(`packages/${name}/tsconfig.json`, '{ }');
-  commit('chore: change all again', 'TWO');
-  const second = (await types()).checked;
-  assert.deepEqual([...first, ...second].sort(), names.map(name => `packages/${name}`));
-});
-
 test('reads first what was never read and changed lately', async t => {
   const { write, commit, start, types } = repository(t);
   const add = folder => { write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } })); write(`${folder}/src/own.ts`, "import 'node:fs';\n"); };
@@ -429,7 +410,7 @@ test('keeps the failed generated landing visible at the same revision', async t 
   assert.doesNotMatch(recovered, /standing still|delivery refused/u);
 });
 
-test('the types of the small packages and the ordinary tests hold one place between them, one after the other', async t => {
+test('the types of the small packages do not hold up the ordinary tests', async t => {
   const { home, repo, git, write, push } = landingRepository(t);
   write('package.json', JSON.stringify({ private: true }));
   write('pnpm-workspace.yaml', 'packages: [packages/*]\n');
@@ -438,7 +419,7 @@ test('the types of the small packages and the ordinary tests hold one place betw
   // In place of the launcher: it says when a run begins and ends, and takes a while.
   const log = join(home, 'runs');
   mkdirSync(join(repo, 'apps/stack/bin'), { recursive: true });
-  writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), `#!/bin/sh\ncase "$*" in *--types*) what=types ;; *) what=tests ;; esac\necho "$what begins" >>${log}; sleep 2; echo "$what ends" >>${log}\n`, { mode: 0o755 });
+  writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), `#!/bin/sh\ncase "$*" in *--types*) what=types ;; *) what=tests ;; esac\necho "$what begins" >>${log}; sleep 4; echo "$what ends" >>${log}\n`, { mode: 0o755 });
   execFileSync('pnpm', ['install', '--lockfile-only', '--offline'], { cwd: repo });
   push('feat: start');
   const sha = git('rev-parse', 'HEAD').trim();
@@ -455,7 +436,7 @@ test('the types of the small packages and the ordinary tests hold one place betw
   const said = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [];
   for (let i = 0; i < 300 && said().length < 4; i += 1) await new Promise(next => setTimeout(next, 100));
   assert.equal(said().length, 4, readFileSync(join(out, 'LANDED.md'), 'utf8'));
-  for (const i of [0, 2]) assert.equal(said()[i].split(' ')[0], said()[i + 1].split(' ')[0], said().join(', '));
+  assert.deepEqual(said().slice(0, 2).sort(), ['tests begins', 'types begins'], said().join(', '));
 });
 
 test('the page tells what a worker says, and that its files did not land', async t => {
