@@ -9,7 +9,7 @@ import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedM
 import { readManagedCreationBirthInTx } from './managedCreationBirth';
 import { admitsManagedTargetInTx, projectManagedMachineReadForActorInTx, requireManagedCreationAccessInTx,
     projectManagedMachineForActorInTx, readManagedPairingBinding, revokePendingManagedPairingInTx } from './managedRead';
-import { isManagedMetadataControlActionIdV1, isManagedResizeActionIdV1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedMetadataControlActionIdV1, isManagedResizeActionIdV1, MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { type ManagedControllerResizeReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { digestManagedControllerPresetContentV1, type ManagedControllerSubmitInputV1, type ManagedControllerCurrentnessV1, type ManagedControllerReportV1, type ManagedEnrollmentCorrelationV1, type ManagedBootstrapCredentialCreateV1, type ManagedControlAdmissionInputV1, type ManagedControllerIntentReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema, type ManagedHostedLifecycleV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -306,9 +306,10 @@ export async function admitManagedControl(params: Readonly<{
     input: ManagedControlAdmissionInputV1;
 }>) {
     const request = params.input;
+    const destination = request.action === MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1 ? request.input.controller : null;
     return await inManagedMachinePublicationTx({ homeId: request.input.homeId,
         managedId: 'managedMachineId' in request.input ? request.input.managedMachineId : request.input.managedId,
-        ...(request.action === 'machines.managed.controller.update' && request.input.controller ? { nextControllerMachineId: request.input.controller.machineId } : {}) }, async tx => {
+        ...(destination ? { nextControllerMachineId: destination.machineId } : {}) }, async tx => {
         const input = request.input;
         const row = await readManagedMachineInTx(tx, { homeId: input.homeId,
             managedId: 'managedMachineId' in input ? input.managedMachineId : input.managedId });
@@ -413,7 +414,7 @@ export async function admitManagedControl(params: Readonly<{
         if (!controller && immediateStop && !homePower && !params.accountPowerExecutor) {
             throw new ManagedMachineError('controller_unavailable');
         }
-        await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller });
+        if (!destination) await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller });
         // A person's Start, Stop, keep or approved size is their latest wish for this computer, so it applies to the
         // row as it is now, whatever their page still showed. An automatic wake needs the row it was admitted for,
         // and no older press undoes a Delete.
@@ -456,15 +457,13 @@ export async function admitManagedControl(params: Readonly<{
             if (!hasActiveBoundManagedLifecycle(row, { canceled: canceledCleanup, pending: pendingCleanup })) {
                 throw new ManagedMachineError('resource_mismatch');
             }
+            if (destination) await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller: destination });
             if (isStoredOpaquePresetMachine(row)) {
                 // Private provisioner capabilities live in the opened preset on
                 // the controller.  This owner retains only the structural
                 // intent/custody transition and never reads the envelope.
-                if (request.action === "machines.managed.controller.update") {
-                    if (request.input.controller) {
-                        await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId,
-                            controller: request.input.controller });
-                    } else if (params.actorAccountId !== row.custodianAccountId) {
+                if (request.action === MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1) {
+                    if (!destination && params.actorAccountId !== row.custodianAccountId) {
                         throw new ManagedMachineError('permission_denied');
                     }
                     data.controllerMachineId = request.input.controller?.machineId ?? null;
@@ -518,13 +517,12 @@ export async function admitManagedControl(params: Readonly<{
                 if (!declaration || (request.action !== MANAGED_RESIZE_ACTION_ID_V1 && declaration.schemaVersion !== launch.schemaVersion)) {
                     throw new ManagedMachineError("provider_unavailable");
                 }
-                if (request.action === "machines.managed.controller.update") {
+                if (request.action === MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1) {
                 if (declaration.billing.location !== "cloud") throw new ManagedMachineError("controller_unavailable");
-                if (request.input.controller) {
-                    await requireManagedControllerInTx(tx, { homeId: row.homeId, custodianAccountId: row.custodianAccountId, controller: request.input.controller });
-                    await validateManagedLaunchInTx(tx, { accountId: params.actorAccountId, authentication: params.authentication }, {
-                        homeId: row.homeId, controller: request.input.controller, launch,
-                    });
+                if (destination) {
+                    await validateManagedLaunchInTx(tx,
+                        { accountId: params.actorAccountId, authentication: params.authentication },
+                        { homeId: row.homeId, controller: destination, launch });
                 } else {
                     if (params.actorAccountId !== row.custodianAccountId) throw new ManagedMachineError('permission_denied');
                     if (!declaration.accountAcquire) throw new ManagedMachineError('provider_unavailable');

@@ -3,7 +3,7 @@ import { resolveSessionCliVersionNotice } from '@/components/sessions/sessionRun
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
 import { describeMachineRuntimePresence, projectMachineManagedPresence, type MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { resolveMachineFleetPresence, partitionMachineFleetPresence, type MachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
-import { describeMachineLockedReason, formatMachineDisplayNameParts, isMachineDisplayNamePending, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
+import { describeMachineLockedReason, formatMachineDisplayNameParts, isMachineDisplayNamePending, readDisplayedMachineName, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
 import { buildMachineOwnershipGroups, describeMachineSharedOwnership, describeMachineSharedGroupTitle } from '@/sync/domains/machines/machineOwnershipGroups';
 import { t } from '@/text';
@@ -16,7 +16,7 @@ import { isManagedMachineBootstrapIncomplete } from '@/sync/domains/actionOperat
 import type { ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
 import { canPresentManagedMachineControl, canStartManagedMachine, canRetryManagedInstallation, describeManagedCreation, isManagedCloudComputer, isManagedMachineListArchived, managedMachineEnrolledDetailId,
-    managedReceiptPowerIntents } from '../managed/managedCreationPresentation';
+    isManagedMachineBeingDeleted, managedReceiptPowerIntents, readManagedDeletionController } from '../managed/managedCreationPresentation';
 import { describeManagedProvisionerKind, readManagedProvisionerDescriptor } from '../managed/managedProvisionerKind';
 import { describeCloudComputerPayer } from '../managed/cloudComputerPresentation';
 import { describeRetention, isDeleteNobodyCarriesOut, isManagedMachineLeftToItsPerson, retentionParking } from '../managed/managedRetentionPresentation';
@@ -294,6 +294,18 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                 managedName: managedByMachineId.get(machine.id)?.launch?.name })),
             ...[...standaloneManaged, ...archivedManaged].map(machine => ({ id: machine.id, managedName: machine.launch?.name })),
         ]);
+        let controllerRoster: ReadonlyMap<string, ActiveSelectionMachineGroup['machines'][number]> | undefined;
+        const deletionController = (managed: ManagedMachineV1 | undefined) => {
+            if (!managed?.controller || !isManagedMachineBeingDeleted(managed)) return undefined;
+            controllerRoster ??= new Map(group.machines.map(machine => [machine.id, machine]));
+            const controller = controllerRoster.get(managed.controller.machineId);
+            const title = controller && names.get(controller.id);
+            return readManagedDeletionController(managed.controller, controller, {
+                rosterKnown: group.status === 'idle' && group.accountScope?.accountId === managed.custodianAccountId,
+                name: readDisplayedMachineName(controller, []) && title ? formatMachineDisplayNameParts(title) : undefined,
+                online: controller ? resolveMachineFleetPresence(group.accountScope, controller, nowMs).online ?? undefined : undefined,
+            });
+        };
         // Your machines, then the ones Happier created for you (in a cloud, then on your own hardware), then each Home member's shared machines (lab `R`);
         // retired created machines close the list.
         const classified = buildMachineOwnershipGroups(currentEnrolled);
@@ -323,7 +335,8 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                 const title = formatMachineDisplayNameParts(titleParts);
                 const managedMachine = managedByMachineId.get(machine.id);
                 const managedPresence = projectMachineManagedPresence(machine, managedMachine, title,
-                    managedMachine && input.creationOperations?.get(managedMachineConsentKey(group.serverId, managedMachine.id)));
+                    managedMachine && input.creationOperations?.get(managedMachineConsentKey(group.serverId, managedMachine.id)),
+                    deletionController(managedMachine));
                 const fleetPresence = resolveMachineFleetPresence(group.accountScope, machine, nowMs);
                 const presence = describeMachineRuntimePresence(machine, nowMs, managedPresence, group.accountScope, fleetPresence.reachability);
                 // A daemon publication must not become part of this presentation row's equality.
@@ -380,7 +393,8 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                         // Somebody else's computer isn't in this person's machines, which says nothing about it; a replaced one still is.
                         const enrollmentMissing = (!group.accountScope || group.accountScope.accountId === machine.custodianAccountId)
                             && !group.machines.some(candidate => candidate.id === machine.enrolledMachineId);
-                        const creation = describeManagedCreation(machine, { operation, ...(enrollmentMissing ? { enrolledMachine: null } : {}) });
+                        const creation = describeManagedCreation(machine, { operation, deletionController: deletionController(machine),
+                            ...(enrollmentMissing ? { enrolledMachine: null } : {}) });
                         const enrolledMachineId = managedMachineEnrolledDetailId(machine, enrolledIds.has(machine.enrolledMachineId ?? ''));
                         const titleParts = names.get(machine.id)!;
                         const cloud = ownershipGroup.key === 'managedCloud'

@@ -64,7 +64,7 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'cleanupPending'; reason?: string; cost?: ManagedCost; /** Its Delete failed: whose. */ failedName?: string }>
   /** The Home is still deleting it. */
   /** `refusal`: why the Home gave up making it, so it removes what is left. */
-  | Readonly<{ kind: 'deleting'; refusal?: string; /** Nobody has asked the provider yet: its managing computer will, or only the person can. */ notStarted?: 'manager' | 'person' }>
+  | Readonly<{ kind: 'deleting'; refusal?: string; notStarted?: ManagedDeletionWaiting }>
   /** `keyMayHaveChanged`: the provider doesn't find it, which another team's key says of every machine. */
   /** `keyUnavailable`: Happier has no key for it now, in the words that say what to do. */
   | Readonly<{ kind: 'cleanupUnknown'; keyMayHaveChanged?: true; keyUnavailable?: string }>
@@ -101,6 +101,10 @@ export type ManagedLifecycleAction =
   | 'deleteNow'
   | 'cancel'
   | 'change';
+
+type ManagedDeletionWaiting =
+  | Readonly<{ kind: 'home'; providerCharges?: boolean }>
+  | Readonly<{ kind: 'person' | 'manager' | 'offline' | 'gone'; name?: string; location?: 'cloud' | 'local'; canMove: boolean }>;
 
 export type ManagedLifecyclePresentation = Readonly<{
   /** `pending` draws the activity mark: something was requested and is not yet observed. */
@@ -358,9 +362,25 @@ export function describeManagedLifecycleState(
         { title: state.failedName === undefined ? t('managedCleanup.pendingTitle')
           : t('managedMachines.creation.removalFailedTitle', { name: state.failedName }) },
       ), word: t('managedMachines.creation.cleanupPendingShort') };
-    case 'deleting':
-      return present('pending', { cause: state.refusal, detail: t(state.notStarted === 'manager' ? 'managedMachines.cleanup.notStartedDetail'
-        : state.notStarted === 'person' ? 'managedMachines.cleanup.notStartedPressAgain' : 'managedMachines.cleanup.running') }, ['checkNow', 'remove', 'openProvider']);
+    case 'deleting': {
+      const waiting = state.notStarted;
+      const actions = ['checkNow', 'remove', 'openProvider'] as const;
+      if (!waiting) return present('pending', { cause: state.refusal, detail: t('managedMachines.cleanup.running') }, actions);
+      const word = waiting.kind === 'home' ? t('managedMachines.cleanup.waitingHome')
+        : waiting.kind === 'person' ? t('managedMachines.cleanup.notStartedPressAgain')
+        : waiting.kind === 'gone' ? t('managedMachines.cleanup.waitingGone')
+        : waiting.kind === 'offline' && waiting.name ? t('managedMachines.cleanup.waitingOffline', { controller: waiting.name })
+        : t('managedMachines.cleanup.notStartedDetail');
+      const next = waiting.kind === 'home' ? (waiting.providerCharges ? [t('managedMachines.cleanup.waitingCharges')] : [])
+        : waiting.location === 'local' ? [waiting.name
+          ? t('managedMachines.cleanup.waitingLocal', { controller: waiting.name }) : t('managedMachines.cleanup.waitingLocalUnnamed')]
+        : waiting.location === 'cloud' ? [t('managedMachines.cleanup.waitingCharges'),
+          ...(waiting.kind === 'gone' || waiting.kind === 'offline' ? [
+            t(waiting.canMove ? 'managedMachines.cleanup.waitingMove' : 'managedMachines.cleanup.waitingProvider'),
+          ] : [])] : [];
+      const copy = present('pending', { cause: word, detail: next.join(' ') }, actions);
+      return { ...copy, word };
+    }
     case 'cleanupUnknown':
       return { ...present(
         'warning',

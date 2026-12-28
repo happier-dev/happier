@@ -20,6 +20,7 @@ import { managedMachineSandboxController } from './hostMachineSandboxes';
 import { describeManagedProvisionerKind, readManagedProvisionerDescriptor } from './managedProvisionerKind';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
 import { managedControlRetentionIntents } from './managedRetentionPresentation';
+import { isManagedControllerCandidate } from '@/sync/domains/machines/identity/filterVisibleMachines';
 export { isManagedMachineResourceAbsent } from './managedMachineResource';
 
 export function canPresentManagedMachineControl(
@@ -136,9 +137,35 @@ export function resolveManagedSetupMainStep(setup: ReturnType<typeof managedCrea
     return installation.canRetry && installation.guestOnline !== true ? 'installation' : 'setup';
 }
 
+type ManagedDeletionController = Readonly<{ kind: 'gone' | 'offline' | 'manager'; name?: string }>;
+
+type ObservedManagedController = Parameters<typeof isManagedControllerCandidate>[0] & Readonly<{ id: string }>;
+
+export function isAssignedManagedController<T extends ObservedManagedController>(
+    assignment: ManagedMachineReadSnapshotV1['controller'], observed: T | null | undefined,
+): observed is T {
+    return Boolean(observed && assignment && observed.id === assignment.machineId
+        && observed.installationId === assignment.installationId && isManagedControllerCandidate(observed));
+}
+
+/** A missing installation proves loss only after its own roster has answered. */
+export function readManagedDeletionController(
+    assignment: ManagedMachineReadSnapshotV1['controller'], observed: ObservedManagedController | null | undefined,
+    facts: Readonly<{ rosterKnown: boolean; name?: string | null; online?: boolean }>,
+): ManagedDeletionController | undefined {
+    if (!assignment) return undefined;
+    const name = facts.name || undefined;
+    if (isAssignedManagedController(assignment, observed)) {
+        return { kind: facts.online === false ? 'offline' : 'manager', name };
+    }
+    return observed || facts.rosterKnown ? { kind: 'gone', name } : undefined;
+}
+
 /** What the page knows beside the row: the controller's name and presence, and the provider's display name. */
 export type ManagedCreationContext = Readonly<{
     controller?: Readonly<{ name: string; online: boolean }>;
+    deletionController?: ManagedDeletionController;
+    offersMove?: boolean;
     /** Null when it is missing from its own person's machines. */
     enrolledMachine?: Readonly<{ machineId: string; installationId: string; online: boolean; serviceManaged: boolean; activeAt?: number }> | null;
     provider?: string;
@@ -255,6 +282,24 @@ function isManagedDeleteRunning({ operation }: ManagedCreationContext): boolean 
         && (operation.snapshot.state === 'accepted' || operation.snapshot.state === 'running');
 }
 
+function readManagedDeletionWaiting(
+    machine: ManagedMachineReadSnapshotV1, context: ManagedCreationContext,
+): Extract<ManagedLifecycleState, { kind: 'deleting' }>['notStarted'] {
+    if (!isManagedMachineDeleteUnstartedV1(machine) || isManagedDeleteRunning(context)) return undefined;
+    if (readManagedMachineIncludedHours(machine)) return { kind: 'home' };
+    const location = managedBilling(machine)?.location;
+    if (isManagedHomeOwnedControlV1(machine, MANAGED_DELETE_ACTION_ID_V1, {})) {
+        return { kind: 'home', providerCharges: location === 'cloud' };
+    }
+    const controller = context.deletionController;
+    return {
+        kind: doesManagingComputerFinishDeleteV1(machine) ? controller?.kind ?? 'manager' : 'person',
+        name: controller?.name,
+        location,
+        canMove: context.offersMove === true && machine.allocation === 'bound',
+    };
+}
+
 /** Allocation/enrollment facts are independent from the install task's observed stages. */
 export function managedCreationState(machine: ManagedMachineReadSnapshotV1, context: ManagedCreationContext = {}): ManagedLifecycleState {
     const name = machine.launch?.name ?? t('common.machine');
@@ -272,10 +317,7 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
     if (stopped) return stopped;
     if (machine.cleanup) return machine.creationState === 'canceled' && machine.cleanup.disposition === 'pending'
         ? { kind: 'creationCanceledCleanup', cost: resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: context.provider ?? null }) }
-        : machine.cleanup.disposition === 'pending' ? { kind: 'deleting',
-            // Recorded, but nobody asked the provider yet, and no request that would do it is known to run. The Home deletes its own.
-            ...(isManagedMachineDeleteUnstartedV1(machine) && !isManagedHomeOwnedControlV1(machine, MANAGED_DELETE_ACTION_ID_V1, {}) && !isManagedDeleteRunning(context)
-                ? { notStarted: doesManagingComputerFinishDeleteV1(machine) ? 'manager' as const : 'person' as const } : {}) }
+        : machine.cleanup.disposition === 'pending' ? { kind: 'deleting', notStarted: readManagedDeletionWaiting(machine, context) }
         : machine.cleanup.reason === 'manual_responsibility' ? { kind: 'cleanupManual', ...(context.provider ? { provider: context.provider } : {}) }
             : machine.cleanup.reason === 'computer_key_unavailable' ? { kind: 'cleanupUnknown', keyUnavailable: describeManagedComputerKeyUnavailable(machine, context.provider) }
             : machine.cleanup.reason === 'connected_service_credential_reconnect_required' ? { kind: 'cleanupUnknown', keyUnavailable: t('managedMachines.creation.signInEnded') }

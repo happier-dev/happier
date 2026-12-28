@@ -48,6 +48,8 @@ import { requireCurrentManagedMachineInTx, readMachineDevcontainerChildInTx, rea
 import { qualifyManagedAcquisitionPolicy } from "./managedAcquire";
 import { admitManagedAcquire } from "./managedAcquire";
 import { buildManagedConfigurationFactsV1, ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { executeManagedMachineDeleteIntent } from '@happier-dev/cli-common/machines/managed';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { createActionExecutor, ManagedAcquireInputV1Schema, PluginManifestV2Schema, signMachineInstallationProof, createManagedPolicyCensusProofV1, createManagedPolicyProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER, ManagedWakeTargetV1Schema, type ActionExecutorDeps, type ManagedCommittedIdleEvidenceV1 } from "@happier-dev/protocol";
 import tweetnacl from 'tweetnacl';
@@ -2551,6 +2553,113 @@ describe("managed acquisition durable authority", () => {
             payload: { ...correlation, expectedIntentRevision: 1, requestId: 'offline-move-stop', result: { kind: 'confirmed' } } });
         expect(lateReport.statusCode, lateReport.body).toBe(200);
         expect(lateReport.json()).toMatchObject({ machine: { id: created.machine.id, intentRevision: 2, controller: destination, resource } });
+    });
+
+    it.each([
+        { incumbent: 'offline', deleting: true },
+        { incumbent: 'removed', deleting: true },
+        { incumbent: 'reinstalled', deleting: true },
+        { incumbent: 'revoked', deleting: true },
+        { incumbent: 'removed', deleting: false },
+        { incumbent: 'reinstalled', deleting: false },
+    ])('moves a bound computer from a $incumbent controller (waiting Delete: $deleting)', async ({ incumbent, deleting }) => {
+        const suffix = `move-${incumbent}-${deleting}`;
+        const { homeId, account, controller, controllerKeys, manifest, declaration, request } =
+            await createManagedComputeFixture(suffix, { location: 'cloud', stoppedBilling: 'billed' });
+        const created = await admitManagedAcquire(request);
+        const managedId = created.machine.id;
+        const acquisition = { homeId, managedId, controller, expectedIntentRevision: 0, requestId: request.input.requestId };
+        const resource = { contributionRef: request.input.input.selection.launch.provider, schemaVersion: 1, value: { id: `${suffix}-exact-id` } };
+        await submitManagedAcquire(acquisition);
+        await reportManagedAcquire({ ...acquisition, result: { kind: 'bound', resource } });
+        const old = { ...acquisition, expectedIntentRevision: 1, requestId: `${suffix}-delete` };
+        if (deleting) {
+            await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                action: 'machines.managed.delete', requestId: old.requestId, input: { homeId, managedId,
+                    expectedRevision: 0, when: 'now', intent: 'delete', reviewedDependencies: true },
+            } });
+        }
+        const oldMachine = await db.machine.findUniqueOrThrow({ where: { id: controller.machineId } });
+        if (incumbent === 'removed') await db.machine.delete({ where: { id: controller.machineId } });
+        else await db.machine.update({ where: { id: controller.machineId }, data: { active: false,
+            ...(incumbent === 'reinstalled' ? { installationId: `${suffix}-new-installation` } : {}),
+            ...(incumbent === 'revoked' ? { revokedAt: new Date() } : {}),
+        } });
+
+        const destination = { machineId: `${suffix}-destination`, installationId: `${suffix}-destination-installation` };
+        const destinationKeys = tweetnacl.sign.keyPair();
+        await db.machine.create({ data: { id: destination.machineId, accountId: account.id, metadata: 'ciphertext', active: true,
+            installationId: destination.installationId, installationPublicKey: destinationKeys.publicKey, pluginMaterializationRevision: BigInt(1) } });
+        await db.pluginMachineMaterialization.create({ data: { accountId: account.id, serverIdentityId: homeId,
+            machineId: destination.machineId, materializationId: destination.installationId, pluginId: manifest.id,
+            version: manifest.version, sourceClass: 'bundledFirstParty', portableRelease: false,
+            archiveDigestSha256: declaration.manifestDigestSha256, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
+
+        const move = { action: 'machines.managed.controller.update' as const, requestId: `${suffix}-move`, input: {
+            homeId, managedId, expectedIntentRevision: deleting ? 1 : 0, controller: destination, reviewedPendingEffects: true as const,
+        } };
+        const app = fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (incoming: FastifyRequest) => {
+            const installed = incoming.url.endsWith('/admit-control') ? { externalActionExecutionAuthorized: true,
+                externalActionExecutionMachineId: destination.machineId, externalActionEffectActionId: move.action,
+                externalActionExecutionRequestId: move.requestId, externalActionExecutionCustodianAccountId: account.id } : {};
+            Object.assign(incoming, createAuthenticatedRouteRequest({ userId: account.id, ...installed }), { headers: incoming.headers });
+        });
+        registerManagedMachineRoutes(app);
+        onTestFinished(() => app.close());
+        const moved = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit-control', payload: move });
+        expect(moved.statusCode, moved.body).toBe(200);
+        const revision = move.input.expectedIntentRevision + 1;
+        expect(moved.json()).toMatchObject({ machine: { id: managedId, controller: destination, intentRevision: revision, resource } });
+        if (!deleting) return;
+
+        const purpose = { kind: 'creation-cleanup' } as const;
+        const post = (route: 'admit-policy' | 'submit-intent' | 'report-intent', correlation: typeof old,
+            privateKey: Uint8Array, fields: Record<string, unknown> = {}) => {
+            const path = `/v1/machines/managed/controller/${route}`;
+            const body = { ...correlation, ...fields };
+            const proof = createManagedPolicyProofV1({ correlation, purpose, resource, path, body,
+                custodianAccountId: account.id, privateKey });
+            return app.inject({ method: 'POST', url: path, payload: body,
+                headers: { [MANAGED_POLICY_PROOF_HEADER]: encodeManagedPolicyProofV1(proof) } });
+        };
+        if (incumbent === 'offline') {
+            await db.machine.update({ where: { id: oldMachine.id }, data: { active: true } });
+            const returned = await post('submit-intent', old, controllerKeys.secretKey);
+            expect(returned.statusCode, returned.body).toBe(403);
+            expect(returned.json()).toMatchObject({ code: 'permission_denied' });
+        }
+        const next = { ...old, controller: destination, expectedIntentRevision: revision };
+        const admitted = await post('admit-policy', { ...next, requestId: `${suffix}-resume` }, destinationKeys.secretKey, { purpose });
+        expect(admitted.statusCode, admitted.body).toBe(200);
+        const { requestId } = admitted.json<{ requestId: string }>();
+        const current = { ...next, requestId };
+        const submit = () => post('submit-intent', current, destinationKeys.secretKey);
+        const submitted = await submit();
+        expect(submitted.statusCode, submitted.body).toBe(200);
+        const submission = ManagedControllerSubmitOutputV1Schema.parse(submitted.json());
+        expect(submission.submitted).toBe(true);
+        const duplicate = await submit();
+        expect(duplicate.statusCode, duplicate.body).toBe(200);
+        expect(duplicate.json()).toMatchObject({ submitted: false });
+        const destroys: unknown[] = [];
+        let exists = incumbent !== 'removed';
+        const deletion = await executeManagedMachineDeleteIntent({ machine: ManagedMachineFullV1Schema.parse(submission.machine),
+            async invoke(role, body) {
+                expect(body).toEqual({ resource: resource.value });
+                if (role === 'inspect') return { observedAt: Date.now(), availability: exists ? 'present' : 'absent' };
+                expect(role).toBe('destroy');
+                destroys.push(body);
+                if (!exists) return { kind: 'unknown' };
+                exists = false;
+                return { kind: 'confirmed' };
+            } });
+        const settled = await post('report-intent', current, destinationKeys.secretKey, deletion);
+        expect(settled.statusCode, settled.body).toBe(200);
+        expect(settled.json()).toMatchObject({ machine: { allocation: 'confirmed-absent', resource,
+            observation: { availability: 'absent' }, controller: destination } });
+        expect(destroys).toEqual([{ resource: resource.value }]);
     });
 
     it('clears acquisition custody on bind without losing a later accepted Delete handle', async () => {

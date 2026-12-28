@@ -8,7 +8,8 @@ import { isStoredOpaquePresetMachine } from './managedMachineProjection';
 import { withManagedWakeAvailabilityInTx } from './managedWakeAvailability';
 import { resolvePluginLocalizedStringV2Text } from "@happier-dev/protocol/plugins/contributions/publicTypes";
 import { readManagedController, readManagedAdmissionState, projectManagedMachine, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedMachineProjection';
-import { MANAGED_REBUILD_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedResizeActionIdV1, isManagedPowerOrDeleteActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedResizeActionIdV1, isManagedPowerOrDeleteActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedMachineDeleteUnstartedV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 export { readManagedController, readManagedAdmissionState, projectManagedMachine, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedMachineProjection';
 import type { Prisma } from "@prisma/client";
 import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
@@ -362,14 +363,19 @@ export function readManagedSettledRebuildRequestId(row: Pick<StoredManagedMachin
 }
 
 /** The managing computer finishes an immediate Delete already admitted by Home. */
-export function isAcceptedManagedDelete(row: Pick<StoredManagedMachine,
-    'admittedInput' | 'controllerMachineId' | 'creationState' | 'archivedAt' | 'desired' | 'desiredWhen' | 'intentRevision'>): boolean {
-    const current = readManagedAdmissionState(row.admittedInput).currentAdmission;
-    return row.controllerMachineId !== null && row.creationState === 'active' && row.archivedAt === null
-        && row.desired === 'delete' && row.desiredWhen === 'now'
-        && ((current?.kind === 'control' && current.request.action === 'machines.managed.delete' && current.request.input.when === 'now')
-            || (current?.kind === 'policy' && current.request.purpose.kind === 'retention'
-                && row.intentRevision === current.request.expectedIntentRevision + 1));
+export function isAcceptedManagedDelete(row: StoredManagedMachine): boolean {
+    if (row.controllerMachineId === null || row.creationState !== 'active' || row.archivedAt !== null
+        || row.desired !== 'delete' || row.desiredWhen !== 'now') return false;
+    const { currentAdmission: current, submittedEffect } = readManagedAdmissionState(row.admittedInput);
+    if (current?.kind === 'policy') return current.request.purpose.kind === 'retention'
+        && row.intentRevision === current.request.expectedIntentRevision + 1;
+    if (current?.request.action === MANAGED_DELETE_ACTION_ID_V1) return current.request.input.when === 'now';
+    if (current?.request.action !== MANAGED_CONTROLLER_UPDATE_ACTION_ID_V1
+        || !current.request.input.controller || !hasBoundManagedLifecycle(row)) return false;
+    // Move keeps the pending Delete and its exact target. Older submissions keep their original custody.
+    if (submittedEffect) return submittedEffect.intent === 'delete' && submittedEffect.requestId === current.request.requestId
+        && submittedEffect.expectedIntentRevision === row.intentRevision;
+    return row.nativeOperationRef === null && isManagedMachineDeleteUnstartedV1(projectManagedMachine(row));
 }
 
 /** Observing native truth can retire custody before the same admitted command reports. */

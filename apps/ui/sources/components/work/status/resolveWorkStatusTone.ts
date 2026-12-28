@@ -1,6 +1,7 @@
 import { readUiSessionAwarenessWorkStatus } from '@/sync/domains/session/attention/runtimePresentation';
 import type { UiSessionAwarenessProjection } from '@/sync/domains/session/awareness/sessionAwareness';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
+import { describeManagedLifecycleState } from '@/components/settings/machines/managed/managedLifecyclePresentation';
 import { isInProgressAgentActivityStatus, isTerminalAgentActivityStatus, type AgentActivityStatusV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityStatusV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { readSessionManagedSessionsPresentationV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
@@ -176,6 +177,7 @@ export type WorkStatusInput =
         managedMachine?: ManagedMachineV1 | null;
         /** Its last operation: a Delete that failed is no longer one that runs. */
         managedOperation?: ManagedCreationContext['operation'];
+        deletionController?: ManagedCreationContext['deletionController'];
         /** Home's recipient-safe lifecycle; it grants no power or wake authority. */
         nativeState?: ManagedMachineInputRuntimeV1['state'];
         machineName?: string;
@@ -206,13 +208,19 @@ type StatusShape = Readonly<{ bucket: WorkStatusBucket; tone: WorkStatusTone }>;
 
 /** Native lifecycle overrides connectivity; callers may retain only this rendered result. */
 export function resolveManagedMachineWorkStatus(facts: Pick<Extract<WorkStatusInput, { kind: 'machine' }>['facts'],
-    'online' | 'managedMachine' | 'managedOperation' | 'machineId' | 'revokedAt' | 'nativeState' | 'machineName'>): WorkStatusPresentation | null {
+    'online' | 'managedMachine' | 'managedOperation' | 'deletionController' | 'machineId' | 'revokedAt' | 'nativeState' | 'machineName'>): WorkStatusPresentation | null {
     const managed = facts.managedMachine;
     const hasManagedOwner = managed?.creationState === 'active' && managed.archivedAt === undefined
         && !(typeof facts.revokedAt === 'number' && facts.revokedAt > 0) && facts.machineId
         && managed.enrolledMachineId === facts.machineId;
     const nativeState = facts.nativeState;
-    const lifecycle = hasManagedOwner ? managedCreationState(managed, { operation: facts.managedOperation }) : null;
+    const lifecycle = hasManagedOwner ? managedCreationState(managed, {
+        operation: facts.managedOperation, deletionController: facts.deletionController,
+    }) : null;
+    if (lifecycle?.kind === 'deleting' && lifecycle.notStarted) {
+        const deletion = describeManagedLifecycleState(lifecycle);
+        return workStatus('stopping', { bucket: 'working', tone: 'neutral' }, deletion.word ?? deletion.line);
+    }
     if (lifecycle?.kind === 'stopRefused') return workStatus('stop_refused', { bucket: 'needs_you', tone: 'attention' }, t('managedMachines.creation.stillOn'), 'blocked');
     if (!(typeof facts.revokedAt === 'number' && facts.revokedAt > 0)) {
         if (nativeState === 'stopping') return workStatus('stopping', { bucket: 'working', tone: 'neutral' }, t('managedPower.stopPending'));
@@ -227,7 +235,7 @@ export function resolveManagedMachineWorkStatus(facts: Pick<Extract<WorkStatusIn
     if (isManagedMachineResourceAbsent(managed)) {
         return workStatus('resource_absent', { bucket: 'needs_you', tone: 'attention' }, t('managedPower.resourceAbsent'), 'blocked');
     }
-    if (lifecycle.kind === 'deleting') return workStatus('stopping', { bucket: 'working', tone: 'neutral' }, t(lifecycle.notStarted ? 'managedMachines.cleanup.notStarted' : 'managedMachines.cleanup.running'));
+    if (lifecycle.kind === 'deleting') return workStatus('stopping', { bucket: 'working', tone: 'neutral' }, t('managedMachines.cleanup.running'));
     if (lifecycle.kind === 'cleanupUnknown' || lifecycle.kind === 'cleanupManual' || lifecycle.kind === 'cleanupPending' && managed.cleanup) return workStatus('cleanup_unknown',
         { bucket: 'needs_you', tone: 'attention' }, t(`managedMachines.cleanup.${lifecycle.kind === 'cleanupManual' ? 'manualCause' : 'unknownCause'}`), 'blocked');
     if (!facts.online) {

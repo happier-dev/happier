@@ -41,6 +41,8 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     mark?: React.ReactNode;
     /** The controller's name and presence: an offline one is what an unsubmitted creation waits on. */
     controller?: Readonly<{ name: string; online: boolean }>;
+    deletionController?: ManagedCreationContext['deletionController'];
+    offersMove?: boolean;
     enrolledMachine?: ManagedCreationContext['enrolledMachine'];
     operation?: ActionOperationProjection | null;
     /** D53: Setup recovers on this same enrolled machine. */
@@ -72,6 +74,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const { machine } = props;
     const name = props.title ?? machine.launch.name;
     const state = managedCreationState(machine, { controller: props.controller, provider: props.provider,
+        deletionController: props.deletionController, offersMove: props.offersMove,
         providerAvailable: props.providerAvailable, operation: props.operation, enrolledMachine: props.enrolledMachine,
         asleepWake: props.asleepWake, startWaiting: props.startWaiting, deleteRefusal: props.deleteRefusal });
     const lifecycle = describeManagedLifecycleState(state);
@@ -255,14 +258,15 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
             testID="managed-machine.progress" /> : null}
         {stateRow && !lifecycle.banner ? <ItemGroup>
             {/* The page header already names the machine: an ended or canceled one's row leads with its state word. */}
-            <ManagedMachineStateRow name={lifecycle.word ?? name}
+            <ManagedMachineStateRow name={state.kind === 'deleting' ? name : lifecycle.word ?? name}
                 mark={props.mark ?? <Icon name="desktop" />}
                 state={state} provider={props.provider} handlers={props.handlers ?? {}}
                 pendingAction={props.starting ? 'start' : props.checking ? 'checkNow' : undefined}
                 // A joined machine's header already says its power word (`managedMachineHeaderPresence`).
                 leadWithLine={Boolean(machine.enrolledMachineId)}
                 {...(asOfOnStateRow ? { asOf: asOfOnStateRow } : {})}
-                {...(mayBill && machine.allocation !== 'confirmed-absent' && (machine.allocation === 'may-exist' || machine.cleanup)
+                {...(mayBill && !(state.kind === 'deleting' && state.notStarted)
+                    && machine.allocation !== 'confirmed-absent' && (machine.allocation === 'may-exist' || machine.cleanup)
                     ? { consequence: t('managedMachines.creation.mayBill') } : {})}
                 ended={machine.allocation === 'confirmed-absent'} testID="managed-machine.progress" />
             {/* Without an operation to report, the install is a step of this same resource, not a second copy of its row. */}

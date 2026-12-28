@@ -3577,40 +3577,48 @@ describe('managed Machine detail', () => {
         await screen.unmount();
     });
     it.each(['offline', 'missing', 'controllerless', 'controllerless-nonmanager', 'missing-local', 'missing-nonmanager', 'wrong-schema', 'wrong-placement',
-        'unsupported-platform', ...providerRefusalCases] as const)('offers Move only with current authority and a same-credential destination (%s)', async controllerState => {
+        'unsupported-platform', 'waiting-offline', 'waiting-gone', 'waiting-reinstalled', 'waiting-app', 'waiting-home', 'waiting-local', ...providerRefusalCases] as const)('offers Move only with current authority and a same-credential destination (%s)', async controllerState => {
         const homeId = `srv_managed_move_${controllerState}`;
         const target = await upsertAndActivateServer({ serverUrl: `https://managed-move-${controllerState}.test`, scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
         const accountId = controllerState === 'missing-nonmanager' || controllerState === 'controllerless-nonmanager' ? 'viewer' : 'owner';
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests(
             accountId, { currentAccount: true }) });
-        const refusal = providerRefusalCases.find(code => code === controllerState);
+        const waiting = controllerState.startsWith('waiting-');
+        const offline = controllerState === 'offline' || controllerState === 'waiting-offline' || controllerState === 'waiting-local';
+        const refusal = controllerState === 'waiting-offline' ? 'credential_unavailable' : providerRefusalCases.find(code => code === controllerState);
         const catalogMismatch = controllerState === 'wrong-schema' || controllerState === 'wrong-placement'
             || controllerState === 'unsupported-platform';
-        const controllerless = controllerState === 'controllerless' || controllerState === 'controllerless-nonmanager';
-        const missingController = controllerState === 'missing' || controllerless || catalogMismatch || refusal !== undefined;
+        const controllerless = controllerState === 'controllerless' || controllerState === 'controllerless-nonmanager' || controllerState === 'waiting-app' || controllerState === 'waiting-home';
+        const missingController = controllerState === 'missing' || controllerState === 'waiting-gone' || controllerState === 'waiting-reinstalled' || controllerless || catalogMismatch || !offline && refusal !== undefined;
         const controller = { machineId: 'original', installationId: 'original-installation' };
         const next = { machineId: 'reachable', installationId: 'reachable-installation' };
         const blocked = { machineId: 'blocked', installationId: 'blocked-installation' };
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
-        const location = controllerState === 'missing-local' ? 'local' : 'cloud';
+        const location = (controllerState === 'missing-local' || controllerState === 'waiting-local') ? 'local' : 'cloud';
         const otherDestinations = controllerState === 'offline' ? Array.from({ length: 683 }, (_, index) => ({
             machineId: `fleet-${index}`, installationId: `fleet-installation-${index}`,
         })) : [];
-        const controllers = [controller, next, blocked, ...otherDestinations];
+        const installed = controllerState === 'waiting-reinstalled' ? { ...controller, installationId: 'replacement-installation' } : controller;
+        const controllers = [installed, next, blocked, ...otherDestinations];
         await publishMachineInventoryForTest({ serverId, accountId },
-            (controllerState === 'offline' ? controllers : [next, blocked]).map(row => createMachineFixture({
+            (offline || controllerState === 'waiting-reinstalled' ? controllers : [next, blocked]).map(row => createMachineFixture({
                 id: row.machineId, installationId: row.installationId, updatedAt: Date.now(),
-                ...(row.machineId === controller.machineId ? { active: false, activeAt: 1 } : {}),
+                ...(row.machineId === controller.machineId ? { active: false, activeAt: 1, metadata: { ...createMachineFixture().metadata!, displayName: 'Build desk' } } : {}),
                 access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } })));
         const provider = { pluginId: 'custom.compute', localId: 'vm' };
         const credential = { purpose: { consumer: provider, purpose: 'native-compute' },
             account: { service: { pluginId: 'custom.credentials', localId: 'cloud' }, accountId: 'same-cloud-account' } };
-        const launch: ManagedMachineFullV1['launch'] = { provider, credentials: [credential], schemaVersion: 1, name: 'Managed cloud', choices: {} };
+        const launch: ManagedMachineFullV1['launch'] = { provider, ...(controllerState === 'waiting-home' ? {} : { credentials: [credential] }),
+            schemaVersion: 1, name: 'Managed cloud', choices: {} };
         const currentController = controllerless ? {} : { controller };
-        const machine: ManagedMachineFullV1 = { id: 'move-managed', homeId, custodianAccountId: 'owner', launch,
-            ...currentController, allocation: 'bound', creationState: 'active', resource: { contributionRef: provider, schemaVersion: 1, value: {} },
-            desired: 'start', desiredWhen: 'now', intentRevision: 9, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        const common = { id: 'move-managed', homeId, custodianAccountId: 'owner', ...currentController,
+            allocation: 'bound', creationState: 'active',
+            desired: waiting ? 'delete' : 'start', desiredWhen: 'now',
+            ...(waiting ? { cleanup: { disposition: 'pending', reason: 'delete_requested' } } : {}),
+            intentRevision: 9, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } as const;
+        const resource = { contributionRef: provider, schemaVersion: 1, value: {} };
+        const machine: ManagedMachineFullV1 = { ...common, launch, resource,
             reviewedFacts: { launch, ...currentController, optionStatus: 'current', billing: { location, stoppedBilling: 'billed' },
                 prerequisites: [], retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
@@ -3624,6 +3632,13 @@ describe('managed Machine detail', () => {
         const catalogReads: unknown[] = [];
         const moves: unknown[] = [];
         const moveTargets: unknown[] = [];
+        const fundedRead = controllerState === 'waiting-home' ? {
+            machine: { ...common, homeStop: true, preset: { id: 'funded-preset', revision: 1, contentEncryptionMode: 'plain' } },
+            presetContent: { recipientEnvelope: null, content: { t: 'plain', v: {
+                v: 1, name: launch.name, launch, funding: { kind: 'home', size: 'small' },
+                nativeResult: { kind: 'bound', resource },
+            } } },
+        } : null;
         let blockedRecovered = false;
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
@@ -3634,7 +3649,7 @@ describe('managed Machine detail', () => {
             if (authorization) return authorization;
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
-            if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
+            if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(fundedRead ?? machine);
             if (url.pathname.startsWith('/v1/actions/')) {
                 const actionId = url.pathname.slice('/v1/actions/'.length);
                 const request = readNativeControllerRequest(init);
@@ -3657,7 +3672,7 @@ describe('managed Machine detail', () => {
                     : actionId === 'machines.provisioners.check' ? {
                         // The credential check can succeed even when this destination fails descriptor qualification.
                         available: request.target?.kind === 'machine' && (!blockedDestination || catalogMismatch || blockedRecovered),
-                        ...(refusal && blockedDestination && !blockedRecovered ? { code: refusal, status: providerRefusals[refusal] } : {}),
+                        ...(refusal && blockedDestination && !blockedRecovered ? { code: refusal, status: refusal === 'credential_unavailable' ? undefined : providerRefusals[refusal] } : {}),
                     }
                         : actionId === 'machines.provisioners.options' ? createMachineProvisionerOptionsFixture({ base: { launch: machine.launch.choices } })
                         : { kind: 'approval_request_created', artifactId: 'move-approval', actionId };
@@ -3671,6 +3686,30 @@ describe('managed Machine detail', () => {
             await flushHookEffects();
             expect(screen.tree.findAllByType(MachineConfigurationReceipt)).toHaveLength(1);
         });
+        if (waiting) {
+            const page = screen.getTextContent();
+            if (controllerState === 'waiting-home') {
+                expect(page).toContain('The Home will delete this computer.');
+                expect(page).not.toContain('Provider charges may continue until it is deleted.');
+                expect(screen.findByTestId('managed-machine.controller-unavailable:move')).toBeNull();
+                return;
+            }
+            if (controllerState === 'waiting-local') {
+                expect(page).toContain('Deletion will continue when Build desk comes online.');
+                expect(page).toContain('This computer must be deleted on Build desk.');
+                expect(page).not.toContain('Provider charges may continue until it is deleted.');
+                expect(screen.tree.findByType(ManagedMachineControllerSection).props.controller.move.kind).toBe('fixed');
+                return;
+            }
+            expect.soft(page).toContain(controllerState === 'waiting-offline' ? 'Deletion will continue when Build desk comes online.'
+                : controllerState === 'waiting-app' ? 'Not deleted yet. Press Delete again.'
+                : 'The computer that managed it is gone, so the deletion waits.');
+            if (controllerState !== 'waiting-app') {
+                expect.soft(page).toContain('Provider charges may continue until it is deleted.');
+                expect.soft(page).toContain('Choose Move… or delete it at the provider.');
+                expect(page).not.toContain('Press Delete again.');
+            }
+        }
         if (controllerless || controllerState === 'missing') {
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
@@ -3690,14 +3729,14 @@ describe('managed Machine detail', () => {
             await flushHookEffects();
             if (missingController) expect(screen.findByTestId('managed-machine.controller-unavailable:move')).not.toBeNull();
             else expect(screen.tree.findByType(ManagedMachineControllerSection).props.controller.move.kind).toBe('movable');
-            if (controllerState !== 'controllerless') expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.defaultPolicy).toBeDefined();
+            if (!controllerless) expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.defaultPolicy).toBeDefined();
         });
         const move = missingController
             ? { kind: 'movable', onPress: () => screen.pressByTestId('managed-machine.controller-unavailable:move') }
             : screen.tree.findByType(ManagedMachineControllerSection).props.controller.move;
         if (missingController) expect(screen.findByTestId('managed-machine.controller-unavailable:move')).not.toBeNull();
         expect(move.kind).toBe('movable');
-        if (controllerState !== 'controllerless') {
+        if (!controllerless) {
             expect(checked).toContainEqual({ homeId: machine.homeId, controller: next, contribution: provider, credentials: [credential] });
             expect(screen.tree.findByType(ManagedMachinePolicySection).props.keep.defaultPolicy).toBeDefined();
         }
@@ -3708,6 +3747,7 @@ describe('managed Machine detail', () => {
             await flushHookEffects();
             expect(screen.tree.findAllByType(ManagedControllerMoveList)).toHaveLength(1);
         });
+        expect.soft(screen.getTextContent().includes('The computer you choose will also finish deleting it.')).toBe(waiting);
         expect(catalogReads.slice(readsBeforeMove)).toEqual([]);
         expect(checked.slice(checksBeforeMove)).toEqual([]);
         const moveListId = 'managed-machine.move-candidates';
@@ -3724,7 +3764,7 @@ describe('managed Machine detail', () => {
         ]);
         expect(screen.findByTestId(`${moveListId}.${blocked.machineId}.move`)).toBeNull();
         if (refusal) {
-            expect(screen.getTextContent()).toContain((providerRefusals[refusal] ?? t('errors.networkError')));
+            expect(screen.getTextContent()).toContain((refusal === 'credential_unavailable' ? 'This computer can’t open the provider sign-in.' : providerRefusals[refusal] ?? t('errors.networkError')));
             expect(screen.tree.findAll(node => node.props?.testID === `${moveListId}.${blocked.machineId}.technical-details`
                 && Array.isArray(node.props.lines)).at(0)?.props.lines).toContainEqual(expect.objectContaining({ value: refusal }));
         }
@@ -6201,7 +6241,9 @@ describe('managed Machine detail', () => {
             seq: controller.seq + 1, updatedAt: controller.updatedAt + 1 }]); });
         // Online presence for a same-id replacement does not prove the required installation is available, and the page
         // says what happened there instead of asking for a computer that is already online.
-        expect(screen.getTextContent()).toContain(t('managedMachines.controller.reinstalledLocal', { controller: '\u0000' }).split('\u0000')[1]!);
+        expect(screen.getTextContent()).toContain(deleting ? t('managedMachines.cleanup.waitingGone')
+            : t('managedMachines.controller.reinstalledLocal', { controller: '\u0000' }).split('\u0000')[1]!);
+        if (deleting) expect(screen.getTextContent()).toContain(t('managedMachines.cleanup.waitingProvider'));
         expect(screen.tree.findByType(MachineConfigurationReceipt).props.model.secondary
             ?.every((action: { disabled?: boolean; disabledReason?: string }) => action.disabled && action.disabledReason) ?? deleting).toBe(true);
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.controller')).toHaveLength(0);

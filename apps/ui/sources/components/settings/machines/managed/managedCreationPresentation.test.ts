@@ -533,13 +533,13 @@ describe('managed creation presentation', () => {
     const deleting: ManagedMachineV1 = { ...machine, desired: 'delete', cleanup: { disposition: 'pending', reason: 'delete_requested' } };
     const submitted: ManagedMachineV1 = { ...deleting, submittedNativeEffect: { intentRevision: 1, requestId: 'delete', intent: 'delete' } };
     expect(describeManagedCreation(submitted)).toMatchObject({ tone: 'pending', line: t('managedMachines.cleanup.running') });
-    // Recorded, but nobody has asked the provider: the page says that, and that it can be asked for again.
+    // An unsubmitted Delete waits for its assigned controller when it knows the original resource.
     expect(describeManagedCreation(deleting)).toMatchObject({ tone: 'pending', line: t('managedMachines.cleanup.notStartedDetail') });
     // Without a managing computer only the person can start it, unless the Home looks after it itself.
     expect(describeManagedCreation({ ...deleting, controller: undefined }).line).toBe(t('managedMachines.cleanup.notStartedPressAgain'));
     // Nor can the managing computer finish it for a machine that never got an id at its provider.
     expect(describeManagedCreation({ ...deleting, allocation: 'may-exist', resource: undefined }).line).toBe(t('managedMachines.cleanup.notStartedPressAgain'));
-    expect(describeManagedCreation({ ...deleting, controller: undefined, homeStop: true }).line).toBe(t('managedMachines.cleanup.running'));
+    expect(describeManagedCreation({ ...deleting, controller: undefined, homeStop: true }).word).toBe(t('managedMachines.cleanup.waitingHome'));
     expect(describeManagedCreation({ ...deleting, cleanup: { disposition: 'unavailable', reason: 'native_refused' } }))
       .toMatchObject({ tone: 'warning', cause: t('managedMachines.cleanup.unknownCause') });
   });

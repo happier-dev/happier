@@ -461,6 +461,28 @@ describe('buildMachineCollection', () => {
         expect(machineCollectionHref(rows[0]!)).toBe(retained ? '/settings/machines/guest?serverId=a'
             : '/settings/machines/managed/opaque-creation?serverId=a');
     });
+    it.each([false, true])('names the waiting Delete cause for a standalone or enrolled computer (enrolled: %s)', enrolled => {
+        const controller = machine('controller', { displayName: 'Build desk', installationId: 'installation' });
+        const guest = machine('guest', { managedInputRuntime: { state: 'asleep', wakeState: 'asleep', nativeReady: false } });
+        const pending = managed('deleting', { desired: 'delete', cleanup: { disposition: 'pending', reason: 'delete_requested' },
+            ...(enrolled ? { enrolledMachineId: guest.id } : {}) });
+        const cases = [
+            { row: pending, machines: [controller], expected: 'Deletion will continue when Build desk comes online.' },
+            { row: pending, machines: [], expected: 'The computer that managed it is gone, so the deletion waits.' },
+            { row: pending, machines: [{ ...controller, installationId: 'new-installation' }], expected: 'The computer that managed it is gone, so the deletion waits.' },
+            { row: { ...pending, controller: undefined }, machines: [], expected: 'Not deleted yet. Press Delete again.' },
+            { row: { ...pending, controller: undefined, homePower: true }, machines: [], expected: 'The Home will delete this computer.' },
+            { row: { ...pending, launch: { ...pending.launch, provider: { pluginId: 'happier.devcontainer', localId: 'devcontainer' } } },
+                machines: [controller], expected: 'Deletion will continue when Build desk comes online.' },
+        ] satisfies { row: ManagedMachinePublicFullV1; machines: Machine[]; expected: string }[];
+        for (const { row, machines, expected } of cases) {
+            const collection = buildMachineCollection({ groups: [group('a', enrolled ? [guest, ...machines] : machines,
+                { accountScope: { serverId: 'a', accountId: 'owner' } })], groupedByHome: false, managedByServerId: { a: [row] } });
+            const rendered = collection.sections.flatMap(section => section.rows)
+                .find(candidate => enrolled ? candidate.machineId === guest.id : candidate.managedId === pending.id);
+            expect.soft(rendered?.presence).toBe(expected);
+        }
+    });
     it('moves ended created machines into Archive, but keeps one whose cleanup is still open in the live list', () => {
         const collection = buildMachineCollection({ groups: [group('a', [])], groupedByHome: false,
             managedByServerId: { a: [managed('live'),
