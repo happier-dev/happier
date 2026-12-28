@@ -34,11 +34,11 @@ function entry(materialized = true): TriageListItemV1 {
 
 async function renderAnatomy(item: TriageListItemV1, organizing = false, tasks = false,
   personalTaskOrder?: PersonalTaskOrder, taskItems?: readonly TriageListItemV1[],
-  taskGroupOf?: Parameters<typeof useTriageListAnatomyV1>[0]['taskGroupOf']) {
+  taskGroupOf?: Parameters<typeof useTriageListAnatomyV1>[0]['taskGroupOf'], sorted = false) {
   let source: DragSourceProps | null = null;
   let target: DropTargetProps | null = null;
   const surface = defineUiSurface(function Probe() {
-    const anatomy = useTriageListAnatomyV1({ organizing, tasks, personalTaskOrder, taskItems, taskGroupOf });
+    const anatomy = useTriageListAnatomyV1({ organizing, tasks, personalTaskOrder, taskItems, taskGroupOf, sorted });
     const content = <Text value="The Collection still owns this row" />;
     const wrapped = anatomy.wrapItem?.(item, content) ?? content;
     // Inspect the public author boundary, then mount its actual children through
@@ -47,6 +47,12 @@ async function renderAnatomy(item: TriageListItemV1, organizing = false, tasks =
       source = wrapped.props;
       const nested = wrapped.props.children;
       if (React.isValidElement<DropTargetProps>(nested) && nested.type === DropTarget) target = nested.props;
+    }
+    // A Task's place is its whole line: the grip its source draws for a finger lies inside it.
+    if (React.isValidElement<DropTargetProps>(wrapped) && wrapped.type === DropTarget) {
+      target = wrapped.props;
+      const nested = wrapped.props.children;
+      if (React.isValidElement<DragSourceProps>(nested) && nested.type === DragSource) source = nested.props;
     }
     return wrapped;
   });
@@ -120,6 +126,28 @@ describe('the real PR Collection public drag/drop binding', () => {
     const task: TriageListItemV1 = { ...item, group: 'unstarted', statusGroup: 'unstarted', row: { ...item.row,
       entryRef: { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task', collisionScope: 'personal', entryId: 'task-a' } } };
     expect((await renderAnatomy(task, false, true)).target?.targetId).toBe('personal-task-order');
+  });
+  it('keeps the grip of a Task inside the place it can be dropped on', async () => {
+    const item = entry();
+    const task: TriageListItemV1 = { ...item, group: 'unstarted', statusGroup: 'unstarted', row: { ...item.row,
+      entryRef: { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task', collisionScope: 'personal', entryId: 'task-a' } } };
+    const { source, target } = await renderAnatomy(task, true, true);
+    expect(source).toMatchObject({ sourceId: 'entry-reference', organizing: true });
+    expect(React.isValidElement(target!.children) && target!.children.type === DragSource).toBe(true);
+  });
+  it('says why a sorted list cannot be arranged instead of moving a hidden order', async () => {
+    const scope = { serverId: 'home', accountId: 'account' };
+    const base = entry();
+    const task = (id: string): TriageListItemV1 => ({ ...base, key: id, group: 'unstarted', row: { ...base.row, key: id,
+      entryRef: { source: { pluginId: 'happier.triage', localId: 'internal' }, kindId: 'task', collisionScope: 'personal', entryId: id } } });
+    const items = [task('a'), task('b')];
+    const order: PersonalTaskOrder = { scope, undoneOrder: ['a', 'b'] };
+    const a = await renderAnatomy(items[0]!, false, true, order, items, undefined, true);
+    const b = await renderAnatomy(items[1]!, false, true, order, items, undefined, true);
+    expect(triagePersonalTaskOrderTargetRuntime.resolve({
+      item: { kind: 'plugin', scope, contribution: { pluginId: 'happier.triage', localId: 'entry-reference' }, reference: a.source!.reference },
+      targetInput: b.target!.input ?? null, parentTargetInput: null, destination: null, input: 'pointer',
+    })).toMatchObject({ status: 'refused', reason: { message: 'Choose Newest, Oldest or Smart to arrange your tasks by hand.' } });
   });
   it('opts into the host-owned native grip only while the list is organizing', async () => {
     expect((await renderAnatomy(entry())).source).toMatchObject({ organizing: false });

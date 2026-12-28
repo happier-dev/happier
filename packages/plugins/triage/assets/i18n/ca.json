@@ -660,6 +660,7 @@
   "plugins.triage.tasks.order.after": "Mou després de",
   "plugins.triage.tasks.order.external": "Les tasques externes conserven l’ordre de l’origen.",
   "plugins.triage.tasks.order.unavailable": "L’ordre de les tasques no està disponible. Actualitza i torna-ho a provar.",
+  "plugins.triage.tasks.order.sorted": "Tria Més recents, Més antics o Intel·ligent per organitzar les tasques a mà.",
   "plugins.triage.tasks.order.unfinished": "Només es poden reordenar tasques personals pendents del mateix grup.",
   "plugins.triage.internal.unavailable": "No s’ha pogut llegir aquesta tasca",
   "plugins.triage.internal.ownedByYou": "De la teva propietat",

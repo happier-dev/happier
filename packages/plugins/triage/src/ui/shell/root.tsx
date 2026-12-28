@@ -2274,6 +2274,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     readBlockerName: listPublication.getBlockerName,
     personalTaskOrder: personalTaskOrder.available ? personalTaskOrder.value : null,
     onTaskOrderOutcome: personalTaskOrder.onDropOutcome,
+    sorted: surface.sort !== undefined,
     onTaskApplied: refresh,
     pinMarks: collectionView === 'board',
   });

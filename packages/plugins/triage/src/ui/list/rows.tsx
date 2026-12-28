@@ -550,6 +550,8 @@ export function useTriageListAnatomyV1(input: Readonly<{
   /** The mounted keyed projection supplies current names without replacing the anatomy. */
   readBlockerName?: (ref: TriageListItemV1['row']['entryRef']) => string | null;
   personalTaskOrder?: PersonalTaskOrder | null;
+  /** A column sort hides the personal order, so its rows can't be arranged. */
+  sorted?: boolean;
   onTaskOrderOutcome?: () => void;
   /** After a row's status control wrote at the source: the list's authoritative reread. */
   onTaskApplied?: () => Promise<void>;
@@ -560,7 +562,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
   const { locale, targetedContributions } = useSurfaceContext();
   const { organizing = false, sharedGroupReasons = NO_SHARED_GROUP_REASONS, tasks = false, onTaskApplied = NO_TASK_REREAD, pinMarks = false } = input;
   const withSignal = !tasks;
-  const { sortFields, taskItems, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, taskAudience = 'mine' } = input;
+  const { sortFields, taskItems, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, taskAudience = 'mine', sorted = false } = input;
   // When readSourceDescriptor is already supplied by the shell, never JSON.stringify the
   // multi-hundred-KB targetedContributions payload on every mount. When omitted (fallback),
   // fingerprint only the small triage source descriptors that row anatomy actually reads.
@@ -627,6 +629,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
       external: text('plugins.triage.tasks.order.external', 'External tasks keep their source order.'),
       unavailable: text('plugins.triage.tasks.order.unavailable', 'Task order is unavailable. Refresh and try again.'),
       unfinished: text('plugins.triage.tasks.order.unfinished', 'Only unfinished personal tasks in the same group can be reordered.'),
+      sorted: text('plugins.triage.tasks.order.sorted', 'Choose Newest, Oldest or Smart to arrange your tasks by hand.'),
       before: text('plugins.triage.tasks.order.before', 'Move before'),
       after: text('plugins.triage.tasks.order.after', 'Move after'),
     } : null;
@@ -721,22 +724,25 @@ export function useTriageListAnatomyV1(input: Readonly<{
         const personal = isPersonalTaskReferenceV1(row.entryRef, personalTaskOrder?.scope.accountId);
         const unavailableReason = !personal ? taskOrderCopy!.external
           : personalTaskOrder == null ? taskOrderCopy!.unavailable
-            : taskOrderCopy!.unfinished;
+            : sorted ? taskOrderCopy!.sorted : taskOrderCopy!.unfinished;
+        // The place is the whole line, its grip included: a finger that moves straight up over the grips stays in the list.
         return (
-          <DragSource
-            sourceId={TRIAGE_ENTRY_DRAG_SOURCE_ID_V1}
-            organizing={organizing}
-            onDropOutcome={() => { if (personal) onTaskOrderOutcome?.(); else void onTaskApplied(); }}
-            reference={dragReference}
-            testID={`triage-entry-drag:${encodedKey}`}
-          >
-            <DropTarget targetId={TRIAGE_PERSONAL_TASK_ORDER_TARGET_ID_V1}
-              input={{ ...(personalTaskOrder == null ? {} : { scope: personalTaskOrder.scope }),
-                targetId: row.entryRef.entryId, orderedIds: personal ? orderByGroupRef.current.get(groupOf(item)) ?? [] : [],
-                preview: { before: taskOrderCopy!.before, after: taskOrderCopy!.after, target: row.title },
-                unavailableReason,
-              }} testID={`triage-task-order-drop:${encodedKey}`}>{sessionTarget}</DropTarget>
-          </DragSource>
+          <DropTarget targetId={TRIAGE_PERSONAL_TASK_ORDER_TARGET_ID_V1}
+            input={{ ...(personalTaskOrder == null || sorted ? {} : { scope: personalTaskOrder.scope }),
+              targetId: row.entryRef.entryId, orderedIds: personal ? orderByGroupRef.current.get(groupOf(item)) ?? [] : [],
+              preview: { before: taskOrderCopy!.before, after: taskOrderCopy!.after, target: row.title },
+              unavailableReason,
+            }} testID={`triage-task-order-drop:${encodedKey}`}>
+            <DragSource
+              sourceId={TRIAGE_ENTRY_DRAG_SOURCE_ID_V1}
+              organizing={organizing}
+              onDropOutcome={() => { if (personal) onTaskOrderOutcome?.(); else void onTaskApplied(); }}
+              reference={dragReference}
+              testID={`triage-entry-drag:${encodedKey}`}
+            >
+              {sessionTarget}
+            </DragSource>
+          </DropTarget>
         );
       },
       glyph,
@@ -872,5 +878,5 @@ export function useTriageListAnatomyV1(input: Readonly<{
         age: text('plugins.triage.surface.column.age', 'Age'),
       },
     };
-  }, [sortFields, fallbackContributionFingerprint, locale, localeCaches, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withSignal, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor]);
+  }, [sortFields, fallbackContributionFingerprint, locale, localeCaches, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withSignal, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, sorted]);
 }

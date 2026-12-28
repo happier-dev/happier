@@ -660,6 +660,7 @@
   "plugins.triage.tasks.order.after": "Mover después de",
   "plugins.triage.tasks.order.external": "Las tareas externas conservan el orden de su fuente.",
   "plugins.triage.tasks.order.unavailable": "El orden de las tareas no está disponible. Actualiza e inténtalo de nuevo.",
+  "plugins.triage.tasks.order.sorted": "Elige Más recientes, Más antiguos o Inteligente para organizar tus tareas a mano.",
   "plugins.triage.tasks.order.unfinished": "Solo se pueden reordenar las tareas personales sin terminar del mismo grupo.",
   "plugins.triage.internal.unavailable": "No se pudo leer esta tarea",
   "plugins.triage.internal.ownedByYou": "De tu propiedad",

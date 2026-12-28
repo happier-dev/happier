@@ -4,6 +4,7 @@ import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDra
 import { EntityDragCarriedPreview } from '@/components/ui/treeDragDrop/ui/EntityDragCarriedPreview';
 import { Platform } from 'react-native';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 /**
  * One carried card and cancellation boundary for every surface in the app realm. Native uses the
@@ -13,10 +14,13 @@ import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environmen
  */
 export const EntityDragRealmPreview = React.memo(function EntityDragRealmPreview(): React.ReactElement | null {
     const runtime = useEntityDragDropRuntime();
+    const touch = useHappierTouchPrimaryPointer(Platform.OS);
+    // Only a phone draws the card across the screen; on a tablet that would cover the rows above the finger.
+    const phone = useDeviceType() === 'phone';
     return (
         <EntityDragCarriedPreview
             runtime={runtime}
-            density={useHappierTouchPrimaryPointer(Platform.OS) ? 'touch' : 'pointer'}
+            density={touch && phone ? 'touch' : 'pointer'}
             testID="entity-drag-carried-preview"
         />
     );
