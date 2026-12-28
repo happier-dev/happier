@@ -63,19 +63,27 @@ export type RetainedPresentationNativeMotion = Readonly<{
     width?: SharedValue<number>;
     height?: SharedValue<number>;
     chromeHeight?: number;
-    /** The frame's existing grip stays above an interactive retained picture. */
-    overlay?: React.ReactNode;
     onPortalActiveChange?: (active: boolean) => void;
 }>;
-export const RetainedPresentationNativeMotionContext = React.createContext<RetainedPresentationNativeMotion | null>(null);
-/** A frame drawn apart from its body (the floating layer) hands its motion to the body here. */
-const RetainedPresentationNativeMotionPublisherContext = React.createContext<((motion: RetainedPresentationNativeMotion | null) => void) | null>(null);
+type RetainedPresentationFramePlacement = Readonly<{
+    nativeMotion?: RetainedPresentationNativeMotion;
+    /** The frame's grip paints above the retained picture. */
+    overlay?: React.ReactNode;
+}>;
+export const RetainedPresentationFramePlacementContext = React.createContext<RetainedPresentationFramePlacement | null>(null);
+/** A frame drawn apart from its body shares its overlay and motion through this channel. */
+const RetainedPresentationFramePlacementPublisherContext = React.createContext<((placement: RetainedPresentationFramePlacement | null) => void) | null>(null);
 
-/** A native frame's motion, for the body it presents from another tree (see `useRetainedPresentationFloatingBody`). */
-export function usePublishRetainedPresentationNativeMotion(motion: RetainedPresentationNativeMotion | null): void {
-    const publish = React.useContext(RetainedPresentationNativeMotionPublisherContext);
-    React.useLayoutEffect(() => { publish?.(motion); }, [motion, publish]);
+export function usePublishRetainedPresentationFramePlacement(placement: RetainedPresentationFramePlacement | null): void {
+    const publish = React.useContext(RetainedPresentationFramePlacementPublisherContext);
+    React.useLayoutEffect(() => { publish?.(placement); }, [placement, publish]);
     React.useLayoutEffect(() => (publish ? () => publish(null) : undefined), [publish]);
+}
+
+export function RetainedPresentationGrip({ children }: Readonly<{ children: React.ReactNode }>): null {
+    const placement = React.useMemo(() => ({ overlay: children }), [children]);
+    usePublishRetainedPresentationFramePlacement(placement);
+    return null;
 }
 
 export type RetainedPresentationFloatingBody = Readonly<{
@@ -88,45 +96,45 @@ export type RetainedPresentationFloatingBody = Readonly<{
     body: (node: React.ReactNode) => React.ReactElement;
 }>;
 
-type NativeMotionChannel = Readonly<{
-    publish: (motion: RetainedPresentationNativeMotion | null) => void;
-    read: () => RetainedPresentationNativeMotion | null;
+type FramePlacementChannel = Readonly<{
+    publish: (placement: RetainedPresentationFramePlacement | null) => void;
+    read: () => RetainedPresentationFramePlacement | null;
     subscribe: (listener: () => void) => () => void;
 }>;
 
 /**
- * Pairs floating chrome with the retained body it presents. The frame's motion reaches the body
- * without rendering its presenter again, so a moving frame never re-presents the chrome.
+ * Pairs floating chrome with its retained body. The body receives the frame placement
+ * without rendering the presenter again.
  */
 export function useRetainedPresentationFloatingBody(): RetainedPresentationFloatingBody {
     return React.useMemo(() => {
-        let motion: RetainedPresentationNativeMotion | null = null;
+        let placement: RetainedPresentationFramePlacement | null = null;
         const listeners = new Set<() => void>();
-        const channel: NativeMotionChannel = {
+        const channel: FramePlacementChannel = {
             publish(next) {
-                if (next === motion) return;
-                motion = next;
+                if (next === placement) return;
+                placement = next;
                 for (const listener of [...listeners]) listener();
             },
-            read: () => motion,
+            read: () => placement,
             subscribe(listener) {
                 listeners.add(listener);
                 return () => { listeners.delete(listener); };
             },
         };
         return {
-            frame: (node) => <RetainedPresentationNativeMotionPublisherContext.Provider value={channel.publish}>
+            frame: (node) => <RetainedPresentationFramePlacementPublisherContext.Provider value={channel.publish}>
                 {node}
-            </RetainedPresentationNativeMotionPublisherContext.Provider>,
+            </RetainedPresentationFramePlacementPublisherContext.Provider>,
             body: (node) => <RetainedPresentationFloatingBodyScope channel={channel}>{node}</RetainedPresentationFloatingBodyScope>,
         };
     }, []);
 }
 
-function RetainedPresentationFloatingBodyScope(props: React.PropsWithChildren<Readonly<{ channel: NativeMotionChannel }>>): React.ReactElement {
-    const motion = React.useSyncExternalStore(props.channel.subscribe, props.channel.read, props.channel.read);
+function RetainedPresentationFloatingBodyScope(props: React.PropsWithChildren<Readonly<{ channel: FramePlacementChannel }>>): React.ReactElement {
+    const placement = React.useSyncExternalStore(props.channel.subscribe, props.channel.read, props.channel.read);
     return <RetainedPresentationFloatingContext.Provider value>
-        <RetainedPresentationNativeMotionContext.Provider value={motion}>{props.children}</RetainedPresentationNativeMotionContext.Provider>
+        <RetainedPresentationFramePlacementContext.Provider value={placement}>{props.children}</RetainedPresentationFramePlacementContext.Provider>
     </RetainedPresentationFloatingContext.Provider>;
 }
 
@@ -153,7 +161,7 @@ export type RetainedPresentationSlotEntry = Readonly<{
      * (a floating frame beneath moves and expands by it). Keyboard focus is unaffected.
      */
     inputPassthrough?: boolean;
-    nativeMotion?: RetainedPresentationNativeMotion | null;
+    framePlacement?: RetainedPresentationFramePlacement | null;
     /** Bound under the floating layer: it paints above in-flow bodies and the floating chrome. */
     floating?: boolean;
     /**
@@ -193,7 +201,7 @@ function portalEntriesEqual(
         && a.node === b.node
         && a.visible === b.visible
         && a.placed === b.placed
-        && a.nativeMotion === b.nativeMotion
+        && a.framePlacement === b.framePlacement
         && a.refreshGeometry === b.refreshGeometry
         && (a.inputPassthrough ?? false) === (b.inputPassthrough ?? false)
         && (a.floating ?? false) === (b.floating ?? false)
@@ -389,7 +397,8 @@ export const RetainedPresentationPortalHost = React.memo(function RetainedPresen
 
 const RetainedPresentationPortalSlot = React.memo(function RetainedPresentationPortalSlot({ entry, origin }: Readonly<{ entry: RetainedPresentationSlotEntry; origin: Readonly<{ x: number; y: number }> }>) {
     const store = React.useContext(RetainedPresentationSlotsContext);
-    const motion = entry.nativeMotion;
+    const motion = entry.framePlacement?.nativeMotion;
+    const overlay = entry.framePlacement?.overlay;
     // Keep React overlay elements and JS custody callbacks out of animated worklet closures.
     const x = motion?.x;
     const y = motion?.y;
@@ -427,13 +436,13 @@ const RetainedPresentationPortalSlot = React.memo(function RetainedPresentationP
         {...resolvePaneUnderlayAccessibilityProps(!visible, Platform.OS === 'web')}
         {...(Platform.OS === 'web' && entry.accessibilityLabel ? { role: 'region' as const, 'aria-label': entry.accessibilityLabel } : null)}
         style={Platform.OS === 'web' ? resolvePortalSlotStyle(entry, origin) : [resolvePortalSlotStyle(entry, origin), animatedStyle]}
-        pointerEvents={painted && motion?.overlay ? 'box-none' : painted && !entry.inputPassthrough ? 'auto' : 'none'}
+        pointerEvents={painted && overlay ? 'box-none' : painted && !entry.inputPassthrough ? 'auto' : 'none'}
     >
         <View style={entry.geometry && clipped && entry.clipGeometry ? {
             position: 'absolute', left: entry.geometry.x - clipped.x, top: entry.geometry.y - clipped.y,
             width: entry.geometry.width, height: entry.geometry.height,
         } : { flex: 1 }} pointerEvents={painted && !entry.inputPassthrough ? 'auto' : 'none'}>{body}</View>
-        {painted ? motion?.overlay : null}
+        {painted ? overlay : null}
     </Animated.View>;
 });
 
@@ -583,7 +592,7 @@ export type UseRetainedPresentationSlotInput = Readonly<{
     visible?: boolean;
     transition?: RetainedPresentationGeometryTransition | null;
     inputPassthrough?: boolean;
-    nativeMotion?: RetainedPresentationNativeMotion | null;
+    framePlacement?: RetainedPresentationFramePlacement | null;
     /** See `RetainedPresentationSlotEntry.accessibilityLabel`. */
     accessibilityLabel?: string;
     /**
@@ -634,7 +643,7 @@ export function useRetainedPresentationSlot(
             visible,
             transition: input.transition ?? null,
             inputPassthrough: input.inputPassthrough ?? false,
-            nativeMotion: input.nativeMotion ?? null,
+            framePlacement: input.framePlacement ?? null,
             floating,
             accessibilityLabel: input.accessibilityLabel,
         }, registration);
@@ -705,7 +714,7 @@ export type RetainedPresentationSlotBinderProps = Readonly<{
  * When `enabled` is false or no provider is mounted, the children render inline unchanged.
  */
 export function RetainedPresentationSlotBinder(props: RetainedPresentationSlotBinderProps): React.ReactElement {
-    const nativeMotion = React.useContext(RetainedPresentationNativeMotionContext);
+    const framePlacement = React.useContext(RetainedPresentationFramePlacementContext);
     const layoutActive = useLayoutPresentationActive();
     const viewport = React.useContext(RetainedPresentationViewportContext);
     const placeholderRef = React.useRef<View | null>(null);
@@ -783,7 +792,7 @@ export function RetainedPresentationSlotBinder(props: RetainedPresentationSlotBi
         transition: props.transition,
         inputPassthrough: props.inputPassthrough,
         accessibilityLabel: props.accessibilityLabel,
-        nativeMotion,
+        framePlacement,
         retainOnUnmount: props.retainOnUnmount,
     });
     const measureLayout = props.windowGeometry === undefined && props.visible !== false && layoutActive;
@@ -796,7 +805,7 @@ export function RetainedPresentationSlotBinder(props: RetainedPresentationSlotBi
             updateGeometry(null);
         };
     }, [measureLayout, place, portalActive, updateGeometry]);
-    const onPortalActiveChange = nativeMotion?.onPortalActiveChange;
+    const onPortalActiveChange = framePlacement?.nativeMotion?.onPortalActiveChange;
     React.useEffect(() => {
         if (!portalActive || !onPortalActiveChange) return;
         onPortalActiveChange(true);

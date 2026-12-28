@@ -30,6 +30,7 @@ import {
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import {
   RetainedPresentationFloatingLayerContext,
+  RetainedPresentationGrip,
   useOptionalRetainedPresentationSlotsStore,
   useRetainedPresentationFloatingBody,
   type RetainedPresentationGeometryTransition,
@@ -452,6 +453,7 @@ function MountedSessionViewerHost(
             Platform.OS === 'web' ? COMPANION_WEB_POINTER_BINDING : undefined
           }
           nativeBinding={NativeFloatingFrame}
+          gripHost={bodyInPlace ? RetainedPresentationGrip : undefined}
           releaseMotion={SESSION_VIEWER_RELEASE_MOTION}
           reducedMotion={reducedMotion}
           // Hover reaches the frame only through a watched picture; a driven picture keeps them shown.

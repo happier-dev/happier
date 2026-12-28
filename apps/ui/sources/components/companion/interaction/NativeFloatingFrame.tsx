@@ -9,7 +9,7 @@ import {
     type HappierFloatingFrameNativeBindingProps,
 } from '@happier-dev/plugin-ui/presentation';
 
-import { RetainedPresentationNativeMotionContext, usePublishRetainedPresentationNativeMotion } from '@/components/ui/presentation/retainedPresentationSlots';
+import { RetainedPresentationFramePlacementContext, usePublishRetainedPresentationFramePlacement } from '@/components/ui/presentation/retainedPresentationSlots';
 import { useCompanionNoDragRegions } from './CompanionNoDragRegion';
 import { useCompanionNativePanGesture } from './useCompanionNativePanGesture';
 
@@ -141,24 +141,26 @@ export const NativeFloatingFrame = React.memo(function NativeFloatingFrame(props
         position: 'absolute', left: 0, top: bodyOffsetY,
         width: width.value, height: Math.max(0, height.value - chromeHeight),
     }), [bodyOffsetY, chromeHeight, height, width]);
-    const motion = React.useMemo(() => ({
-        x: translateX, y: translateY, anchorX: rect.x, anchorY: rect.y,
-        width, height, chromeHeight, overlay: portalOverlay, onPortalActiveChange: setPortalActive,
+    const placement = React.useMemo(() => ({
+        nativeMotion: {
+            x: translateX, y: translateY, anchorX: rect.x, anchorY: rect.y,
+            width, height, chromeHeight, onPortalActiveChange: setPortalActive,
+        },
+        overlay: portalOverlay,
     }), [translateX, translateY, rect.x, rect.y, width, height, chromeHeight, portalOverlay]);
-    const presentedMotion = props.mode === 'docked' ? null : motion;
-    // A body bound in another tree (the frame drawn in the app's floating layer) moves on it too.
-    usePublishRetainedPresentationNativeMotion(presentedMotion);
+    const presentedPlacement = props.mode === 'docked' ? null : placement;
+    usePublishRetainedPresentationFramePlacement(presentedPlacement);
     const floatingStyle = React.useMemo(
         () => (props.mode === 'docked' ? undefined : [FLOATING_ORIGIN_STYLE, sizeStyle, pan.animatedStyle]),
         [pan.animatedStyle, props.mode, sizeStyle],
     );
 
-    return <RetainedPresentationNativeMotionContext.Provider value={presentedMotion}>
+    return <RetainedPresentationFramePlacementContext.Provider value={presentedPlacement}>
         <GestureDetector gesture={pan.gesture}>
             <Animated.View ref={nativeRef} collapsable={false} style={floatingStyle}>
                 {props.children}
                 {!portalActive && overlay ? <Animated.View style={localGripStyle} pointerEvents="box-none">{overlay}</Animated.View> : null}
             </Animated.View>
         </GestureDetector>
-    </RetainedPresentationNativeMotionContext.Provider>;
+    </RetainedPresentationFramePlacementContext.Provider>;
 });

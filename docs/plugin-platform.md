@@ -10326,7 +10326,9 @@ Public `/components` exports `HappierFloatingFrame` / `HappierFloatingFrameProps
 The public root and `/components` export the themed `FloatingFrame` adapter and
 its props over that same neutral owner. It supplies host theme and accessibility
 defaults, including reduced motion, without another geometry or interaction
-engine; `/presentation` retains the neutral primitive for host composition.
+engine; `/presentation` retains the neutral primitive for host composition. On web,
+the optional `gripHost` places the resize grip above a retained picture. The Session
+viewer supplies the retained slot for Browser and Computer in 0.3 development source.
 
 Native finger movement in 0.3 development source uses the optional same-realm
 `nativeBinding` component (`HappierFloatingFrameNativeBindingProps`), otherwise

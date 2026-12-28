@@ -64,6 +64,7 @@ export function SimulatorInputLayer(props: Readonly<{
             viewerId: viewModel.viewerId,
             eventId: input.eventId,
             activeLease: viewModel.activeLease,
+            platform: viewModel.resource?.platform,
             action: input.action,
         });
         if (result.ok) onSendControl(result.control);
