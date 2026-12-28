@@ -1,5 +1,3 @@
-import { join } from 'node:path';
-
 import type { ScmWorkspaceIntegrationWorkspaceTransferInput } from '../types.js';
 import {
     createScmWorkspaceIntegrationWorkspaceTransferEntry,
@@ -7,6 +5,7 @@ import {
 } from '../workspace/workspaceTransfer.js';
 import { runScmCommand } from '../runtime.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
+import { repositoryJoin } from '../repositoryPath.js';
 
 function normalizeRelativePath(value: string): string {
     return value.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/^\/+/, '');
@@ -210,7 +209,7 @@ export async function resolveGitWorkspaceTransferSelection(input: ScmWorkspaceIn
         .sort(transferPathCollator.compare)
         .map((relativePath) => createScmWorkspaceIntegrationWorkspaceTransferEntry({
             relativePath,
-            sourcePath: join(sourcePath, relativePath),
+            sourcePath: repositoryJoin(sourcePath, relativePath),
         }));
 
     const sortedExcluded = [...excludedPaths].sort(transferPathCollator.compare);
@@ -227,7 +226,7 @@ export async function resolveGitWorkspaceTransferSelection(input: ScmWorkspaceIn
             nextIndex = index + 1;
             const relativePath = sortedExcluded[index]!;
             try {
-                const stats = await lstat(join(sourcePath, relativePath)).catch((error: unknown) => {
+                const stats = await lstat(repositoryJoin(sourcePath, relativePath)).catch((error: unknown) => {
                     if (typeof error === 'object' && error !== null && 'code' in error
                         && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
                     throw error;
