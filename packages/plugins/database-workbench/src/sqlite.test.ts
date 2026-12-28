@@ -38,6 +38,45 @@ async function fixture(readOnly = false, encoding?: 'UTF-16le' | 'UTF-16be') {
     return { connection, execute, path, dir };
 }
 describe('SQLite selected-file operations', () => {
+    it.each([1, 4])('follows statement pages with an oversized cell at row %i', async oversizedId => {
+        const { execute } = await fixture(true);
+        const input = {
+            operation: 'statement.run', target, mode: 'read',
+            statement: {
+                sql: "SELECT id, CASE WHEN id = ? THEN printf('%0*d', ?, 0) ELSE label END AS body FROM records ORDER BY id",
+                parameters: [{ type: 'integer', value: String(oversizedId) },
+                    { type: 'integer', value: String(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES + 1_000) }],
+            },
+            demand: { rows: 1 },
+        } satisfies DatabaseOperationInputV1;
+        let demand: NonNullable<Extract<DatabaseOperationInputV1, { operation: 'statement.run'; mode: 'read' }>['demand']> = input.demand;
+        const ids: string[] = [];
+        let cellBytes = 0;
+        for (let page = 0; ; page++) {
+            expect(page).toBeLessThan(5);
+            const result = await execute({ ...input, demand });
+            if (!result.ok || result.operation !== 'statement.run') throw new Error('Expected statement result');
+            const statement = result.results.at(-1)!;
+            expect(statement.rows.length).toBeGreaterThan(0);
+            for (const row of statement.rows) {
+                if (demand.window?.kind !== 'cell') {
+                    const id = row.cells[0];
+                    if (id?.type !== 'integer') throw new Error('Expected a row id');
+                    ids.push(id.value);
+                }
+                const body = row.cells.at(-1);
+                if (body?.type === 'partial') {
+                    expect(body.range.offset).toBe(cellBytes);
+                    cellBytes += body.range.length;
+                }
+            }
+            const next = statement.completeness.complete ? undefined : statement.completeness.continuation;
+            if (next?.kind !== 'rerun') break;
+            demand = next.demand;
+        }
+        expect(cellBytes).toBe(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES + 1_000);
+        expect(ids).toEqual(['1', '2', '3', '4']);
+    });
     it.each(['UTF-16le', 'UTF-16be'] as const)('reads chained UTF-8 ranges from a %s database', async encoding => {
         const { execute, path } = await fixture(true, encoding);
         const db = openSqliteDatabaseSync(path);
@@ -194,6 +233,34 @@ describe('SQLite selected-file operations', () => {
         } });
         const cancelled = new AbortController(); cancelled.abort();
         expect(await connection.execute(tablesInput, cancelled.signal)).toMatchObject({ ok: false, status: 'cancelled', code: 'database_cancelled' });
+    });
+    it('opens the same SQLite relation from a differently cased foreign key and the directory', async () => {
+        const { execute, path } = await fixture(true);
+        const db = openSqliteDatabaseSync(path);
+        try {
+            db.exec(`CREATE TABLE "ParentItem" (id INTEGER PRIMARY KEY);
+                INSERT INTO "ParentItem" VALUES (42);
+                CREATE TABLE child_item (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parentitem(id),
+                    missing_id INTEGER REFERENCES unresolved_parent(id))`);
+        } finally { db.close(); }
+        const structure = await execute({ operation: 'relation.structure', target, relation: { schema: 'main', name: 'child_item' } });
+        const directory = await execute({ operation: 'relations.list', target, schema: 'main', search: 'parentitem', page: { rows: 1 } });
+        if (!structure.ok || structure.operation !== 'relation.structure' || !directory.ok || directory.operation !== 'relations.list') {
+            throw new Error('Expected the child structure and parent directory entry');
+        }
+        const linked = structure.structure.foreignKeys.find(key => key.columns.includes('parent_id'))?.target;
+        const listed = directory.relations[0]?.relation;
+        if (!linked || !listed) throw new Error('Expected both parent links');
+        for (const parent of [listed, linked]) {
+            expect(await execute({ operation: 'relation.structure', target, relation: parent })).toMatchObject({
+                ok: true, structure: { primaryKey: ['id'], incomingForeignKeys: [{ source: { schema: 'main', name: 'child_item' } }] },
+            });
+            expect(await execute({ operation: 'rows.read', target, relation: parent, columns: [], order: [], page: { rows: 1 } }))
+                .toMatchObject({ ok: true, result: { rows: [{ cells: [{ type: 'integer', value: '42' }] }] } });
+        }
+        expect(linked).toEqual(listed);
+        expect(structure.structure.foreignKeys.find(key => key.columns.includes('missing_id'))?.target)
+            .toEqual({ schema: 'main', name: 'unresolved_parent' });
     });
     it('returns selected structure and binds filters; pages mixed NULL order with a composite continuation', async () => {
         const { execute } = await fixture(true);

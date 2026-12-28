@@ -45,10 +45,10 @@ function readRowOffset(input: DatabaseReadStatementInputV1): number {
 }
 
 /** Native readers can discard rows beyond an explicit read window. Keep one
- * lookahead for row windows so the existing projection can prove incompleteness. */
+ * lookahead so either window can tell whether there are more rows. */
 export function databaseStatementReadPrefix(input: DatabaseOperationInputV1): number | undefined {
     if (input.operation !== 'statement.run' || input.mode !== 'read' || !input.demand) return undefined;
-    return readRowOffset(input) + (input.demand.window?.kind === 'cell' ? 1 : input.demand.rows + 1);
+    return readRowOffset(input) + (input.demand.window?.kind === 'cell' ? 2 : input.demand.rows + 1);
 }
 
 function readCellContinuation(input: DatabaseReadStatementInputV1, cell: DatabasePartialCellV1, column: number): DatabaseContinuationV1 | undefined {
@@ -94,7 +94,9 @@ function projectRead(input: DatabaseReadStatementInputV1,
             if (!column || !original) return { ok: false, status: 'failed', code: 'invalid_action_input', reason: column ? 'row_missing' : 'unknown_column' };
             const cell = sliceReadCell(original, window.range);
             if (typeof cell === 'string') return { ok: false, status: 'failed', code: 'invalid_action_input', reason: cell };
-            const next = cell.type === 'partial' ? readCellContinuation(input, cell, window.column) : undefined;
+            const nextCell = cell.type === 'partial' ? readCellContinuation(input, cell, window.column) : undefined;
+            const nextRow = window.row + 1;
+            const next = nextCell ?? (nextRow < native.rows.length ? rerun(input, { kind: 'rows', offset: nextRow }) : undefined);
             projected.push({ ...native, columns: [column], rows: [{ cells: [cell] }],
                 completeness: { complete: false, reason: 'page', ...(next ? { continuation: next } : {}) } });
         } else {

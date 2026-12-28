@@ -1,5 +1,6 @@
 import type { PostgresqlCompiledStatement } from './operations.js';
 import { postgresqlWorkbenchReadSql } from './workbenchIdentity.js';
+import { postgresqlUserSchemaPredicate } from './schemaVisibility.js';
 
 const readRoleRelationKinds = "('r', 'p', 'v', 'm', 'f')";
 
@@ -18,7 +19,7 @@ export const postgresqlReadRoleScope: PostgresqlCompiledStatement = {
                         OR pg_catalog.has_table_privilege('public', c.oid, 'SELECT')), true) AS grantable
                 FROM pg_catalog.pg_class c WHERE c.relnamespace = n.oid AND c.relkind IN ${readRoleRelationKinds}
             ) relations
-            WHERE n.nspname <> 'information_schema' AND pg_catalog.left(n.nspname, 3) <> 'pg_'
+            WHERE ${postgresqlUserSchemaPredicate('n.nspname')}
         )
         SELECT pg_catalog.current_database() AS database, s.nspname,
             (SELECT COALESCE(pg_catalog.bool_or(u.readable), false)
@@ -53,8 +54,7 @@ export function postgresqlReadRoleProof(role: string | null, schemas: readonly s
             )
             AND NOT EXISTS (
                 SELECT FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-                WHERE p.proowner = r.oid OR (p.prosecdef AND n.nspname <> 'information_schema'
-                    AND pg_catalog.left(n.nspname, 3) <> 'pg_'
+                WHERE p.proowner = r.oid OR (p.prosecdef AND ${postgresqlUserSchemaPredicate('n.nspname')}
                     AND pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
                     AND pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE'))
             )

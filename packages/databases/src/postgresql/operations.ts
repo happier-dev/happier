@@ -25,6 +25,7 @@ import { POSTGRESQL_STATISTICS_ENABLE_SQL_V1 } from './setup.js';
 import { readPostgresqlIndexAdvice } from './indexAdvice.js';
 import { compilePostgresqlStatsV1, type PostgresqlStatsCompilationV1 } from './stats.js';
 import { postgresqlWorkbenchReadSql } from './workbenchIdentity.js';
+import { postgresqlUserSchemaPredicate } from './schemaVisibility.js';
 import { postgresqlRelationSizeColumns, postgresqlRelationSizeJoin } from './relationSize.js';
 import { statsNativeRowsV1, statsOperationResultV1, statsSize, type DatabaseStatsExecutionContextV1, type DatabaseStatsNativeRowV1 } from '../stats.js';
 export { quotePostgresqlIdentifier } from './identifiers.js';
@@ -52,7 +53,6 @@ export type PostgresqlExecutionOptions = Readonly<{
     }>;
 }>;
 
-const visibleSchema = (column: 'nspname' | 'n.nspname') => `${column} NOT LIKE 'pg_%' AND ${column}<>'information_schema'`;
 const schemaCatalogFields = [{ name: 'nspname', dataTypeID: 19 }] as const;
 const relationCatalogFields = [
     { name: 'relname', dataTypeID: 19 },
@@ -489,7 +489,7 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
         case 'schemas.list': {
             // The connection's own schema leads the first page (the Workbench opens the first schema); the rest stay
             // alphabetical, and later pages skip it. A one-row page keeps plain order so its cursor never skips a name.
-            const native = await query({ text: postgresqlWorkbenchReadSql(`SELECT nspname FROM pg_catalog.pg_namespace WHERE ${visibleSchema('nspname')} AND ($1::text IS NULL OR strpos(nspname,$1)>0)
+            const native = await query({ text: postgresqlWorkbenchReadSql(`SELECT nspname FROM pg_catalog.pg_namespace WHERE ${postgresqlUserSchemaPredicate('nspname')} AND ($1::text IS NULL OR strpos(nspname,$1)>0)
                 AND ($2::text IS NULL OR (nspname>$2 AND NOT ($4::boolean AND nspname IS NOT DISTINCT FROM current_schema())))
                 ORDER BY ($4::boolean AND $2::text IS NULL AND nspname IS NOT DISTINCT FROM current_schema()) DESC, nspname LIMIT $3`),
                 values: [input.search ?? null, input.page.after ?? null, String(input.page.rows + 1), String(input.page.rows > 1)],
@@ -506,7 +506,7 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
                     SELECT c.oid,c.relname,c.relkind,c.relpages,c.reltuples,c.reltoastrelid,n.nspname
                     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
                     WHERE c.relkind IN ('r','p','v','m')
-                    AND CASE WHEN $1::text IS NULL THEN ${visibleSchema('n.nspname')} ELSE n.nspname=$1 END
+                    AND CASE WHEN $1::text IS NULL THEN ${postgresqlUserSchemaPredicate('n.nspname')} ELSE n.nspname=$1 END
                     AND ($2::text IS NULL OR strpos(lower(c.relname COLLATE "default"),lower($2))>0)
                     AND ($3::text IS NULL OR c.relname=$3)
                     AND ($4::text IS NULL OR (n.nspname,c.relname)>($4,$5::text))

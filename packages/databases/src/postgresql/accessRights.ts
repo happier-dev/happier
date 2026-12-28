@@ -1,4 +1,5 @@
 import { postgresqlWorkbenchReadSql } from './workbenchIdentity.js';
+import { postgresqlUserSchemaPredicate } from './schemaVisibility.js';
 
 /** One right on one object. A row without a grantee only says that the object exists. */
 export type PostgresqlAccessRightV1 = Readonly<{
@@ -27,7 +28,7 @@ const databaseHolder = 'DATABASE';
  */
 export const postgresqlAccessRightsSql = postgresqlWorkbenchReadSql(`, namespaces AS (
         SELECT n.oid, n.nspname, n.nspowner, n.nspacl, pg_catalog.format('SCHEMA %I', n.nspname) AS object
-        FROM pg_catalog.pg_namespace n WHERE n.nspname <> 'information_schema' AND pg_catalog.left(n.nspname, 3) <> 'pg_'
+        FROM pg_catalog.pg_namespace n WHERE ${postgresqlUserSchemaPredicate('n.nspname')}
     ), databases AS (
         SELECT oid, datdba, datacl, pg_catalog.format('DATABASE %I', datname) AS object
         FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()

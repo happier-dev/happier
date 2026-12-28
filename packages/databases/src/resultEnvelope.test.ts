@@ -5,7 +5,7 @@ import {
     measureExternalActionResultResponseEnvelopeUtf8BytesV1,
 } from '@happier-dev/protocol/actions/externalActionLimits';
 import { ExternalActionRequestEnvelopeV1Schema, isExternalActionRequestWithinLimit } from '@happier-dev/protocol/actions/externalActionApi';
-import { fitDatabaseOperationResult, fitDatabaseRowsRead } from './resultEnvelope.js';
+import { databaseStatementReadPrefix, fitDatabaseOperationResult, fitDatabaseRowsRead } from './resultEnvelope.js';
 
 const input = DatabaseOperationInputV1Schema.parse({
     operation: 'rows.read', target: { kind: 'worktree', accountId: 'a', installationId: 'i', projectKey: 'p',
@@ -39,6 +39,36 @@ function fitted(operand: DatabaseOperationInputV1, result: DatabaseOperationResu
 }
 
 describe('database result transport envelope', () => {
+    it.each([0, 2])('resumes a prefix-limited statement after the oversized cell at offset %i', oversized => {
+        const operand = { operation: 'statement.run', target: input.target, mode: 'read',
+            statement: { sql: 'SELECT id, body FROM items ORDER BY id', parameters: [] } } as const;
+        const native = rows(Array.from({ length: 3 }, (_, index) =>
+            index === oversized ? 'x'.repeat(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES + 1_000) : 'small'));
+        if (!native.ok || native.operation !== 'rows.read') throw new Error('Expected native rows');
+        let demand: NonNullable<Extract<DatabaseOperationInputV1, { operation: 'statement.run'; mode: 'read' }>['demand']> = { rows: 1 };
+        const ids: string[] = [];
+        for (let page = 0; ; page++) {
+            expect(page).toBeLessThan(4);
+            const request = DatabaseOperationInputV1Schema.parse({ ...operand, demand });
+            const result = fitted(request, { ok: true, operation: 'statement.run', results: [{
+                ...native.result, rows: native.result.rows.slice(0, databaseStatementReadPrefix(request)),
+            }] });
+            if (!result.ok || result.operation !== 'statement.run') throw new Error('Expected statement result');
+            const statement = result.results.at(-1)!;
+            expect(statement.rows.length).toBeGreaterThan(0);
+            if (demand.window?.kind !== 'cell') {
+                for (const { cells: [id] } of statement.rows) {
+                    if (id?.type !== 'integer') throw new Error('Expected a row id');
+                    ids.push(id.value);
+                }
+            }
+            const next = statement.completeness.complete ? undefined : statement.completeness.continuation;
+            if (next?.kind !== 'rerun') break;
+            demand = next.demand;
+        }
+        expect(ids).toEqual(['1', '2', '3']);
+    });
+
     it('preserves complete and already incomplete results which fit without mutation', () => {
         const complete = rows(['', 'hello']);
         expect(fitted(input, complete)).toBe(complete);
