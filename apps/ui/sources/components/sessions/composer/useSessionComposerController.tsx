@@ -2240,6 +2240,7 @@ export function useSessionComposerController({
     // shared with the Session Companion; the composer consumes its result.
     const sessionProviderUsage = useSessionProviderUsage({
         session,
+        accountLifetime: sessionAccountLifetime,
         serverId: sessionRouteServerId,
         agentId,
         activeModelId: providerModelSelection?.ref.modelId ?? modelMode,

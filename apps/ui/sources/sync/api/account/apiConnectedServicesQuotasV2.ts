@@ -1,6 +1,7 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import {
   createServerFetchForActiveServer,
+  type ServerFetch,
   type ExpectedActiveServerFetchBasis,
 } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
@@ -32,6 +33,7 @@ export async function getConnectedServiceQuotaSnapshotSealed(
   opts?: Readonly<{
     signal?: AbortSignal;
     expectedActiveServer?: ExpectedActiveServerFetchBasis;
+    request?: ServerFetch;
   }>,
 ): Promise<Readonly<{
   sealed: SealedConnectedServiceQuotaSnapshotV1;
@@ -42,7 +44,7 @@ export async function getConnectedServiceQuotaSnapshotSealed(
     refreshRequestedAt?: number;
   };
 } | null>> {
-  const request = createServerFetchForActiveServer(opts?.expectedActiveServer);
+  const request = opts?.request ?? createServerFetchForActiveServer(opts?.expectedActiveServer);
   return await backoff(async () => {
     const response = await request(
       `/v2/connect/${encodeURIComponent(params.serviceId)}/profiles/${encodeURIComponent(params.profileId)}/quotas`,

@@ -1,3 +1,5 @@
+import { createServerAccountReadContext } from './serverAccountReadContext';
+export { resolveServerAccountReadContext as resolveUiUsageQueryAccountContext } from './serverAccountReadContext';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
@@ -40,16 +42,14 @@ import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plu
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { captureServerCredentialAccountScopeLifetime, readBoundServerCredentials, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
-import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { getServerProfileById, areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { getStorage } from '@/sync/domains/state/storage';
 import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import type { Profile } from '@/sync/domains/profiles/profile';
-import { createServerFetchAtEndpoint, ServerFetchReadTimeoutError, type ServerFetch } from '@/sync/http/client';
-import { bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
-import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
+import { ServerFetchReadTimeoutError, type ServerFetch } from '@/sync/http/client';
 import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { parseToken } from '@/utils/auth/parseToken';
 import { queryUsageAnalytics } from './apiUsage';
@@ -101,7 +101,7 @@ import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect
 import { createLazyJsonResourceContent, createUsageQueryResourceContent } from './usageQueryResourceEncoding';
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { buildHttpConditionalCacheKey, readConditionalHttpCache, resolveHttpConditionalScope, writeConditionalHttpCache } from '@/sync/api/httpConditionalCache';
-import { createCapturedServerReadTransport, type CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
+import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { createTaskLimiter, runTasksWithLimit } from '@/sync/runtime/orchestration/runTasksWithLimit';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
@@ -1979,42 +1979,7 @@ function readRetainedActivityAfterRefusal(context: UsageQueryAccountContext, sli
 export function captureUiUsageQueryAccountContext(credentials: AuthCredentials): UsageQueryAccountContext | null {
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (!accountLifetime?.isCurrent() || parseToken(credentials.token) !== accountLifetime.scope.accountId) return null;
-    return createUsageQueryAccountContext(credentials, accountLifetime);
-}
-
-/** A cross-Home Session reader can only capture its row's already admitted Account. */
-export async function resolveUiUsageQueryAccountContext(scope: ServerAccountScope): Promise<UsageQueryAccountContext | null> {
-    const binding = await resolveServerCredentialAccountScope(scope.serverId);
-    if (binding.kind !== 'bound' || !areServerAccountScopesEqual(binding.scope, scope)) return null;
-    const credentials = readBoundServerCredentials(binding);
-    const lifetime = captureServerCredentialAccountScopeLifetime(binding);
-    return credentials && lifetime?.isCurrent() ? createUsageQueryAccountContext(credentials, lifetime) : null;
-}
-
-function createUsageQueryAccountContext(credentials: AuthCredentials, accountLifetime: ServerAccountScopeLifetime): UsageQueryAccountContext | null {
-    const profile = getServerProfileById(accountLifetime.scope.serverId);
-    if (!profile) return null;
-    const request: ServerFetch = async (path, init, options) => {
-        if (!accountLifetime.isCurrent()) throw Object.assign(new Error('Usage Account authority retired'), { code: 'stale_surface' });
-        const transport = await resolveServerScopedTransport({ profile, credentials });
-        try {
-            const response = await createServerFetchAtEndpoint({
-                endpointUrl: transport.canonicalServerUrl, runtimeOrigin: transport.runtimeOrigin,
-                serverId: accountLifetime.scope.serverId, credentials,
-                isCurrent: accountLifetime.isCurrent,
-                ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
-                ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
-            })(path, init, options);
-            if (!accountLifetime.isCurrent()) throw Object.assign(new Error('Usage Account authority retired'), { code: 'stale_surface' });
-            return response;
-        } finally { await releaseCompletedServerRequest(transport); }
-    };
-    return { credentials, accountLifetime,
-        request: bindCurrentAccountEncryptionObservation(request, () => captureAccountEncryptionObservationForHome({
-            serverId: accountLifetime.scope.serverId, endpointUrl: profile.canonicalServerUrl ?? profile.serverUrl,
-            credentials, isCurrent: accountLifetime.isCurrent,
-        }) ?? null),
-        readTransport: createCapturedServerReadTransport({ serverId: accountLifetime.scope.serverId, profile, credentials }) };
+    return createServerAccountReadContext(credentials, accountLifetime);
 }
 
 /** Capture Project membership from the current opened census for this accounting demand. */
@@ -3087,7 +3052,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
     requireCurrent(context);
     const lifetime = resolveUsageOwnerLifetime(context);
     // Retained Account work never borrows a finished Action's request/signal closure.
-    const ownerContext = lifetime === context.accountLifetime ? context : createUsageQueryAccountContext(context.credentials, lifetime);
+    const ownerContext = lifetime === context.accountLifetime ? context : createServerAccountReadContext(context.credentials, lifetime);
     if (!ownerContext) throw Object.assign(new Error('Usage Account authority retired'), { code: 'stale_surface' });
     const { callerContext: _callerContext, ...sharedContext } = ownerContext;
     const existing = accountStores.get(lifetime);

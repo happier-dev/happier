@@ -19,6 +19,8 @@ import { isProviderAccountUsageIdentityMatch, type ProviderAccountUsageOrganizat
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { getConnectedServiceUsageIdentity } from './connectedServiceRegistry';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { parseToken } from '@/utils/auth/parseToken';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -125,7 +127,7 @@ function ensureProfileChanges(): void {
         const readChange = readQuotaProfileChanges(old?.connectedAccountsV4 ?? [], next.connectedAccountsV4);
         for (const [key, entry] of entries) {
             const context = entry.pollContext;
-            if (!context || state.profileScope?.serverId !== context.serverBasis.serverId
+            if (!context || state.profileScope?.serverId !== (context.accountRead?.accountLifetime.scope.serverId ?? context.serverBasis.serverId)
                 || state.profileScope.accountId !== parseToken(context.credentials.token)) continue;
             const change = readChange(context.ref);
             if (!change) continue;
@@ -157,13 +159,12 @@ export function buildQualifiedQuotaCredentialScope(
 export function buildQualifiedQuotaSnapshotScopeKey(
     context: Pick<
         QualifiedQuotaSnapshotStoreContext,
-        'credentialScope' | 'ref' | 'serverBasis'
+        'credentialScope' | 'ref' | 'serverBasis' | 'accountRead'
     >,
 ): string {
     return JSON.stringify([
         context.credentialScope,
-        context.serverBasis.serverId,
-        context.serverBasis.generation,
+        ...(context.accountRead ? [] : [context.serverBasis.serverId, context.serverBasis.generation]),
         context.ref.service.pluginId,
         context.ref.service.localId,
         context.ref.accountId,
@@ -252,7 +253,7 @@ function reconcilePolling(key: string, initialReadCompleted?: boolean): void {
         return;
     }
     if (!entry.observation) entry.observation = observeUsageProjection({
-        serverId: context.serverBasis.serverId,
+        serverId: context.accountRead?.accountLifetime.scope.serverId ?? context.serverBasis.serverId,
         initialReadCompleted: initialReadCompleted ?? Boolean(entry.view.read && entry.snapshot
             && entry.error === null && !entry.producerRefreshPending
             && presentConnectedServiceQuotaFreshness(entry.snapshot, Date.now()).staleSince === null),
@@ -299,6 +300,7 @@ async function runLoad(
     credentialMutation = false,
     recordId?: ProviderAccountUsageRecordId,
 ): Promise<ProviderAccountUsageRecordId | null> {
+    if (context.accountRead && !context.accountRead.accountLifetime.isCurrent()) return null;
     const entry = getOrCreateEntry(key);
     if (entry.loadPromise) return entry.loadPromise;
     entry.loading = !entry.view.read || entry.refreshing;
@@ -307,7 +309,8 @@ async function runLoad(
     publish(key, entry);
 
     const promise = Promise.resolve().then(async () => {
-        const isCurrent = () => entries.get(key) === entry && entry.loadPromise === promise;
+        const isOwned = () => entries.get(key) === entry && entry.loadPromise === promise;
+        const isCurrent = () => isOwned() && (context.accountRead?.accountLifetime.isCurrent() ?? true);
         let credentialReadCompleted = false;
         try {
             let currentIdentity: ProviderAccountUsageOrganizationContext | null = null;
@@ -411,7 +414,7 @@ async function runLoad(
             entry.nextFetchAtMs = Number.POSITIVE_INFINITY;
             return null;
         } finally {
-            if (isCurrent()) {
+            if (isOwned()) {
                 entry.loading = false;
                 if (entry.refreshSinceFetchedAt !== null && entry.error) {
                     entry.refreshing = false;
@@ -495,8 +498,9 @@ export async function reloadQualifiedQuotaSnapshotAfterRecovery(input: Readonly<
     await Promise.all([...entries].flatMap(([key, entry]) => {
         const context = entry.pollContext;
         if (!context
-            || context.serverBasis.serverId !== input.serverBasis.serverId
+            || (context.accountRead?.accountLifetime.scope.serverId ?? context.serverBasis.serverId) !== input.serverBasis.serverId
             || context.serverBasis.generation !== input.serverBasis.generation
+            || context.accountRead && !areServerAccountScopesEqual(context.accountRead.accountLifetime.scope, getActiveServerAccountScope())
             || context.ref.service.pluginId !== input.ref.service.pluginId
             || context.ref.service.localId !== input.ref.service.localId
             || context.ref.accountId !== input.ref.accountId) return [];
@@ -515,8 +519,9 @@ export async function revalidateQualifiedQuotaSnapshotAfterCredentialChange(inpu
 }>): Promise<void> {
     await Promise.all([...entries].flatMap(([key, entry]) => {
         const context = entry.pollContext;
-        if (!context || context.serverBasis.serverId !== input.serverBasis.serverId
+        if (!context || (context.accountRead?.accountLifetime.scope.serverId ?? context.serverBasis.serverId) !== input.serverBasis.serverId
             || context.serverBasis.generation !== input.serverBasis.generation
+            || context.accountRead && !areServerAccountScopesEqual(context.accountRead.accountLifetime.scope, getActiveServerAccountScope())
             || input.accountId !== undefined && parseToken(context.credentials.token) !== input.accountId
             || !sameQualifiedConnectedAccountRef(context.ref, input.ref)) return [];
         retirePendingReads(entry);
@@ -557,6 +562,10 @@ export async function refreshQualifiedQuotaSnapshot(
     key: string,
     context: QualifiedQuotaSnapshotStoreContext,
 ): Promise<void> {
+    if (context.accountRead) {
+        await runLoad(key, context);
+        return;
+    }
     const entry = getOrCreateEntry(key);
     const previousRefresh = entry.refreshPromise;
     if (previousRefresh && entry.refreshing) return previousRefresh;
