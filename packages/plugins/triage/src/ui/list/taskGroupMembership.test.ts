@@ -51,9 +51,18 @@ it('uses the selected source’s one field-free transition, including an empty d
     .toMatchObject({ status: 'refused' });
 });
 
+it('moves a Happier task dropped on In progress there, although Ready for review shares that column', () => {
+  const items = taskItems();
+  const group = assignTriageTaskStatusGroup({ key: 'started', title: 'In progress' }, items, vocabulary);
+  if (group.membership?.kind !== 'assignable') throw new Error('Expected a status destination');
+  expect(group.membership.target.input).toMatchObject({ candidatesByEntry: {
+    [triageEntryRowKey(items[0]!.row.entryRef)]: { transitionId: 'started' },
+  } });
+});
+
 it('leaves view-only, ambiguous, required-field, unread and current-category tasks to the existing status menu', () => {
   const completed = capability.transitions!.find(transition => transition.id === 'completed')!;
-  for (const items of [taskItems([]), taskItems([completed, { ...completed, id: 'another-done' }]),
+  for (const items of [taskItems([]), taskItems([{ ...completed, id: 'done' }, { ...completed, id: 'another-done' }]),
     taskItems([{ ...completed, requiredFields: [{ id: 'resolution', label: 'Resolution', kind: 'text' }] }]),
     taskItems(undefined, false), taskItems().map(item => ({ ...item, task: { ...item.task!, category: 'completed' as const } }))]) {
     const group = assignTriageTaskStatusGroup({ key: 'completed', title: 'Done' }, items, vocabulary);

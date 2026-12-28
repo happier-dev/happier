@@ -30,9 +30,12 @@ export function assignTriageTaskStatusGroups(
     for (const transition of transitions) {
       const category = transition.category;
       if (category == null || category === task.category || !candidatesByCategory.has(category)) continue;
-      if (matchedByCategory.has(category)) {
+      if (transition.id === category) {
+        // The status the column is named after, such as In progress beside Ready for review.
+        matchedByCategory.set(category, transition);
+      } else if (matchedByCategory.has(category)) {
         // Several native statuses can share a category. The existing status menu owns that choice.
-        matchedByCategory.set(category, null);
+        if (matchedByCategory.get(category)?.id !== category) matchedByCategory.set(category, null);
       } else {
         matchedByCategory.set(category, transition);
       }
