@@ -603,7 +603,7 @@ describe('Workflow root recovery', () => {
     const child = await h.store.ensureIntent({ key: workflowInvocationKey({ runId, blockId: 'check', scope: [], attempt: 0 }),
       recordId: 'inherited-check', runId, blockId: 'check', path: { blockId: 'check', scope: [] },
       attempt: 0, acceptedAtMs: Date.now(), lifecycle: 'pending', blockKind: 'wait', parentKey: h.rootKey, memberOrdinal: '0' });
-    await h.store.commitFact({ key: child.key, lifecycle: 'skipped' });
+    await h.store.commitFact({ key: child.key, lifecycle: 'skipped', reason: 'condition_false' });
     let store = h.store;
     let currentRootId = rootId;
     const context = { surface: 'ui' as const, authority: 'present_user' as const, callerPermissionMode: 'yolo' as const };
