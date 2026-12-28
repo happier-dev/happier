@@ -109,7 +109,9 @@ vi.mock('@/updates/useInstalledUpdates', () => ({
         check: { checking: false, results: [] },
         checkNow: vi.fn(),
         execution: { execute: vi.fn(), getSignal: () => undefined, ready: true },
-        app: { coverage: 'complete', rows: [] },
+        app: { coverage: 'available', rows: [], navigation: {
+            hasNextPage: false, hasPreviousPage: false, nextPage: vi.fn(), previousPage: vi.fn(), refresh: vi.fn(),
+        } },
         mcpServer: { coverage: 'complete', rows: [] },
         skill: { coverage: 'complete', rows: [] },
         agent: { coverage: 'complete', rows: [] },
@@ -380,7 +382,7 @@ describe('W34-B UI Pass 9 — High-Multiplier Algorithms & Guarded Intl Cost Con
             locales?: Intl.LocalesArgument,
             options?: Intl.DateTimeFormatOptions,
         ) {
-            if (options?.hour === '2-digit' && options?.minute === '2-digit' && locales === getAppFormattingLocale()) {
+            if (options?.hour === 'numeric' && options?.minute === '2-digit' && locales === getAppFormattingLocale()) {
                 timeConstructions += 1;
             }
             return new RealDateTimeFormat(locales, options);
