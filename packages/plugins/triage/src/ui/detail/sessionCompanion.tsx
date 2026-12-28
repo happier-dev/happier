@@ -41,7 +41,9 @@ function TriageEntrySessionCompanion(): React.ReactElement {
     }
     return { sectionId: null, entryRef: parsed.input.entryRef, sourceInstanceId: parsed.input.sourceInstance.sourceInstanceId };
   }, [launchInput, subPath]);
-  const { row, readFailed, failure, completePostMutation } = useTriagePostMutationRow(null, EMPTY_LANES, selection);
+  const { row, readFailed, failure, completePostMutation } = useTriagePostMutationRow(
+    null, EMPTY_LANES, selection, undefined, undefined, { includeTaskFieldChoices: false },
+  );
   const source = React.useMemo(() => {
     const selected =
       row === null ? null : readTriageSelectedObservationV1(row);

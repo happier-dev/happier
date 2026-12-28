@@ -22,6 +22,7 @@ export function useTriagePostMutationRow(
   selection?: TriageSurfaceSelectionV1 | null,
   publication?: TriageListWindowStoreV1 | null,
   sourceInstanceRowId?: string,
+  { includeTaskFieldChoices = true }: Readonly<{ includeTaskFieldChoices?: boolean }> = {},
 ) {
   const hostApi = usePluginHostApi();
   const { targetedContributions } = useSurfaceContext();
@@ -73,14 +74,15 @@ export function useTriagePostMutationRow(
     setState(current => current.ownerKey === ownerKey && current.readFailed ? { ...current, readFailed: false } : current);
     let failure: PluginError | undefined;
     let exactRead: TriageExactEntryReadV1 | null = null;
-    const capabilities = (requested?.observation.snapshot.taskCapabilities
-      ?? resolveTriageSourceDescriptorV1(targetedContributions, entryRef.source)?.kinds.find(kind => kind.id === entryRef.kindId)?.taskCapabilities);
+    const capabilities = includeTaskFieldChoices ? (requested?.observation.snapshot.taskCapabilities
+      ?? resolveTriageSourceDescriptorV1(targetedContributions, entryRef.source)?.kinds.find(kind => kind.id === entryRef.kindId)?.taskCapabilities) : undefined;
     const next = await reobserveTriagePostMutationRow(hostApi, candidate ?? { entryRef }, lanes, sourceInstanceId, {
       signal: controller.signal,
       includeTaskFieldChoices: capabilities?.fieldChoices === true,
-      // Mounts share their opening read; an explicit refresh or completed write
-      // must observe after that action, even while another mount is still opening.
-      ...(shareOpeningRead ? { sharedScope } : {}),
+      // Share compatible editor opening reads. A row-only companion can settle
+      // independently of the editor's directories, and an explicit refresh or
+      // completed write must observe after that action.
+      ...(shareOpeningRead && includeTaskFieldChoices ? { sharedScope } : {}),
       keepViewerFacts,
       sourceInstanceRowId,
       onExactRead: (read, observation) => {
@@ -109,7 +111,7 @@ export function useTriagePostMutationRow(
           readFailed: next === null, failure });
     }
     if (reobservation.current === controller) reobservation.current = null;
-  }, [entryRef, hostApi, lanes, ownerKey, publication, sharedScope, sourceInstanceId, sourceInstanceRowId, state.generation, targetedContributions, windowRow]);
+  }, [entryRef, hostApi, includeTaskFieldChoices, lanes, ownerKey, publication, sharedScope, sourceInstanceId, sourceInstanceRowId, state.generation, targetedContributions, windowRow]);
   const completePostMutation = React.useCallback<TriageDetailRefresh>(reason => {
     if (reason === 'notesSaved') {
       setState(current => current.ownerKey === ownerKey && current.generation === state.generation
