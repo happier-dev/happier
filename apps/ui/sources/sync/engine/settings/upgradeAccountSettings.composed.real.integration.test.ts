@@ -3,11 +3,12 @@ import { createPersistentTokenGenerator } from 'privacy-kit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACP_CATALOG_ROWS_ROUTE_V1, openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { accountSettingsParse, readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
+import { openSessionStartPresetV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, openNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { resolveTerminalHost } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import { applyNotificationChannelPreferencePatchToRawSettings } from '@happier-dev/protocol/actions/settings/notificationPreferenceMutations';
-import { deriveSavedSecretImportResourceIdV1, resolveAccountSettingsVoiceCredentialSource, type SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { deriveSavedSecretImportResourceIdV1, listAccountSettingsSavedSecretReferences, resolveAccountSettingsVoiceCredentialSource, type SavedSecretImportSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
+import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { buildMachineContentRootUpgradePathV1 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -19,6 +20,7 @@ import { deriveSettingsSecretsKeySetV1, encryptSecretStringV1 } from '@happier-d
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, openMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { openConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
@@ -28,6 +30,7 @@ import { readOwnSignInId } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { resolveStrictV2ProfileSecretReadiness } from '@/components/sessions/new/modules/resolveStrictV2ProfileSecretReadiness';
 import { encodeBase64 } from '@/encryption/base64';
 import { readConnectedAccountCatalogRowInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { deleteProfileRecord, readProfileCatalogInContext, writeProfileRecord } from '@/sync/api/account/apiProfileCatalog';
@@ -35,6 +38,7 @@ import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSe
 import { createAccountSettingsStoredContentReader } from '@/sync/domains/settings/accountSettingsNormalization';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { createUiProfileActionExecuteV1 } from '@/sync/ops/actions/profileActionDeps';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { storage } from '@/sync/domains/state/storage';
 import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecretCatalogSnapshot';
@@ -53,6 +57,12 @@ import { readAccountSettingsUpgradeFailure, readRetainedAccountSettingsUpgradeCa
 import { deleteRetainedAccountSettingsUpgradeItem } from './upgradeAccountSettings';
 import { restoreAccountSettingsFromHistorySnapshot } from './accountSettingsHistoryRestore';
 
+import { resolveForegroundProfileSavedSecretEnvironment } from '../../../../../cli/src/daemon/agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
+import { resolveSpawnChildEnvironment } from '../../../../../cli/src/daemon/spawn/resolveSpawnChildEnvironment';
+import { projectAdmittedSpawnProfileValues } from '../../../../../cli/src/daemon/spawn/resolveSpawnLaunchProfileDefaults';
+import { createAdmittedPluginRuntimeFixture } from '../../../../../cli/src/plugins/testkit/admittedRuntime';
+import { readProfilesFromAccountSettings } from '../../../../../cli/src/settings/profiles/readProfilesFromAccountSettings';
+import { homeSavedSecretFixture, withSavedSecretMaterializer } from '../../../../../cli/src/settings/secrets/savedSecretCatalog.testkit';
 import { readVoiceSpeechSettingsSnapshot } from '../../../../../cli/src/api/machine/voiceSpeechSettings';
 import { PLUGIN_MANIFEST as GOOGLE_VOICE } from '../../../../../../packages/plugins/google/src/manifest';
 import { PLUGIN_MANIFEST as OPENAI_COMPAT_VOICE } from '../../../../../../packages/plugins/openai-compat/src/manifest';
@@ -623,6 +633,106 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         expect(second).toEqual(first);
         return { ...second, app: storage.getState().settings, cli: accountSettingsParse(second.current), account };
     }
+
+    it('launches the released editor’s typed, selected and computer credential sources', async () => {
+        const account = await createAccount(mode);
+        const auth = 'ANTHROPIC_AUTH_TOKEN';
+        const secondAuth = 'MINIMAX_AUTH_TOKEN';
+        const address = 'http://127.0.0.1:8765';
+        const model = 'standin-model-28';
+        const [typed, secondTyped, personal, machine] = Array.from({ length: 4 }, () => randomBytes(24).toString('hex'));
+        const preset = { name: 'Released editor preset', createdAt: 1, updatedAt: 1, isBuiltIn: false };
+        const released = {
+            profiles: [
+                { ...preset, id: 'editor-typed', envVarRequirements: [], environmentVariables: [
+                    { name: 'ANTHROPIC_BASE_URL', value: address }, { name: auth, value: typed },
+                    { name: 'ANTHROPIC_MODEL', value: model }, { name: secondAuth, value: secondTyped },
+                ] },
+                { ...preset, id: 'editor-selected', environmentVariables: [{ name: auth, value: '${ANTHROPIC_AUTH_TOKEN}' }],
+                    envVarRequirements: [{ name: auth, required: true, kind: 'secret' }] },
+                { ...preset, id: 'editor-machine', environmentVariables: [{ name: auth, value: '${COMPUTER_TOKEN}' }],
+                    envVarRequirements: [{ name: 'COMPUTER_TOKEN', required: false, kind: 'config' }] },
+            ],
+            secrets: [{ id: 'editor-personal', name: 'Selected key', kind: 'token', createdAt: 1, updatedAt: 1,
+                encryptedValue: storedSecret(account, personal!) }],
+            secretBindingsByProfileId: { 'editor-selected': { [auth]: 'editor-personal' } },
+        };
+        const { current, failure } = await openOnSecondDevice(released, account);
+        expect(failure).toBeNull();
+        const context = await captureLazyActionAccountContext(connection!.serverId);
+        const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+        try {
+            await runtime.registry.activateContributionsOnDemand([{ pluginId: 'happier.agent.claude', family: 'agents', localId: 'claude' }]);
+            const catalog = await readProfileCatalogInContext(context);
+            if (catalog.status !== 'ready') throw new Error('Profile Catalog unavailable');
+            const profiles = readProfilesFromAccountSettings(current, undefined, undefined, catalog);
+            const profileActionExecute = createUiProfileActionExecuteV1(context);
+            const launch = async (profileId: string, processEnv: NodeJS.ProcessEnv = {}) => {
+                const profile = profiles.visibleProfiles.find(candidate => candidate.id === profileId);
+                if (!profile || isLaunchProfileV2(profile)) throw new Error('Legacy preset unavailable');
+                const bindings = profiles.secretBindingsByProfileId[profileId] ?? {};
+                const openedBindings = await Promise.all(Object.values(bindings).map(async ref => {
+                    const parsed = parseSavedSecretRefV1(ref);
+                    const opened = await readSavedSecretReferenceInContext(context, ref);
+                    if (parsed.kind !== 'shared_resource' || !opened.ok) throw new Error('Migrated Saved Secret unavailable');
+                    const resource = homeSavedSecretFixture({ resourceId: parsed.resourceId, value: opened.value, revision: opened.revision }).resource;
+                    return [ref, resource] as const;
+                }));
+                const resources = new Map(openedBindings);
+                const readiness = resolveStrictV2ProfileSecretReadiness({
+                    profile, defaultBindings: bindings, resolveSavedSecretReference: ref => ({
+                        ref, kind: 'shared_resource', status: resources.has(ref) ? 'ready' : 'temporarily_unavailable',
+                        entry: null, secret: null, revision: resources.get(ref)?.revision ?? null, fingerprint: null,
+                    }),
+                });
+                if (!readiness.ok) throw new Error(readiness.reason);
+                const options = { directory: runtime.happyHomeDir, profileId, secretReferenceOverlay: readiness.secretReferenceOverlay,
+                    backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'claude' } as const };
+                const admission = await openSessionStartPresetV1(options, { profileActionExecute }, {});
+                if (!admission.ok || !('admittedPresetSecretBindingsV1' in admission)) throw new Error('App preset admission unavailable');
+                const launch = projectAdmittedSpawnProfileValues(options, admission.admittedPresetSecretBindingsV1, profiles);
+                if (!launch.ok || !launch.admittedPreset) throw new Error('Preset admission unavailable');
+                const { savedSecretMaterializer } = withSavedSecretMaterializer({ savedSecretResources: [...resources.values()] });
+                const saved = resolveForegroundProfileSavedSecretEnvironment({
+                    admitted: launch.admittedPreset, foregroundSatisfiedSecretRequirementNames: [], savedSecretMaterializer,
+                });
+                const child = await resolveSpawnChildEnvironment({
+                    options: launch.options, happyHomeDir: runtime.happyHomeDir, pluginRuntimeRegistry: runtime.registry,
+                    admittedAgentCliLaunch: { ok: true }, daemonSpawnHooks: null, processEnv,
+                    profileEnvironmentVariables: { ...launch.environment, ...saved }, savedSecretEnvironmentNames: Object.keys(saved),
+                    logDebug() {}, logInfo() {}, logWarn() {},
+                });
+                if (!child.ok) throw new Error(child.errorCode);
+                await child.cleanupOnExit?.();
+                return { environment: child.extraEnvForChild, profile, bindings, overlay: readiness.secretReferenceOverlay };
+            };
+
+            const started = await launch('editor-typed');
+            expect(started.environment[auth] === typed, 'first typed credential is exact').toBe(true);
+            expect(started.environment[secondAuth] === secondTyped, 'second typed credential is exact').toBe(true);
+            expect(started.environment.ANTHROPIC_BASE_URL).toBe(address);
+            expect(started.environment.ANTHROPIC_MODEL).toBe(model);
+            expect(started.overlay).toBeUndefined();
+            for (const name of [auth, secondAuth]) {
+                expect(started.profile.envVarRequirements).toContainEqual({ name, kind: 'secret', required: true });
+                const references = listAccountSettingsSavedSecretReferences(current, started.bindings[name]!, {
+                    profileRecords: catalog.records.map(row => row.record),
+                });
+                expect(references).toContainEqual(expect.objectContaining({
+                    referrer: { kind: 'profile', id: 'editor-typed', displayName: preset.name },
+                }));
+            }
+            const selected = await launch('editor-selected');
+            expect(selected.environment[auth] === personal, 'the selected personal credential is exact').toBe(true);
+            expect(selected.overlay).toBeUndefined();
+            const inherited = await launch('editor-machine', { COMPUTER_TOKEN: machine });
+            expect(inherited.environment[auth] === machine, 'the computer supplies its credential').toBe(true);
+            expect(inherited.bindings).toEqual({});
+        } finally {
+            context.dispose();
+            await runtime.dispose();
+        }
+    }, timeout);
 
     const otherDisplay = { participantPicker: { presentation: 'table' } };
     const existingDisplay = { ...otherDisplay, sessionWork: { rowLayout: { preset: 'detailed' } } };

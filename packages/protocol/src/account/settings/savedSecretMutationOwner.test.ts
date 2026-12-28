@@ -914,7 +914,8 @@ describe('classified legacy credential import', () => {
     const result = rewrite(raw, { source: { kind: 'profile-environment-variable', profileId: 'legacy', envName: 'TOKEN' },
       sharedSecretRef: 'happier:shared-secret:v1:imported' });
     expect(result.value).toBe('private-literal');
-    expect(result.settings.profiles[0]).toEqual({ ...raw.profiles[0], environmentVariables: [
+    expect(result.settings.profiles[0]).toEqual({ ...raw.profiles[0],
+      envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], environmentVariables: [
       { name: 'TOKEN', value: '${TOKEN}', isSecret: true }, { name: 'MODE', value: 'dev' }] });
     expect(result.settings.profiles[1]).toBe(sibling);
     expect(result.settings.machineLogin).toBe(raw.machineLogin);
@@ -942,7 +943,10 @@ describe('classified legacy credential import', () => {
     const sourceCatalog = { profileRecords: [staged.record, sibling.record], profileRows: [staged, sibling] };
     const result = rewrite({ profiles: [rawProfile] }, input, sourceCatalog);
     expect(result.profileRows?.[0]).toMatchObject({ revision: 4, record: { enabled: false,
-      definition: { profile: { environmentVariables: [{ name: 'TOKEN', value: '${TOKEN}', isSecret: true }] } },
+      definition: { profile: {
+        environmentVariables: [{ name: 'TOKEN', value: '${TOKEN}', isSecret: true }],
+        envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }],
+      } },
       secretBindings: { OTHER: 'other-personal', TOKEN: input.sharedSecretRef } } });
     expect(result.profileRows?.[1]).toBe(sibling);
     expect(staged.record.secretBindings).toEqual({ OTHER: 'other-personal' });

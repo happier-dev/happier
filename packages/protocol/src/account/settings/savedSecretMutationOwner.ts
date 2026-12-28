@@ -4,6 +4,7 @@ import {
   AIBackendProfileSchema,
   type SavedSecret,
 } from '../../profiles/backendProfileSchema.js';
+import type { EnvVarRequirement } from '../../profiles/environmentVariables.js';
 import type { SecretStringV1 } from '../../crypto/settingsSecretStringSchemasV1.js';
 import {
   ACCOUNT_SETTINGS_MAX_SAVED_SECRETS_BYTES,
@@ -405,6 +406,15 @@ function removeLegacyVoiceOriginScalarV1(
   return { ...settings, voice: { ...voice, adapters: remove(voice.adapters, 0) } };
 }
 
+function declarePromotedProfileSecret(requirements: EnvVarRequirement[], name: string): EnvVarRequirement[] {
+  if (!requirements.some(requirement => requirement.name === name)) {
+    return [...requirements, { name, kind: 'secret', required: true }];
+  }
+  return requirements.map(requirement => requirement.name === name && requirement.kind !== 'secret'
+    ? { ...requirement, kind: 'secret' }
+    : requirement);
+}
+
 /** Only the classified exact legacy carrier moves; raw unrelated config remains its owner. */
 export function promoteProfileEnvironmentVariableSavedSecretReferenceV1(
   settings: Readonly<Record<string, unknown>>,
@@ -446,8 +456,11 @@ export function promoteProfileEnvironmentVariableSavedSecretReferenceV1(
     throw new AccountSettingsSavedSecretMutationError('saved_secret_conflict', 'SavedSecret import target is already referenced');
   }
   const nextProfiles = [...profiles];
-  nextProfiles[matches[0]!.index] = { ...selected, environmentVariables: entries.map((entry, index) => index === variables[0]!.index
-    ? { ...variable, value: `\${${input.source.envName}}` } : entry) };
+  nextProfiles[matches[0]!.index] = { ...selected,
+    envVarRequirements: declarePromotedProfileSecret(profile.data.envVarRequirements, input.source.envName),
+    environmentVariables: entries.map((entry, index) => index === variables[0]!.index
+      ? { ...variable, value: `\${${input.source.envName}}` } : entry),
+  };
   const profileRows = capturedRows?.map(row => {
     if (!Number.isSafeInteger(row.revision) || row.revision < 0) invalidReferenceRoot('Profile source revision is invalid');
     const record = row.record;
@@ -458,6 +471,7 @@ export function promoteProfileEnvironmentVariableSavedSecretReferenceV1(
       invalidReferenceRoot('Staged Profile credential source changed or is ambiguous');
     }
     return { ...row, record: { ...record, definition: { ...record.definition, profile: { ...record.definition.profile,
+      envVarRequirements: declarePromotedProfileSecret(record.definition.profile.envVarRequirements, input.source.envName),
       environmentVariables: record.definition.profile.environmentVariables.map(entry => entry.name === input.source.envName
         ? { ...entry, value: `\${${input.source.envName}}` } : entry),
     } }, secretBindings: { ...record.secretBindings, [input.source.envName]: targetRef } } };
