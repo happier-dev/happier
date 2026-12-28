@@ -221,7 +221,7 @@ export function projectMyWorkSourceEntries(input: Readonly<{
             node: { kind: 'my_work_source', id: JSON.stringify(['review', review.serverId, review.item.reviewId]),
                 sourceRow: <ReviewWorkRow review={review} runHref={entry.run === null ? null : entry.runHref} showKindMark={input.showKindMarks} /> },
             updatedAt: review.item.updatedAt,
-            attention: run === null && review.item.needsYou.needsYou,
+            attention: review.item.needsYou.needsYou,
             replaces: run ? buildSessionListIndexNodeId(run) : undefined,
         });
     }

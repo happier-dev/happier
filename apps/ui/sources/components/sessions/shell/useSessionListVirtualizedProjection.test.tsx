@@ -102,6 +102,29 @@ describe('Session list pinned board placement', () => {
         expect(hook.getCurrent().visibleEntityCount).toBe(9);
     });
 
+    it('places a Review when search excludes its Run and keeps the joined row inside a folded group', async () => {
+        const run = { type: 'workflow_run', serverId: 'home-a', runId: 'run' } as const;
+        const other = { ...run, serverId: 'home-b' };
+        const items = [sessions, run, other];
+        const withoutAnchor = [sessions, other];
+        const review = { id: 'review', kind: 'my_work_source' } as const;
+        const mixedWork = { entries: [{ node: review, replaces: buildSessionListIndexNodeId(run),
+            attention: true, updatedAt: 99 }], statuses: [] };
+        const hook = await renderHook(({ searched, folded }: { searched: boolean; folded: boolean }) => useSessionListVirtualizedProjection({
+            ...base, mixedWork, renderedListItems: searched || folded ? withoutAnchor : items,
+            scopeListItems: searched ? withoutAnchor : items,
+        }), { initialProps: { searched: true, folded: false } });
+        const nodes = () => hook.getCurrent().nodes;
+        expect(nodes().filter(node => node.id === review.id)).toEqual([review]);
+        expect(nodes().findIndex(node => node.id === review.id)).toBe(nodes().findIndex(node => node.headerKind === 'attention') + 1);
+        await hook.rerender({ searched: false, folded: false });
+        expect(nodes().filter(node => node.id === review.id)).toHaveLength(1);
+        expect(nodes().some(node => node.id === buildSessionListIndexNodeId(run))).toBe(false);
+        await hook.rerender({ searched: false, folded: true });
+        expect(nodes().some(node => node.id === review.id)).toBe(false);
+        expect(hook.getCurrent().visibleEntityCount).toBe(2);
+    });
+
     it('stands a Discussion as far in as the Session it belongs to, and keeps its node still', async () => {
         const inProject = { type: 'session', serverId: 'home-a', sessionId: 'in-project', groupKind: 'project', groupKey: 'shop' } as const;
         const entry = { node: { id: 'linked-discussion', kind: 'my_work_source' as const }, after: buildSessionListIndexNodeId(inProject), updatedAt: 1 };

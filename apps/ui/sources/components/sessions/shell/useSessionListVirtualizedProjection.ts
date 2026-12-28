@@ -78,22 +78,21 @@ export function useSessionListVirtualizedProjection(input: Readonly<{
             if (!expanded) for (const id of ids) hidden.add(id);
             disclosures.set(ids[ids.length - 1]!, { groupKey, count: rows.length, expanded });
         }
-        const placement = prepareMixedWorkPlacement(listItems, hidden, mixedWork);
-        const visibleEntityIds = new Set(placement.independentIds);
-        // Folded groups hold scoped rows, and search can draw matches from outside that scope.
-        const countSources = scopeListItems === renderedListItems ? [renderedListItems] : [scopeListItems, renderedListItems];
-        for (const items of countSources) {
-            for (const item of items) {
-                if (item.type === 'header') continue;
-                const entityId = buildSessionListIndexEntityId(item);
-                const replacements = placement.replacements.get(entityId);
-                if (replacements) {
-                    for (const replacement of replacements) visibleEntityIds.add(replacement.id);
-                } else {
-                    visibleEntityIds.add(entityId);
-                }
-            }
+        const visibleEntityIds = new Set<string>();
+        for (const item of scopeListItems) {
+            if (item.type !== 'header') visibleEntityIds.add(buildSessionListIndexEntityId(item));
         }
+        // A folded Run still owns its Review's place. A Run outside this filtered scope does not.
+        const placement = prepareMixedWorkPlacement(listItems, hidden, visibleEntityIds, mixedWork);
+        // Search can also draw matches from outside that scope.
+        if (scopeListItems !== renderedListItems) for (const item of renderedListItems) {
+            if (item.type !== 'header') visibleEntityIds.add(buildSessionListIndexEntityId(item));
+        }
+        for (const [anchor, replacements] of placement.replacements) {
+            visibleEntityIds.delete(anchor);
+            for (const replacement of replacements) visibleEntityIds.add(replacement.id);
+        }
+        for (const id of placement.independentIds) visibleEntityIds.add(id);
         let dateIndex = 0;
         let attentionInserted = false;
         const emitDateGroup = (group: (typeof placement.dates)[number]) => {
@@ -217,6 +216,7 @@ function atTreeLevel(node: SessionListVirtualizedNode, item: SessionListIndexIte
 function prepareMixedWorkPlacement(
     listItems: readonly SessionListIndexItem[],
     hidden: ReadonlySet<string>,
+    scopedEntityIds: ReadonlySet<string>,
     mixedWork?: MixedWorkVirtualizedRows,
 ) {
     const replacements = new Map<string, SessionListVirtualizedNode[]>();
@@ -239,7 +239,7 @@ function prepareMixedWorkPlacement(
         else bucket.set(id, [node]);
     };
     for (const entry of [...entries].sort((a, b) => b.updatedAt - a.updatedAt)) {
-        if (entry.replaces) {
+        if (entry.replaces && scopedEntityIds.has(entry.replaces)) {
             add(replacements, entry.replaces, entry.node);
             continue;
         }
