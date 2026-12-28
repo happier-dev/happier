@@ -27,6 +27,7 @@ import { admitCertificateGatewayRequest } from "@/app/net/requestIngress";
 import { refreshAuthDiagnosticsLogsFlag, resetDiagnosticsFlagsForTests } from "@/app/home/settings/authDiagnosticsFlag";
 import { eventRouter } from '@/app/events/eventRouter';
 import { readHomeConfigEnv, readStoredHomeSettingsForStartup, setHomeSettings } from "@/app/home/settings/homeSettings";
+import { HOME_IROH_RELAY_POLICY_ENV_KEY, HOME_IROH_RELAY_URLS_ENV_KEY } from "@/app/iroh/homeIrohEndpointConfig";
 import { logger } from '@/utils/logging/log';
 import { enableServeUi } from '../../utils/enableServeUi';
 import { bugReportDiagnosticsRoutes } from '../diagnostics/bugReportDiagnosticsRoutes';
@@ -50,7 +51,7 @@ import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happi
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
-import { HomeAuditListResultV1Schema, HomePlansEditorPreviewV1Schema, HomePlansEditorReadV1Schema } from '@happier-dev/protocol/home/governance';
+import { HomeAuditListResultV1Schema, HomePlansEditorPreviewV1Schema, HomePlansEditorReadV1Schema, HomeSettingsInvalidErrorV1Schema, HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance';
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol';
 
@@ -157,6 +158,51 @@ afterEach(async () => {
 });
 
 describe("Home settings routes", () => {
+    it.each(["deployment", "home"] as const)("refuses Off with %s relay addresses and keeps the revision", async (source) => {
+        const policyKey = HOME_IROH_RELAY_POLICY_ENV_KEY;
+        const urlsKey = HOME_IROH_RELAY_URLS_ENV_KEY;
+        const url = "https://relay.example.test";
+        vi.stubEnv(policyKey, undefined);
+        vi.stubEnv(urlsKey, source === "deployment" ? url : undefined);
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const read = async () => {
+            const response = await post(app, homeDomainActionPathForMethod("home.settings.get", "POST"), owner.token, {});
+            expect(response.statusCode).toBe(200);
+            return HomeSettingsProjectionV1Schema.parse(response.json());
+        };
+        const save = (expectedRevision: number, values: Record<string, unknown>) => post(
+            app, homeDomainActionPathForMethod("home.settings.set", "POST"), owner.token, { expectedRevision, values },
+        );
+
+        if (source === "home") {
+            const initial = await read();
+            const saved = await save(initial.revision, { [urlsKey]: [url] });
+            expect(saved.statusCode).toBe(200);
+        }
+        const before = await read();
+        const urls = before.entries.find(entry => entry.key === urlsKey);
+        expect(urls).toMatchObject({ fixed: source === "deployment", value: [url] });
+
+        const refused = await save(before.revision, { [policyKey]: "disabled" });
+        expect(refused.statusCode).toBe(400);
+        expect(HomeSettingsInvalidErrorV1Schema.parse(refused.json())).toMatchObject({
+            error: "home_settings_invalid", key: policyKey, reason: "out_of_bounds",
+        });
+        expect(await read()).toMatchObject({ revision: before.revision, entries: before.entries });
+
+        if (source === "home") {
+            const cleared = await save(before.revision, { [policyKey]: "disabled", [urlsKey]: null });
+            expect(cleared.statusCode).toBe(200);
+            const after = await read();
+            expect(after.revision).toBe(before.revision + 1);
+            expect(after.entries).toEqual(expect.arrayContaining([
+                expect.objectContaining({ key: policyKey, value: "disabled" }),
+                expect.objectContaining({ key: urlsKey, value: null }),
+            ]));
+        }
+    });
+
     it.each(["commits", "fails"] as const)("projects the saved public address when descriptor publication %s", async (publication) => {
         vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", "srv_testHomePublicAddress");
         vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "https://identity.example.test");

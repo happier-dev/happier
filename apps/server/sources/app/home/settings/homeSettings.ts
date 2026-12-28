@@ -1,4 +1,5 @@
 import * as privacyKit from "privacy-kit";
+import { IrohError } from "@happier-dev/iroh-native/node";
 import type { HomeAuthenticationPolicyReadV1, HomeMtlsMappingReviewV1, HomeSettingEntryV1, HomeSettingsInvalidErrorV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
 import { HOME_CERTIFICATE_SETTING_KEYS, HOME_STORAGE_POLICY_KEY, isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
@@ -34,6 +35,11 @@ import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeC
 import { projectHomeGovernancePolicyRow, readHomeGovernancePolicyInTx, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { canDeploymentAppCheckOrgs } from "@/app/integrations/github/githubDeploymentApp";
 import { peekInferredPublicServerUrl } from "@/app/integrations/publicUrl/publicServerUrlInference";
+import {
+    HOME_IROH_RELAY_POLICY_ENV_KEY,
+    HOME_IROH_RELAY_URLS_ENV_KEY,
+    readHomeIrohEndpointConfigFromEnv,
+} from "@/app/iroh/homeIrohEndpointConfig";
 import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
@@ -664,18 +670,29 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     }
 
     const collectionChange = changes.find(change => COLLECTION_DEPLOYMENT_LIMIT_KEYS.has(change.key));
-    if (collectionChange) {
+    const relayChange = changes.find(({ key }) => key === HOME_IROH_RELAY_POLICY_ENV_KEY || key === HOME_IROH_RELAY_URLS_ENV_KEY);
+    if (collectionChange || relayChange) {
         const restart = buildStartupHomeEnv({
             env: readHomeDeploymentEnv(),
             stored: { values, secrets: {} },
             registry,
             now: new Date(),
         });
-        try {
-            readPluginDataCollectionsDeploymentLimits(restart.env);
-        } catch (error) {
-            if (!(error instanceof CollectionDeploymentLimitsError)) throw error;
-            return { status: "invalid", key: collectionChange.key, reason: "out_of_bounds", message: error.message };
+        if (collectionChange) {
+            try {
+                readPluginDataCollectionsDeploymentLimits(restart.env);
+            } catch (error) {
+                if (!(error instanceof CollectionDeploymentLimitsError)) throw error;
+                return { status: "invalid", key: collectionChange.key, reason: "out_of_bounds", message: error.message };
+            }
+        }
+        if (relayChange) {
+            try {
+                readHomeIrohEndpointConfigFromEnv(restart.env);
+            } catch (error) {
+                if (!(error instanceof IrohError) || error.code !== "endpoint_config_conflict") throw error;
+                return { status: "invalid", key: relayChange.key, reason: "out_of_bounds", message: error.message };
+            }
         }
     }
 
