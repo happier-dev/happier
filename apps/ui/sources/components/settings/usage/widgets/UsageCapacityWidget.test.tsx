@@ -228,6 +228,8 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
   const seen: UsageWidgetBodyModel[] = [];
   let resetModel: UsageWidgetBodyModel | undefined;
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const accountLifetime = captureActiveServerAccountScopeLifetime();
   const { default: AgentInputResetStartPicker } = await import('@/components/sessions/agentInput/components/AgentInputResetStartPicker');
   function ResetProbe() {
     resetModel = useUsageWidgetModel({ session: 'session' }, 'usage_resets').model;
@@ -238,7 +240,7 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
     seen.push(model);
     return <>{query && model.slice ? <UsageCapacityWidget id="usage_capacity" model={model} slice={model.slice} query={query}
       serverId={home!.homes.a!.id} testID="capacity" /> : null}{props.reset ? <>
-        <AgentInputResetStartPicker sessionId="session" serverId={home!.homes.a!.id} onSelect={() => {}} /><ResetProbe />
+        <AgentInputResetStartPicker sessionId="session" accountLifetime={accountLifetime} onSelect={() => {}} /><ResetProbe />
       </> : null}</>;
   }
   const view = (reset: boolean) => <InjectedAuthProvider credentials={credentials}><Capacity reset={reset} /></InjectedAuthProvider>;

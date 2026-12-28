@@ -437,6 +437,65 @@ describe('SystemStatusView runtime inventory', () => {
         expect(fold.some((node) => node.props?.detail === '2')).toBe(true);
     });
 
+    it.each(['acct_1', 'acct_2'])('checks secondary Home machines against that Home and its Account (%s)', async (accountId) => {
+        const serverUrl = 'https://other-status.test';
+        await home.addHome({ name: 'Other Home', serverUrl,
+            serverIdentityId: 'srv_2', accountId, currentAccount: true, active: false });
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const serverId = getServerProfileById('srv_2')!.id;
+        const scope = await renderHook(() => useServerCredentialAccountScopeBinding('srv_2'));
+        await waitForHomeGovernance(() => expect(scope.getCurrent().binding?.scope.accountId).toBe(accountId));
+        const machines = ['Healthy A', 'Healthy B', 'Wrong Home', 'Wrong Account'].map((name, index) => ({
+            ...state.createMachine(name), id: `secondary-${index}`,
+        }));
+        state.machineListByServerId = { [serverId]: machines };
+        const baseline = machineCollectBugReportDiagnosticsMock.getMockImplementation();
+        for (const machine of machines) clearCachedMachineDoctorSnapshot({ serverId, machineId: machine.id });
+        machineCollectBugReportDiagnosticsMock.mockImplementation(async (request: { machineId: string; serverId: string }) => {
+            const reply = await baseline?.(request);
+            if (!reply?.doctorSnapshot || request.serverId !== serverId) return reply;
+            const snapshot = reply.doctorSnapshot;
+            return createMachineDoctorReplyFixture({
+                ...snapshot,
+                server: { ...snapshot.server, serverUrl: request.machineId === machines[2]!.id
+                    ? state.activeServerSnapshot.serverUrl : serverUrl },
+                accountId: request.machineId === machines[3]!.id ? 'wrong-account' : accountId,
+            });
+        });
+        const screen = await renderStatus();
+        const fold = () => screen.find(node =>
+            node.props?.title === 'systemStatus.machines.calmOnline' && typeof node.props?.onPress === 'function');
+        try {
+            await pressTestInstanceAsync(fold(), 'open secondary Home online machines');
+            for (const machine of machines) {
+                const row = screen.find(node => node.props?.title === machine.metadata?.displayName
+                    && typeof node.props?.onLongPress === 'function');
+                await act(async () => invokeTestInstanceHandler(row, 'onLongPress', undefined, 'check secondary Home machine'));
+                await waitForHomeGovernance(() => expect(readCachedMachineDoctorSnapshot({
+                    serverId, machineId: machine.id,
+                })?.snapshot.accountId).toBe(machine === machines[3] ? 'wrong-account' : accountId));
+                if (machine === machines[0]) expect(fold().props.detail).toBe('4');
+            }
+            expect(screen.getTextContent().split('systemStatus.mismatch').length - 1).toBe(2);
+            expect(fold().props.detail).toBe('2');
+            await pressTestInstanceAsync(fold(), 'close secondary Home online machines');
+            expect(fold().props.accessibilityState?.expanded).toBe(false);
+            expect(screen.findAll(node => node.props?.accessibilityElementsHidden === true)
+                .some(node => node.findAll(row => row.props?.title === 'Healthy A' || row.props?.title === 'Healthy B').length >= 2))
+                .toBe(true);
+            for (const title of ['Wrong Home', 'Wrong Account']) {
+                const row = screen.find(node => node.props?.title === title && typeof node.props?.onLongPress === 'function');
+                for (let parent = row.parent; parent; parent = parent.parent) {
+                    expect(parent.props.accessibilityElementsHidden).not.toBe(true);
+                }
+            }
+        } finally {
+            await scope.unmount();
+            for (const machine of machines) clearCachedMachineDoctorSnapshot({ serverId, machineId: machine.id });
+        }
+    });
+
     it('hides the username row when the account has no name instead of showing a placeholder', async () => {
         state.profileUsername = undefined;
         const screen = await renderStatus();

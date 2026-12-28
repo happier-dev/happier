@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { UsageWidgetBodyBatchContext, UsageWidgetPageHeaderContext, useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
+import { UsageWidgetBodyBatchContext, UsageWidgetPageHeaderContext, UsageWidgetPageAuthorityContext, useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
 import { isUsageCoachGlance } from './usageWidgetFirstRead';
 export { isUsageCoachGlance, useUsageWidgetPageHasCoverageDetail };
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -26,7 +26,7 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { decodeUsageQueryResource, type UsageQueryAccountContext } from '@/sync/api/account/usageQueryResource';
 import { resolveAvailableCostModes } from '@/sync/api/account/usageAnalytics';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
-import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
+import { useStorage } from '@/sync/domains/state/storage';
 import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
 import type { StorageState } from '@/sync/store/types';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
@@ -557,15 +557,10 @@ export function useUsageWidgetDemandModel(demand: UsageWidgetDemand): UsageWidge
   const batchResource = React.useContext(UsageWidgetBodyResourceContext);
   const auth = useAuth();
   const standalone = batchResource === null;
-  const viewer = useActiveServerAccountScope(undefined, standalone);
+  const authority = React.useContext(UsageWidgetPageAuthorityContext);
+  const accountContext = useUsageWidgetAccountContext(auth.credentials, standalone ? authority : null);
+  const scope = accountContext?.accountLifetime.scope ?? null;
   const { id, registration } = demand;
-  const scope = React.useMemo(
-    () =>
-      viewer
-        ? { serverId: viewer.serverId, accountId: viewer.accountId }
-        : null,
-    [viewer?.serverId, viewer?.accountId],
-  );
   const ownPlan = React.useMemo(
     () => standalone
       ? buildUsageWidgetQueryPlan(scope, registration ? new Map([[id, registration]]) : new Map())
@@ -574,7 +569,8 @@ export function useUsageWidgetDemandModel(demand: UsageWidgetDemand): UsageWidge
   );
   const own = useUsageWidgetResource({
     credentials: auth.credentials,
-    enabled: standalone && auth.credentials != null,
+    enabled: standalone,
+    accountContext,
     plan: ownPlan,
   });
   const rows = React.useMemo(() => registration ? [registration] : NO_WIDGET_QUERIES, [registration]);

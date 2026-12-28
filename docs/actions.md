@@ -5063,6 +5063,8 @@ Account Resource, using the machine that supplied the pool's selection.
 The development reset planner reads content-free identities of Account-owned
 unbound Session Pending input through the existing Pending owner. Bind and cancel
 use `session.pending.resetStart.*`, as does the composer's Send at reset entry.
+The picker reads reset windows from the Home and Account that own the open
+Session, including when another Home is in focus.
 The set Action's optional initial input creates already-held custody only after
 approval and fresh exact B-witness admission; it does not enqueue ordinary input
 and bind it later. A missing write acknowledgement retains the draft. The existing

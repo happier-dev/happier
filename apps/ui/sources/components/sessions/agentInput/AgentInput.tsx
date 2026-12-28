@@ -608,7 +608,10 @@ interface AgentInputProps {
      * The ☺ Expression tool. Unicode goes in at the caret. This handler admits rich expressions.
      */
     onExpressionAttachment?: ExpressionAttachmentHandler | null;
-    /** The Account this composer sends to. Its packs, GIF consent and recents fill the tool. Omitted: the focused Account. */
+    /**
+     * The Account this composer sends to, used for expression tools and Send at reset.
+     * With no lifetime supplied, the expression tool uses the focused Account.
+     */
     expressionAccountLifetime?: ServerAccountScopeLifetime | null;
     /** Whether stickers and GIFs join the current draft or send as a separate message. */
     expressionMediaDelivery?: ExpressionAttachmentDelivery;
@@ -3303,12 +3306,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 renderContent: ({ requestClose }) => <React.Suspense fallback={
                     <ActivitySpinner size="small" accessibilityLabel={t('usage.board.page.loading')} />
                 }>
-                    <LazyResetStartPicker sessionId={props.sessionId!} serverId={props.sessionAddress!.serverId}
+                    <LazyResetStartPicker sessionId={props.sessionId!} accountLifetime={props.expressionAccountLifetime ?? null}
                         onSelect={reset => { requestClose(); sendFromResetStartChip({ resetStart: reset }); }} />
                 </React.Suspense>,
             },
         }];
-    }, [resetStartAvailable, props.extraActionChips, props.sessionId, props.sessionAddress, sendActionDisabled, sendFromResetStartChip]);
+    }, [resetStartAvailable, props.extraActionChips, props.sessionId, props.expressionAccountLifetime, sendActionDisabled, sendFromResetStartChip]);
     const {
         activeSelectionOverlay,
         activeExtraCollapsedPopoverChip,
