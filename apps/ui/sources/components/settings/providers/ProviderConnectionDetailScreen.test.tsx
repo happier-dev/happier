@@ -1992,6 +1992,36 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(screen.findByTestId(recoveryId)).toBeNull();
     });
 
+    it('shows the Models catalog failure with Retry and reports a missing connection after a successful read', async () => {
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_models',
+            source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
+            role: 'named', displayName: 'Models source', displayNameMode: 'custom',
+            deployment: { kind: 'managedLocal' }, revision: 1, createdAt: 1, updatedAt: 1 });
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({
+            ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved],
+        });
+        await account.restore({ accountId: 'account-models-recovery', catalog, machines: [] });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, null);
+        const rowRead = `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`;
+        account.home.answer(account.serverId, rowRead, { body: { error: 'forbidden' }, status: 403 });
+        const { ProviderConnectionModelsScreen } = await import('./models/ProviderConnectionModelsScreen');
+        const screen = await renderScreen(<ProviderConnectionModelsScreen connectionId={saved.id} />);
+        const retry = 'provider-error-action:provider_catalog_unavailable';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(retry)).not.toBeNull());
+        expect(screen.getTextContent()).not.toContain('settingsProviders.detail.notFoundTitle');
+        expect(findComposite(screen, 'provider-error:provider_catalog_unavailable', 'diagnosticCode')?.props.diagnosticCode)
+            .toBe('forbidden');
+        account.home.answer(account.serverId, rowRead, { body: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } } });
+        await screen.pressByTestIdAsync(retry);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('provider-connection-models-header')).not.toBeNull());
+        expect(screen.findByTestId(retry)).toBeNull();
+
+        const missing = await renderScreen(<ProviderConnectionModelsScreen connectionId="pc_missing" />);
+        await waitForHomeGovernance(() => expect(missing.getTextContent()).toContain('settingsProviders.detail.notFoundTitle'));
+        expect(missing.findByTestId(retry)).toBeNull();
+    });
+
     it('reports a failed probe beside the header Test action', async () => {
         state.connection = connection({ probeCapability: 'catalog',
             probeObservationIdentity: 'probe-observation:v1:failed-test',
