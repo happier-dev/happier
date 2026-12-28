@@ -1466,36 +1466,56 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     });
   });
 
+  const waitingFileToken = '[one.ts](happier-ref:file:one.ts)';
   it.each([
     { name: 'started', outcomes: ['removed', 'removed'], withdrawn: ['one', 'two'], starts: 1, left: [], text: 'one\n\ntwo\n\nmine' },
+    { name: 'first paragraph appears twice', repeated: true, outcomes: ['already_delivered', 'removed'], withdrawn: ['one'], starts: 0, left: ['two'], text: `${waitingFileToken}\n\n${waitingFileToken}\n\ntwo\n\nmine` },
     { name: 'first one already with the Agent', outcomes: ['already_delivered', 'removed'], withdrawn: ['one'], starts: 0, left: ['two'], text: 'two\n\nmine' },
     { name: 'answer for the first one lost, the Home no longer has it', outcomes: ['delivery_unknown', 'removed'], withdrawn: ['one', 'two'], starts: 1, left: [], text: 'one\n\ntwo\n\nmine' },
     { name: 'first one just being handed over', queued: ['one', 'two'], outcomes: ['delivery_unknown', 'removed'], withdrawn: ['one'], starts: 0, left: ['two'], text: 'two\n\nmine' },
     { name: 'second one already with the Agent', outcomes: ['removed', 'already_delivered'], withdrawn: ['one', 'two'], starts: 0, left: ['one'], text: 'one\n\nmine' },
-  ] satisfies readonly { name: string; queued?: string[]; outcomes: string[]; withdrawn: string[]; starts: number; left: string[]; text: string }[],
-  )('takes the waiting messages out of the continued Session before it starts anything ($name)', async ({ name, queued = [], outcomes, withdrawn, starts, left, text }) => {
+  ] satisfies readonly { name: string; repeated?: boolean; queued?: string[]; outcomes: string[]; withdrawn: string[]; starts: number; left: string[]; text: string }[],
+  )('takes the waiting messages out of the continued Session before it starts anything ($name)', async ({ name, repeated = false, queued = [], outcomes, withdrawn, starts, left, text }) => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness({ storageState: { sessions: { sess_new: { id: 'sess_new' } } } });
     const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
     const scope = { serverId: 'server-a', accountId: 'account-a' };
     const draftId = `continued-${name}`;
+    const firstWaitingText = repeated ? waitingFileToken : 'one';
+    const input = repeated ? text : 'one\n\ntwo\n\nmine';
     sourceQueue.splice(0, Infinity, ...queued);
     writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
-      input: 'one\n\ntwo\n\nmine', selectedMachineId: 'm1', selectedPath: '/tmp', entryIntent: 'session', selectedProfileId: null,
+      input, selectedMachineId: 'm1', selectedPath: '/tmp', entryIntent: 'session', selectedProfileId: null,
       selectedSecretId: null, agentType: 'codex', permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
       continuedSession: { sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'old', forkPoint: { type: 'latest' }, continuation: true },
-        waiting: { someStay: false, messages: [{ localId: 'one', text: 'one' }, { localId: 'two', text: 'two' }] } },
+        waiting: { someStay: false, messages: [{ localId: 'one', text: firstWaitingText }, { localId: 'two', text: 'two' }] } },
     } });
+    const { createNewSessionComposerDocumentOwner } = await import('@/components/sessions/composer/newSessionComposerDocumentOwner');
+    const owner = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: draftId } });
+    const mentions = repeated ? [0, waitingFileToken.length + 2].map(start => ({
+      kind: 'happier.file', ref: 'file:one.ts', label: 'one.ts',
+      tokenText: waitingFileToken, start, end: start + waitingFileToken.length,
+    })) : [];
+    if (repeated) {
+      owner.replaceDocument({ ...owner.read().document, structuredInputMentions: mentions });
+      expect(owner.read().document.structuredInputMentions).toEqual(mentions);
+    }
+
     const order: string[] = [];
     withdrawals.length = 0;
     withdrawals.push(...outcomes.map(outcome => (path: string) => { order.push(path); return outcome; }));
     sessionSpawnNewRpcSpy.mockImplementation(async () => { order.push('start'); return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'no' } as never; });
     const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
-      draftScope: scope, draftId, promptStore: createNewSessionPromptStore('one\n\ntwo\n\nmine'),
+      draftScope: scope, draftId, promptStore: createNewSessionPromptStore(input),
     }) as never));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
     expect(order).toEqual([...withdrawn.map(id => `old/pending/${id}`), ...Array(starts).fill('start')]);
     const kept = readNewSessionDraftFromRepository({ scope, draftId });
     expect(kept?.input).toBe(text);
+    expect(owner.read().document.structuredInputMentions).toEqual(mentions);
+    if (repeated) {
+      const { t } = await import('@/text');
+      expect(modalAlertSpy.mock.lastCall?.[1]).toBe(t('session.sourceContext.mayHaveArrivedEdited', { message: firstWaitingText }));
+    }
     // What left the old Session is noted, so Send again doesn't ask for it twice.
     expect(kept?.continuedSession?.waiting?.messages.map(message => [message.localId, message.takenOut === true]))
       .toEqual(starts ? [['one', true], ['two', true]] : left.map(id => [id, withdrawn.length === 2]));

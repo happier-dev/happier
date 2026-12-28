@@ -93,11 +93,13 @@ function removeFromForm(draft: Draft, message: WaitingMessage): boolean {
 /** Where the text stands as whole paragraphs, with the blank line that joined it to its neighbour. */
 function findParagraphs(text: string, wanted: string): Readonly<{ start: number; end: number }> | null {
     if (!wanted.trim()) return null;
+    let range: Readonly<{ start: number; end: number }> | null = null;
     for (let start = text.indexOf(wanted); start >= 0; start = text.indexOf(wanted, start + 1)) {
         const end = start + wanted.length;
         const first = start === 0;
         if (!first && !text.startsWith('\n\n', start - 2) || end < text.length && !text.startsWith('\n\n', end)) continue;
-        return end < text.length ? { start, end: end + 2 } : { start: first ? 0 : start - 2, end };
+        if (range) return null;
+        range = end < text.length ? { start, end: end + 2 } : { start: first ? 0 : start - 2, end };
     }
-    return null;
+    return range;
 }
