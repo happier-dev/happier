@@ -131,7 +131,8 @@ export function TeamUsageBudgets(props: TeamUsagePeople & Readonly<{
     ?? (keys.some((key) => teamUsageProjectName(names, key)) ? t('usage.board.work.unknownProject')
       : !names ? '…' : keys.some(({ accountId }) => names[accountId]?.projects === 'unreadable') ? t('teams.usage.shared.namesUnreadable') : t('teams.usage.shared.namesWaiting'));
   const useOf = (budget: TeamUsageBudgetV1): TeamUsageBudgetUse | null | undefined => {
-    const sharing = readTeamUsageBudgetUse(budget, monthMembers ?? members, names, month);
+    const subject = budget.subject.kind === 'project' ? lineOf(budget)?.subject ?? budget.subject : budget.subject;
+    const sharing = readTeamUsageBudgetUse({ ...budget, subject }, monthMembers ?? members, month);
     // Who shares is known before the month is; only the amounts wait for it.
     if (monthMembers || sharing.kind !== 'used') return sharing;
     return onRetryMonth ? undefined : null;

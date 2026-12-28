@@ -233,27 +233,39 @@ function orderNamedRows<TRow extends TeamSharedUsageNamedRow>(rows: readonly TRo
  */
 export function teamSharedUsageProjectRows(
   members: readonly TeamSharedUsageMemberV1[], names: TeamSharedUsageNames, metric: TeamSharedUsageMetric,
+  includeNamedProjects = false,
 ): readonly TeamSharedUsageProjectRow[] {
   const rows: TeamSharedUsageProjectRow[] = [];
-  for (const { accountId, sharing, usage } of members.filter(isSharingMember)) {
+  for (const member of members.filter(isSharingMember)) {
+    const { accountId, usage } = member;
     const own = new Map<string, TeamSharedUsageProjectRow>();
-    const add = (row: Omit<TeamSharedUsageNamedRow, 'accountIds' | 'amounts' | 'usages'>, amount: TeamSharedUsageAmounts & Readonly<{ key?: string }>) =>
-      own.set(row.id, { ...row, accountIds: [accountId], usages: [usage], amounts: [...(own.get(row.id)?.amounts ?? []), amount],
-        keys: [...(own.get(row.id)?.keys ?? []), ...(amount.key ? [{ accountId, key: amount.key }] : [])] });
+    const add = (row: Omit<TeamSharedUsageNamedRow, 'accountIds' | 'amounts' | 'usages'>, key?: string, amount?: TeamSharedUsageAmounts) => {
+      const previous = own.get(row.id);
+      const keys = previous?.keys ?? [];
+      own.set(row.id, { ...row, accountIds: [accountId], usages: [usage],
+        amounts: amount ? [...(previous?.amounts ?? []), amount] : previous?.amounts ?? [],
+        keys: key && !keys.some((entry) => entry.key === key) ? [...keys, { accountId, key }] : keys });
+    };
     const list = names[accountId]?.projects ?? 'waiting';
-    if (!TEAM_USAGE_NAME_LISTS_V1[sharing.level].includes('projects')) add({ id: 'totals_only', kind: 'totals_only', name: null }, usage.totals);
+    const namedRow = ({ name, anchor, repository }: Exclude<typeof list, string>[string]) =>
+      ({ id: `${accountId}:${anchor}`, kind: 'named' as const, name, ...(repository ? { repository } : {}) });
+    // Budgets span reporting windows, so a known Project can identify the row even without usage in this window.
+    if (includeNamedProjects && sharesProjectNames(member) && typeof list === 'object') {
+      for (const [key, project] of Object.entries(list)) {
+        if (key !== WITHOUT_PROJECT) add(namedRow(project), key);
+      }
+    }
+    if (!sharesProjectNames(member)) add({ id: 'totals_only', kind: 'totals_only', name: null }, undefined, usage.totals);
     else if (!hasTeamSharedUsageEvidenceV1(usage)) {
-      add({ id: 'usage_unknown', kind: 'usage_unknown', name: null }, usage.totals);
+      add({ id: 'usage_unknown', kind: 'usage_unknown', name: null }, undefined, usage.totals);
     }
     else for (const entry of usage.projects ?? []) {
       const known = typeof list === 'string' ? undefined : list[entry.key];
-      if (entry.key === WITHOUT_PROJECT) add({ id: 'without_project', kind: 'without_project', name: null }, entry);
-      else if (known) {
-        const { name, anchor, repository } = known;
-        add({ id: `${accountId}:${anchor}`, kind: 'named', name, ...(repository ? { repository } : {}) }, entry);
-      } else {
+      if (entry.key === WITHOUT_PROJECT) add({ id: 'without_project', kind: 'without_project', name: null }, entry.key, entry);
+      else if (known) add(namedRow(known), entry.key, entry);
+      else {
         const kind = list === 'unreadable' ? 'unreadable' : 'waiting';
-        add({ id: `${kind}:${accountId}`, kind, name: null }, entry);
+        add({ id: `${kind}:${accountId}`, kind, name: null }, entry.key, entry);
       }
     }
     for (const row of own.values()) {

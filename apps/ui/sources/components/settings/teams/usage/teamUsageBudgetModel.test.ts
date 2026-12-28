@@ -1,4 +1,4 @@
-import type { TeamUsageBudgetSubjectV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
+import { changeTeamUsageBudgetsV1, type TeamUsageBudgetSubjectV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
 import { describe, expect, it } from 'vitest';
 
 import { teamSharedUsageMemberFixture as member } from '@/dev/testkit/fixtures/teamSharedUsageFixtures';
@@ -10,7 +10,12 @@ const on = (day: number) => resolveTeamUsageBudgetMonth(Date.UTC(2026, 9, day, 1
 const TEAM: TeamUsageBudgetSubjectV1 = { kind: 'team' };
 const project = (accountId: string, key: string): TeamUsageBudgetSubjectV1 => ({ kind: 'project', keys: [{ accountId, key }] });
 const use = (subject: TeamUsageBudgetSubjectV1, monthlyUsd: number, members: readonly ReturnType<typeof member>[], day = 11, names: TeamSharedUsageNames = {}) =>
-  readTeamUsageBudgetUse({ subject, monthlyUsd }, members, names, on(day));
+  readTeamUsageBudgetUse({
+    subject: subject.kind === 'project'
+      ? teamUsageBudgetEditLines([{ subject, monthlyUsd }], members, names).find((line) => line.cents !== null)!.subject
+      : subject,
+    monthlyUsd,
+  }, members, on(day));
 
 describe('a month’s budget', () => {
   it('says whether the amount will last, from the month’s finished days', () => {
@@ -60,6 +65,49 @@ describe('a month’s budget', () => {
     // Shared, and not used yet this month.
     expect(use(project('ada', 'a1'), 100, [member({ accountId: 'ada', days: [3], projects: { a9: 1 } })], 11, names)).toMatchObject({ value: 0 });
     expect(use(project('ada', 'a1'), 100, [member({ accountId: 'ada', days: [3] }), bo], 11, names)).toEqual({ kind: 'not_shared' });
+  });
+
+  it('edits and measures separate Projects in one repository without losing their aliases', () => {
+    const repository = { kind: 'github', deployment: 'https://github.com', repository: 'invented/harbor' } as const;
+    const names: TeamSharedUsageNames = {
+      ada: { projects: {
+        harbor: { name: 'Harbor', anchor: 'harbor', repository },
+        harborOld: { name: 'Harbor', anchor: 'harbor', repository },
+        lantern: { name: 'Lantern', anchor: 'lantern', repository },
+      } },
+      bo: { projects: { dock: { name: 'Dock', anchor: 'dock', repository } } },
+    };
+    const members = [
+      member({ accountId: 'ada', days: [20], projects: { harbor: 0.6, harborOld: 0.2, lantern: 0.2 } }),
+      member({ accountId: 'bo', days: [10], projects: { dock: 1 } }),
+    ];
+    const harbor = { subject: project('ada', 'harbor'), monthlyUsd: 80 };
+    const lantern = { subject: project('ada', 'lantern'), monthlyUsd: 20 };
+    const budgets = [lantern, harbor];
+    const lines = teamUsageBudgetEditLines(budgets, members, names);
+    const smaller = lines.find(({ cents }) => cents === 2000)!;
+    const changes = teamUsageBudgetChanges(lines, { [smaller.id]: '30' })!;
+    const reloaded = changeTeamUsageBudgetsV1(budgets, changes);
+    expect(reloaded).toEqual([harbor, { ...lantern, monthlyUsd: 30 }]);
+    expect(use(harbor.subject, 80, members, 11, names)).toMatchObject({ value: 26 });
+    expect(use(lantern.subject, 30, members, 11, names)).toMatchObject({ value: 4 });
+  });
+
+  it('keeps both amounts of two people’s budgets once their Projects turn out to share a repository', () => {
+    const repository = { kind: 'github', deployment: 'https://github.com', repository: 'invented/harbor' } as const;
+    const names: TeamSharedUsageNames = {
+      ada: { projects: { harbor: { name: 'Harbor', anchor: 'harbor', repository } } },
+      bo: { projects: { dock: { name: 'Dock', anchor: 'dock', repository } } },
+    };
+    const members = [
+      member({ accountId: 'ada', days: [20], projects: { harbor: 1 } }),
+      member({ accountId: 'bo', days: [10], projects: { dock: 1 } }),
+    ];
+    const harbor = { subject: project('ada', 'harbor'), monthlyUsd: 80 };
+    const dock = { subject: project('bo', 'dock'), monthlyUsd: 20 };
+    const lines = teamUsageBudgetEditLines([harbor, dock], members, names);
+    const changes = teamUsageBudgetChanges(lines, { [lines.find(({ cents }) => cents === 2000)!.id]: '30' })!;
+    expect(changeTeamUsageBudgetsV1([harbor, dock], changes)).toEqual([harbor, { ...dock, monthlyUsd: 30 }]);
   });
 
   it('distinguishes an unread Project budget from a lower bound and from discontinuous readings', () => {
