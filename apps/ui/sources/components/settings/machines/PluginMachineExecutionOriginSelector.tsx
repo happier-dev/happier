@@ -455,7 +455,6 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     const clearAccessibilityScope = props.groupTitle ?? t('settingsPlugins.executionOriginTitle');
 
     const canChoose = hasCandidates || hasChoice;
-    const canChangeOrigin = hasCandidates && props.selection.state.kind !== 'unavailable';
     const menuMeta = !rail ? '' : [current.titleParts?.name ?? current.title,
         current.automatic ? t('settingsPlugins.surfaces.runOnAuto') : null].filter(Boolean).join(' · ');
     const leading = React.useMemo(() => publishLeading && !current.needsPerson && !props.selection.loading && canChoose
@@ -560,6 +559,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
             onFinished={finishApproval} onScopeChanged={dismissApproval} /> : null}</>;
     }
 
+    const canChangeOrigin = props.selection.candidates.some(isPluginMachineExecutionOriginCandidateSelectable);
     return (
         <>
             {projectionDemands}
@@ -611,7 +611,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
                         selectable: isPluginMachineExecutionOriginCandidateSelectable(machine.candidate),
                     })}
                     getMachineKey={(machine) => exactOriginKey(machine.origin)}
-                    isMachineSelected={(machine) => exactOriginsEqual(selectedOrigin, machine.origin)}
+                    isMachineSelected={isChosenRow}
                     testIdPrefix={props.testIDPrefix}
                 />}
                 </PluginOriginPickerGroups>

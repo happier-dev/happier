@@ -434,11 +434,12 @@ describe('PluginMachineExecutionOriginSelector', () => {
             version: '2.0.0',
             releaseContent: 'conflict',
         });
+        const alternative = candidate({ machineId: 'machine-b', materializationId: 'mat-b', version: '2.0.0' });
         const fixture = selection({
-            candidates: [conflictingMachine],
+            candidates: [conflictingMachine, alternative],
             state: {
                 kind: 'conflict',
-                candidates: [conflictingMachine],
+                candidates: [conflictingMachine, alternative],
                 reasons: ['content_conflict'],
             },
         });
@@ -459,7 +460,7 @@ describe('PluginMachineExecutionOriginSelector', () => {
         }));
         await act(async () => { capturedItemProps.find((item) => item.testID === 'plugin.origin.current')?.onPress?.(); });
         const picker = capturedPickerProps[0]!;
-        const presented = picker.groups[0]!.machines[0]!;
+        const presented = picker.groups.flatMap(group => group.machines).find(machine => machine.id === 'machine-a')!;
         expect(picker.resolveMachineAvailability?.(presented)).toEqual({
             detail: 'settingsPlugins.executionOriginReleaseContentConflict · common.version 2.0.0',
             selectable: false,
@@ -555,8 +556,9 @@ it('draws the section row as value and chevron, and as an inert reason when no M
     expect(chooseRow?.detail).toBeUndefined();
     await first.unmount();
 
-    const unavailable = selection({ candidates: [machine],
-        state: { kind: 'unavailable', storedOrigin: null, candidates: [machine], reasons: ['offline'] } });
+    const offline = { ...machine, validation: { kind: 'rejected' as const, reason: 'offline' as const } };
+    const unavailable = selection({ candidates: [offline],
+        state: { kind: 'unavailable', storedOrigin: null, candidates: [offline], reasons: ['offline'] } });
     capturedItemProps.length = 0;
     const second = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={unavailable.value} testIDPrefix="origin" />);
     const reasonRow = capturedItemProps.filter((item) => item.testID === 'origin.current').at(-1);
