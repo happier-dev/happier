@@ -103,6 +103,42 @@ describe('Team usage budget notices', () => {
         expect(await everybody(team)).toEqual([['team'], ['team'], ['self'], []]);
     });
 
+    it.each([
+        { restricted: false, retries: true, spendDay: '2026-03-03', first: '2026-03-04', retry: '2026-03-05', later: '2026-03-06' },
+        { restricted: true, retries: true, spendDay: '2026-05-03', first: '2026-05-04', retry: '2026-05-05', later: '2026-05-06' },
+        { restricted: true, retries: false, spendDay: '2026-02-28', first: '2026-03-01', retry: '2026-03-02', later: '2026-03-03' },
+    ])(
+        'handles an Inbox refusal on $first (restricted: $restricted, retries: $retries)',
+        async ({ restricted, retries, spendDay, first, retry, later }) => {
+            const team = await crew();
+            await team.setBudgets({ subject: { kind: 'team' }, monthlyUsd: 40 },
+                { subject: { kind: 'member', accountId: team.ada.id }, monthlyUsd: 30 });
+            await spend(team.ada.id, spendDay, 50);
+            if (restricted) await db.team.update({ where: { id: team.teamId }, data: {
+                authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] },
+            } });
+            // A synthetic E2EE Account that has yet to supply its recipient binding.
+            await db.account.update({ where: { id: team.admin.id }, data: { encryptionMode: 'e2ee' } });
+            await sendDueTeamUsageBudgetNotices(env, at(first));
+            const adminNotices = restricted ? ['team'] : ['member', 'team'];
+            expect(await everybody(team)).toEqual([adminNotices, [], ['self'], []]);
+
+            await db.account.update({ where: { id: team.admin.id }, data: { encryptionMode: 'plain' } });
+            await sendDueTeamUsageBudgetNotices(env, at(first));
+            expect(await aboutOf(team.admin.id)).toEqual([]);
+            for (const day of [retry, later]) {
+                await sendDueTeamUsageBudgetNotices(env, at(day));
+                expect(await everybody(team)).toEqual([adminNotices, retries ? adminNotices : [], ['self'], []]);
+            }
+            if (restricted && retries) {
+                const [notice] = await noticesOf(team.admin.id);
+                expect(notice?.title).toBe('A usage budget in Orchard is used up');
+                expect(notice?.teamUsageBudget).not.toHaveProperty('monthlyUsd');
+                expect(notice?.teamUsageBudget).not.toHaveProperty('memberName');
+            }
+        },
+    );
+
     it('tells once per amount and month, and again for a changed amount or the next month', async () => {
         const team = await crew();
         await team.setBudgets({ subject: { kind: 'team' }, monthlyUsd: 40 });

@@ -859,7 +859,10 @@ The Home's hourly maintenance also adds up the Team's and the members' amounts, 
 finished UTC day (`usageBudgetNotices.ts`), with the page's own functions
 (`teamSharedUsageCostV1.ts` in the protocol package). When one is passed, it writes an Account
 notice with the topic `team_usage_budget`: to effective owners and admins, and for a member's
-amount also to that member. A marker for each month, subject and amount keeps it to one notice.
+amount also to that member. A marker for each month, subject and amount records successful
+deliveries so the next daily check retries only people still waiting for that month. Once the
+check moves to a new month, anyone who missed the previous month's notice can still see that
+amount on the Team Usage page.
 The notice holds facts, which the App words in the reader's language; its stored title is
 English. Where the Team asks for its own sign-in, it holds neither the amount nor a member's
 name, and each person gets at most one per check. Project amounts are left out, because the
