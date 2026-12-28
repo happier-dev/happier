@@ -56,10 +56,67 @@ export async function readAccountEncryptionMigrationPluginDataInventory(request:
   };
 }
 
-export function accountEncryptionMigrationTooLargeError(): HappyError {
+export function accountEncryptionMigrationTooLargeError(status = 413): HappyError {
   return new HappyError(t('settingsAccount.encryptionRequestTooLarge'), false, {
-    status: 413, kind: 'server', code: 'migration_too_large',
+    status, kind: 'server', code: 'migration_too_large',
   });
+}
+
+export function accountEncryptionMigrationResponseError(status: number, data: unknown): HappyError {
+  if (status === 403 && data !== null && typeof data === 'object'
+    && 'error' in data && data.error === 'present_user_required') {
+    return new HappyError(t('settingsActions.reasons.presentUserRequired'), false, {
+      status, kind: 'auth', code: data.error,
+    });
+  }
+
+  const parsedError = AccountEncryptionMigrateAnyErrorResponseSchema.safeParse(data);
+  if (parsedError.success) {
+    const err = parsedError.data;
+    if (err.error === 'not_found') {
+      return new HappyError('Encryption opt-out is not enabled on this server', false, {
+        status,
+        kind: 'config',
+        code: err.error,
+      });
+    }
+    if (err.error === 'invalid-params' && err.reason) {
+      const message = err.reason === 'workflow_admission_approval_pending' ? t('workflows.review.prAdmissionMigrationBlocked')
+        : err.reason === 'home_computers_present' ? t('settingsAccount.encryptionCloudComputersBlock')
+        : err.reason === 'migration_inventory_changed' ? t('settingsAccount.encryptionInventoryChanged') : t('settingsAccount.encryptionUpdateFailed');
+      return new HappyError(message, false, {
+        status,
+        kind: 'server',
+        code: err.reason,
+      });
+    }
+    if (err.error === 'migration_too_large') {
+      return accountEncryptionMigrationTooLargeError(status);
+    }
+    const message = err.error === 'invalid-params' && err.presetWithComputerToDelete !== undefined
+      ? t('settingsAccount.encryptionPresetComputerBlocks', { name: err.presetWithComputerToDelete })
+      : err.error === 'e2ee-required' ? t('settingsAccount.encryptionRequiredByHome')
+      : err.error === 'plaintext-only' ? t('settingsAccount.encryptionPlainOnlyHome')
+      : err.error === 'plugin_webhooks_pending' ? t('settingsAccount.encryptionPluginWebhooksPending')
+      : err.error === 'pets_not_empty' ? t('settingsAccount.encryptionPetBlocks')
+      : err.error === 'artifacts_not_empty' ? t('settingsAccount.encryptionInventoryChanged')
+      : t('settingsAccount.encryptionUpdateFailed');
+    return new HappyError(message, false, {
+      status,
+      kind: 'server',
+      code: err.error,
+      ...(err.error === ARTIFACT_KEY_HANDOFF_REQUIRED_V1 ? { details: err } : {}),
+    });
+  }
+
+  if (status === 404) {
+    return new HappyError('Encryption opt-out is not enabled on this server', false, {
+      status,
+      kind: 'config',
+    });
+  }
+
+  return new HappyError('Failed to update encryption setting', false, { status, kind: 'server' });
 }
 
 export async function migrateAccountEncryptionMode(
@@ -121,53 +178,7 @@ export async function migrateAccountEncryptionMode(
       );
     }
 
-    const parsedError = AccountEncryptionMigrateAnyErrorResponseSchema.safeParse(data);
-    if (parsedError.success) {
-      const err = parsedError.data;
-      if (err.error === 'not_found') {
-        throw new HappyError('Encryption opt-out is not enabled on this server', false, {
-          status: response.status,
-          kind: 'config',
-          code: err.error,
-        });
-      }
-      if (err.error === 'invalid-params' && err.reason) {
-        const message = err.reason === 'workflow_admission_approval_pending' ? t('workflows.review.prAdmissionMigrationBlocked')
-          : err.reason === 'home_computers_present' ? t('settingsAccount.encryptionCloudComputersBlock')
-          : err.reason === 'migration_inventory_changed' ? t('settingsAccount.encryptionInventoryChanged') : t('settingsAccount.encryptionUpdateFailed');
-        throw new HappyError(message, false, {
-          status: response.status,
-          kind: 'server',
-          code: err.reason,
-        });
-      }
-      if (err.error === 'migration_too_large' && response.status === 413) {
-        throw accountEncryptionMigrationTooLargeError();
-      }
-      const message = err.error === 'invalid-params' && err.presetWithComputerToDelete !== undefined
-        ? t('settingsAccount.encryptionPresetComputerBlocks', { name: err.presetWithComputerToDelete })
-        : err.error === 'e2ee-required' ? t('settingsAccount.encryptionRequiredByHome')
-        : err.error === 'plaintext-only' ? t('settingsAccount.encryptionPlainOnlyHome')
-        : err.error === 'plugin_webhooks_pending' ? t('settingsAccount.encryptionPluginWebhooksPending')
-        : err.error === 'pets_not_empty' ? t('settingsAccount.encryptionPetBlocks')
-        : err.error === 'artifacts_not_empty' ? t('settingsAccount.encryptionInventoryChanged')
-        : t('settingsAccount.encryptionUpdateFailed');
-      throw new HappyError(message, false, {
-        status: response.status,
-        kind: 'server',
-        code: err.error,
-        ...(err.error === ARTIFACT_KEY_HANDOFF_REQUIRED_V1 ? { details: err } : {}),
-      });
-    }
-
-    if (response.status === 404) {
-      throw new HappyError('Encryption opt-out is not enabled on this server', false, {
-        status: response.status,
-        kind: 'config',
-      });
-    }
-
-    throw new HappyError('Failed to update encryption setting', false, { status: response.status, kind: 'server' });
+    throw accountEncryptionMigrationResponseError(response.status, data);
   };
   if (options.retry === 'none') {
     return await migrateOnce();

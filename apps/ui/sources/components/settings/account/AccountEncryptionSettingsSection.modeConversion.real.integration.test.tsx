@@ -665,6 +665,36 @@ it('turns encryption off from Settings for an enrolled Account with purposes', a
     });
 });
 
+it.each([
+    { status: 403, body: { error: 'present_user_required' }, message: 'settingsActions.reasons.presentUserRequired' },
+    { status: 500, body: { error: 'internal' }, message: 'settingsAccount.encryptionUpdateFailed' },
+    { status: 400, body: { error: 'invalid-params', reason: 'migration_inventory_changed' }, message: 'settingsAccount.encryptionInventoryChanged' },
+    { status: 400, body: { error: 'migration_too_large' }, message: 'settingsAccount.encryptionRequestTooLarge' },
+] as const)('shows the Settings history inventory refusal ($status) without switching Account mode', async ({ status, body, message }) => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            const inventoryReads = vi.fn();
+            setRuntimeFetch(async (input, init) => {
+                if (new URL(String(input)).pathname !== '/v1/account/encryption/migrate/settings-history/inventory') {
+                    return homeFetch(input, init);
+                }
+                inventoryReads();
+                return Response.json(body, { status });
+            });
+            try {
+                await toggle(false);
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+            expect(inventoryReads).toHaveBeenCalledOnce();
+            expect(alert).toHaveBeenCalledWith('common.error', message);
+            expect(migrations).toEqual([]);
+            await expect(fetchAccountEncryptionCurrentness(fixture.credentials, { request: fixture.request }))
+                .resolves.toMatchObject({ mode: 'e2ee' });
+        });
+    });
+});
+
 type PublishedAuth = NonNullable<ReturnType<typeof getCurrentAuth>>;
 
 /** Renews the stored credential through the Home, then converts while the published Auth lags behind it. */

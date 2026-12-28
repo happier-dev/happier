@@ -28,7 +28,7 @@ import { derivePasswordAuthenticationKey } from '@/auth/password/preparePassword
 import { holdsAccountE2eeMaterial, isDataKeyAuthCredentials, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
-import { migrateAccountEncryptionMode, readAccountEncryptionMigrationBlockers, readAccountEncryptionMigrationPluginDataInventory } from '@/sync/api/account/apiAccountEncryptionMigrate';
+import { accountEncryptionMigrationResponseError, migrateAccountEncryptionMode, readAccountEncryptionMigrationBlockers, readAccountEncryptionMigrationPluginDataInventory } from '@/sync/api/account/apiAccountEncryptionMigrate';
 import { buildAccountEncryptionMigrateToPlainRequest } from '@/sync/ops/account/buildAccountEncryptionMigrateToPlainRequest';
 import { getConnectedServiceCredentialSealed } from '@/sync/api/account/apiConnectedServicesV2';
 import { buildAccountEncryptionMigrateToE2eeRequest } from '@/sync/ops/account/buildAccountEncryptionMigrateToE2eeRequest';
@@ -762,9 +762,10 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             const response = await homeRequest(`/v1/account/encryption/migrate/settings-history/inventory${query}`,
                 { method: 'GET' }, { includeAuth: true, retry: 'none' });
             requireCurrentScope();
-            if (!response.ok) throw accountEncryptionSettingsHistoryUnavailable();
-            const page = AccountEncryptionMigrateSettingsHistoryInventoryPageSchema.safeParse(await response.json().catch(() => null));
+            const data: unknown = await response.json().catch(() => null);
             requireCurrentScope();
+            if (!response.ok) throw accountEncryptionMigrationResponseError(response.status, data);
+            const page = AccountEncryptionMigrateSettingsHistoryInventoryPageSchema.safeParse(data);
             if (!page.success) throw accountEncryptionSettingsHistoryUnavailable();
             for (const row of page.data.items) {
                 if (settingsHistory.length > 0 && row.version >= settingsHistory[settingsHistory.length - 1]!.version) {
