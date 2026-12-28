@@ -1235,6 +1235,74 @@ describe('ApprovalPromptCard', () => {
         const inSessionOf = (role: 'owner' | 'editor') => storage.setState({ sessions: { 'session-1': createSessionFixture({
             id: 'session-1', serverId: homeId, access: { role } } as never) } });
 
+        it('offers one exact Machine sandbox Allow after an accepted open fails, only in an eligible transcript', async () => {
+            inSessionOf('owner');
+            const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+            const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+            const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+            const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+            const machineId = 'machine-exact';
+            const accountId = 'account-1';
+            const sessionId = 'session-1';
+            const operationId = 'open-recovery';
+            const open = openPage();
+            const approval = ApprovalRequestV2Schema.parse({
+                ...open, v: 2, status: 'executed',
+                executionOriginV1: {
+                    v: 1, authority: 'account_automation', surface: 'agent',
+                    caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+                    serverId: homeId, machineId, accountId, sessionId, actionId: open.actionId, requestId: 'open-recovery',
+                },
+                decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
+                execution: { executedAtMs: 3, ok: true, result: { v: 1, status: 'in_progress', phase: 'browser_runtime_provisioning',
+                    commandId: 'c1', browserSessionId: sessionId, viewId: 'v1', operationId } },
+            });
+            home.answer(homeId, '/v1/features', { body: createRootLayoutFeaturesResponse({
+                features: { browser: { enabled: true, automation: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: 'srv_stable-home-a' } },
+            }) });
+            const sandboxPath = '/v1/actions/browser.sandbox.install';
+            home.answer(homeId, sandboxPath, { select: body => {
+                const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+                return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'browser.sandbox.install',
+                    requestId: request.requestId, execution: { ok: false, errorCode: 'action_forbidden', error: 'Forbidden' } }) };
+            } });
+            const serverId = resolveServerProfileScopeIdForIdentifier(homeId);
+            const operation = { version: 1, operationId, revision: 1, actionId: open.actionId, state: 'running',
+                title: 'Open Browser', createdAt: 1, startedAt: 2, cancellation: 'unsupported', scope: { accountId, machineId, sessionId } };
+            const allowId = 'approval-prompt-allow-sandbox';
+            onTestFinished(() => { actionOperationStore.reset(); });
+            actionOperationStore.mergeSnapshots({ serverId, snapshots: [ActionOperationSnapshotV1Schema.parse(operation)] });
+            const owner = await renderCard(approval, { chrome: 'inline' });
+            const interaction = deriveReadOnlyTranscriptInteraction(deriveTranscriptInteractionFromSession({
+                active: true, access: createSessionAccessFixture('owner', { approveRuntimePermissions: true }),
+            }), true);
+            const readOnly = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+                artifact={approvalArtifact(homeId)} approval={approval} sessionId={sessionId} chrome="inline"
+                canApprovePermissions={interaction.canApprovePermissions} disabledReason={interaction.permissionDisabledReason}
+            />, { ...createApprovalTestSource(), useInteraction: () => interaction });
+            try {
+                expect(owner.findByTestId('approval-prompt-browser-open')).not.toBeNull();
+                expect(owner.findAllByTestId(allowId)).toHaveLength(0);
+                await act(async () => actionOperationStore.mergeSnapshots({ serverId, snapshots: [ActionOperationSnapshotV1Schema.parse({
+                    ...operation, state: 'succeeded', revision: 2, settledAt: 4,
+                    result: { v: 1, commandId: 'c1', status: 'failed', adapterKind: 'chromiumSidecar',
+                        error: { code: 'sandbox_unavailable', message: 'Managed Chromium sandbox is unavailable.' } },
+                })] }));
+                expect(readOnly.findByTestId('approval-prompt-browser-open')).not.toBeNull();
+                expect(readOnly.findAllByTestId(allowId)).toHaveLength(0);
+                expect(collectRenderedTestIds(owner.tree.toJSON()).filter(id => id === allowId)).toHaveLength(1);
+                await owner.pressByTestIdAsync(allowId);
+                await vi.waitFor(() => expect(home.requestsFor(sandboxPath)).toHaveLength(1));
+                expect(home.requestsFor(sandboxPath)[0]).toMatchObject({
+                    serverId: homeId, input: { target: { kind: 'machine', machineId }, input: { machineId } },
+                });
+            } finally {
+                await owner.unmount();
+                await readOnly.unmount();
+            }
+        });
+
         it('offers one yes for this Session where the person answers', async () => {
             inSessionOf('owner');
             const screen = await renderCard(openPage(), { chrome: 'inline' });

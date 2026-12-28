@@ -1671,7 +1671,7 @@ describe('ApprovalDetailScreen', () => {
       });
       const { BrowserOpenApprovalProgress } = await import('./BrowserOpenOperationStatus');
       const prompt = await renderScreen(
-        <BrowserOpenApprovalProgress request={request} serverId={account.serverId} title="Open browser" chrome="card" />,
+        <BrowserOpenApprovalProgress request={request} serverId={account.serverId} title="Open browser" chrome="card" decisionsAvailable />,
       );
       try {
         for (const [surface, testID] of [

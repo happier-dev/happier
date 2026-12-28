@@ -637,7 +637,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     // An approved Browser open reads as its live operation, not as a decision.
     if (props.approval.status !== 'open' && readBrowserOpenAcceptance(props.approval)) {
         return <BrowserOpenApprovalProgress request={props.approval} serverId={approvalHome.serverId} title={actionTitle}
-            chrome={chrome} headerAccessory={viewToolButton} />;
+            chrome={chrome} decisionsAvailable={!decisionDisabled} headerAccessory={viewToolButton} />;
     }
     // A decided proposal stays in the transcript; declined collapses to its one line (lab `ra` A7·7).
     if (proposal && proposal.display.kind === 'declined' && props.approval.status !== 'open') {
@@ -815,7 +815,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 </View>
             ) : null}
             {failureOutcome?.code === 'sandbox_unavailable' && !decisionDisabled ? (
-                <BrowserSandboxAllowOnCard request={props.approval} serverId={approvalHome.serverId} testID="approval-prompt-allow-sandbox" />
+                <BrowserSandboxAllowOnCard request={props.approval} serverId={approvalHome.serverId} />
             ) : null}
             {computerAction ? (
                 <ComputerActionApprovalCard

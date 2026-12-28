@@ -101,22 +101,30 @@ function BrowserSandboxAllowRow(props: Readonly<{ scope: BrowserOpenFirstUseScop
 }
 
 /** That press on the card of an open the Machine's security settings refused, so the person needn't look for it. */
-export function BrowserSandboxAllowOnCard(props: Readonly<{ request: ApprovalRequest; serverId: string | null; testID: string }>): React.ReactElement | null {
+export function BrowserSandboxAllowOnCard(props: Readonly<{ request: ApprovalRequest; serverId: string | null }>): React.ReactElement | null {
     const { scope } = useBrowserOpenOperationOfRequest(props.request, props.serverId);
+    return <BrowserSandboxAllowControl scope={scope} agentId={props.request.createdBy.agentId} />;
+}
+
+function BrowserSandboxAllowControl({ scope, agentId }: Readonly<{
+    scope: BrowserOpenFirstUseScope | null;
+    agentId: ApprovalRequest['createdBy']['agentId'];
+}>): React.ReactElement | null {
+    const testID = 'approval-prompt-allow-sandbox';
     const onAllow = React.useMemo(() => (scope ? () => allowBrowserSandbox(executeSandboxInstall, scope) : undefined), [scope]);
     const { allowance, allow } = useBrowserSandboxAllowance(onAllow);
     const settled = allowance.kind === 'settled' ? describeBrowserSandboxAllowance(allowance.outcome,
-        describeApprovalAgent(props.request.createdBy.agentId) ?? undefined) : null;
+        describeApprovalAgent(agentId) ?? undefined) : null;
     if (!allow) return null;
     return (
         <View style={styles.sandboxOnCard}>
-            {settled ? <ToolOutcomeStatus testID={`${props.testID}-outcome`} label={settled.reason || settled.title}
+            {settled ? <ToolOutcomeStatus testID={`${testID}-outcome`} label={settled.reason || settled.title}
                 glyph={settled.kind === 'success' ? 'check' : 'warning-circle'} tone="quiet" /> : null}
             {settled?.kind === 'success' ? null : (
-                <RoundButton testID={props.testID} size="small" display="secondary" title={t('browserPresence.stream.sandboxAllow')}
+                <RoundButton testID={testID} size="small" display="secondary" title={t('browserPresence.stream.sandboxAllow')}
                     loading={allowance.kind === 'working'} disabled={allowance.kind === 'working'} onPress={() => { void allow(); }} />
             )}
-            {settled?.technicalDetails?.length ? <TechnicalDetailsDisclosure testID={`${props.testID}-technical-details`}
+            {settled?.technicalDetails?.length ? <TechnicalDetailsDisclosure testID={`${testID}-technical-details`}
                 title={t('approvals.technicalDetails')} lines={settled.technicalDetails} /> : null}
         </View>
     );
@@ -217,8 +225,9 @@ export function BrowserOpenApprovalProgress(props: Readonly<{
     title: string;
     chrome: 'card' | 'inline';
     headerAccessory?: React.ReactNode;
+    decisionsAvailable: boolean;
 }>): React.ReactElement | null {
-    const { state } = useBrowserOpenOperationOfRequest(props.request, props.serverId);
+    const { state, scope } = useBrowserOpenOperationOfRequest(props.request, props.serverId);
     if (!state || state.kind === 'opened') return null;
     const { text, technicalDetails } = describeBrowserOpenOperation(state);
     return (
@@ -234,6 +243,8 @@ export function BrowserOpenApprovalProgress(props: Readonly<{
         >
             {technicalDetails?.length ? <TechnicalDetailsDisclosure testID="approval-prompt-browser-open-technical-details"
                 title={t('approvals.technicalDetails')} lines={technicalDetails} /> : null}
+            {state.kind === 'sandboxUnavailable' && props.decisionsAvailable
+                ? <BrowserSandboxAllowControl scope={scope} agentId={props.request.createdBy.agentId} /> : null}
         </ApprovalPromptChrome>
     );
 }
