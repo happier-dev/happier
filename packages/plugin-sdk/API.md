@@ -413,6 +413,7 @@
 | `.` | `defineComposerRegion` | value | any |
 | `.` | `definePlugin` | value | any |
 | `.` | `defineUiSurfaceDefinition` | value | any |
+| `.` | `deploymentCreateBuildCommandPath` | value | any |
 | `.` | `deploymentCreateOutputDirectoryPath` | value | any |
 | `.` | `deploymentTargetRoleWithNativeSelectorV1` | value | any |
 | `.` | `dockerEngineAccessModeInputSchema` | value | any |

@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_04ab8ed410e38608, ActionDtoShape_05b369cc3e141759, ActionDtoShape_07c0998227292e80, ActionDtoShape_092d43d087ce78b9, ActionDtoShape_18216010620586ce, ActionDtoShape_1c6757e3e9cbec0c, ActionDtoShape_2e9ff5b125192bee, ActionDtoShape_30cce765543cbc7b, ActionDtoShape_35e92ee22845f27a, ActionDtoShape_3d9a69388000b500, ActionDtoShape_3eec608d806f747f, ActionDtoShape_498cf34395f17313, ActionDtoShape_4b14909fff008046, ActionDtoShape_4efca47fa0e3c0e2, ActionDtoShape_5d97d95ca68a192a, ActionDtoShape_6e310176783bdf1f, ActionDtoShape_6ebefebd9fe5f287, ActionDtoShape_6ecb8ccbd5317322, ActionDtoShape_7ad0da9387df302c, ActionDtoShape_8052e7fb55384954, ActionDtoShape_80f8c267b6c3a1c9, ActionDtoShape_82cfb7a7e2529ccc, ActionDtoShape_a7adc49c3c46d868, ActionDtoShape_ab948ff1d00aa7ec, ActionDtoShape_b219889d3bedadb8, ActionDtoShape_b2a4f4152723f9c0, ActionDtoShape_b96a0cec64717ce5, ActionDtoShape_d49b48b264f9082c, ActionDtoShape_d875aba2d1ca0e59, ActionDtoShape_e29cc244f1469c58, ActionDtoShape_ea61a32d54aa62c3, ActionDtoShape_eacbd2712dd8771d, ActionDtoShape_eb848105585608f9, ActionDtoShape_f217bbbd61dff1d2 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_04ab8ed410e38608, ActionDtoShape_05b369cc3e141759, ActionDtoShape_07c0998227292e80, ActionDtoShape_10f57f3006e3c9a6, ActionDtoShape_18216010620586ce, ActionDtoShape_1c6757e3e9cbec0c, ActionDtoShape_1cd782eb72bb7696, ActionDtoShape_251bdf29b5cde779, ActionDtoShape_287bc2ebf56c0956, ActionDtoShape_2e9ff5b125192bee, ActionDtoShape_30cce765543cbc7b, ActionDtoShape_35e92ee22845f27a, ActionDtoShape_3d9a69388000b500, ActionDtoShape_3eec608d806f747f, ActionDtoShape_498cf34395f17313, ActionDtoShape_4b14909fff008046, ActionDtoShape_4efca47fa0e3c0e2, ActionDtoShape_52807e1ada1eaa02, ActionDtoShape_52a84a02529948b0, ActionDtoShape_5b3f4d3c5e5a5a7a, ActionDtoShape_5d97d95ca68a192a, ActionDtoShape_6e310176783bdf1f, ActionDtoShape_6ebefebd9fe5f287, ActionDtoShape_6ecb8ccbd5317322, ActionDtoShape_77eccd90126a493e, ActionDtoShape_7ad0da9387df302c, ActionDtoShape_7d12e446c5887aff, ActionDtoShape_8052e7fb55384954, ActionDtoShape_82cfb7a7e2529ccc, ActionDtoShape_848755b2e4cc9ff9, ActionDtoShape_a7adc49c3c46d868, ActionDtoShape_ab948ff1d00aa7ec, ActionDtoShape_b219889d3bedadb8, ActionDtoShape_b2a4f4152723f9c0, ActionDtoShape_b46d4188ce20d433, ActionDtoShape_b96a0cec64717ce5, ActionDtoShape_d49b48b264f9082c, ActionDtoShape_d875aba2d1ca0e59, ActionDtoShape_d9112e7eb0af8a41, ActionDtoShape_daa4f3740a5e2ad3, ActionDtoShape_e29cc244f1469c58, ActionDtoShape_ea61a32d54aa62c3, ActionDtoShape_eacbd2712dd8771d, ActionDtoShape_eb848105585608f9, ActionDtoShape_f217bbbd61dff1d2, ActionDtoShape_fc23249a2ec71d85 } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type SessionLifecycleActionInputById = {
@@ -150,8 +150,146 @@ export type SessionLifecycleActionInputById = {
         permissionMode?: 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
         allowedTools?: string[] | undefined;
         unlistedTools?: 'ask' | 'deny' | undefined;
+        initialTriggers?: undefined | {
+            preparedFinalSessionId: string;
+            definitions: {
+                executionRecipe: {
+                    v: 2;
+                    templateVersion: number;
+                    workflow: ActionDtoShape_52807e1ada1eaa02;
+                    triggerEvidence: null;
+                    placement?: 'action_invocation' | undefined;
+                    managedTarget?: null | undefined | ActionDtoShape_1cd782eb72bb7696;
+                    presetTarget?: undefined | {
+                        homeId: string;
+                        presetId: string;
+                        controllerMachineId?: string | undefined;
+                    };
+                    poolTarget?: undefined | {
+                        homeId: string;
+                        poolId: string;
+                    };
+                    privateProvisionArm?: true | undefined;
+                    visibleTeamId?: null | string | undefined;
+                    deploymentEnvironment?: ActionDtoShape_52a84a02529948b0;
+                };
+                triggers: {
+                    triggerId: string;
+                    trigger: ActionDtoShape_d9112e7eb0af8a41;
+                }[];
+                automationId: string;
+                name: string;
+                enabled: boolean;
+                restrictedArmingGrant?: undefined | {
+                    armingDelegation: ActionDtoShape_10f57f3006e3c9a6;
+                    delegateSigningSeed: string;
+                    issuerMode: 'hosted_escrow';
+                    hostedMaterial: unknown;
+                    v: 1;
+                    homeId: string;
+                    automationId: string;
+                    templateVersion: number;
+                    armingGrantId: string;
+                    resources: (ActionDtoShape_848755b2e4cc9ff9)[];
+                    hostedDelivery?: undefined;
+                    accountSignature?: undefined;
+                } | {
+                    hostedDelivery: {
+                        dataViewId: string;
+                        dataViewRevision: number;
+                        connectionId: string;
+                        connectionRevision: number;
+                        destinationDigest: string;
+                    };
+                    issuerMode: 'hosted_escrow';
+                    hostedMaterial: unknown;
+                    v: 1;
+                    homeId: string;
+                    automationId: string;
+                    templateVersion: number;
+                    armingGrantId: string;
+                    resources: (ActionDtoShape_848755b2e4cc9ff9)[];
+                    accountSignature?: string | undefined;
+                    armingDelegation?: undefined;
+                    delegateSigningSeed?: undefined;
+                } | {
+                    issuerMode: 'private_provision_broker';
+                    brokerArm: {
+                        envelope: ActionDtoShape_77eccd90126a493e;
+                        accountSignature: string;
+                        armId: string;
+                        automationId: string;
+                        templateVersion: number;
+                        presetId: string;
+                        triggerId: string;
+                        trigger: ActionDtoShape_251bdf29b5cde779;
+                        startsAt: number;
+                        home: {
+                            v: 1;
+                            homeServerIdentityId: unknown;
+                            canonicalServerUrl: string;
+                            revision: number;
+                            endpoints: ({
+                                endpointId: string;
+                                kind: 'iroh';
+                                relayUrls?: undefined | unknown[];
+                                directAddresses?: undefined | unknown[];
+                            } | {
+                                kind: 'https';
+                                url: string;
+                            })[];
+                            machineRelayUrls?: undefined | unknown[];
+                        };
+                        accountSigningPublicKey: string;
+                        withdrawalPublicKey: string;
+                        funding: ActionDtoShape_fc23249a2ec71d85;
+                        maxLeaseSeconds: number;
+                        setupDigest: string;
+                        issuedAt: number;
+                        armingDelegation: ActionDtoShape_10f57f3006e3c9a6;
+                        brokerId: string;
+                        homeId: string;
+                        accountId: string;
+                        v: 1;
+                    };
+                    v: 1;
+                    homeId: string;
+                    automationId: string;
+                    templateVersion: number;
+                    armingGrantId: string;
+                    resources: (ActionDtoShape_848755b2e4cc9ff9)[];
+                    sealedContent?: undefined;
+                    armingDelegation?: undefined;
+                    hostedDelivery?: undefined;
+                } | {
+                    recipientBindingDigest: string;
+                    sealedContent: string;
+                    v: 1;
+                    homeId: string;
+                    automationId: string;
+                    templateVersion: number;
+                    armingGrantId: string;
+                    resources: (ActionDtoShape_848755b2e4cc9ff9)[];
+                    issuerMode?: undefined;
+                    armingDelegation?: undefined | ActionDtoShape_10f57f3006e3c9a6;
+                };
+                termsAcceptance?: ActionDtoShape_7d12e446c5887aff;
+                description?: null | string | undefined;
+                workflowDefinitionId?: null | string | undefined;
+                cloudGrowth?: ActionDtoShape_5b3f4d3c5e5a5a7a;
+                cloudDataView?: ActionDtoShape_b46d4188ce20d433;
+                assignments?: undefined | {
+                    machineId: string;
+                    enabled?: boolean | undefined;
+                    priority?: number | undefined;
+                }[];
+                priority?: 'high' | 'normal' | undefined;
+                maxConcurrentRuns?: null | number | undefined;
+                observationOnly?: undefined;
+            }[];
+        };
         organizationPlacement?: ActionDtoShape_82cfb7a7e2529ccc;
-    } | ActionDtoShape_80f8c267b6c3a1c9;
+    } | ActionDtoShape_287bc2ebf56c0956;
     readonly "workspace.sync.relationship.create": {
         v: 1;
         sourceWorkspaceRefId: string;
@@ -325,7 +463,7 @@ export type SessionLifecycleActionResultById = {
         status: ActionDtoShape_30cce765543cbc7b;
     };
     readonly "session.handoff.status.get": ActionDtoShape_018437f8f05070dd;
-    readonly "session.spawn_new": ActionDtoShape_092d43d087ce78b9;
+    readonly "session.spawn_new": ActionDtoShape_daa4f3740a5e2ad3;
     readonly "workspace.sync.relationship.create": ActionDtoShape_ab948ff1d00aa7ec;
     readonly "workspace.sync.conflict.resolve": {
         endpoints: readonly ({
