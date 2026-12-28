@@ -352,7 +352,7 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
         token: credentials.token, credentials, sessionId: rawSession.id, rawSession, metadata,
         currentMachineId: 'machine-local', mode: 'plain', ctx: null, request,
         stageUsageLimitRecoveryMutation: async mutation => { metadata = applyDaemonUsageLimitRecoveryMutation(metadata, mutation); },
-        callLiveSessionRpc: () => runtime.controls.enableUsageLimitWaitResume(request),
+        callLiveSessionRpc: async () => runtime.controls.enableUsageLimitWaitResume(request),
       });
       expect.soft(metadata.sessionUsageLimitRecoveryV1).toBeUndefined();
       expect(result).toMatchObject({ ok: false, errorCode: active

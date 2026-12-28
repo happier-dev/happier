@@ -1,5 +1,5 @@
 import type { AgentSessionConfigurationSnapshot, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
-import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { PluginAgentContributionV2Schema, PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol';
 import { CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY } from '@happier-dev/protocol/connect/connectedAccountUsageReads';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -42,6 +42,8 @@ describe('Copilot account allowance on the active Session', () => {
   beforeAll(async () => {
     const copilot = COPILOT_PLUGIN.manifest;
     const github = GITHUB_PLUGIN.manifest;
+    const githubDescriptors = github.contributes.connectedAccountDescriptors;
+    if (!githubDescriptors?.length) throw new Error('Expected the bundled GitHub account descriptor');
     const provenance = { provenance: 'first_party', source: { kind: 'bundled' } } as const;
     const pluginIds = [copilot.id, github.id];
     const bundled = loadEnabledBundledPluginLocatorResult({ pluginIds: [copilot.id] });
@@ -56,8 +58,8 @@ describe('Copilot account allowance on the active Session', () => {
         manifestAgents: projected.agents ?? [],
         registrationBindings: BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS,
       }),
-      connectedAccountDescriptors: github.contributes.connectedAccountDescriptors.map(definition => ({
-        ...provenance, pluginId: github.id, definition,
+      connectedAccountDescriptors: githubDescriptors.map(definition => ({
+        ...provenance, pluginId: github.id, definition: PluginConnectedAccountDescriptorContributionV2Schema.parse(definition),
       })),
     });
     admitted = await createAdmittedPluginRuntimeFixture({

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -43,9 +44,11 @@ describe('Account Provider catalogs', () => {
             installSavedSecretCatalogHttpBoundary({ home: account.home, serverId, resources: [{
                 resourceId, encryptionMode: 'plain', recipientEnvelope: null,
                 storedContent: { t: 'plain', v: { v: 1, name: 'Catalog key', kind: 'apiKey', value: key } },
-                entry: { source: 'shared_resource', ref, relationship: 'owner', ownerAccountId: accountId, name: 'Catalog key',
-                    kind: 'apiKey', revision: 1, materialStatus: 'ready',
-                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+                entry: SavedSecretCatalogEntryV1Schema.parse({
+                    source: 'shared_resource', ref, relationship: 'owner', ownerAccountId: accountId, name: 'Catalog key',
+                    kind: 'apiKey', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
+                    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+                }),
             }] });
             const result = createUiAccountProviderUsage(context).probe({
                 connectionId: 'pc_catalog',

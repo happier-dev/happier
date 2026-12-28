@@ -47,7 +47,7 @@ describe('buildConnectedServiceAuthGroupSwitchState', () => {
       capturedAtMs: 11_000,
       staleAfterMs: 60_000,
       meters: [{ meterId: 'weekly', label: 'Weekly', used: null, limit: null, unit: 'unknown',
-        remainingPct: 60, resetsAt: 20_000, status: 'ok', details: {} }],
+        utilizationPct: 40, remainingPct: 60, resetsAt: 20_000, status: 'ok', details: {} }],
     });
     expect(mergePersistedMemberRuntimeState(reading, {
       providerResetsAtMs: 10_000,

@@ -207,9 +207,9 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         ['B', 'daemon_report', true, 'unreadable', 'auth_expired', 'renew'],
         ['B', 'daemon_report', true, 'unreadable', 'auth_expired', 'old-revision'],
         ['B', 'daemon_report', true, 'complete', 'auth_expired', 'old-revision'],
-    ] as const)('settles failure from account %s via %s (coordinator=%s, report=%s, kind=%s, registration returns=%s)', async (
-        failedProfile, recoveryInvocationSource, coordinatorAvailable, report = 'legacy', kind = 'usage_limit', registrationReturns,
-    ) => {
+    ] as const)('settles failure from account %s via %s (coordinator=%s, report=%s, kind=%s, registration returns=%s)', async (...[
+        failedProfile, recoveryInvocationSource, coordinatorAvailable, report, kind = 'usage_limit', registrationReturns,
+    ]) => {
         const registrationInFlight = report === 'complete' || report === 'unreadable';
         const reattached = report === 'current' || report === 'moved' || report === 'unreadable';
         const serviceId = 'happier.agent.codex/openai-codex';
@@ -275,7 +275,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
                 },
             } : {}),
             classification: { kind, serviceId, profileId: failedProfile,
-                groupId: report === 'legacy' && recoveryInvocationSource === 'daemon_report' ? null : 'pool',
+                groupId: report === undefined && recoveryInvocationSource === 'daemon_report' ? null : 'pool',
                 ...(report === 'complete' ? {
                     groupGeneration: failedProfile === 'A' ? 1 : 2,
                     expectedCredentialRevision: failedProfile === 'A'

@@ -19,7 +19,7 @@ import {
     DEFAULT_PROVIDER_SETTINGS_V1} from '@happier-dev/protocol/providers/settings/v1';
 import {
     serializeModelVisibilityRefV1} from '@happier-dev/protocol/providers/selection/v1';
-import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { SessionModelSelectionSchema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { FavoriteModelSelectionV1Schema, getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
@@ -1493,7 +1493,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
             }],
         }];
         const entry = createBuiltInEntry('claude', 'Claude');
-        let persistedSelection: SessionModelSelection = favorite.selection;
+        let persistedSelection = SessionModelSelectionSchema.parse(favorite.selection);
         const onSelectFavoriteModel = vi.fn((_entry: ResolvedBackendCatalogEntry, selected: SessionModelSelection) => {
             persistedSelection = selected;
         });
@@ -1521,7 +1521,7 @@ describe('NewSessionFavoriteModelsDetail', () => {
         expect.soft(onSelectFavoriteModel).not.toHaveBeenCalled();
         await screen.update(view('reopened'));
         expect(optionPickerOverlayProps.at(-1)?.selectedValue).toBe(favoriteOptionValue(agentTargetKey, modelId, 'pc_work'));
-        persistedSelection = nativeFavorite.selection;
+        persistedSelection = SessionModelSelectionSchema.parse(nativeFavorite.selection);
         await screen.update(view('native'));
         const nativePicker = optionPickerOverlayProps.at(-1);
         expect(nativePicker?.selectedOptionControls?.some(({ option }) => option.id === 'extended_context_model')).toBe(true);

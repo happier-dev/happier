@@ -22,7 +22,7 @@ import { createCursorAgentRuntime } from '../../../../../../packages/plugins/cur
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import type { ConnectedAccountReadContext } from '@happier-dev/plugin-sdk/connected-accounts';
 import { cloudflareConnectedAccountRuntime } from '../../../../../../packages/plugins/deploy-cloudflare/src/connectedAccounts/runtime';
-import { PluginAgentContributionV2Schema, type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
+import { PluginAgentContributionV2Schema, PluginConnectedAccountDescriptorContributionV2Schema, type QualifiedConnectedAccountGroupV4, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
 import { createPluginInvocationServiceBinding } from '../invocation/services/factory';
@@ -472,6 +472,7 @@ it.each(['available', 'missing'] as const)('uses the active Cursor pool key for 
     const serviceDescriptor = cursorManifest.contributes.connectedAccountDescriptors?.find(row => row.id === service.localId);
     const materialize = cursorPortableAccountRuntime.materialize;
     if (!serviceDescriptor || !materialize) throw new Error('Expected the Cursor account contribution');
+    const { authentication } = PluginConnectedAccountDescriptorContributionV2Schema.parse(serviceDescriptor);
     const revision = 'csr_abcdefghijklmnopqrstuv';
     const group: QualifiedConnectedAccountGroupV4 = {
         v: 1, ref: { service, groupId: 'cursor-pool' }, incarnation: 'fixture-group', displayName: 'Cursor pool',
@@ -517,7 +518,7 @@ it.each(['available', 'missing'] as const)('uses the active Cursor pool key for 
             update: unexpected, subscribe: () => ({ dispose() {} }) },
         selectTarget: unexpected,
         resolveTarget: createPurposeTargetResolver({ available: true,
-            resolveService: async () => ({ service, authentication: serviceDescriptor.authentication }),
+            resolveService: async () => ({ service, authentication }),
             listAccounts: async () => profiles, readGroup: async () => group,
         }),
         resolveCredentialRevision: async () => revision,

@@ -428,6 +428,7 @@ describe('admitted inactive daemon launch scope', () => {
     vi.mocked(axios.get).mockImplementation(async (url, options) => {
       const response = await currentGet(url, options);
       if (new URL(String(url)).pathname !== '/v4/connect/qualified/accounts') return response;
+      if (!response || typeof response !== 'object' || !('data' in response)) throw new Error('Expected the qualified account list response');
       const listed = QualifiedConnectedAccountListResponseV4Schema.parse(response.data);
       if (retryable) clock.mockReturnValue(expiresAt);
       return { ...response, data: { ...listed, accounts: listed.accounts.map(profile => profile.ref.accountId !== 'a'

@@ -5,7 +5,6 @@
  */
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import type { DaemonProviderModelProjectionRowV1 } from '@happier-dev/protocol/rpc';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { buildProviderReasoningModelOptions } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -59,7 +58,7 @@ function row(modelId: string, name: string, managed = false) {
   } satisfies DaemonProviderModelProjectionRowV1;
 }
 
-function groups(rows: Array<Omit<ReturnType<typeof row>, 'descriptor'> & { descriptor: ProviderModelDescriptorV1 }>) {
+function groups(rows: DaemonProviderModelProjectionRowV1[]) {
   return [
     {
       connectionId,

@@ -97,7 +97,7 @@ it.each(limits)('continues a Codex turn refused with %s on the backup API key', 
       fixture, serviceId, profileId, providerEmail: `${profileId}@example.test`, apiKey: `fixture-${profileId}`,
     });
   }
-  const pool = {
+  const pool: Parameters<typeof fetchQualifiedConnectedAccountGroup>[0] = {
     serverBaseUrl: fixture.serverBaseUrl, authToken: fixture.auth.token, legacyServiceId: serviceId, groupId,
   };
   await createQualifiedConnectedAccountGroup({
