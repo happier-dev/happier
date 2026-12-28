@@ -280,7 +280,7 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
     const movement = useWidgetMovementAdmission(dragCurrent ? ready?.surface ?? null : null, ready?.placements, props.port.movement);
     const drop = useSessionSurfaceEntityDrag(dragCurrent && ready ? {
         scope: ready.surface, title: props.surfaceName, getItem: () => null, isCurrent: () => dragCurrent,
-        admitWidgetMovement: movement.admit, ...(props.port.movement ? { widgetMovement: props.port.movement } : {}),
+        admitWidgetMovement: movement.admit, waitForWidgetAdmission: movement.waitForAdmission, ...(props.port.movement ? { widgetMovement: props.port.movement } : {}),
         target: { acceptedKinds: ['widget-area-instance', 'home-section', 'work-board-widget', 'session-board-item', 'companion-item', 'widget-layout-group'],
             listDestinations: () => [{ destination: { anchorId: null, placement: 'after' },
                 label: t('widgetFrame.moveIntoGroupNamed', { group: props.area ? t(props.area === 'main' ? 'projects.widgets.mainArea' : 'projects.widgets.sideArea') : props.surfaceName }),
@@ -398,7 +398,7 @@ const WidgetAreaWithLayout = React.memo(function WidgetAreaWithLayout(props: Wid
                     isCurrent={ready.isCurrent}
                     isReadPending={ready.isReadPending}
                     current={current} dragCurrent={dragCurrent} organizing={organizing && canOrganize} admitWidgetMovement={movement.admit} write={write}
-                    movementSourceItem={movement.sourceItem}
+                    movementSourceItem={movement.sourceItem} waitForWidgetAdmission={movement.waitForAdmission}
                     failed={notice?.kind === 'failed' ? notice : null}
                     pendingInstanceId={notice?.kind === 'pending' ? notice.instanceId ?? null : null} />
             ) : null}
@@ -487,6 +487,7 @@ type PlacementsProps = WidgetAreaProps & Readonly<{
     items: readonly WidgetLayoutItemV1[];
     /** The carried widget's placement on its own surface, for a group's width admission. */
     movementSourceItem?: WidgetLayoutItemV1 | undefined;
+    waitForWidgetAdmission: () => Promise<void> | undefined;
     canEdit: boolean;
     isShared: boolean;
     /** From the same read: someone besides the owner can change this surface. */
@@ -744,7 +745,7 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
         scope: props.surface, title: name, ...carried, isCurrent: () => props.dragCurrent && props.canEdit,
         getItem: () => props.items.some(item => item.kind === 'group' && item.id === group.id) ? { kind: 'widget-layout-group',
             scope: { serverId: props.surface.serverId, accountId: props.surface.accountId }, ref: { surface: props.surface, instanceId: group.id } } : null,
-        admitWidgetMovement: props.admitWidgetMovement, ...(props.port?.movement ? { widgetMovement: props.port.movement } : {}),
+        admitWidgetMovement: props.admitWidgetMovement, waitForWidgetAdmission: props.waitForWidgetAdmission, ...(props.port?.movement ? { widgetMovement: props.port.movement } : {}),
         getWidgetAreaTarget: () => ({ surface: props.surface, area: props.area, groupId: null, itemId: group.id,
             itemIds: props.items.filter(item => props.surface.owner.kind !== 'project' || (item.area ?? 'main') === (props.area ?? 'main')).map(getWidgetLayoutItemIdV1) }),
         pointerDestination: (bounds, pointer) => resolveWidgetGroupPointerDestination(group.id, bounds, pointer),
@@ -754,7 +755,7 @@ function WidgetAreaGroup(props: PlacementsProps & Readonly<{
     } : null);
     const carriedStyle = useSessionSurfaceCarriedStyle(drop);
     // The handle belongs to the bar: in view mode a hover pointer lifts the group by its header.
-    const grip = props.current && props.canEdit && props.organizing ? <SessionSurfaceEntityDragHandle drag={drop} title={name} testID={`${testID}.move`} /> : null;
+    const grip = props.dragCurrent && props.canEdit && props.organizing ? <SessionSurfaceEntityDragHandle drag={drop} title={name} testID={`${testID}.move`} /> : null;
     // "add one" in the empty slot opens this area's Add aimed at the group.
     const slotAnchorRef = React.useRef<View | null>(null);
     const [slotAddOpen, setSlotAddOpen] = React.useState(false);
@@ -946,6 +947,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
         scope: surface, title, ...carried, isCurrent: () => props.dragCurrent && findWidgetLayoutItemV1(props.layoutItems, instance.id) !== undefined,
         getItem: () => ({ kind: 'widget-area-instance', scope: { serverId: surface.serverId, accountId: surface.accountId }, ref: { surface, instanceId: instance.id } }),
         admitWidgetMovement: props.admitWidgetMovement,
+        waitForWidgetAdmission: props.waitForWidgetAdmission,
         ...(props.port?.movement ? { widgetMovement: props.port.movement } : {}),
         getWidgetAreaTarget: () => ({ surface, area: props.area, groupId: parent?.group.id ?? null, itemId: instance.id,
             itemIds: parent ? parent.group.children.map(child => child.instance.id) : props.movementSiblings.map(getWidgetLayoutItemIdV1) }),
@@ -982,7 +984,8 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
         onSet: size => { void write({ actionId: 'widgets.item.size.set', instanceId: instance.id, size }); },
         ...(sizeLimit ? { unavailable: sizeLimit } : {}),
     } : undefined;
-    const menu = chromeCurrent ? (
+    const showGrip = props.dragCurrent && props.canEdit && props.organizing;
+    const menu = chromeCurrent || showGrip ? (
         <View
             ref={edit.anchorRef}
             collapsable={false}
@@ -991,6 +994,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             {/* The frame shows the ⋯ and grip: a card always, a plain widget on hover or focus (WidgetFrame). */}
             <SessionSurfaceEntityDragHandle drag={drag} title={title} testID={`${testID}.move`}
                 renderTrigger={({ toggle, grip }) => {
+                if (!chromeCurrent) return <View style={styles.header}>{grip}</View>;
                 // Group destinations walk the whole layout and fit each group: they are built only when the menu opens.
                 const menuParts = (groupActions: readonly ItemAction[]): Parameters<typeof orderWidgetMenu>[0] => ({
                     instance: buildWidgetInstanceActions({ ...(props.canEdit ? { editInputs: edit.editInputs, onRename: renaming.begin } : {}),
@@ -1028,7 +1032,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                         onPress: () => { menuFocus.leaving(); void write({ actionId: 'widgets.item.remove', instanceId: instance.id }); } }] : [],
                 });
                 return <View style={styles.header}>
-                    {props.canEdit && props.organizing ? grip : null}
+                    {showGrip ? grip : null}
                     <ItemRowActions
                 currentUiContext
                 title={title}

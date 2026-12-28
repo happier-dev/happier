@@ -118,13 +118,14 @@ export function useEntityDragDomBinding(input: EntityDragDomBindingInput): (node
             carry.current = null;
             stopMove.current?.();
             if (!active) return;
-            // The browser delivers a drop only to a place that accepts the carry, so ending over a place the owner
-            // refuses (or is still checking) never arrives as `drop`. That is still a release: it settles with the
-            // owner's reason for the source to keep. Anywhere else, an unsuccessful dragend only cancels.
-            const snapshot = latest.current.runtime.getSnapshot();
-            if (active.release && snapshot.phase === 'carrying' && snapshot.targetId !== null && snapshot.admission?.status === 'refused') {
+            // A refused place may never receive drop. Keep its reason on the source. When a pending
+            // target accepts drag delivery, only a real drop may commit it (dragend also follows Escape).
+            const owner = latest.current.runtime;
+            const snapshot = owner.getSnapshot();
+            if (active.release && snapshot.phase === 'carrying' && snapshot.targetId !== null
+                && snapshot.admission?.status === 'refused' && !owner.hasPendingAdmission()) {
                 void active.release();
-            } else active.cancel('gesture-cancelled');
+            } else active.cancel('dragend');
         };
         element.addEventListener('dragstart', start);
         element.addEventListener('dragend', end);
@@ -176,10 +177,10 @@ export function useEntityDropDomBinding(runtime: EntityDragDropRuntime | undefin
             return snapshot?.phase === 'carrying' && snapshot.item
                 && latest.current.options?.captureKinds?.includes(entityDragKindV1(snapshot.item));
         };
-        // Explicit kind capture shields nested editors even on refusal; ordinary targets
-        // become browser drop targets only after the canonical owner admits the move.
+        // Accepting native delivery lets the owner observe a real drop while its check is running.
+        // The carry still needs the target's admission before it can dispatch a move.
         const acceptsDelivery = (owner: EntityDragDropRuntime) => owner.getSnapshot().phase === 'carrying'
-            && (owner.getSnapshot().admission?.status === 'allowed' || captures());
+            && (owner.getSnapshot().admission?.status === 'allowed' || owner.hasPendingAdmission() || captures());
         const captureHover = (event: DragEvent) => { if (captures()) { hover(event); event.stopPropagation(); } };
         const captureDrop = (event: DragEvent) => { if (captures()) drop(event); };
         // A release can follow dragenter on a new DOM child before any dragover reaches it.

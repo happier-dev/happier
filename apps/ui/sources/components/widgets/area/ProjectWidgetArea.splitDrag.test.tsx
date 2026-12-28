@@ -12,7 +12,8 @@ await vi.hoisted(async () => {
     installDisconnectedServerSocketBoundary();
 });
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { installEntityDragCancellation } from '@/components/ui/treeDragDrop/entityDragCancellation';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
@@ -35,17 +36,34 @@ const { DestinationInstanceContext } = await import('@/components/appShell/works
 const { useEntityDragDropRuntime } = await import('@/components/ui/treeDragDrop');
 const { ProjectWidgetArea, useProjectWidgetAreaBinding } = await import('./ProjectWidgetArea');
 
-it.each(['missing', 'matching'] as const)('settles a Vitals drag onto a visible split Project group with %s Machine context', async (machine) => {
+it.each([
+    { scenario: 'missing Machine', machine: 'missing', drop: true },
+    { scenario: 'matching Machine', machine: 'matching', drop: true },
+    { scenario: 'cancelled native drag over a matching Machine', machine: 'matching', drop: false },
+] as const)('settles a split Project drag while checking the group ($scenario)', async ({ machine, drop }) => {
     const accountId = 'viewer';
     const fallback = createHomeHubArtifactHttpBoundary(accountId);
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    const admissionRead = createDeferred<void>();
+    const homeResponse = createDeferred<void>();
+    let holdAdmission = false;
     const connection = await restoreServerAccountForTest({
         accountId, serverUrl: `https://split-widget-${machine}.test`,
-        request: (input, init) => artifacts.handle(new URL(String(input)).pathname, init) ?? fallback.request(input, init),
+        request: (input, init) => {
+            const path = new URL(String(input)).pathname;
+            const response = artifacts.handle(path, init) ?? fallback.request(input, init);
+            if (holdAdmission && path.startsWith('/v1/artifacts/')
+                && ((init?.method ?? 'GET') === 'GET' || path === '/v1/artifacts/read')) {
+                admissionRead.resolve();
+                return homeResponse.promise.then(() => response);
+            }
+            return response;
+        },
     });
     const restoreLoader = await installRealActionExecutorModuleLoader();
     const nodes = new Map<string, HTMLElement>();
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    let stopCancellation: (() => void) | undefined;
     try {
         await settleInitialHomeReadsForTest();
         const serverId = connection.home.id;
@@ -78,9 +96,12 @@ it.each(['missing', 'matching'] as const)('settles a Vitals drag onto a visible 
             </DestinationInstanceContext.Provider>;
         }
         let runtime: ReturnType<typeof useEntityDragDropRuntime> | undefined;
+        let focusTarget: () => void;
         function Split() {
             runtime = useEntityDragDropRuntime();
-            return <><Board id="source" focused /><Board id="target" focused={false} /></>;
+            const [targetFocused, setTargetFocused] = React.useState(false);
+            focusTarget = () => setTargetFocused(true);
+            return <><Board id="source" focused={!targetFocused} /><Board id="target" focused={targetFocused} /></>;
         }
         const sourceId = 'source.widget.vitals';
         const groupId = 'target.group.into.group';
@@ -108,31 +129,50 @@ it.each(['missing', 'matching'] as const)('settles a Vitals drag onto a visible 
         });
         await screen.pressByTestIdAsync('source.organize');
         expect(screen.findByTestId(`${sourceId}.move`)).not.toBeNull();
+        stopCancellation = installEntityDragCancellation(runtime!, window);
         const drag = (id: string, type: string, x: number) => nodes.get(id)!.dispatchEvent(
             Object.assign(new Event(type, { bubbles: true, cancelable: true }), { clientX: x, clientY: 50 }),
         );
+        holdAdmission = true;
         await act(async () => { drag(sourceId, 'dragstart', 50); });
+        await admissionRead.promise;
         expect(runtime?.getSnapshot()).toMatchObject({ phase: 'carrying', item: { ref: { instanceId: 'vitals' } } });
-        await act(async () => { drag(groupId, 'dragenter', 450); });
-        await vi.waitFor(async () => {
-            await act(async () => {});
-            expect(runtime?.getSnapshot().admission).toMatchObject(machine === 'missing'
-                ? { status: 'refused', reason: { code: 'widget_context_missing' } }
-                : { status: 'allowed' });
+        await act(async () => {
+            // Chromium delivers drop only when the target accepts native drag delivery.
+            const accepted = !drag(groupId, 'dragover', 450);
+            expect(runtime?.getSnapshot().admission).toMatchObject({ status: 'refused', reason: { code: 'widget_admission_pending' } });
+            expect(accepted).toBe(true);
+            if (drop) drag(groupId, 'drop', 450);
+            drag(sourceId, 'dragend', 450);
         });
-        if (machine === 'missing') {
-            await act(async () => { drag(sourceId, 'dragend', 450); });
-            expect(screen.getTextContent()).toContain('entityDragDrop.surface.widgetNeedsInputs');
+        expect(flattenWidgetLayoutWidgetsV1(sourceItems()).map(entry => entry.instance.id)).toContain('vitals');
+        expect(flattenWidgetLayoutWidgetsV1(targetItems()).map(entry => entry.instance.id)).not.toContain('vitals');
+        holdAdmission = false;
+        homeResponse.resolve();
+        if (!drop) {
+            await act(async () => {});
+            expect(runtime?.getSnapshot().phase).toBe('idle');
             expect(flattenWidgetLayoutWidgetsV1(sourceItems()).map(entry => entry.instance.id)).toContain('vitals');
             expect(flattenWidgetLayoutWidgetsV1(targetItems()).map(entry => entry.instance.id)).not.toContain('vitals');
+        } else if (machine === 'missing') {
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(screen?.getTextContent()).toContain('entityDragDrop.surface.widgetNeedsInputs');
+            });
+            expect(flattenWidgetLayoutWidgetsV1(sourceItems()).map(entry => entry.instance.id)).toContain('vitals');
+            expect(flattenWidgetLayoutWidgetsV1(targetItems()).map(entry => entry.instance.id)).not.toContain('vitals');
+            await act(async () => focusTarget());
+            expect(screen.findByTestId(`${sourceId}.move`)).not.toBeNull();
+            expect(screen.findByTestId('source.group.from.move')).not.toBeNull();
         } else {
-            await act(async () => { drag(groupId, 'drop', 450); drag(sourceId, 'dragend', 450); });
             await vi.waitFor(() => {
                 expect(targetItems()[0]).toMatchObject({ id: 'into', children: [{ instance: { id: 'about' } }, { instance: { id: 'vitals' } }] });
                 expect(flattenWidgetLayoutWidgetsV1(sourceItems()).map(entry => entry.instance.id)).not.toContain('vitals');
             });
         }
     } finally {
+        homeResponse.resolve();
+        stopCancellation?.();
         await screen?.unmount();
         for (const node of nodes.values()) node.remove();
         restoreLoader();

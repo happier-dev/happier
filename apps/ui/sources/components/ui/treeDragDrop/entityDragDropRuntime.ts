@@ -206,6 +206,8 @@ export function createEntityDragDropRuntime(options: Readonly<{
         return true;
     };
     const cancel = (reason?: string) => {
+        // Native dragend follows a delivered drop while the selected target may still be answering.
+        if (reason === 'dragend' && (carry?.releasePromise || snapshot.phase === 'settled')) return;
         if (carry?.dispatched || snapshot.phase === 'pending') {
             // A dispatched effect is the effect owner's to settle, so an ordinary cancel (a drag ending after
             // its drop) never rewrites it. Escape and realm teardown are the person or realm retiring the
@@ -503,10 +505,17 @@ export function createEntityDragDropRuntime(options: Readonly<{
         setPointer(null);
         refresh();
     };
+    const pendingAdmission = () => snapshot.admission?.status === 'refused'
+        ? carry?.selected?.waitForAdmission?.(snapshot.admission) : undefined;
     const finishRelease = async (active: Carry): Promise<EntityDropOutcomeV1 | null> => {
         const releasePreview = active.input === 'pointer' && snapshot.admission?.status === 'allowed' ? snapshot : null;
         const releaseTarget = active.selected;
         captureSourceFeedback(active.source);
+        const pending = pendingAdmission();
+        if (pending) {
+            await pending;
+            if (carry !== active) return null;
+        }
         const measuredTargets = matchingMeasurementTargets(active);
         if (measuredTargets.length > 0) {
             try { await Promise.all(measuredTargets.map(target => target.measureBounds!(pointer))); }
@@ -524,6 +533,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
         if (carry !== active) return null;
         const target = active.selected;
         const admission = snapshot.admission;
+        if (pending && target !== releaseTarget) { cancel('target-retired'); return null; }
         // A retired domain/Account must not retain its old release cue. Geometry loss
         // under a still-current target is different from loss of that target's authority.
         if (!target && releaseTarget?.isCurrent?.() === false) { cancel('target-retired'); return null; }
@@ -662,7 +672,8 @@ export function createEntityDragDropRuntime(options: Readonly<{
             };
         },
         begin: (sourceId, input = 'pointer') => start(sourceId, input),
-        move, choose, release, cancel, refresh: () => refresh(true), refreshMeasurements,
+        move, choose, release, hasPendingAdmission: () => pendingAdmission() !== undefined,
+        cancel, refresh: () => refresh(true), refreshMeasurements,
         autoscroll: () => {
             refresh();
             if (carry && !carry.dispatched && pointer && snapshot.admission?.status === 'allowed') carry.selected?.autoscroll?.(pointer);

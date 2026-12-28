@@ -33,6 +33,7 @@ export type SessionSurfaceEntityBinding = Readonly<{
     /** The carried card's mark before its title, in the source's own icon. */
     renderMark?: (size: number) => React.ReactNode;
     admitWidgetMovement?: (effect: import('@happier-dev/protocol/plugins/ui').EntityDropEffectV1) => import('@happier-dev/protocol/plugins/ui').EntityDropAdmissionV1;
+    waitForWidgetAdmission?: () => Promise<void> | undefined;
     widgetMovement?: WidgetEntityMovementPort;
     target?: Omit<EntityDropTarget, 'id' | 'scope' | 'scopeMode' | 'getBounds' | 'isCurrent'>;
     /**
@@ -141,6 +142,8 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
                     ? latest.current?.admitWidgetMovement?.(admission.effect) ?? { status: 'refused', reason: { code: 'widget_admission_unavailable', message: t('entityDragDrop.surface.widgetMoveUnavailable') } }
                     : admission;
             },
+            waitForAdmission: admission => admission.status === 'refused' && admission.reason.code === WIDGET_MOVE_PENDING_CODE
+                ? latest.current?.waitForWidgetAdmission?.() : undefined,
             get getDestinationKey() { return latest.current?.target?.getDestinationKey; },
             execute: (effect, context) => effect.actionId === 'widgets.item.move' ? (latest.current?.widgetMovement?.execute ?? executeWidgetEntityMovement)(effect, scope)
                 : latest.current?.target?.execute(effect, context) ?? Promise.resolve({ status: 'refused', reason: { code: 'target-gone', message: t('entityDragDrop.reasons.gone') } }),

@@ -70,6 +70,8 @@ export type EntityDropTarget = EntityDropTargetScope & Readonly<{
     /** Current domain destinations, including virtualized/unmounted rows. Admission stays in resolve. */
     listDestinations?: (item: EntityDragItemV1, query?: EntityDropDestinationQuery) => readonly EntityDropSemanticDestination[];
     resolve: (context: EntityDropResolveContext) => EntityDropAdmissionV1;
+    /** The selected target's in-flight admission, completed after its result is available to resolve. */
+    waitForAdmission?: (admission: EntityDropAdmissionV1) => Promise<void> | undefined;
     /** Local identity of an admitted discrete place. Null keeps continuous movement quiet inside this target. */
     getDestinationKey?: (context: EntityDropResolveContext, admission: Extract<EntityDropAdmissionV1, { status: 'allowed' }>) => string | null;
     execute: (effect: EntityDropEffectV1, context: EntityDropResolveContext) => Promise<EntityDropOutcomeV1>;
@@ -121,6 +123,7 @@ export type EntityDragDropRuntime = Readonly<{
     move: (pointer: WindowPointer | null) => void;
     choose: (targetId: string, destination?: PluginUiJsonValueV1) => void;
     release: () => Promise<EntityDropOutcomeV1 | null>;
+    hasPendingAdmission: () => boolean;
     cancel: (reason?: string) => void;
     refresh: () => void;
     /** Scroll/layout owners refresh native target coordinates for the current pointer carry. */
