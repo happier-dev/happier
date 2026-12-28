@@ -69,6 +69,7 @@ const system = { v: 1, kind: 'design_system.v1', designMarkdown: '# The system\n
     tokenModes, provenance: [], specimens: [], assets: [] };
 async function startFixture(input: {
     snapshot?: typeof work;
+    projectFailure?: 'source_unavailable' | 'source_invalid' | PluginError;
     retainedSnapshot?: typeof work;
     projectBreakpoints?: number[];
     preferences?: { breakpoints?: number[]; alwaysIncludePersonalBreakpoints?: boolean };
@@ -88,6 +89,8 @@ async function startFixture(input: {
             import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
             if (id === 'projects.sources.read') {
                 expect(value).toEqual({ serverId: accountScope.serverId, sourceId: 'design-source' });
+                if (input.projectFailure instanceof PluginError) throw input.projectFailure;
+                if (input.projectFailure) return { ok: false, error: input.projectFailure };
                 projectReads.push('design-source');
                 return { ok: true, source: { id: 'design-source', designBreakpoints: input.projectBreakpoints } };
             }
@@ -261,6 +264,28 @@ describe('Design export through the registered Actions', () => {
             expect(reads).toEqual(['work', 'work']);
         } finally { await kit.dispose(); }
     });
+
+    it.each(['source_unavailable', 'source_invalid', new PluginError({ code: 'offline' })] as const)(
+        'uses the requester widths only when the optional Project Source is unavailable (%s)', async projectFailure => {
+            const { kit } = await startFixture({ snapshot: { ...work, viewports: [], frames: { icon: work.frames.icon! },
+                nodes: { icon: work.nodes.icon! }, roots: ['icon'] }, projectBreakpoints: [1200, 390], projectFailure,
+                preferences: { breakpoints: [997, 412] } });
+            try {
+                const invoke = (action: string, value: Record<string, JsonValue>) =>
+                    kit.invokeAction(action, { ref: workRef, ...value }, { accountScope, surface: 'cli' });
+                const exportIcon = { frameId: 'icon', format: 'svg' };
+                if (projectFailure === 'source_unavailable') {
+                    await expect.soft(invoke(DESIGN_ACTION_IDS.read, {})).resolves.toMatchObject({ breakpoints: [997, 412] });
+                    await expect(invoke(DESIGN_ACTION_IDS.exportCode, exportIcon))
+                        .resolves.toMatchObject({ code: expect.stringContaining('viewBox="0 0 997 1024"') });
+                } else {
+                    const code = typeof projectFailure === 'string' ? projectFailure : projectFailure.code;
+                    await expect(invoke(DESIGN_ACTION_IDS.read, {})).rejects.toMatchObject({ code });
+                    await expect(invoke(DESIGN_ACTION_IDS.exportCode, exportIcon)).rejects.toMatchObject({ code });
+                }
+            } finally { await kit.dispose(); }
+        },
+    );
 
     it('exports inherited and personal viewports from the opened Work without persisting them', async () => {
         const { kit, reads, projectReads } = await startFixture({ snapshot: { ...work, viewports: [], frames: { icon: work.frames.icon! },

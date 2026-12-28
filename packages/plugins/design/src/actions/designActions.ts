@@ -438,7 +438,10 @@ export async function readDesignSettings(context: Pick<BreakpointContext, 'signa
 function projectBreakpointReader(context: WorkActionContext, serverId: string) {
     return async (sourceId: string) => {
         const result = completed(await context.services.actions.execute(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId, sourceId }, { signal: context.signal }));
-        if (!result.ok) fail(result.error, 'The Project Source could not be opened.');
+        if (!result.ok) {
+            if (result.error === 'source_unavailable') return undefined;
+            fail(result.error, 'The Project Source could not be opened.');
+        }
         return result.source.designBreakpoints;
     };
 }
