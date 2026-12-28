@@ -1969,6 +1969,20 @@ export const DeploymentEnvironmentDraft = React.memo(
     stepsHost.current = props.steps;
     React.useEffect(() => { stepsHost.current?.onFrame(frame); }, [frame]);
 
+    const retryEnrollment = useEventCallback(async () => {
+      if (!refusal?.enrollment || saving) return;
+      setSaving(true);
+      try {
+        const signal = wizardAbortRef.current?.signal;
+        const result = await refusal.enrollment.retry(signal);
+        if (signal?.aborted) return;
+        if ('receipt' in result) setRefusal({ ...refusal, enrollment: result });
+        else if (result.ok) openSavedEnvironment(result.environmentId, partial?.projectSourceId);
+      } finally {
+        setSaving(false);
+      }
+    });
+
     if (copyRestore && props.copyFrom && props.lifetime) {
       const source = props.copyFrom;
       return <DeploymentCopyRestoreContinuation {...copyRestore} name={name.trim() || t('projects.deployments.newEnvironment')} lifetime={props.lifetime} source={source}
@@ -2055,19 +2069,6 @@ export const DeploymentEnvironmentDraft = React.memo(
       { failureCause: draftRefusal.failure?.failureCause }) : null;
     const connectionRecovery = refusalRecovery?.nextAction.destination === 'connectedAccounts' ? refusalRecovery : null;
     const retryLink = platformRefusal?.retryLink;
-    const retryEnrollment = useEventCallback(async () => {
-      if (!refusal?.enrollment || saving) return;
-      setSaving(true);
-      try {
-        const signal = wizardAbortRef.current?.signal;
-        const result = await refusal.enrollment.retry(signal);
-        if (signal?.aborted) return;
-        if ('receipt' in result) setRefusal({ ...refusal, enrollment: result });
-        else if (result.ok) openSavedEnvironment(result.environmentId, partial?.projectSourceId);
-      } finally {
-        setSaving(false);
-      }
-    });
     const platformRefusalReason = platformRefusalCopy && (linkRecovery ? platformOutcome?.reason ?? t('projects.deployments.platformLink.provisioned')
       : platformRefusalCopy.specific ? platformRefusalCopy.description
       : connectionRecovery?.remedy ?? platformOutcome?.reason ?? platformRefusalCopy.description);
