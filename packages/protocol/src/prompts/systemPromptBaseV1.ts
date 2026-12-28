@@ -37,6 +37,14 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1 = trimIdent(`
   When you are in the plan mode, you must use the options mode to give the user a easy way to answer your questions if you know possible answers. Do not assume what is needed, when there is discrepancy between what you need and what you have, you must use the options mode.
 `);
 
+// Replaces the <options> block for agents with a native question tool: giving both leaves the
+// agent with two competing ways to ask, and "always prefer the options mode" can win.
+export const HAPPIER_BASE_SYSTEM_PROMPT_ASK_USER_QUESTION_V1 = trimIdent(`
+  # Asking the user
+
+  When you need the user to choose between known answers, including in plan mode, ask with the \`AskUserQuestion\` tool. Happier shows it as a question with buttons. Keep the options few, and do not also list them in your text.
+`);
+
 export const HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1 = trimIdent(`
   # Attachments
 
@@ -72,6 +80,7 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_V1 = trimIdent(`
 export function buildHappierBaseSystemPromptV1(args?: Readonly<{
   settings?: Record<string, unknown> | null | undefined;
   sessionTitleToolAvailable?: boolean;
+  askUserQuestionToolAvailable?: boolean;
   sessionMetadata?: unknown;
 }>): string {
   const blocks: string[] = [];
@@ -83,7 +92,9 @@ export function buildHappierBaseSystemPromptV1(args?: Readonly<{
     blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1);
   }
   if (isCodingPromptResponseOptionsEnabled(args?.settings)) {
-    blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1);
+    blocks.push(args?.askUserQuestionToolAvailable === true
+      ? HAPPIER_BASE_SYSTEM_PROMPT_ASK_USER_QUESTION_V1
+      : HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1);
   }
   const behavior = resolveCodingPromptBehaviorV1(args?.settings);
   if (behavior.planStepsGuidance) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_V1);

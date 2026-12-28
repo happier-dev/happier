@@ -100,6 +100,23 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(ongoing).toContain('change_title');
   });
 
+  it.each([
+    { providerId: 'claude', responseOptions: 'agent', optionsBlock: false, questionTool: true },
+    { providerId: 'codex', responseOptions: 'agent', optionsBlock: true, questionTool: false },
+    { providerId: 'claude', responseOptions: 'disabled', optionsBlock: false, questionTool: false },
+    { providerId: 'codex', responseOptions: 'disabled', optionsBlock: false, questionTool: false },
+  ])('gives $providerId one way to ask with response options $responseOptions', async (scenario) => {
+    const prompt = await resolveEffectiveCodingPromptText({
+      credentials: createCredentials(),
+      settings: { codingPromptBehaviorV1: { responseOptions: scenario.responseOptions } },
+      profileId: null,
+      providerId: scenario.providerId,
+      memoryRecallGuidanceEnabled: false,
+    });
+    expect(prompt.includes('<options>')).toBe(scenario.optionsBlock);
+    expect(prompt.includes('# Asking the user')).toBe(scenario.questionTool);
+  });
+
   it('decrypts referenced prompt docs and caches artifact bodies across calls', async () => {
     const credentials = createCredentials();
 
@@ -473,9 +490,9 @@ describe('resolveEffectiveCodingPromptText', () => {
       fetchPromptArtifactRecord: async () => null,
     });
 
-    // Global default responseOptions is 'agent' => options block present.
-    expect(out).toContain('# Options');
-    expect(out).toContain('<options>');
+    // Global default responseOptions is 'agent' => Claude gets its question-tool guidance.
+    expect(out).toContain('# Asking the user');
+    expect(out).not.toContain('<options>');
   });
 
   it('applies a profile override that disables session title updates while leaving options at the global default', async () => {
@@ -503,9 +520,9 @@ describe('resolveEffectiveCodingPromptText', () => {
       fetchPromptArtifactRecord: async () => null,
     });
 
-    // Override wins only for title; options inherit the global default.
+    // Override wins only for title; response options inherit the global default.
     expect(out).not.toContain('# Session title');
-    expect(out).toContain('# Options');
-    expect(out).toContain('<options>');
+    expect(out).toContain('# Asking the user');
+    expect(out).not.toContain('<options>');
   });
 });

@@ -11,6 +11,10 @@ const CLAUDE_DISABLE_TODOS = trimIdent(`
   Do not create TODO items, TODO lists, or task lists in your output. If you would normally create TODOs, instead proceed with the work directly or ask the user for clarification.
 `);
 
+export function hasNativeAskUserQuestionTool(providerId: string | null | undefined): boolean {
+  return typeof providerId === 'string' && providerId.trim() === 'claude';
+}
+
 export function resolveCodingProviderBehaviorBlocks(args: Readonly<{
   providerId: string | null | undefined;
   disableTodos?: boolean;
