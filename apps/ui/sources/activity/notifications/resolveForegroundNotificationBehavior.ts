@@ -1,3 +1,4 @@
+import { isNotificationQuestionCategory } from '@happier-dev/protocol/push/notificationQuestionActions';
 import { ACTIVITY_REMOTE_ALERT_POLICY_EVENT_V1, ActivityRemoteAlertEventV2Schema, resolveActivityEventIdentityV2 } from '@happier-dev/protocol/push/activityRemoteAlert';
 import { PUSH_NOTIFICATION_CATEGORY_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { resolveActivityRequestEventIdentityV1, resolveActivityTranscriptLocalIdEventIdentityV1 } from '@happier-dev/protocol/activity/eventIdentity';
@@ -43,7 +44,8 @@ function readTrimmedString(record: Readonly<Record<string, unknown>>, key: strin
 /** A request notification carries its kind as the native category both producers set. */
 function readArrivalEvent(categoryIdentifier: unknown): ActivityAttentionDeliveryEventKind {
     if (categoryIdentifier === PUSH_NOTIFICATION_CATEGORY_IDS.permissionRequestV1) return 'permission_request';
-    if (categoryIdentifier === PUSH_NOTIFICATION_CATEGORY_IDS.userActionRequestV1) return 'user_action_request';
+    if (categoryIdentifier === PUSH_NOTIFICATION_CATEGORY_IDS.userActionRequestV1
+        || isNotificationQuestionCategory(categoryIdentifier)) return 'user_action_request';
     return 'ready';
 }
 

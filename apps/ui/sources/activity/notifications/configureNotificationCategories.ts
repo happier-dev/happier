@@ -1,3 +1,4 @@
+import { NOTIFICATION_QUESTION_CHOICE_CATEGORY_IDS } from '@happier-dev/protocol/push/notificationQuestionActions';
 import { PUSH_NOTIFICATION_ACTION_IDS, PUSH_NOTIFICATION_CATEGORY_IDS, buildPluginNotificationCategoryId, buildPluginNotificationButtonId } from '@happier-dev/protocol/push/pushNotificationActions';
 import type { PluginDeclarativeButtonV1 } from '@happier-dev/protocol/plugins/contributions/declarativeButtonsV1';
 import { t } from '@/text';
@@ -58,8 +59,7 @@ export function configureNotificationCategories(Notifications: Pick<ExpoNotifica
             { identifier: PUSH_NOTIFICATION_ACTION_IDS.userActionOpenV1, buttonTitle: t('notifications.actions.answer'), options: { opensAppToForeground: true } },
         ]).catch(() => { console.warn('[notifications] Answer notification category registration unavailable'); });
         const choiceActions = [PUSH_NOTIFICATION_ACTION_IDS.questionChoice1V1, PUSH_NOTIFICATION_ACTION_IDS.questionChoice2V1, PUSH_NOTIFICATION_ACTION_IDS.questionChoice3V1];
-        const choiceCategories = [PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices1V1, PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices2V1, PUSH_NOTIFICATION_CATEGORY_IDS.questionChoices3V1];
-        for (const [index, category] of choiceCategories.entries()) {
+        for (const [index, category] of NOTIFICATION_QUESTION_CHOICE_CATEGORY_IDS.entries()) {
             await Notifications.setNotificationCategoryAsync(category, choiceActions.slice(0, index + 1).map((identifier, choice) => ({
                 identifier, buttonTitle: String(choice + 1), options: permissionOptions,
             }))).catch(() => { console.warn('[notifications] Question choice category registration unavailable'); });
