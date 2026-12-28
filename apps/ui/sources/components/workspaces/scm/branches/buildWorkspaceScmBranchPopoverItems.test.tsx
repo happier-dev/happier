@@ -1,3 +1,5 @@
+import * as React from 'react';
+import { renderScreen } from '@/dev/testkit';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/text', async () => {
@@ -79,9 +81,26 @@ describe('buildWorkspaceScmBranchPopoverItems (Git lab BR)', () => {
             : ['worktree:create-current-branch', 'worktree:prune', 'worktree:remove:/repo/.dev/worktree/dev']);
     });
 
+    it('keeps the absolute worktree path searchable and spoken while displaying a shortened path', async () => {
+        const { StartEllipsisText } = await import('@/components/ui/text/StartEllipsisText');
+        const { buildWorkspaceScmBranchPopoverItems } = await import('./buildWorkspaceScmBranchPopoverItems');
+        const path = '/home/lee/projects/repository/worktrees/feature-north';
+        const { worktreeItems } = buildWorkspaceScmBranchPopoverItems({
+            ...base,
+            homeDir: '/home/lee',
+            canLaunchWorktreeSession: true,
+            worktreeRows: [{ path, branch: 'feature-north' }],
+        });
+        const row = worktreeItems.find(({ id }) => id === `worktree:open:${path}`);
+
+        expect(row?.subtitle).toBe(path);
+        expect(row?.accessibilityLabel).toBe(`feature-north, ${path}`);
+        const screen = await renderScreen(<>{row?.subtitleNode}</>);
+        expect(screen.tree.findByType(StartEllipsisText).props.children).toBe('~/projects/repository/worktrees/feature-north');
+    });
+
     // The menu draws a checked row's check beside its designation; a row that drew its own showed two.
     it('leaves the check of the current branch and worktree to the menu, keeping the ahead mark', async () => {
-        const React = await import('react');
         const { Icon } = await import('@/components/ui/icons/Icon');
         const { buildWorkspaceScmBranchPopoverItems } = await import('./buildWorkspaceScmBranchPopoverItems');
         const { branchItems, worktreeItems } = buildWorkspaceScmBranchPopoverItems({

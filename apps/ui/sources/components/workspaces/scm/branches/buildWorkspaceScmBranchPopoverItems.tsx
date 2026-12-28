@@ -6,11 +6,18 @@ import type { ScmStashEntry, ScmWorktreeMergeStatus } from '@happier-dev/protoco
 import type { SelectableMenuItem } from '@/components/ui/forms/dropdown/selectableMenuTypes';
 import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useItemSubtitleTextStyle } from '@/components/ui/lists/ItemSubtitleText';
+import { StartEllipsisText } from '@/components/ui/text/StartEllipsisText';
+import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { formatExactCount } from '@/components/ui/navigation/tabBadge/tabBadgeModel';
 import { formatScmTimelineWhen } from '@/scm/history/historyPresentation';
 import { resolveScmStashIconName, resolveScmStashOrigin, resolveScmStashTitle } from '@/scm/stash/stashPresentation';
 
 import { renderWorktreePatchMergeBadge } from '../worktrees/WorktreePatchMergeBadge';
+
+function WorktreePathSubtitle({ path }: Readonly<{ path: string }>) {
+    return <StartEllipsisText style={useItemSubtitleTextStyle()}>{path}</StartEllipsisText>;
+}
 
 export type RepoWorktreeRow = Readonly<{
     path: string;
@@ -47,6 +54,7 @@ export function buildWorkspaceScmBranchPopoverItems(input: Readonly<{
     loading: boolean;
     worktreeRows: ReadonlyArray<RepoWorktreeRow>;
     checkIconColor: string;
+    homeDir?: string | null;
     /** The working tree's facts for the current row (session pane); omitted, the row shows only what it tracks. */
     current?: Readonly<{ changedCount: number; ahead: number }>;
     /** Stashes to list under "Kept aside" (session pane). */
@@ -94,6 +102,8 @@ export function buildWorkspaceScmBranchPopoverItems(input: Readonly<{
                 id: `worktree:open:${worktree.path}`,
                 title,
                 subtitle: worktree.path,
+                subtitleNode: <WorktreePathSubtitle path={formatPathRelativeToHome(worktree.path, input.homeDir)} />,
+                accessibilityLabel: worktree.branch ? `${worktree.branch}, ${worktree.path}` : worktree.path,
                 category: t('sessionGitBranches.category.worktrees'),
                 left: glyph('git-branch'),
                 right: renderWorktreePatchMergeBadge(worktree),
