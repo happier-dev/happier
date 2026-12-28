@@ -358,7 +358,11 @@ describe('workflow editor declared bindings', () => {
         await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [createMachineFixture({ id: machineId, activeAt: Date.now(),
             access: createPlainMachineRowFixture({ id: machineId, accountId: 'account-a' }).access })]);
         const teamId = 'platform-team';
-        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: teamId })], nextCursor: null } });
+        home.answer(serverId, '/v1/teams/list', { select: raw => {
+            const more = (raw as { cursor?: string }).cursor === 'next-teams';
+            const ids = more ? ['app-team', 'ops-team'] : [teamId, 'data-team'];
+            return { body: { items: ids.map(id => teamSummaryFixture({ id })), nextCursor: more ? null : 'next-teams' } };
+        } });
         const personal = { kind: 'connection', ownerAccountId: 'account-a', connectionId: 'fixture' } as const;
         const target = { kind: 'connection', ownerAccountId: 'account-b', connectionId: 'fixture' } as const;
         const connections = [
@@ -380,12 +384,32 @@ describe('workflow editor declared bindings', () => {
                 executionOrigin, hostOrigin: { serverId, machineId, interactionEnabled: true, phase: 'current', executionOrigin } } },
         }));
         onTestFinished(withdraw);
+        const slowTeam = createDeferred<void>();
+        const unlistedTeam = createDeferred<void>();
+        let operationsStarted = false;
+        onTestFinished(() => {
+            slowTeam.resolve();
+            unlistedTeam.resolve();
+        });
+        const catalogueScopes: string[] = [];
         let shared = true;
         let ownsConnection = true;
         await answerExternalActionAccountForHome(home, serverId, { actionId: 'action.invoke', tokenEpoch: 0, machineId,
-            installationId: 'installation', execute: (request) => {
+            installationId: 'installation', execute: async request => {
                 const { input } = request as { input: { scope: { kind: string; teamId?: string; ownerAccountId?: string } } };
                 const { scope } = input;
+                if (scope.kind === 'catalog') {
+                    catalogueScopes.push(scope.teamId ?? 'personal');
+                    if (scope.teamId === teamId) await slowTeam.promise;
+                    if (scope.teamId === 'ops-team' && shared) {
+                        const first = !operationsStarted;
+                        operationsStarted = true;
+                        if (first) await unlistedTeam.promise;
+                        return { targets: [{ ...connections[1], target: { ...target, connectionId: 'ops' },
+                            label: first ? 'Old operations' : 'Operations' }],
+                            completeness: { complete: true } };
+                    }
+                }
                 const targets = scope.kind === 'connection' ? connections.filter(({ target }) => target.kind === 'connection'
                     && target.ownerAccountId === scope.ownerAccountId && (shared || target.ownerAccountId === personal.ownerAccountId))
                     : scope.teamId === undefined && ownsConnection ? connections.slice(0, 1)
@@ -447,6 +471,29 @@ describe('workflow editor declared bindings', () => {
         await vi.waitFor(() => expect(screen.findByTestId(`${field('mode')}-set`)).not.toBeNull());
         const targetMenu = () => screen.tree.root.findAllByType(DropdownMenu)
             .find(menu => menu.props.testID === `${field('target')}-connection`);
+        const hasConnection = (label: string) => targetMenu()!.props.items.some((item: { title: string }) => item.title === label);
+        await act(async () => targetMenu()!.props.onOpenChange(true));
+        await vi.waitFor(() => expect(catalogueScopes).toContain(teamId));
+        const personalBeforeTeam = await vi.waitFor(() => {
+            expect(hasConnection('Personal reporting')).toBe(true);
+            return true;
+        }).catch(() => false);
+        expect.soft(personalBeforeTeam, 'Personal rows appear while a Team response is pending').toBe(true);
+        await act(async () => slowTeam.resolve());
+        await vi.waitFor(() => expect(hasConnection('Shared warehouse')).toBe(true));
+        expect(catalogueScopes.slice().sort()).toEqual(['data-team', 'personal', teamId]);
+        await act(async () => targetMenu()!.props.onSelect('more'));
+        const allScopes = ['app-team', 'data-team', 'ops-team', 'personal', teamId];
+        await vi.waitFor(() => expect(catalogueScopes).toEqual(expect.arrayContaining(allScopes)));
+        expect.soft(catalogueScopes.slice().sort(), 'Show more reads only the two newly admitted Teams').toEqual(allScopes);
+        expect(hasConnection('Personal reporting')).toBe(true);
+        expect(hasConnection('Shared warehouse')).toBe(true);
+        await act(async () => targetMenu()!.props.onOpenChange(false));
+        await act(async () => targetMenu()!.props.onOpenChange(true));
+        await vi.waitFor(() => expect(hasConnection('Operations')).toBe(true));
+        expect(catalogueScopes.slice(allScopes.length).sort()).toEqual(allScopes);
+        await act(async () => unlistedTeam.resolve());
+        expect(hasConnection('Old operations')).toBe(false);
         const chooseConnection = async (label: string, menu = targetMenu) => {
             expect(menu(), 'Runs in offers a dropdown').toBeDefined();
             await act(async () => menu()!.props.onOpenChange(true));
