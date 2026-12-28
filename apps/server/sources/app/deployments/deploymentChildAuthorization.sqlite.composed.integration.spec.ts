@@ -10858,6 +10858,39 @@ describe('deployment children retain their controller Action authority', () => {
                     privateKey: f.member.keys.secretKey }),
             } });
             expect(machineRead.statusCode, machineRead.body).toBe(200);
+            const checkDiscovery = async () => {
+                const refusals: { phase: string; failure: unknown }[] = [];
+                const verified = await verifyExternalActionMachineRpcExecution(packet.externalActionExecution, {
+                    method: rpcMethod, requestId: rpcRequestId, params: discovery, originalActionEnvelope: envelope,
+                    onRefusal: (phase, failure) => { refusals.push({ phase, failure }); },
+                });
+                return { verified: verified !== null, refusal: refusals[0] };
+            };
+            expect(await checkDiscovery()).toEqual({ verified: true, refusal: undefined });
+            const environment = { id: input.environmentId };
+            const membership = { teamId_accountId: { teamId: f.team!.id, accountId: f.account.id } };
+            await db.deploymentEnvironment.update({ where: environment, data: { revision: { increment: 1 } } });
+            try {
+                await db.teamMembership.update({ where: membership, data: { role: 'member' } });
+                try {
+                    const loaded = await loadDeploymentEnvironmentInTx(db, f.account.id, serverId, input.environmentId);
+                    expect(loaded).toMatchObject({ ok: true, admission: { canManage: false } });
+                    expect(await checkDiscovery()).toEqual({
+                        verified: false, refusal: { phase: 'deployment_child_admission', failure: undefined },
+                    });
+                } finally {
+                    await db.teamMembership.update({ where: membership, data: { role: 'owner' } });
+                }
+                expect(await checkDiscovery()).toEqual({
+                    verified: false, refusal: { phase: 'deployment_child_admission', failure: {
+                        ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict',
+                        details: { reason: 'environment_revision_mismatch', requiredFact: 'expectedRevision',
+                            remedy: 'Refresh the Environment and review the Domain action again' },
+                    } },
+                });
+            } finally {
+                await db.deploymentEnvironment.update({ where: environment, data: { revision: input.expectedRevision } });
+            }
             const body = { ...metadata, contentArtifactId: artifactId, contentHeaderVersion: 1, contentBodyVersion: 1,
                 authoredInputDigest: admitted.inputDigest, requestId, actionOperationId: crypto.randomUUID(),
                 placements: [{ machineId: f.member.id, installationId: f.member.installationId,

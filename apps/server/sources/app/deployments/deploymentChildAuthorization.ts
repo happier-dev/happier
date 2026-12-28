@@ -423,6 +423,13 @@ export async function readAcceptedLaunchCollectorInTx(tx: Tx, admitted: Deployme
     return machine ? { machine, domainPlacement: await readDeploymentDomainCollectorPlacementInTx(tx, machineId) } : null;
 }
 
+function deploymentDomainRevisionConflict(requiredFact: 'expectedRevision' | 'expectedTargetLinkRevision'): ActionExecuteFailure {
+    const reason = requiredFact === 'expectedRevision' ? 'environment_revision_mismatch' : 'target_link_revision_mismatch';
+    warn({ module: 'deployment-domain-child-admission', reason });
+    return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict',
+        details: { reason, requiredFact, remedy: 'Refresh the Environment and review the Domain action again' } };
+}
+
 /** ActionSpec selects preparation custody; accepted jobs retain their captured admission. */
 async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
     binding: ExternalActionExecutionAuthorizationBindingV1, routing: Exclude<DeploymentChildRoutingV1, { kind: 'dataRole' | 'snapshot' }>,
@@ -457,8 +464,10 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
             if (!await hasCurrentDeploymentDomainCaptureInTx(tx, { ...routing.input,
                 expectedDomainRevision: routing.expectedDomainRevision, capture: routing.capture })) return false;
         } else {
-            if (!loaded.admission.canManage || loaded.row.revision !== routing.input.expectedRevision
-                || loaded.row.runtimeTargetLinkId !== routing.input.targetLinkId) return false;
+            if (!loaded.admission.canManage || loaded.row.runtimeTargetLinkId !== routing.input.targetLinkId) return false;
+            if (loaded.row.revision !== routing.input.expectedRevision) {
+                return deploymentDomainRevisionConflict('expectedRevision');
+            }
             if (routing.kind === 'domainDiscover' && isDeploymentDomainRemoveActionIdV1(routing.actionId) && !await tx.deploymentDomain.findFirst({ where: {
                 id: routing.input.domainId, environmentId: loaded.row.id, targetLinkId: routing.input.targetLinkId,
                 revision: routing.input.expectedDomainRevision, deletedAt: null,
@@ -482,11 +491,7 @@ async function isCurrentDeploymentChildRoutingInTx(tx: Tx,
                 : !link.machines.length && loaded.row.edgeMachineId !== routing.machineId && !collectorDestination
                     || routing.kind === 'domainDns' && loaded.row.edgeMachineId !== null && loaded.row.edgeMachineId !== routing.machineId)) return false;
             if (link.revision !== routing.input.expectedTargetLinkRevision) {
-                const reason = 'target_link_revision_mismatch';
-                warn({ module: 'deployment-domain-child-admission', reason });
-                return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict',
-                    details: { reason, requiredFact: 'expectedTargetLinkRevision',
-                        remedy: 'Refresh the Environment and review the Domain action again' } };
+                return deploymentDomainRevisionConflict('expectedTargetLinkRevision');
             }
             if ('contentArtifactId' in routing.input && await admitDeploymentStoredContentInTx(tx, binding.accountId,
                 loaded.admission.owner, routing.input, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, 'read')) return false;
