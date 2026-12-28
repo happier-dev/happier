@@ -5,7 +5,7 @@ import { StyleSheet, View } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 
-const platform = vi.hoisted(() => ({ os: 'ios' as 'ios' | 'web' }));
+const platform = vi.hoisted(() => ({ os: 'ios' as 'ios' | 'web', fontScale: 1 }));
 
 // The native SDK is the boundary. Keep the real host barrel, Collection row,
 // virtualizer adapter and the author's accessibility callback beneath it.
@@ -15,7 +15,7 @@ vi.mock('react-native', () => ({
     select: <T,>(values: { ios?: T; web?: T; native?: T; default?: T }) => values[platform.os] ?? values.native ?? values.default,
   },
   Easing: { bezier: () => (value: number) => value },
-  Dimensions: { get: () => ({ width: 402, height: 800, scale: 3, fontScale: 1 }) },
+  Dimensions: { get: () => ({ width: 402, height: 800, scale: 3, fontScale: platform.fontScale }) },
   PanResponder: { create: (handlers: Record<string, unknown>) => ({ panHandlers: handlers }) },
   StyleSheet: {
     hairlineWidth: 0.5,
@@ -34,7 +34,7 @@ vi.mock('react-native', () => ({
   View: 'View',
 }));
 
-import { Collection, HostCollection, NavigationList, useHappierCollection } from '../index.js';
+import { Collection, HostCollection, Icon, NavigationList, Text, useHappierCollection } from '../index.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
 import { Row } from './Layout.js';
@@ -44,6 +44,7 @@ afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
   platform.os = 'ios';
+  platform.fontScale = 1;
   vi.unstubAllGlobals();
 });
 
@@ -84,6 +85,30 @@ it.each([['public', Collection], ['host', HostCollection]] as const)(
     expect(renderer!.root.find(node => node.type === 'Pressable' && node.props.testID === 'task').props.accessibilityHint).toBe('task is ready');
   },
 );
+
+it('grows a native Collection glyph and its column once with the inherited text size', () => {
+  platform.fontScale = 1.5;
+  const context = createSurfaceContext({ platform: 'ios', textScale: 1.5 });
+  const hostApi = createHostApiStub(context);
+  function Connections() {
+    const model = useHappierCollection({ items: ['Database'], keyOf: item => item, openKey: null, onOpenChange: () => {} });
+    return <Collection model={model} presentation="list" detail="none" accessibilityLabel="Connections"
+      anatomy={{ glyph: () => <Icon name="file" testID="connection-glyph" />,
+        title: item => <Text testID="connection-label">{item}</Text>, accessibilityLabel: item => item,
+        testID: () => 'connection', columnTitles: { title: 'Connection' } }} />;
+  }
+  act(() => {
+    renderer = create(<PluginUiProvider context={context} hostApi={hostApi}><Connections /></PluginUiProvider>);
+  });
+
+  const glyph = renderer!.root.find(node => node.type === 'View' && node.props.testID === 'connection-glyph');
+  const label = renderer!.root.find(node => node.type === 'Text' && node.props.testID === 'connection-label');
+  expect(label.props.allowFontScaling).toBe(false);
+  expect(StyleSheet.flatten(glyph.props.style).width).toBe(30);
+  let column = glyph.parent;
+  while (column && column.type !== 'View') column = column.parent;
+  expect(StyleSheet.flatten(column?.props.style).minWidth).toBeGreaterThanOrEqual(30);
+});
 
 it('keeps a native Collection row readable when its timestamp hint has no RelativeTimeFormat', () => {
   const intl = globalThis.Intl;

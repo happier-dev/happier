@@ -107,7 +107,7 @@ import { useHappierCollectionViewport, type HappierCollectionModel, type Happier
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import type { HappierLayoutChangeEvent, HappierPortableStyle } from '../presentation/portableTypes.js';
 import { HappierText } from '../presentation/text/Text.js';
-import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappierHostFontScale } from '../presentation/text/hostFontScale.js';
+import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, useHappierRowTextGrowth } from '../presentation/text/hostFontScale.js';
 import { useHappierLayoutTextAlign } from '../presentation/text/layoutTextAlign.js';
 import { CollectionCards, CollectionGroupActionButton, readCollectionLineHeight } from './CollectionCards.js';
 import { Dropdown } from './Overlay.js';
@@ -2093,7 +2093,7 @@ function ListCells<Item>(props: Readonly<{
   const measured = useRef({ row: 0, meta: 0 });
   const { textScale } = useHappierUiAccessibility();
   // The glyph beside the title grows with the title's text, and its column with it (the rule core's rows use).
-  const labelTextGrowth = resolveHappierRowTextGrowth(textScale, useHappierHostFontScale(textScale));
+  const labelTextGrowth = useHappierRowTextGrowth();
   const titleMinWidth = listTitleMinWidth(textScale);
   const placeMeta = useCallback((next: Partial<{ row: number; meta: number }>) => {
     measured.current = { ...measured.current, ...next };

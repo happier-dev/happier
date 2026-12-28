@@ -5,7 +5,6 @@ import { Dimensions, Platform, View, type TextStyle, type ViewStyle } from 'reac
 
 import {
   resolveHappierUiPalette,
-  useOptionalHappierUiTextScale,
   useOptionalHappierUiPalette,
   useOptionalHappierUiTheme,
   useOptionalHappierUiTypography,
@@ -32,7 +31,7 @@ import { happierPageRowDividerInset, happierPageRowDividerWidth, useHappierPageS
 import { HAPPIER_PAGE_TEXT, resolveHappierPageTextStyle } from '../layout/pageText.js';
 import { resolveHappierToneTextColor, type HappierTone } from '../semantics.js';
 import { HappierText } from '../text/Text.js';
-import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappierHostFontScale } from '../text/hostFontScale.js';
+import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, useHappierRowTextGrowth } from '../text/hostFontScale.js';
 import { HAPPIER_MIDDLE_ELLIPSIS_STYLE, splitForWebMiddleEllipsis } from '../text/middleEllipsis.js';
 import { HAPPIER_META_COLUMN_STYLE } from '../text/metaColumn.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
@@ -705,7 +704,6 @@ export function HappierListItem({
   const titleMiddleNative = titleMiddleRequested && titleMiddle === null;
   const paintColor = useHappierMaterialColorResolver();
   const environmentTheme = useOptionalHappierUiTheme();
-  const environmentTextScale = useOptionalHappierUiTextScale();
   const hostTypography = useOptionalHappierUiTypography();
   // React Native Web 0.21 drops `accessibilityHint` entirely and emits a
   // description only from `aria-describedby`, so a web row needs a referenced
@@ -797,8 +795,7 @@ export function HappierListItem({
   const [titleNaturalWidthPx, setTitleNaturalWidthPx] = useState<number | null>(null);
   const [leadingWidthPx, setLeadingWidthPx] = useState<number | null>(null);
   // The icon beside the title grows with the title's text, and its column with it; a catalog page's mark keeps its box.
-  const rowTextScale = textScale ?? environmentTextScale;
-  const rowTextGrowth = resolveHappierRowTextGrowth(rowTextScale, useHappierHostFontScale(rowTextScale));
+  const rowTextGrowth = useHappierRowTextGrowth(textScale);
   const iconGrowth = pageCatalogRow ? 1 : rowTextGrowth;
   const pageLeadingWidth = icon ? leadingWidthPx ?? resolveHappierIconBesideLabelPx(HAPPIER_PAGE_METRICS.rowLeadingColumnPx, iconGrowth) : 0;
   const pageTextInset = icon ? pageLeadingWidth + HAPPIER_PAGE_METRICS.rowLeadingGapPx : 0;

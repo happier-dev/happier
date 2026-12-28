@@ -26,7 +26,7 @@ import {
   resolveHappierListRowRuleShown,
 } from './CollectionList.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
-import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, resolveHappierRowTextGrowth, useHappierHostFontScale } from '../text/hostFontScale.js';
+import { HappierIconLabelGrowthContext, resolveHappierIconBesideLabelPx, useHappierRowTextGrowth } from '../text/hostFontScale.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 
 /**
@@ -493,9 +493,8 @@ export function HappierCollectionRowContent(
   const touchCompact =
     props.touchCompact === true && props.density === 'compact';
   const height = resolveHappierCollectionRowHeight(props.density, touchCompact, props.sidebar === true);
-  // The row's lines are as tall as the words they hold: the in-app size times the system text size a native host applies
-  // on top of it. Without the second factor the largest system size clipped line 2 and the age.
-  const growth = resolveHappierRowTextGrowth(props.textScale, useHappierHostFontScale(props.textScale));
+  // Reserve the same room as the label draws at, including native system scaling where the label delegates it.
+  const growth = useHappierRowTextGrowth(props.textScale);
   const beneath = props.trailingBeneath === true;
   const wraps = props.wraps === true;
   const grows = growth > 1.1 || beneath || wraps;

@@ -22,9 +22,21 @@ const subscribeNever = () => () => {};
  * ownership turns host scaling off. Re-renders only when the value changes.
  */
 export function useHappierHostFontScale(textScale: number | undefined): number {
-  const native = Platform.OS === 'ios' || Platform.OS === 'android';
-  const fontScale = useSyncExternalStore(native ? subscribeToWindow : subscribeNever, native ? readHostFontScale : readUnscaled, readUnscaled);
-  return useHappierTextPresentation({ textScale }).allowHostFontScaling ? fontScale : 1;
+  const { allowHostFontScaling } = useHappierTextPresentation({ textScale });
+  return useNativeHostFontScale(allowHostFontScaling);
+}
+
+function useNativeHostFontScale(enabled: boolean): number {
+  const native = enabled && (Platform.OS === 'ios' || Platform.OS === 'android');
+  return useSyncExternalStore(native ? subscribeToWindow : subscribeNever, native ? readHostFontScale : readUnscaled, readUnscaled);
+}
+
+/** Grow neighboring geometry with the label using the label's resolved scale ownership. */
+export function useHappierRowTextGrowth(textScale?: number): number {
+  const { metricScale, allowHostFontScaling } = useHappierTextPresentation({ textScale });
+  const hostFontScale = useNativeHostFontScale(allowHostFontScaling);
+  // A projected plugin scale already includes the system size and can exceed the in-app setting's bound.
+  return allowHostFontScaling ? resolveHappierRowTextGrowth(metricScale, hostFontScale) : Math.max(1, metricScale);
 }
 
 /**
