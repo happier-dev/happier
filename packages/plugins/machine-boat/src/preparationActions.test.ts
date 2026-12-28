@@ -55,7 +55,7 @@ function fixture(options: { lost?: 'create' | 'command' | 'save'; cancelled?: bo
     http: { request: async (input: Request) => ({ finalUrl: input.url, headers: {}, ...await request(input) }) },
     machineProvisioners: { waitForNativeObservation: async () => { waits++; status = 'ready'; if (deletionAccepted) guest = false; if (options.cancelled) throw new DOMException('Cancelled', 'AbortError'); } },
   } as unknown as PluginTestServicesFixture;
-  return { calls, services, setReady: () => { status = 'ready'; }, hasGuest: () => guest, hasSnapshot: () => saved, waits: () => waits };
+  return { calls, services, finishDeletion: () => { if (deletionAccepted) guest = false; }, setReady: () => { status = 'ready'; }, hasGuest: () => guest, hasSnapshot: () => saved, waits: () => waits };
 }
 
 describe('Boat native preparation through public Actions', () => {
@@ -139,6 +139,33 @@ describe('Boat native preparation through public Actions', () => {
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: result.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(native.hasGuest()).toBe(false); expect(native.hasSnapshot()).toBe(false);
     } finally { upload.mockRestore(); await kit.dispose(); }
+  });
+
+  it('continues an accepted builder deletion after reactivation without another DELETE', async () => {
+    const native = fixture({ lost: 'create', deletePending: true });
+    const activate = () => createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: native.services });
+    const firstKit = await activate();
+    const deletes = () => native.calls.filter(call => call.method === 'DELETE');
+    let retained: unknown;
+    try {
+      const build = await firstKit.invokeAction('prepare-build', input, { surface: 'plugin' });
+      if (build.kind !== 'unknown') throw new Error('Expected the lost create to retain its operation');
+      const first = await firstKit.invokeAction('prepare-destroy', { nativeOperation: build.nativeOperationRef }, { surface: 'plugin' });
+      if (first.kind !== 'pending') throw new Error('Expected pending cleanup while the builder is visible');
+      expect(deletes()).toHaveLength(1);
+      retained = JSON.parse(JSON.stringify(first.nativeOperationRef));
+    } finally { await firstKit.dispose(); }
+
+    const restarted = await activate();
+    try {
+      const second = await restarted.invokeAction('prepare-destroy', { nativeOperation: retained }, { surface: 'plugin' });
+      expect(deletes()).toHaveLength(1);
+      if (second.kind !== 'pending') throw new Error('Expected the visible builder to remain pending');
+      expect(native.calls.filter(call => new URL(call.url).pathname.endsWith('/deletion-operations/bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'))).toHaveLength(2);
+      native.finishDeletion();
+      expect(await restarted.invokeAction('prepare-destroy', { nativeOperation: second.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
+      expect(deletes()).toHaveLength(1);
+    } finally { await restarted.dispose(); }
   });
 
   it.each(['foreign', 'refused', 'failed', 'cancelled', 'deletePending', 'deleteBlocked'] as const)('retains safe cleanup identity for %s without false success', async key => {

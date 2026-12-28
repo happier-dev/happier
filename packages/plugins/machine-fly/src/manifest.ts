@@ -321,7 +321,7 @@ export const PLUGIN = definePlugin({
         else if ('nativeOperation' in input && 'operation' in input.nativeOperation) {
           const { operation, launch } = input.nativeOperation;
           result = await runtime(context, launch.app.organizationSlug).destroyPending(operation);
-          retained = { operation: result.operation ?? operation, launch };
+          retained = result.resource ?? { operation: result.operation ?? operation, launch };
         }
         else return { kind: 'refused', code: 'native_cleanup_unavailable' };
         if (result.kind === 'pending') {

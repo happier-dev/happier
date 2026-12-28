@@ -55,6 +55,7 @@ export type FlyCleanup = Readonly<{
   kind?: 'refused' | 'unknown' | 'pending'; nativeCause?: MachineProvisionerNativeCauseV1;
   /** The acquisition as the clean-up found it, for what still has to be observed. */
   operation?: FlyAcquireOperationV1;
+  resource?: FlyResourceV1;
 }>;
 export type FlyAcquireResult = Readonly<{ kind: 'bound'; resource: FlyResourceV1 }>
   | Readonly<{ kind: 'rejected'; reason: 'scope-mismatch' | 'launch-unavailable' | 'provider-unavailable' | 'credential_unavailable'; nativeCause?: MachineProvisionerNativeCauseV1 }>
@@ -534,7 +535,8 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
         if (candidates.length !== 1 || candidates[0].config.metadata?.['happier.request'] !== operation.requestId
           || !candidates[0].config.mounts.some(mount => mount.volume === operation.volume?.id)) return { ...unknown, reason: 'unqualified-recovery' };
         if (observeOnly) return { ...unknown, reason: 'machine-deletion-unconfirmed' };
-        return destroy({ app, machineId: candidates[0].id, volume: operation.volume });
+        const resource = { app, machineId: candidates[0].id, volume: operation.volume };
+        return { ...await destroy(resource), resource };
       }
     }
     return destroyAttachments({ app, ...(operation.volume ? { volume: operation.volume } : {}) }, observeOnly);

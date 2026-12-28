@@ -4,7 +4,7 @@ import * as mini from 'zod/mini';
 import { createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas, projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { decodeBase64, defineProtocolObject, defineProtocolString, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { BoatSavedSnapshotSchema, createBoatNativeClient, createBoatNativeRequest } from './nativeClient.js';
-import { BoatLaunchV1Schema, BoatNativeError, isBoatAdmissionRefusalCode, parseBoatValue, type BoatLaunchV1 } from './schemas.js';
+import { BoatDeleteOperationV1Schema, BoatLaunchV1Schema, BoatNativeError, isBoatAdmissionRefusalCode, parseBoatValue, type BoatDeleteOperationV1, type BoatLaunchV1 } from './schemas.js';
 
 const closed = { policy: 'closed' } as const;
 const text = defineProtocolString({ minLength: 1 });
@@ -16,7 +16,7 @@ export const BOAT_PREPARATION_HOME = '/opt/happier';
 export const supportsBoatPreparationSource = (source: BoatLaunchV1['source']) => source.kind !== 'fork';
 export const BoatPreparationInputSchema = createManagedMachinePresetPreparationBuildInputV1Schema(BoatLaunchV1Schema);
 export const BoatPreparationOperationSchema = defineProtocolObject({ name: snapshotName, managedId: text,
-  launch: BoatLaunchV1Schema, sandboxId: sandboxId.optional() }, closed);
+  launch: BoatLaunchV1Schema, sandboxId: sandboxId.optional(), deletion: BoatDeleteOperationV1Schema.optional() }, closed);
 export const BoatPreparedArtifactSchema = defineProtocolObject({ name: snapshotName, sourceSandboxId: sandboxId,
   snapshotId: text, managedId: text, launch: BoatLaunchV1Schema }, closed);
 export const PREPARATION_SCHEMAS = defineMachineProvisionerPreparationSchemas({ input: BoatPreparationInputSchema,
@@ -94,16 +94,19 @@ export function createBoatPreparationClient(request: typeof fetch, signal: Abort
       return pending(operation);
     } catch (error) { return failure(error, operation, 'boat_snapshot_read_unconfirmed'); }
   }
-  async function cleanupGuest(operation: Operation, waitForAbsence = false) {
-    if (!operation.sandboxId) return true;
+  async function beginGuestCleanup(operation: Operation): Promise<Operation> {
+    if (!operation.sandboxId || operation.deletion) return operation;
     const resource = { sandboxId: operation.sandboxId };
-    if ((await native.inspect(resource)).kind === 'absent') return true;
+    if ((await native.inspect(resource)).kind === 'absent') return operation;
     const deletion = await native.destroy({ resource });
-    // Accepted deletion is insufficient: retain cleanup custody until exact
-    // resource absence is observed, including delayed native deletion.
+    return { ...operation, deletion: deletion.operation };
+  }
+  async function observeGuestCleanup(deletion: BoatDeleteOperationV1 | undefined, waitForAbsence = false) {
+    if (!deletion) return true;
+    // Accepted deletion retains cleanup custody until exact resource absence.
     for (;;) {
-      if ((await native.inspect(resource)).kind === 'absent') return true;
-      const progress = await native.reconcileDestroy(deletion.operation);
+      if ((await native.inspect({ sandboxId: deletion.sandboxId })).kind === 'absent') return true;
+      const progress = await native.reconcileDestroy(deletion);
       if (progress.kind === 'failed') throw new BoatNativeError(progress.code);
       if (!waitForAbsence) return false;
       await pause();
@@ -159,7 +162,11 @@ export function createBoatPreparationClient(request: typeof fetch, signal: Abort
       if (submitted.snapshot.name !== operation.name || submitted.snapshot.sourceSandboxId !== operation.sandboxId) throw new BoatNativeError('boat_snapshot_identity_mismatch');
       for (;;) {
         const result = await inspectOperation(operation);
-        if (result.kind === 'ready') { await cleanupGuest(operation, true); return result; }
+        if (result.kind === 'ready') {
+          operation = await beginGuestCleanup(operation);
+          await observeGuestCleanup(operation.deletion, true);
+          return result;
+        }
         if (result.kind === 'failed') return unknown(operation, result.code);
         if (result.kind !== 'pending') return result.kind === 'absent' ? unknown(operation, 'boat_snapshot_absent') : result;
         await pause();
@@ -180,9 +187,15 @@ export function createBoatPreparationClient(request: typeof fetch, signal: Abort
   }
   async function destroy(input: { artifact?: Artifact; nativeOperation?: Operation }): Promise<Destroy> {
     const artifact = input.artifact && BoatPreparedArtifactSchema.parse(input.artifact);
-    let operation = artifact ? { name: artifact.name, managedId: artifact.managedId, launch: artifact.launch, sandboxId: artifact.sourceSandboxId }
-      : BoatPreparationOperationSchema.parse(input.nativeOperation);
+    const retained = input.nativeOperation && BoatPreparationOperationSchema.parse(input.nativeOperation);
+    let operation: Operation = artifact ? { name: artifact.name, managedId: artifact.managedId, launch: artifact.launch, sandboxId: artifact.sourceSandboxId }
+      : BoatPreparationOperationSchema.parse(retained);
     try {
+      if (retained?.deletion) {
+        if (retained.name !== operation.name || retained.managedId !== operation.managedId
+          || retained.deletion.sandboxId !== operation.sandboxId) throw new BoatNativeError('boat_snapshot_identity_mismatch');
+        operation = { ...operation, deletion: retained.deletion };
+      }
       operation = await locate(operation);
       const before = await read(operation);
       if (before) {
@@ -192,7 +205,8 @@ export function createBoatPreparationClient(request: typeof fetch, signal: Abort
         await http('/saved-snapshots/' + encodeURIComponent(operation.name), { method: 'DELETE' });
         if (await read(operation) !== null) return pending(operation);
       }
-      return await cleanupGuest(operation) ? { kind: 'confirmed' } : pending(operation);
+      operation = await beginGuestCleanup(operation);
+      return await observeGuestCleanup(operation.deletion) ? { kind: 'confirmed' } : pending(operation);
     } catch (error) {
       if (error instanceof BoatNativeError && (error.code === 'boat_snapshot_identity_mismatch' || isBoatAdmissionRefusalCode(error.code))) return { kind: 'refused', code: error.code };
       return failure(error, operation, 'boat_snapshot_delete_unconfirmed');

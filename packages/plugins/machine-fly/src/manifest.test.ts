@@ -174,6 +174,53 @@ describe('public fly machine provisioner', () => {
       .toEqual([`/v1/apps/${app.name}`]);
     expect(appPresent).toBe(false);
   });
+  it('continues deletion of a Machine found after a lost create reply across Account activation', async () => {
+    const ownedLaunch = { ...launch, volume: { kind: 'create', sizeGb: 1 } };
+    let machine: unknown;
+    let machinePresent = true, volumePresent = true;
+    const vendorDeletes: string[] = [];
+    const vendor = (request: HttpRequest) => {
+      const url = new URL(request.url);
+      if (request.method === 'DELETE') {
+        vendorDeletes.push(url.pathname + url.search);
+        if (url.pathname.endsWith('/vol-created')) {
+          expect(machinePresent).toBe(false);
+          volumePresent = false;
+        }
+        return { ok: true };
+      }
+      if (url.pathname.endsWith('/volumes') || url.pathname.endsWith('/vol-created')) {
+        return { id: 'vol-created', region: 'ams', state: 'created', attached_machine_id: null };
+      }
+      if (url.pathname.endsWith('/machines') && request.method === 'POST') {
+        machine = { id: 'machine-created', state: 'started', region: 'ams', config: JSON.parse(new TextDecoder().decode(request.body)).config };
+        throw new PluginError({ code: 'plugin_fetch_interceptor_failed' });
+      }
+      if (url.pathname.endsWith('/machines')) return machinePresent ? [machine] : [];
+      if (url.pathname.endsWith('/machine-created')) return machine;
+      return {};
+    };
+    const status = (request: HttpRequest) => request.method !== 'DELETE'
+      && (!machinePresent && request.url.endsWith('/machine-created') || !volumePresent && request.url.endsWith('/vol-created')) ? 404 : 200;
+    const original = await activated(vendor, status);
+    const acquired = MachineProvisionerAcquireResultV1Schema.parse(await original.handlers.get('acquire')!(
+      { launch: ownedLaunch, managedId: 'managed-lost-delete' }, original.context));
+    if (acquired.kind !== 'pending') throw new Error('Expected the lost create to retain its operation');
+    const destroy = async (runtime: Awaited<ReturnType<typeof activated>>, nativeOperation: unknown) =>
+      MachineProvisionerDestroyResultV1Schema.parse(await runtime.handlers.get('destroy')!({ nativeOperation }, runtime.context));
+    const first = await destroy(original, acquired.nativeOperationRef.value);
+    if (first.kind !== 'accepted') throw new Error('Expected pending deletion while the Machine is visible');
+    const restarted = await activated(vendor, status);
+    const retained = JSON.parse(JSON.stringify(first.nativeOperationRef.value));
+    const machineDelete = '/v1/apps/managed/machines/machine-created?force=true';
+    expect(vendorDeletes).toEqual([machineDelete]);
+    const second = await destroy(restarted, retained);
+    expect(vendorDeletes).toEqual([machineDelete]);
+    if (second.kind !== 'accepted') throw new Error('Expected the visible Machine to remain pending');
+    machinePresent = false;
+    expect(await destroy(restarted, second.nativeOperationRef.value)).toEqual({ kind: 'confirmed' });
+    expect(vendorDeletes).toEqual([machineDelete, '/v1/apps/managed/volumes/vol-created']);
+  });
   it('continues delayed paid attachment cleanup without replaying the Machine DELETE', async () => {
     let machinePresent = true;
     let volumePresent = true;
