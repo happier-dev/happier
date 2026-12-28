@@ -3,6 +3,7 @@ import { Platform, View } from 'react-native';
 
 import { useHappierPrecisePrimaryPointer } from '../environment/interactiveTarget.js';
 import { HappierList } from '../presentation/collection/List.js';
+import { HappierRowActionRevealSlot } from '../presentation/collection/RowActionRevealSlot.js';
 import { List } from './List.js';
 import { Row, Stack } from './Layout.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
@@ -70,7 +71,7 @@ export function TimelineRow({ content, first, last, timeAlign }: Readonly<{
   const theme = usePluginTheme();
   const { markerPx, railPx, rowInsetPx, sentenceInsetPx } = TIMELINE_METRICS;
   const precise = useHappierPrecisePrimaryPointer(Platform.OS);
-  const [revealed, setRevealed] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const time = content.time === undefined || content.time === null ? null : content.time;
   const heading = content.heading === undefined || content.heading === null ? null : (
     <Text variant="reading">
@@ -81,14 +82,16 @@ export function TimelineRow({ content, first, last, timeAlign }: Readonly<{
   );
   const trailing = content.trailing === undefined || content.trailing === null ? null : (
     // A control taller than the sentence's line keeps the rail's rhythm: it hangs over the row's inset, never adds height.
-    <View style={{ marginVertical: -sentenceInsetPx - rowInsetPx / 2, flexShrink: 0, opacity: precise && !revealed ? 0 : 1 }}>
+    <HappierRowActionRevealSlot
+      revealed={!precise || hovered}
+      style={{ marginVertical: -sentenceInsetPx - rowInsetPx / 2, flexShrink: 0 }}
+    >
       {content.trailing}
-    </View>
+    </HappierRowActionRevealSlot>
   );
   return (
     <View {...(precise && trailing !== null ? {
-      onPointerEnter: () => setRevealed(true), onPointerLeave: () => setRevealed(false),
-      onFocus: () => setRevealed(true), onBlur: () => setRevealed(false),
+      onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false),
     } : {})}>
     <Row gap="medium" align="flex-start" style={{ paddingVertical: rowInsetPx }}>
       <Stack align="center" style={{ width: markerPx, alignSelf: 'stretch' }}>
