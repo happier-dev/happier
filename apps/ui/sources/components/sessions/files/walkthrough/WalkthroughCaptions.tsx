@@ -593,6 +593,7 @@ export function WalkthroughCaptionLane(
   }, [close]);
   const requestClose = React.useCallback(() => {
     pinned.current = false;
+    setScrollRequest(null);
     close();
   }, [close]);
 
@@ -632,8 +633,10 @@ export function WalkthroughCaptionLane(
     if (lineId) setScrollRequest((current) => ({ lineId, requestId: (current?.requestId ?? 0) + 1 }));
   }, [placement]);
   const lane = React.useMemo<WalkthroughCaptionLaneProps>(
-    () => ({ renderLeadingLane, highlightLineIds, interactionLines: lines, scrollToLineId: scrollRequest?.lineId, scrollToLineRequestId: scrollRequest?.requestId }),
-    [highlightLineIds, lines, renderLeadingLane, scrollRequest],
+    () => ({ renderLeadingLane, highlightLineIds, interactionLines: lines,
+      scrollToLineId: activeKey ? scrollRequest?.lineId : undefined,
+      scrollToLineRequestId: activeKey ? scrollRequest?.requestId : undefined }),
+    [activeKey, highlightLineIds, lines, renderLeadingLane, scrollRequest],
   );
 
   const index = placed.findIndex((caption) => caption.key === activeKey);
