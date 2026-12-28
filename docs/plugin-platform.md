@@ -9337,6 +9337,10 @@ support through `executionRunContext: { versions: [1] }` and implements
 `AgentConversationOpener` on `sessions.open`. The Run overload returns
 `AgentExecutionRunConversationRuntimeV1`. The host owns turn admission and
 Run completion. Run-primary review tools implement `executionRuns.open`.
+A custom Agent runtime can declare `runtime.managedDependency` as the local ID
+of its required managed executable. Machine inventory uses the dependency's
+install sources to determine whether the Agent needs setup. This declaration
+requires a 0.3 host that supports the field.
 ACP Agents can use `createAcpConversationOpener` to prepare native launches or
 `createAcpAgentRuntime` when an options resolver supplies everything needed.
 

@@ -71,7 +71,12 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
         unsetLabel: { key: 'deepSec.options.limit.unset', fallback: 'All files' },
         widget: 'integer' as const,
       }, { path: 'changedOnly', ...changedOnlyText, widget: 'boolean' as const }] : []),
-      ...(repositoryAudit ? [{ path: 'folder', title: { key: 'bundledPlugins.reviewDeepsec.text.folder', fallback: 'Folder' }, widget: 'text' as const }] : []),
+      ...(repositoryAudit ? [{
+        path: 'folder',
+        title: { key: 'bundledPlugins.reviewDeepsec.text.folder', fallback: 'Folder' },
+        unsetLabel: { key: 'deepSec.options.folder.unset', fallback: 'Whole repository' },
+        widget: 'text' as const,
+      }] : []),
       {
         path: 'thinkingLevel', title: { key: 'bundledPlugins.shared.reasoningEffort', fallback: 'Reasoning effort' }, widget: 'select' as const,
         description: { key: 'deepSec.options.thinkingLevel.description', fallback: 'Set how much reasoning the model uses during the review.' },

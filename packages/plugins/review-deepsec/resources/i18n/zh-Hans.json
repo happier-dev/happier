@@ -2,6 +2,7 @@
   "deepSec.options.limit.title": "前 N 个文件",
   "deepSec.options.limit.description": "最多审查扫描发现的这么多个文件。",
   "deepSec.options.limit.unset": "所有文件",
+  "deepSec.options.folder.unset": "整个仓库",
   "deepSec.options.concurrency.description": "设置 DeepSec 可同时调查的批次数。",
   "deepSec.options.concurrency.unset": "5 个批次",
   "deepSec.options.thinkingLevel.description": "设置模型在审查时使用的推理强度。",

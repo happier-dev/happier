@@ -2,6 +2,7 @@
   "deepSec.options.limit.title": "First N files",
   "deepSec.options.limit.description": "Review at most this many files from the scan.",
   "deepSec.options.limit.unset": "All files",
+  "deepSec.options.folder.unset": "Whole repository",
   "deepSec.options.concurrency.description": "Set how many batches DeepSec can investigate at once.",
   "deepSec.options.concurrency.unset": "5 batches",
   "deepSec.options.thinkingLevel.description": "Set how much reasoning the model uses during the review.",

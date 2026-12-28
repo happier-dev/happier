@@ -698,6 +698,9 @@ function extractNestedReferences(family: string, value: Readonly<Record<string, 
     const executable = transport?.executable && typeof transport.executable === 'object' ? transport.executable as Record<string, unknown> : null;
     return [
       ...accountReferences,
+      ...(runtime?.kind === 'custom' && runtime.managedDependency !== undefined
+        ? [{ targetFamily: 'managedDependencies', reference: runtime.managedDependency, path: ['runtime', 'managedDependency'] }]
+        : []),
       ...(runtime?.kind === 'acp' && transport?.kind === 'stdio' && executable?.id !== undefined
         ? [{ targetFamily: executable.kind === 'managedDependency' ? 'managedDependencies' : 'systemTools', reference: executable.id, path: ['runtime', 'transport', 'executable', 'id'] }]
         : []),

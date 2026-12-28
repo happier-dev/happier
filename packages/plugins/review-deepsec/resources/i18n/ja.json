@@ -2,6 +2,7 @@
   "deepSec.options.limit.title": "先頭 N 件のファイル",
   "deepSec.options.limit.description": "スキャンで検出したファイルのうち、指定した件数までレビューします。",
   "deepSec.options.limit.unset": "すべてのファイル",
+  "deepSec.options.folder.unset": "リポジトリ全体",
   "deepSec.options.concurrency.description": "DeepSec が同時に調査できるバッチ数を設定します。",
   "deepSec.options.concurrency.unset": "5 バッチ",
   "deepSec.options.thinkingLevel.description": "レビュー中にモデルが使う推論の強さを設定します。",

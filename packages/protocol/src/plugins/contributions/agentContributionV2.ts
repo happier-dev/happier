@@ -295,6 +295,8 @@ export type PluginAgentRuntimeAcpV2 = z.infer<typeof PluginAgentRuntimeAcpV2Sche
 
 export const PluginAgentRuntimeCustomV2Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('custom'),
+  /** The required local executable dependency for Machine setup and readiness. */
+  managedDependency: z.optional(asProtocolZod(PluginContributionLocalIdSchema)),
   /** The same read-only ACP permission preset applies when an Agent factory owns launch. */
   readOnlyPermissionModeConfigOptionId: acpReadOnlyPermissionModeConfigOptionId(),
   /** The Agent's Session factory supports vendor Cloud placement. */

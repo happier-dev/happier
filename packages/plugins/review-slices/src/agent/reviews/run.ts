@@ -8,6 +8,8 @@ import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 import { readSliceFinding, readSliceLastAttempt, readSliceReviewCheckpoint, readSliceRun, readSliceSelection, readSlicePaths,
   wasOpenFindingSavedInReview, type SliceFindingEvidence } from './state.js';
 
+export const CLAWPATCH_MANAGED_DEPENDENCY = 'review-executable';
+
 export type ClawpatchReviewResult = Readonly<{
   status: 'completed' | 'partial' | 'failed';
   nativeRunId: string | null;
@@ -179,7 +181,7 @@ async function selectAndReview(input: RunClawpatchReviewInput, selectionDirector
     checkCancellation(input.signal);
     input.onProgress?.();
     const requiredFiles = [...commonFiles, ...files];
-    const request = { executable: { kind: 'managedDependency', id: 'review-executable' } as const,
+    const request = { executable: { kind: 'managedDependency', id: CLAWPATCH_MANAGED_DEPENDENCY } as const,
       args: [...args, ...common], cwd: input.cwd,
       ...(requiredFiles.length ? { requiredFiles } : {}),
       // Clawpatch has no unlimited option. The containing Run ends a slice.

@@ -2,6 +2,7 @@
   "deepSec.options.limit.title": "Erste N Dateien",
   "deepSec.options.limit.description": "Prüft höchstens so viele Dateien aus dem Scan.",
   "deepSec.options.limit.unset": "Alle Dateien",
+  "deepSec.options.folder.unset": "Gesamtes Repository",
   "deepSec.options.concurrency.description": "Lege fest, wie viele Stapel DeepSec gleichzeitig untersuchen kann.",
   "deepSec.options.concurrency.unset": "5 Stapel",
   "deepSec.options.thinkingLevel.description": "Lege fest, wie viel Aufwand das Modell bei der Prüfung für Schlussfolgerungen einsetzt.",

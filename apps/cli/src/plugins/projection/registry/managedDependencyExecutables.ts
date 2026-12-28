@@ -10,15 +10,16 @@ import { buildQualifiedPluginContributionKey, qualifyPluginContributionReference
 
 import type { ResolvedAgentContribution, ResolvedInstallableContribution } from './types';
 
-/** Process grants permit alternate modes; only the selected transport requires its executable for setup. */
+/** Read the executable required for Agent setup from its runtime declaration. */
 export function resolveAgentRuntimeManagedDependencyId(
     agent: Pick<ResolvedAgentContribution, 'pluginId' | 'richDefinition'>,
 ): string | null {
     const definition = agent.richDefinition?.definition;
     const runtime = definition && 'runtime' in definition ? definition.runtime : undefined;
-    if (runtime?.kind !== 'acp' || runtime.transport.kind !== 'stdio'
-        || runtime.transport.executable.kind !== 'managedDependency') return null;
-    const reference = runtime.transport.executable.id;
+    const reference = runtime?.kind === 'custom' ? runtime.managedDependency
+        : runtime?.transport.kind === 'stdio' && runtime.transport.executable.kind === 'managedDependency'
+            ? runtime.transport.executable.id : undefined;
+    if (!reference) return null;
     if (typeof reference !== 'string') return buildQualifiedPluginContributionKey(reference);
     return agent.pluginId
         ? buildQualifiedPluginContributionKey(qualifyPluginContributionReferenceV1(reference, agent.pluginId))

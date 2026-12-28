@@ -15,7 +15,10 @@ describe('DeepSec strict plugin manifest', () => {
           ? [
             expect.objectContaining({ path: 'limit', widget: 'integer', unsetLabel: expect.objectContaining({ fallback: 'All files' }) }),
             expect.objectContaining({ path: 'changedOnly', widget: 'boolean' }),
-            { path: 'folder', title: expect.objectContaining({ fallback: 'Folder' }), widget: 'text' },
+            {
+              path: 'folder', title: expect.objectContaining({ fallback: 'Folder' }), widget: 'text',
+              unsetLabel: expect.objectContaining({ key: 'deepSec.options.folder.unset' }),
+            },
           ] : []), {
         path: 'thinkingLevel', title: expect.objectContaining({ fallback: 'Reasoning effort' }), widget: 'select',
         description: expect.any(Object), unsetLabel: expect.objectContaining({ fallback: 'xhigh (DeepSec default)' }),

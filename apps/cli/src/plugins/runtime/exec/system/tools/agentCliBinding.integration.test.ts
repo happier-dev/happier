@@ -7,6 +7,7 @@ import { delimiter, dirname, join } from 'node:path';
 
 import { create as createTar } from 'tar';
 
+import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents';
 import { resolveAgentCliManagedCommandPathForRuntime, resolvePlatformFromNodePlatform } from '@happier-dev/cli-common/agents';
 import { describe, expect, it, vi } from 'vitest';
@@ -14,6 +15,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { bindAgentCliLaunchSpec, buildAgentCliLaunchSpecFromResolution } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import { prepareManagedAgentCliLaunch } from '@/packagedRuntime/managedTools/prepareManagedAgentCliLaunch';
 
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createCommittedContributedActionInvoker } from '../../../invocation/actions/createCommittedContributedActionDeps';
+import { runDeepSecReview } from '../../../../../../../../packages/plugins/review-deepsec/src/agent/reviews/run.js';
+import { createDeepSecTempFiles } from '../../../../../../../../packages/plugins/review-deepsec/src/agent/reviews/tempFiles.js';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createRetainedAgentCliSystemToolService } from './agentCliBinding';
 import { createClaudeNativeSdkQueryContext } from '../../../../../../../../packages/plugins/claude/src/agent/sdk/nativeExec.js';
@@ -75,6 +80,79 @@ const fixtures: readonly AgentCliBindingFixture[] = Object.freeze([
 ]);
 
 describe('Agent CLI system-tool binding (integration)', () => {
+    it.skipIf(process.platform === 'win32')('runs DeepSec Count and review with the managed CLI absent from PATH', async () => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-deepsec-managed-binding-'));
+        const pluginId = 'happier.review.deepsec';
+        let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+        vi.stubEnv('PATH', '');
+        try {
+            fixture = await createAdmittedPluginRuntimeFixture({ happyHomeDir, runtimeOptions: {
+                pluginIds: [pluginId],
+                resolveCurrentMachineId: () => 'review-machine',
+                resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'review-server', machineId: 'review-machine' }),
+            } });
+            const agent = fixture.registry.contributes.agents.find(candidate => candidate.pluginId === pluginId);
+            if (!agent?.runtimeSpec) throw new Error('Expected the DeepSec CLI runtime spec');
+            const command = resolveAgentCliManagedCommandPathForRuntime(agent.runtimeSpec, { happyHomeDir });
+            await mkdir(dirname(command), { recursive: true });
+            const vendorFixture = join(happyHomeDir, 'deepsec-fixture.cjs');
+            await writeFile(command, `#!/bin/sh\nexec "${process.execPath}" "${vendorFixture}" "$@"\n`);
+            await chmod(command, 0o755);
+            await writeFile(vendorFixture, `
+                const { mkdirSync, writeFileSync } = require('node:fs');
+                const { join } = require('node:path');
+                const args = process.argv.slice(2);
+                const files = join(process.env.DEEPSEC_DATA_ROOT, 'happier-review', 'files');
+                switch (args[0]) {
+                    case 'scan':
+                        mkdirSync(files, { recursive: true });
+                        writeFileSync(join(files, 'example.json'), JSON.stringify({ filePath: 'example.ts', status: 'pending' }));
+                        break;
+                    case 'process':
+                        writeFileSync(join(files, 'example.json'), JSON.stringify({ filePath: 'example.ts', status: 'analyzed' }));
+                        break;
+                    case 'export':
+                        writeFileSync(args[args.indexOf('--out') + 1], JSON.stringify([{
+                            title: 'Review fixture', description: 'Exported by the managed executable', severity: 'low',
+                            metadata: { filePath: 'example.ts', lineNumbers: [1] },
+                        }]));
+                        break;
+                    default:
+                        process.exitCode = 2;
+                }
+            `);
+            const admitted = fixture;
+            const executor = createActionExecutor({
+                ...createUnavailableActionTransportDeps(),
+                invokeContributedAction: createCommittedContributedActionInvoker({
+                    acquireRuntimeRegistryLease: () => admitted.controller.acquireRuntimeRegistry(),
+                }),
+            });
+            const count = await executor.execute('action.invoke', {
+                action: { pluginId, localId: 'count' }, input: { cwd: happyHomeDir, options: {} },
+            }, { surface: 'ui', authority: 'present_user' });
+            await admitted.registry.activateContributionsOnDemand([{ pluginId, family: 'agents', localId: 'deepsec' }]);
+            const occurrenceId = admitted.registry.readPluginOccurrenceId?.(pluginId);
+            if (!occurrenceId) throw new Error('Expected an admitted DeepSec occurrence');
+            const services = await admitted.registry.createAgentInvocationServices({
+                pluginId, pluginVersion: '0.0.0', agentId: agent.id, occurrenceId, correlationId: 'deepsec-managed-binding',
+                cwd: happyHomeDir, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+            });
+            const review = await runDeepSecReview({
+                cwd: happyHomeDir, mode: 'repository_security_audit', agentCli: 'codex',
+                exec: services.exec, tempFiles: await createDeepSecTempFiles(),
+            });
+            expect(count, JSON.stringify(count)).toMatchObject({ ok: true, result: { count: 1, unit: 'files' } });
+            expect(review).toMatchObject({
+                status: 'completed', exportedEntries: [{ anchor: { kind: 'line', filePath: 'example.ts', line: 1 } }],
+            });
+        } finally {
+            vi.unstubAllEnvs();
+            await fixture?.dispose();
+            await rm(happyHomeDir, { recursive: true, force: true });
+        }
+    });
+
     it('resolves managed Oh My Pi through its declared tool when omp is absent from PATH', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-omp-managed-binding-'));
         const spec = getAgentCliRuntimeSpec('ohMyPi');

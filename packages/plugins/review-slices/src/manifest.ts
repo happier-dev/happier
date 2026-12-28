@@ -5,6 +5,7 @@ import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime
 import { CLAWPATCH_COUNT_ACTION, countClawpatchReview } from './agent/reviews/countAction.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { CLAWPATCH_RUNNER_AGENTS, createClawpatchExecutionRunFactory } from './agent/reviews/execution.js';
+import { CLAWPATCH_MANAGED_DEPENDENCY } from './agent/reviews/run.js';
 import { reviewPresentationResource } from './ui/reviewPresentation.js';
 
 function optionText(name: string, fallback: string) {
@@ -36,9 +37,9 @@ export const CLAWPATCH_PLUGIN = definePlugin({
     { id: 'clawpatch-workspace', capability: 'filesystem', reason: 'Read the admitted repository with clawpatch.',
       scope: { locations: [{ root: 'workspace' }], access: ['read'] } },
     { id: 'clawpatch-process', capability: 'process', reason: 'Run the managed clawpatch reviewer.',
-      scope: { executables: [{ kind: 'managedDependency', id: 'review-executable' }, { kind: 'systemTool', id: 'git' }] } },
+      scope: { executables: [{ kind: 'managedDependency', id: CLAWPATCH_MANAGED_DEPENDENCY }, { kind: 'systemTool', id: 'git' }] } },
   ], optional: [] },
-  agents: { clawpatch: { declaration: { title: 'clawpatch', primary: 'executionRuns', runtime: { kind: 'custom' },
+  agents: { clawpatch: { declaration: { title: 'clawpatch', primary: 'executionRuns', runtime: { kind: 'custom', managedDependency: CLAWPATCH_MANAGED_DEPENDENCY },
     runnerAgents: CLAWPATCH_RUNNER_AGENTS,
     runnerSelection: 'single',
     connectedAccounts: [], sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
@@ -119,7 +120,7 @@ export const CLAWPATCH_PLUGIN = definePlugin({
   promptAssets: { 'review-prompt': { kind: 'systemPrompt', resource: 'review-prompt-resource', target: { kind: 'agent', agent: 'clawpatch' } } },
   systemTools: { git: { title: 'Git', executableNames: ['git'] } },
   managedDependencies: {
-    'review-executable': {
+    [CLAWPATCH_MANAGED_DEPENDENCY]: {
       title: { key: 'bundledPlugins.reviewSlices.text.clawpatchExecutable', fallback: 'clawpatch executable' }, executable: 'clawpatch',
       platforms: ['linux', 'macos', 'windows'], architectures: ['x64', 'arm64'],
       sources: [{ kind: 'managedJavaScriptPackage', installId: 'dep.review-clawpatch',
