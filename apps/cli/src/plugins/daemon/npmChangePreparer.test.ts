@@ -22,7 +22,8 @@ import {
 
 import { createNpmRegistryHttpsClient, NpmRegistryHttpError, type NpmRegistryArtifactClient } from '@/plugins/distribution/npm/httpsClient';
 import { npmHttpRequestBoundary, npmHttpResponse } from '@/plugins/distribution/testkit/npmHttp';
-import { createTestNpmTarball, sriSha512 } from '@/plugins/distribution/testkit/npmTarball';
+import { createTestNpmTarball, sriSha512, type TestTarEntry } from '@/plugins/distribution/testkit/npmTarball';
+import type { PluginUiArtifactsManifestV2 } from '@happier-dev/protocol/plugins/ui';
 import {
   createPluginRegistryStateStore,
   type PluginRegistryRuntimeCandidate,
@@ -41,6 +42,7 @@ import {PluginCompatibilityProjectionV1Schema} from '@happier-dev/protocol/plugi
 
 import { createDaemonPluginChangeService } from './changeService';
 import { prepareInstallationOnly } from './installationPreparation.testkit';
+import { createPortableCollectionMigrationPackage } from './portableCollectionMigration.testkit';
 import { readPluginManifest } from '@/plugins/manifest/read';
 import type { DaemonPluginChangeService } from './changeService';
 import { resolveInstalledPluginUpdate } from './resolveInstalledUpdate';
@@ -266,6 +268,8 @@ async function createNpmPackageFixture(params: Readonly<{
     optional: readonly unknown[];
   }>;
   contributes?: Readonly<Record<string, unknown>>;
+  generatedUiArtifacts?: PluginUiArtifactsManifestV2;
+  extraEntries?: readonly TestTarEntry[];
   happierEngine?: string;
   includeCompatibilityProjection?: boolean;
   compatibilityProjection?: unknown;
@@ -301,7 +305,7 @@ async function createNpmPackageFixture(params: Readonly<{
     ? undefined
     : params.compatibilityProjection ?? createPluginCompatibilityProjectionV1({
         manifest: PluginManifestV2Schema.parse(manifest),
-        uiArtifacts: { version: 2, entries: [] },
+        uiArtifacts: params.generatedUiArtifacts ?? { version: 2, entries: [] },
       });
   const manifestRaw = JSON.stringify(manifest);
   const archive = await createTestNpmTarball([
@@ -336,6 +340,7 @@ async function createNpmPackageFixture(params: Readonly<{
     },
     { name: 'package/dist/runtimeDependency.mjs', body: 'export const bundledDependency = true;\n' },
     { name: 'package/payload.txt', body: `reviewed bytes ${version}` },
+    ...(params.extraEntries ?? []),
   ]);
   const integrity = params.integrity ?? sriSha512(archive);
   const metadata = {
@@ -3187,6 +3192,48 @@ describe('createDaemonNpmPluginChangePreparer', () => {
     expect(installedPackage.dependencies).toEqual({ 'ordinary-runtime-dependency': '^1.0.0' });
     await expect(readFile(join(installed!.install.installedPath!, 'dist', 'runtimeDependency.mjs'), 'utf8'))
       .resolves.toContain('bundledDependency = true');
+  });
+
+  it('retains the verified Collection migration bundle in a portable npm release', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-npm-collection-home-'));
+    roots.push(happyHomeDir);
+    const migration = createPortableCollectionMigrationPackage('acme.npm-candidate', '1.2.3');
+    const fixture = await createNpmPackageFixture({
+      markerPath: join(happyHomeDir, 'lifecycle-script-ran'),
+      contributes: migration.manifest.contributes,
+      generatedUiArtifacts: migration.generated,
+      extraEntries: migration.entries,
+    });
+    const service = createDaemonPluginChangeService({
+      prepare: prepareInstallationOnly(createDaemonNpmPluginChangePreparer({
+        happyHomeDir,
+        createClient: () => fixture.client,
+        runtimeLifecycle: { prepare: async () => ({ abort: async () => {}, adopt: async () => {} }) },
+      })),
+    });
+    const begun = await service.requestPluginChange({
+      kind: 'installNpm',
+      packageName: fixture.packageName,
+      registryOrigin: 'https://registry.npmjs.org',
+    });
+    expect(begun.kind).toBe('reviewRequired');
+    if (begun.kind !== 'reviewRequired') throw new Error(`Expected npm review, got ${JSON.stringify(begun)}`);
+    await expect(service.decidePluginChange({
+      pendingChangeId: begun.pendingChangeId,
+      decision: 'installAndTrust',
+    })).resolves.toMatchObject({ kind: 'committed' });
+
+    const inventory = await createPluginRegistryStateStore({ happyHomeDir }).readAvailabilityInventory();
+    expect(inventory.releasePublications).toMatchObject([{ facts: {
+      ref: { pluginId: migration.manifest.id, version: fixture.version },
+      uiSlots: ['android', 'ios', 'web'].map(platform => ({
+        contributionId: migration.collectionId,
+        artifactId: migration.graph.artifactId,
+        artifactDigest: migration.graph.digest,
+        artifactGraph: migration.graph,
+        platform,
+      })),
+    } }]);
   });
 
   it('reports outcomeUnknown when an npm generation may be durable but adoption cannot be confirmed', async () => {

@@ -40,6 +40,7 @@ const execFileAsync = promisify(execFile);
 async function createSessionRunnerFixture(input: Readonly<{
   pluginId: string;
   localAgentId?: string;
+  factoryExport?: string;
 }>): Promise<Readonly<{
   rootPath: string;
   entryPath: string;
@@ -49,9 +50,10 @@ async function createSessionRunnerFixture(input: Readonly<{
   const sourceRoot = join(rootPath, 'src');
   await mkdir(sourceRoot, { recursive: true });
   const localAgentId = input.localAgentId ?? 'claude';
+  const factoryExport = input.factoryExport ?? 'createClaudeAgentRuntime';
   const entryPath = join(sourceRoot, 'index.ts');
   await writeFile(entryPath, [
-    "import { createClaudeAgentRuntime } from './runner';",
+    `import { ${factoryExport} } from './runner';`,
     'export const manifest = {',
     '  schemaVersion: 2,',
     `  id: ${JSON.stringify(input.pluginId)},`,
@@ -73,7 +75,7 @@ async function createSessionRunnerFixture(input: Readonly<{
     '  }] },',
     '};',
     'export function activate(api: any) {',
-    `  api.agents.register(${JSON.stringify(localAgentId)}, createClaudeAgentRuntime, {`,
+    `  api.agents.register(${JSON.stringify(localAgentId)}, ${factoryExport}, {`,
     '    sessionRunnerFactory: {',
     "      module: './runner',",
     "      export: 'createClaudeAgentRuntime',",
@@ -93,7 +95,7 @@ async function createSessionRunnerFixture(input: Readonly<{
     '',
   ].join('\n'), 'utf8');
   await writeFile(join(sourceRoot, 'runner.ts'), [
-    'export function createClaudeAgentRuntime() {',
+    `export function ${factoryExport}() {`,
     '  return { sessions: { open() { throw new Error("unused"); } } };',
     '}',
     '',
@@ -143,6 +145,25 @@ describe('plugin author runtime staging authority', () => {
       expect.objectContaining({ id: 'fixture-tools', kind: 'dynamic' }),
     ]);
   });
+  it('refuses staging when a renamed Session runner leaves a stale export in its locator', async () => {
+    const fixture = await createSessionRunnerFixture({
+      pluginId: 'example.renamed-runner',
+      factoryExport: 'createRenamedRuntime',
+    });
+    try {
+      await expect(evaluatePluginAuthorRuntimeStagingSource({
+        locator: fixture.entryPath,
+        rootPath: fixture.rootPath,
+      })).rejects.toMatchObject({
+        code: 'plugin_activation_failed',
+        message: expect.stringContaining('createClaudeAgentRuntime'),
+        details: { cause: { phase: 'activate', code: 'PLUGIN_ACTIVATION_EXPORT_MISSING' } },
+      });
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('activates a development Session runner from the same admitted candidate scope', async () => {
     const pluginId = 'example.development-agent';
     const fixture = await createSessionRunnerFixture({ pluginId });

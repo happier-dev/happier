@@ -50,6 +50,7 @@ import { assertValidAgentRuntime } from '../lifecycle/contributions/targetAgents
 import {
     createHostDeclarativeAcpAgentRuntimeFactory,
 } from './createHostDeclarativeAcpAgentRuntimeFactory';
+import { resolveAgentSessionRunnerFactoryExport } from './resolveAgentSessionRunnerFactoryExport';
 import {
     attestRetainedPluginSource,
     isRunnerPinnedDevelopmentAgentSource,
@@ -203,15 +204,7 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
     const moduleResolutionMs = checkpoint();
     const moduleNamespace = await loadModule(modulePath);
     const moduleLoadMs = checkpoint();
-    const factory = Object.prototype.hasOwnProperty.call(
-        moduleNamespace,
-        fact.locator.export,
-    )
-        ? moduleNamespace[fact.locator.export]
-        : undefined;
-    if (typeof factory !== 'function') {
-        throw new Error('Runner Agent factory export is missing or not callable');
-    }
+    const pluginFactory = resolveAgentSessionRunnerFactoryExport(moduleNamespace, fact.locator.export);
     let externalSessions: AgentExternalSessionsContribution | undefined;
     if (fact.locator.externalSessionsExport !== undefined) {
         const companion = Object.prototype.hasOwnProperty.call(
@@ -232,7 +225,6 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
         catalogProjectionMs, loadMode: fact.loadMode,
     });
     const runtime = readAgentPrimaryRuntime(attested.declaredAgent);
-    const pluginFactory = factory as AgentRuntimeFactory;
     const runtimeFactory = runtime?.kind === 'acp' && runtime.cloud
         ? createHostDeclarativeAcpAgentRuntimeFactory(normalizePluginDeclarativeAcpRuntime(runtime), {
             cloudFactory: pluginFactory,

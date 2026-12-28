@@ -8,6 +8,7 @@ import {
     deriveContributionRegistrationRightsForManifest,
     type ContributionRuntimeRegistration,
 } from '../../api/registrationRightsHost';
+import { resolveAgentSessionRunnerFactoryExport } from '../../runner/resolveAgentSessionRunnerFactoryExport';
 import type { PluginDaemonModuleNamespace } from '../../types';
 import {
     projectPluginFailureDiagnostic,
@@ -72,6 +73,7 @@ async function collectSessionRunnerFactoryRegistrations(params: Readonly<{
             );
         }
         const resolved = await params.resolveRelativeModule(locator.module);
+        resolveAgentSessionRunnerFactoryExport(resolved.module, locator.export);
         facts.push({
             localAgentId: registration.localId,
             locator,

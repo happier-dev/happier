@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
 
-import { derivePluginAccountExecutionArtifactSlots } from '@happier-dev/protocol/plugins/contributions/catalog';
 import type { PluginUiReleaseSlotV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
 import { snapshotPluginReleaseFactsV1, projectPluginMachineUiArtifactV1 } from '@happier-dev/protocol/plugins/availability/v1';
@@ -13,6 +12,7 @@ import { PluginInstallReviewPrincipalDigestSchema, PluginInstallReviewPrincipalP
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { admitDecodedPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import { pluginInstallReviewPrincipalPresentationMatchesDigest } from '../../daemon/installReviewPrincipal';
+import { derivePortablePluginAccountUiArtifactSlots } from '../../availability/releaseFacts';
 import { releaseLessRuntimeMaterializationId } from '../../availability/releaseLessDeclarations';
 
 import type { PluginAccessSelection } from '../install/accessScopeRegistry';
@@ -696,11 +696,11 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     const installedRoot = join(paths.generationsDir, input.generation.immutableGenerationId);
     const { ref, archiveDigestSha256, normalizedManifest, uiSlots } = input.release;
     if (uiSlots.length === 0) return null;
-    const accountSlots = derivePluginAccountExecutionArtifactSlots(normalizedManifest.contributes);
+    const accountSlots = derivePortablePluginAccountUiArtifactSlots(normalizedManifest.contributes);
     const byArtifact = new Map<string, { graph: PluginUiArtifactsManifestEntryV2; slots: PluginUiReleaseSlotV1[] }>();
     for (const slot of uiSlots) {
       if (slot.tier !== 'reactNative' || !slot.artifactGraph || !accountSlots.some(account =>
-        account.releaseContributionId === slot.contributionId && account.registrationRight.target.artifactId === slot.artifactId)) continue;
+        account.contributionId === slot.contributionId && account.artifactId === slot.artifactId)) continue;
       let artifact = byArtifact.get(slot.artifactId);
       if (!artifact) {
         artifact = { graph: slot.artifactGraph, slots: [] };

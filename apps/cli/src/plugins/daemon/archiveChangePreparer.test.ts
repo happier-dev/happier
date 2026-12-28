@@ -28,6 +28,7 @@ import { createHostScmHostingProviderRuntimeServices } from '@/scm/hostingProvid
 import { createDaemonArchivePluginChangePreparer } from './archiveChangePreparer';
 import { createDaemonPluginChangeService } from './changeService';
 import { prepareInstallationOnly } from './installationPreparation.testkit';
+import { installPortableCollectionMigrationArchive } from './portableCollectionMigration.testkit';
 import { resolveInstalledPluginUpdate } from './resolveInstalledUpdate';
 import { inspectPluginSource } from '@/plugins/store/install/source';
 
@@ -909,6 +910,26 @@ describe('createDaemonArchivePluginChangePreparer', () => {
           trustState: 'trusted',
         }],
       });
+  });
+
+  it('publishes the installed Collection migration bundle as a portable release and an Account-hosted source', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-collection-home-'));
+    roots.push(happyHomeDir);
+    const { inventory, collectionId, graph } = await installPortableCollectionMigrationArchive(happyHomeDir);
+    const publication = inventory.releasePublications[0];
+    expect(publication?.sourceClass).toBe('versionedArchive');
+    expect(publication?.facts.collectionContracts).toMatchObject([{ collectionId, schemaVersion: 2 }]);
+    const expectedSlots = ['android', 'ios', 'web'].map(platform => ({
+      contributionId: collectionId,
+      artifactId: graph.artifactId,
+      tier: 'reactNative',
+      artifactDigest: graph.digest,
+      hostUiApiRange: graph.hostUiApiRange,
+      artifactGraph: graph,
+      platform,
+    }));
+    expect.soft(publication?.facts.uiSlots).toEqual(expectedSlots);
+    expect(inventory.accountExecutableSources).toMatchObject([{ artifacts: [{ graph, slots: expectedSlots }] }]);
   });
 
   it('rejects a caller-pinned archive digest mismatch before review or runtime preparation', async () => {

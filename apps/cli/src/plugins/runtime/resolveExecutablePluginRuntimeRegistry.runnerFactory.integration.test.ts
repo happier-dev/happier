@@ -9,7 +9,10 @@ import { readPluginManifest } from '@/plugins/manifest/read';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
-import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
+import {
+    readCurrentCommittedPluginGenerations,
+    readValidatedAgentSessionRunnerFactories,
+} from '@/plugins/store/registry/generationStore';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createCurrentSessionPresentationHost } from '@/session/presentation/currentSessionPresentationService';
@@ -74,11 +77,13 @@ async function createDevelopmentRunnerFixture(input: Readonly<{
     pluginId: string;
     locatorModule: string;
     locatorExport: string;
+    factoryExport?: string;
 }>): Promise<Readonly<{
     happyHomeDir: string;
     pluginRoot: string;
     counterKey: string;
 }>> {
+    const factoryExport = input.factoryExport ?? 'runnerFactory';
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-runner-resolver-home-'));
     const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-runner-resolver-plugin-'));
     const counterKey = `__happier_public_runner_${input.pluginId.replace(/[^a-z0-9]/giu, '_')}`;
@@ -153,7 +158,7 @@ async function createDevelopmentRunnerFixture(input: Readonly<{
             '  sendCalls: 0,',
             '  cancelCalls: 0',
             '};',
-            'export function runnerFactory() {',
+            `export function ${factoryExport}() {`,
             '  runnerState.factoryCalls += 1;',
             '  let sequence = 0;',
             '  const listeners = new Set();',
@@ -213,7 +218,7 @@ async function createDevelopmentRunnerFixture(input: Readonly<{
         join(pluginRoot, 'src', 'dev-daemon.mjs'),
         [
             "import { definePlugin } from '@happier-dev/plugin-sdk';",
-            "import { runnerFactory, runnerState } from './runner/index.mjs';",
+            `import { ${factoryExport}, runnerState } from './runner/index.mjs';`,
             'runnerState.activationCalls += 1;',
             'export const { manifest, activate } = definePlugin({',
             `  id: ${JSON.stringify(input.pluginId)},`,
@@ -233,7 +238,7 @@ async function createDevelopmentRunnerFixture(input: Readonly<{
             '          }',
             '        }',
             '      },',
-            '      factory: runnerFactory,',
+            `      factory: ${factoryExport},`,
             '      sessionRunnerFactory: {',
             `        module: ${JSON.stringify(input.locatorModule)},`,
             `        export: ${JSON.stringify(input.locatorExport)},`,
@@ -309,12 +314,55 @@ describe('production registry session runner factory resolution', () => {
         }
     });
 
+    it('refuses managed activation before publishing a stale Session runner export', async () => {
+        const pluginId = 'acme.runner-resolver.stale-export';
+        const fixture = await createDevelopmentRunnerFixture({
+            pluginId,
+            locatorModule: './runner',
+            locatorExport: 'runnerFactory',
+            factoryExport: 'renamedRunnerFactory',
+        });
+        const paths = resolvePluginStorePaths({ happyHomeDir: fixture.happyHomeDir });
+        const generations = await readCurrentCommittedPluginGenerations(paths, {
+            isolateInvalidInstalledGenerations: false,
+        });
+        const admitted = generations?.generations.get(pluginId);
+        if (!admitted) throw new Error('Expected the installed immutable external generation');
+        const registry = await resolveExecutablePluginRuntimeRegistry({
+            happyHomeDir: fixture.happyHomeDir,
+            pluginIds: [pluginId],
+        });
+        try {
+            expect(registry.targetActivationFacts).toContainEqual(expect.objectContaining({
+                pluginId,
+                status: 'unavailable',
+                diagnostics: [expect.objectContaining({
+                    code: 'plugin_activation_failed',
+                    message: expect.stringContaining('runnerFactory'),
+                    details: { cause: expect.objectContaining({
+                        phase: 'activate',
+                        code: 'PLUGIN_ACTIVATION_EXPORT_MISSING',
+                    }) },
+                })],
+            }));
+            expect(registry.agentRuntimesByAgentId.has(`${pluginId}/${AGENT_ID}`)).toBe(false);
+            await expect(readValidatedAgentSessionRunnerFactories({
+                paths,
+                record: admitted.record,
+            })).rejects.toMatchObject({ code: 'ENOENT' });
+        } finally {
+            await registry.dispose();
+            await removeFixture(fixture);
+        }
+    });
+
     it('opens and disposes a public external Session Agent through its attested runner leaf without a daemon runtime lease', async () => {
         const pluginId = 'acme.public-runner-session';
         const fixture = await createDevelopmentRunnerFixture({
             pluginId,
             locatorModule: './runner',
-            locatorExport: 'runnerFactory',
+            locatorExport: 'renamedRunnerFactory',
+            factoryExport: 'renamedRunnerFactory',
         });
         const activationSource = await readFile(
             join(fixture.pluginRoot, 'src', 'dev-daemon.mjs'),
