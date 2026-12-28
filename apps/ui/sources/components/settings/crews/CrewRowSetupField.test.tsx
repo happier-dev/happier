@@ -42,7 +42,10 @@ const CREW: CrewArtifactV1 = {
 };
 
 /** One Home whose crews and presets are stored by its own HTTP routes; only what the app writes ever appears there. */
-async function openCrew({ background = false, saved = [], gonePreset, goneCrew, childAgent }: { childAgent?: string; background?: boolean; saved?: readonly ProfileRowV1[]; gonePreset?: string; goneCrew?: string } = {}) {
+async function openCrew({ background = false, saved = [], gonePreset, goneCrew, childAgent, builderEngine }: {
+    childAgent?: string; background?: boolean; saved?: readonly ProfileRowV1[]; gonePreset?: string; goneCrew?: string;
+    builderEngine?: string;
+} = {}) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     const store = (id: string, crew: CrewArtifactV1) => artifacts.replaceStoredRow({
@@ -58,7 +61,11 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
         ? { ...row, setup: { kind: 'custom', setup: { ...EMPTY_SESSION_SETUP, preferredAgentTargetKey: childAgent } } } : row) });
     store('website', { name: 'Website', lead: { rowId: 'lead', as: 'session', roleId: 'builder', job: '' }, members: [] });
     const presets: ProfileRowV1[] = [...saved];
-    const promptLibrary = createPromptLibraryCatalogBoundary();
+    const promptLibrary = createPromptLibraryCatalogBoundary(builderEngine ? { records: [{
+        key: 'role-overrides', value: { v: 1, overrides: {
+            builder: { roleId: 'builder', engine: { agentTargetKey: builderEngine } },
+        } },
+    }] } : {});
     const state: { refusePresets: boolean; holdPresets?: Promise<void>; onArtifactCreate?: (id: unknown) => Promise<Response | undefined> } = { refusePresets: false };
     const served = await serveActionHomes({
         homes: [
@@ -170,6 +177,22 @@ it('saves a Custom agent as a preset, uses it in the row, and offers it again fr
     await f.reopen();
     await f.openRow('build');
     expect(f.setupLabel('build')).toBe('Setup: Careful builder');
+});
+
+it('sets a Crew row placement without saving the reader’s personal Role engine', async () => {
+    const builderEngine = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude', sourceKind: 'built_in' });
+    const f = await openCrew({ builderEngine });
+    await f.openRow('build');
+    await f.press('crew.row.build.setup.trigger');
+    await f.press('crew.row.build.setup.custom.open');
+    await f.press('crew.row.build.setup.custom.placement');
+    await f.press('crew.row.build.setup.custom.placement.menu:managed');
+
+    await vi.waitFor(() => {
+        const setup = f.row('build')?.setup;
+        expect(setup).toMatchObject({ kind: 'custom', setup: { placement: { kind: 'managed' } } });
+        expect(setup?.kind === 'custom' && setup.setup.preferredAgentTargetKey).toBeUndefined();
+    });
 });
 
 it.each([{ refused: false }, { refused: true }])('finishes saving a Custom agent as a preset after its row is closed: %o', async ({ refused }) => {

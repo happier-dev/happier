@@ -53,7 +53,7 @@ export function CrewRowSetupField({ row, role, scope, lead, hasChildren, onSelec
     if (editing) return <CustomAgentEditor testID={`${testID}.custom`} scope={scope}
         requireWorkspaceWriteDenial={role?.role.workspaceWrites === 'deny'}
         initialSetup={setup?.kind === 'custom' ? setup.setup
-            : applySetupAuthoringSelection(EMPTY_SESSION_SETUP, roleEngineToSessionSelectionV1(role?.role.engine), Date.now())}
+            : applySetupAuthoringSelection(EMPTY_SESSION_SETUP, roleEngineToSessionSelectionV1(role?.originalRole.engine), Date.now())}
         subtitle={t('crews.usedByRowOnly')} inheritedEngine={{ label: ownLabel, icon: ownEngine.icon }}
         inheritedPlacementLabel={row.as === 'subagent' ? undefined : lead ? t('profiles.launchPlacement.none') : t('crews.sameAsLead')}
         onChange={onSelect} onSavePreset={onSavePreset} onDone={() => onEditingChange(false)} />;

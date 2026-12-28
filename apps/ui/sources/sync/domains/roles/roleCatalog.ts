@@ -37,6 +37,8 @@ export type RoleCatalogEntry = Readonly<{
     source: RoleSourceKind;
     /** The effective Settings-layer role. A disabled role keeps its document so it can be turned back on. */
     role: ResolvedRoleV1;
+    /** The listed Role document before the reader’s own override. */
+    originalRole: RoleArtifactV1;
     /** The reader's own override of a built-in, plugin or shared role; Reset removes it. */
     override?: RoleInstructionsOverrideV1;
     /** Current Artifact revision; viewOnly controls whether it may be written. */
@@ -130,6 +132,7 @@ export function createRoleCatalogProjection(): (input: RoleCatalogInput) => Read
                 roleId: item.roleId,
                 source,
                 role: resolved.selection,
+                originalRole: item.role,
                 ...(override ? { override } : {}),
                 viewOnly: item.viewOnly,
                 migratedFromV0_2: item.migratedFromV0_2,

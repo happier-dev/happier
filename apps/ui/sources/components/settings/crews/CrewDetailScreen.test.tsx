@@ -1,6 +1,7 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { resolveRoleDefinitionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -30,7 +31,7 @@ it('shows inherited Automations on an expanded Session row and leaves one-job ro
             lead: { rowId: 'lead', roleId, as: 'session', job: '' } },
         saved: null,
     }} onCreated={() => {}} onClose={() => {}} roleEntries={[{
-        roleId, source: 'built_in', role: resolved.selection, viewOnly: false, migratedFromV0_2: false,
+        roleId, source: 'built_in', role: resolved.selection, originalRole: BUILT_IN_ROLES_V1[roleId], viewOnly: false, migratedFromV0_2: false,
     }]} rolesStatus="ready" depthLimit={4} />);
 
     expect(view.findByTestId('crew.row.lead.automations')).toBeNull();

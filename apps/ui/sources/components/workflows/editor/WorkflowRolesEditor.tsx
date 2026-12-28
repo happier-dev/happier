@@ -58,8 +58,11 @@ export function WorkflowRolesEditor(props: Readonly<{
         {roleIds.map((roleId) => {
             const pin = roles.find((role) => role.roleId === roleId);
             const entry = catalog.entries.find((candidate) => candidate.roleId === roleId);
-            const effective = resolveRoleSelectionV1({ roleId, settingsRoles: entry ? { [roleId]: entry.role } : {},
-                settingsOverrides: entry?.override ? { [roleId]: entry.override } : {}, workflowRoles: roles });
+            const layers = { roleId, settingsRoles: entry ? { [roleId]: entry.originalRole } : {}, workflowRoles: roles };
+            const authored = resolveRoleSelectionV1(layers);
+            const effective = entry?.override
+                ? resolveRoleSelectionV1({ ...layers, settingsOverrides: { [roleId]: entry.override } })
+                : authored;
             const change = (patch: Partial<Omit<RoleOverrideV1, 'roleId'>>) => {
                 const next = { ...pin, roleId, ...patch };
                 props.onEdit([{ kind: 'upsert_role', role: next }]);
@@ -83,9 +86,9 @@ export function WorkflowRolesEditor(props: Readonly<{
                             }} />
                     </FieldItem>
                 </> : null}
-                {effective.ok ? <>
+                {effective.ok && authored.ok ? <>
                     <FieldItem label={roleDisplayName(effective.selection)}>
-                        <RoleEngineField engine={effective.selection.engine} label={engine?.label ?? null} leading={engine?.icon}
+                        <RoleEngineField engine={authored.selection.engine} label={engine?.label ?? null} leading={engine?.icon}
                             disabled={!editable} onChange={(value) => { if (editable) change({ engine: value }); }} testID={`${prefix}-engine`} />
                     </FieldItem>
                     <SegmentedChoiceItem title={t('roles.settings.runsAsTitle')}
@@ -94,7 +97,7 @@ export function WorkflowRolesEditor(props: Readonly<{
                             { id: 'session', label: describeRoleRunsAs('session') },
                             { id: 'background_run', label: describeRoleRunsAs('background_run') },
                         ]} testIDPrefix={`${prefix}-target`}
-                        onChange={(kind) => change({ runsAs: resolveRoleRunsAsKindV1(kind, effective.selection.runsAs) })} />
+                        onChange={(kind) => change({ runsAs: resolveRoleRunsAsKindV1(kind, authored.selection.runsAs) })} />
                 </> : <Text accessibilityRole="alert" style={styles.primary}>{`${inline?.name ?? roleId} · ${t(catalog.status === 'loading' ? 'common.loading' : 'roles.settings.engineUnavailable')}`}</Text>}
                 {pin && editable ? <RoundButton size="small" display="inverted" title={t(inline ? 'common.remove' : 'roles.session.reset')}
                     testID={`${prefix}-reset`} onPress={() => props.onEdit([{ kind: 'remove_role', roleId }])} /> : null}

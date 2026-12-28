@@ -5,9 +5,7 @@ import { readRoleInlineInstructionsV1, replaceRoleInlineInstructionsV1, roleInst
 import { RoleArtifactV1Schema, resolveRoleRunsAsKindV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode,
   type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type {
-  ResolvedRoleV1,
-  RoleInstructionsOverrideV1} from '@happier-dev/protocol/prompts/roles/rolesV1';
+import type { RoleInstructionsOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import type {
   RoleArtifactV1,
   RoleEngineV1,
@@ -126,10 +124,9 @@ function leave(
  * "Send a copy instead": the role as its portable `role.v1` document — the same body its Artifact
  * holds — handed to the platform's file save or share sheet. No grant is made.
  */
-async function sendRoleCopy(role: ResolvedRoleV1, scope: ServerAccountScope): Promise<void> {
-  const artifact = resolvedRoleToArtifact(role);
+async function sendRoleCopy(role: RoleArtifactV1, scope: ServerAccountScope): Promise<void> {
   try {
-    const result = await executePortableExport('artifact.export', { portable: { kind: 'role', document: artifact } },
+    const result = await executePortableExport('artifact.export', { portable: { kind: 'role', document: role } },
       { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
     if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return;
     if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return;
@@ -229,7 +226,7 @@ const RoleDetail = React.memo(function RoleDetail(
   props: Readonly<{ entry: RoleCatalogEntry }>,
 ) {
   const { entry } = props;
-  const { role } = entry;
+  const { originalRole, role } = entry;
   const router = useRouter();
   const presentEngine = useRoleEnginePresentation();
   const engine = presentEngine(role.engine);
@@ -247,6 +244,7 @@ const RoleDetail = React.memo(function RoleDetail(
     (entry.source === 'user' || entry.source === 'shared') &&
     !entry.viewOnly &&
     entry.revision !== undefined;
+  const roleForEdits = ownRole ? originalRole : role;
   // The crews that start somebody with it: deleting the role leaves them without one.
   const crewActions = useScopedCrewActions(undefined, ownRole);
   const crews = useCrewCollection(crewActions.api, ownRole && crewActions.ready);
@@ -259,11 +257,10 @@ const RoleDetail = React.memo(function RoleDetail(
   const commit = React.useCallback(
     async (patch: RolePatch) => {
       if (ownRole && entry.revision) {
-        const base = resolvedRoleToArtifact(role);
         return reportFailure(
           await roleActions.update(
             entry.roleId,
-            { ...base, ...patch },
+            { ...originalRole, ...patch },
             entry.revision,
           ),
         );
@@ -279,7 +276,7 @@ const RoleDetail = React.memo(function RoleDetail(
       };
       return reportFailure(await roleActions.setOverride(next), false);
     },
-    [entry.override, entry.revision, entry.roleId, ownRole, role],
+    [entry.override, entry.revision, entry.roleId, originalRole, ownRole],
   );
 
   // A user/shared role's id is its Artifact id; the sheet owns grant permissions. Share is the
@@ -300,12 +297,12 @@ const RoleDetail = React.memo(function RoleDetail(
             ),
             linkPath: roleRoute(entry.roleId),
             onSendCopy: () => {
-              void sendRoleCopy(role, scope);
+              void sendRoleCopy(originalRole, scope);
             },
           });
         }
       : null,
-    [engine.label, entry.roleId, entry.source, role],
+    [engine.label, entry.roleId, entry.source, originalRole, role],
   );
   const resetToDefault = React.useCallback(async () => {
     await reportFailure(await roleActions.resetOverride(entry.roleId), false);
@@ -338,7 +335,7 @@ const RoleDetail = React.memo(function RoleDetail(
           if (!scope) return;
           showArtifactCopyDestinationSheet({ scope, copy: async (owner, action) => {
             const body = await prepareTeamArtifactDraft({
-              body: { ...resolvedRoleToArtifact(role), name: t('roles.settings.duplicateName', { name: roleDisplayName(role) }) },
+              body: { ...originalRole, name: t('roles.settings.duplicateName', { name: roleDisplayName(role) }) },
               owner, scope, collect: collectRoleTeamReferencesV1, parse: value => RoleArtifactV1Schema.parse(value),
               isCurrent: action.isCurrent, signal: action.getSignal(),
             });
@@ -372,7 +369,7 @@ const RoleDetail = React.memo(function RoleDetail(
           ]
         : []),
     ],
-    [entry.revision, entry.roleId, entry.source, ownRole, role, router],
+    [entry.revision, entry.roleId, entry.source, originalRole, ownRole, role, router],
   );
 
   const meta: PageHeaderMetaFact[] = [
@@ -458,9 +455,9 @@ const RoleDetail = React.memo(function RoleDetail(
         }
       >
         <RoleInstructionsField
-          value={readRoleInlineInstructionsV1(role.instructions)}
+          value={readRoleInlineInstructionsV1(roleForEdits.instructions)}
           onCommit={(text) => {
-            void commit({ instructions: replaceRoleInlineInstructionsV1(role.instructions, text) });
+            void commit({ instructions: replaceRoleInlineInstructionsV1(roleForEdits.instructions, text) });
           }}
         />
       </ItemGroup>
@@ -482,7 +479,7 @@ const RoleDetail = React.memo(function RoleDetail(
           rightElement={
             <RoleEngineField
               testID="settings.roles.detail.engine.field"
-              engine={role.engine}
+              engine={roleForEdits.engine}
               label={engine.label}
               leading={engine.icon}
               pending={engine.pending}
@@ -520,7 +517,7 @@ const RoleDetail = React.memo(function RoleDetail(
           ]}
           onChange={(kind) => {
             const runsAs: RoleRunsAsV1 =
-              resolveRoleRunsAsKindV1(kind, role.runsAs);
+              resolveRoleRunsAsKindV1(kind, roleForEdits.runsAs);
             void commit({ runsAs });
           }}
         />}
@@ -588,7 +585,7 @@ const RoleDetail = React.memo(function RoleDetail(
       {role.runsAs.kind === 'session' ? (
         <ReusableAutomationsSection
           testID="settings.roles.detail.automations"
-          automations={role.automations}
+          automations={roleForEdits.automations}
           onChange={async (automations) => {
             if (!(await commit({ automations }))) return false;
           }}

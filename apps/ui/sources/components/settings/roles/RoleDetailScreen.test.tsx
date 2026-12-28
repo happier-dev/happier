@@ -7,7 +7,8 @@ import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactO
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { RoleArtifactV1Schema, type RoleArtifactV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
-import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ROLE_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { RoleOverrideRecordV1Schema } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -390,6 +391,27 @@ describe('Settings › Roles detail', () => {
         expect(reopened.tree.findByTestId('new-session-trigger-popover-prompt')?.props.value).toBe(prompt);
     });
 
+    it('adds an Automation to the shared Role while preserving the original list and the reader override', async () => {
+        const id = await sharedRole('edit');
+        const shared = SessionInitialTriggerV1Schema.parse({
+            target: { kind: 'workflow', ref: 'builtin:review-and-converge' },
+            trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'firstMatch' } },
+            onComplete: { kind: 'originating_session' },
+        });
+        const personal = { ...shared, trigger: { ...shared.trigger, enabled: false } };
+        await saveRole({ automations: [shared] }, id);
+        await act(async () => { await setOverride({ roleId: id, automations: [personal] }); });
+        const screen = await renderRole(id);
+        await screen.pressByTestIdAsync('settings.roles.detail.automations.open');
+        await screen.pressByTestIdAsync('new-session-triggers-add');
+        await act(async () => { screen.tree.changeTextByTestId('new-session-automation-then', 'Summarize what changed'); });
+        await screen.pressByTestIdAsync('new-session-automation-add');
+        await vi.waitFor(() => expect(storedRole(id).automations).toEqual([
+            shared, expect.objectContaining({ target: expect.objectContaining({ kind: 'inline' }) }),
+        ]));
+        expect(overrides()[id]?.automations).toEqual([personal]);
+    });
+
     it('sets up an Automation on the computer the Role chooses its Agents from', async () => {
         const { TriggerPopover } = await import('@/components/workflows/triggers/TriggerPopover');
         const machine = createMachineFixture({ activeAt: Date.now(), access: createPlainMachineRowFixture({
@@ -528,9 +550,60 @@ describe('Settings › Roles detail', () => {
         await act(async () => { screen.findByTestId('settings.roles.detail.instructions')!.props.onBlur(); });
         await vi.waitFor(() => expect(access === 'view' ? overrides()[id]?.instructionsOverride : storedRole(id).instructions).toEqual(roleInstructionsFromTextV1('Reader instructions')));
         if (access === 'view') expect(storedRole(id).instructions).toEqual(ownRole.instructions);
-        else expect(storedRole(id).secondOpinion).toBe('encouraged');
+        expect(storedRole(id).secondOpinion).toBe(ownRole.secondOpinion);
+        expect(overrides()[id]?.secondOpinion).toBe('encouraged');
         await screen.pressByTestIdAsync('settings.roles.detail.instructions.reset');
         await vi.waitFor(() => expect(overrides()[id]).toBeUndefined());
+        expect(storedRole(id).secondOpinion).toBe(ownRole.secondOpinion);
+        if (access === 'edit') {
+            const saved = home.artifacts.read(id)!;
+            await screen.unmount();
+            await act(async () => {
+                await home.dispose();
+                await restoreRoleHome('account-b');
+                home.artifacts.replaceStoredRow(saved);
+                home.artifacts.seedAccountGrant(id, home.scope.accountId, 'view');
+            });
+            const secondReader = await renderRole(id);
+            expect(secondReader.getTextContent()).toContain('Reader instructions');
+            expect(secondReader.findAll(node => node.props?.testIDPrefix === 'settings.roles.detail.secondOpinion')[0]?.props.value)
+                .toBe(ownRole.secondOpinion);
+        }
+    });
+    it('replaces shared instruction text while preserving the original references and the reader override', async () => {
+        const id = await sharedRole('edit');
+        const reference = { kind: 'reference', scope: 'user_prompt', id: 'checklist-entry', enabled: true,
+            ref: { kind: 'doc', artifactId: 'shared-checklist' } } as const;
+        await saveRole({ instructions: [...ownRole.instructions, reference] }, id);
+        const personal = [...roleInstructionsFromTextV1('Personal instructions'),
+            { ...reference, ref: { kind: 'doc' as const, artifactId: 'personal-checklist' } }];
+        await act(async () => { await setOverride({ roleId: id, instructionsOverride: personal }); });
+        const screen = await renderRole(id);
+        await screen.pressByTestIdAsync('settings.roles.detail.instructions.read');
+        expect(screen.findByTestId('settings.roles.detail.instructions')!.props.value).toBe(readRoleInlineInstructionsV1(ownRole.instructions));
+        await act(async () => { screen.findByTestId('settings.roles.detail.instructions')!.props.onChangeText('Updated shared instructions'); });
+        await act(async () => { screen.findByTestId('settings.roles.detail.instructions')!.props.onBlur(); });
+        await vi.waitFor(() => expect(storedRole(id).instructions).toEqual([
+            ...roleInstructionsFromTextV1('Updated shared instructions'), reference,
+        ]));
+        expect(overrides()[id]?.instructionsOverride).toEqual(personal);
+        await screen.pressByTestIdAsync('settings.roles.detail.instructions.reset');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Updated shared instructions'));
+    });
+    it('sets a Workflow Role pin without copying the reader’s personal run intent', async () => {
+        const { WorkflowRolesEditor } = await import('@/components/workflows/editor/WorkflowRolesEditor');
+        const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
+        const id = await sharedRole('view');
+        await act(async () => { await setOverride({ roleId: id, runsAs: { kind: 'background_run', intent: 'review' } }); });
+        const onEdit = vi.fn();
+        const draft = { ...createWorkflowEditorDraft({ draftId: 'role-workflow', name: 'Release' }), roles: [{ roleId: id }] };
+        const screen = await renderScreen(<WorkflowRolesEditor draft={draft} prefix="workflow" onEdit={onEdit} />);
+        const target = `workflow-role-${id}-target:background_run`;
+        await vi.waitFor(() => expect(screen.findHostByTestId(target)).toBeTruthy());
+        await screen.pressByTestIdAsync(target);
+        expect(onEdit).toHaveBeenLastCalledWith([{ kind: 'upsert_role', role: {
+            roleId: id, runsAs: { kind: 'background_run', intent: 'task' },
+        } }]);
     });
     it('edits a daemon-contributed plugin role only through the reader override', async () => {
         const machine = createMachineFixture({ activeAt: Date.now(), access: createPlainMachineRowFixture({
@@ -589,8 +662,10 @@ describe('Settings › Roles detail', () => {
         expect(sheet.chrome.subtitle).toContain('roles.settings.runsAsSession');
         expect(home.artifacts.list()).toEqual(before);
     });
-    it('exports a copy as the portable role document through the browser download boundary', async () => {
-        const screen = await renderRole();
+    it('exports the original shared role through the file download boundary', async () => {
+        const id = await sharedRole('view');
+        await act(async () => { await setOverride({ roleId: id, secondOpinion: 'encouraged' }); });
+        const screen = await renderRole(id);
         await act(async () => { await shareButton(screen)!.props.onPress(); });
         const blobs: Blob[] = [];
         const downloaded: string[] = [];
@@ -651,8 +726,10 @@ describe('Settings › Roles detail', () => {
     });
 
     it('copies a saved role to a Team and back to Yours without editing either source', async () => {
-        const original = home.artifacts.read(roleId);
-        const source = storedRole();
+        const sourceId = await sharedRole('view');
+        await act(async () => { await setOverride({ roleId: sourceId, secondOpinion: 'encouraged' }); });
+        const original = home.artifacts.read(sourceId);
+        const source = storedRole(sourceId);
         async function copyRole(sourceId: string, ownerId: string) {
             const before = home.artifacts.list();
             const screen = await renderRole(sourceId);
@@ -674,14 +751,14 @@ describe('Settings › Roles detail', () => {
             await vi.waitFor(() => expect(router.replace).toHaveBeenLastCalledWith(`/settings/roles/${created.id}`));
             return created;
         }
-        const teamCopy = await copyRole(roleId, teamOwner.teamId);
+        const teamCopy = await copyRole(sourceId, teamOwner.teamId);
         expect(teamCopy.owner).toEqual(teamOwner);
-        expect(storedRole(teamCopy.id).instructions).toEqual(source.instructions);
+        expect(storedRole(teamCopy.id)).toEqual({ ...source, name: 'roles.settings.duplicateName' });
         const personalCopy = await copyRole(teamCopy.id, 'yours');
         expect(personalCopy.ownerAccountId).toBe(home.scope.accountId);
         expect(storedRole(personalCopy.id).instructions).toEqual(source.instructions);
         expect(home.artifacts.read(teamCopy.id)).toEqual(teamCopy);
-        expect(home.artifacts.read(roleId)).toEqual(original);
+        expect(home.artifacts.read(sourceId)).toEqual(original);
     });
 
     it('asks the maker before omitting a private reference from a Team copy', async () => {
