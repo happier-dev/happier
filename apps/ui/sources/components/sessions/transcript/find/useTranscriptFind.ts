@@ -6,7 +6,7 @@ import type { TranscriptHistoryState } from '../source/types';
 import { isMessageOnSessionSeqAxis } from '../viewport/jump/host/useTranscriptJumpHost';
 import type { TranscriptJumpResult, TranscriptJumpTarget } from '../viewport/jump/transcriptJumpTargetTypes';
 import { projectTranscriptFindText, type TranscriptFindTextBlock, type TranscriptFindTextContext } from './transcriptFindText';
-import { createTranscriptFindRowStore, type TranscriptFindRowSnapshot, type TranscriptFindSourceRange } from './transcriptFindRowStore';
+import { createTranscriptFindRowStore, type TranscriptFindRow, type TranscriptFindSourceRange } from './transcriptFindRowStore';
 import { resolveTranscriptFindCoverage } from './transcriptFindCoverage';
 
 export type TranscriptFindMatch = Readonly<{ messageId: string; blockId: string; start: number; end: number; message: Message }>;
@@ -62,7 +62,7 @@ type MessageProjection = Readonly<{
     matchKey: string;
     ranges: readonly (readonly (readonly [number, number])[])[];
     matchedBlocks: readonly PrecomputedBlockMatches[];
-    baseRow: TranscriptFindRowSnapshot | null;
+    baseRow: TranscriptFindRow | null;
 }>;
 
 function computeMatchSpans(
@@ -92,7 +92,7 @@ function computeMatchSpans(
 function buildMessageMatchData(
     blocks: readonly TranscriptFindTextBlock[],
     ranges: readonly (readonly (readonly [number, number])[])[],
-): Readonly<{ matchedBlocks: readonly PrecomputedBlockMatches[]; baseRow: TranscriptFindRowSnapshot | null }> {
+): Readonly<{ matchedBlocks: readonly PrecomputedBlockMatches[]; baseRow: TranscriptFindRow | null }> {
     const matchedBlocks: PrecomputedBlockMatches[] = [];
     const rowBlocks: { id: string; sourceRanges: readonly TranscriptFindSourceRange[] }[] = [];
     for (let index = 0; index < blocks.length; index += 1) {
@@ -123,7 +123,7 @@ function buildHighlightedRow(
     projection: MessageProjection,
     activeMatch: TranscriptFindMatch,
     requestId: number,
-): TranscriptFindRowSnapshot | null {
+): TranscriptFindRow | null {
     if (projection.matchedBlocks.length === 0) return null;
     const blocks = projection.matchedBlocks.map((entry) => {
         if (entry.blockId !== activeMatch.blockId) {
@@ -180,7 +180,7 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
     // current message rows in O(1).
     const projections = new Map<string, MessageProjection>();
     let incompleteProjectionCount = 0;
-    const publishedRows = new Map<string, TranscriptFindRowSnapshot>();
+    const publishedRows = new Map<string, TranscriptFindRow>();
     let publishedCurrentMessageId: string | null = null;
 
     function setProjection(messageId: string, nextProjection: MessageProjection) {

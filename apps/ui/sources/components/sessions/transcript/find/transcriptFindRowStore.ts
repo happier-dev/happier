@@ -1,16 +1,20 @@
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 export type TranscriptFindSourceRange = FindTextRange;
-export type TranscriptFindRowSnapshot = Readonly<{
+export type TranscriptFindRow = Readonly<{
     blocks: readonly Readonly<{ id: string; sourceRanges: readonly TranscriptFindSourceRange[] }>[];
     reveal?: Readonly<{ blockId: string; requestId: number }>;
 }>;
 
+export type TranscriptFindRowSnapshot = TranscriptFindRow & Readonly<{
+    ranges(blockId: string): readonly TranscriptFindSourceRange[] | undefined;
+}>;
+
 export type TranscriptFindRowStore = ReturnType<typeof createTranscriptFindRowStore>;
 
-function equalRow(a: TranscriptFindRowSnapshot | undefined, b: TranscriptFindRowSnapshot | undefined): boolean {
-    if (a === b) return true;
-    if (!a || !b || a.blocks.length !== b.blocks.length) return false;
+function equalRow(a: TranscriptFindRow, b: TranscriptFindRow): boolean {
     if (a.reveal?.blockId !== b.reveal?.blockId || a.reveal?.requestId !== b.reveal?.requestId) return false;
+    if (a.blocks === b.blocks) return true;
+    if (a.blocks.length !== b.blocks.length) return false;
     return a.blocks.every((block, index) => {
         const next = b.blocks[index];
         return next !== undefined && block.id === next.id && block.sourceRanges.length === next.sourceRanges.length
@@ -25,13 +29,22 @@ function equalRow(a: TranscriptFindRowSnapshot | undefined, b: TranscriptFindRow
 export function createTranscriptFindRowStore() {
     let rows = new Map<string, TranscriptFindRowSnapshot>();
     const listeners = new Map<string, Set<() => void>>();
-    const publish = (next: ReadonlyMap<string, TranscriptFindRowSnapshot>) => {
+    const publish = (next: ReadonlyMap<string, TranscriptFindRow>) => {
         const changed: string[] = [];
         const reconciled = new Map<string, TranscriptFindRowSnapshot>();
         for (const [id, row] of next) {
             const previous = rows.get(id);
-            if (equalRow(previous, row)) reconciled.set(id, previous!);
-            else { reconciled.set(id, row); changed.push(id); }
+            if (previous && equalRow(previous, row)) {
+                reconciled.set(id, previous);
+                continue;
+            }
+
+            const rangesByBlockId = new Map<string, readonly TranscriptFindSourceRange[]>();
+            for (const { id: blockId, sourceRanges } of row.blocks) {
+                if (!rangesByBlockId.has(blockId)) rangesByBlockId.set(blockId, sourceRanges);
+            }
+            reconciled.set(id, { ...row, ranges: (blockId) => rangesByBlockId.get(blockId) });
+            changed.push(id);
         }
         for (const id of rows.keys()) if (!next.has(id)) changed.push(id);
         rows = reconciled;

@@ -91,7 +91,7 @@ export const ToolDiffView = React.memo<ToolDiffViewProps>(({
         return buildToolFileDiffLines({ oldText, newText, unifiedDiff }, find.active, intraLineDiff);
     }, [newText, oldText, unifiedDiff, reviewCommentsEnabled, find.active, intraLineDiff]);
     const findProps = React.useMemo(() => find.active && findBlockPrefix ? toolDiffFindProps(codeLines, findBlockPrefix, find.ranges) : undefined,
-        [codeLines, find.active, find.blocks, findBlockPrefix]);
+        [codeLines, find.active, find.ranges, findBlockPrefix]);
     const reviewControls = useCodeLinesReviewComments({
         enabled: reviewCommentsEnabled,
         filePath: normalizedFilePath ?? '',

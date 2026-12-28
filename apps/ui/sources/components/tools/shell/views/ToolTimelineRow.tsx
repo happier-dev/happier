@@ -490,7 +490,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         density: density,
         icon: icon,
         ...resolveToolTimelineHeaderText(headerModel, asksPermissionHere ? 'full' : effectiveDetailLevel),
-        findBlocks: find?.blocks,
+        findRanges: find?.ranges,
         findRevealBlockId: find?.reveal?.blockId,
         subtitleWraps: asksPermissionHere ? 'whole' : readHappierActionCallId(toolForRendering.name, toolForRendering.input) !== null,
         statusText: headerStatusText,

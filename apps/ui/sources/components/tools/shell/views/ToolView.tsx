@@ -153,7 +153,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     React.useEffect(() => {
         if (findRevealId !== undefined) setIsExpanded(true);
     }, [findRevealId]);
-    const findRanges = (blockId: string) => find?.blocks.find((block) => block.id === blockId)?.sourceRanges;
+    const findRanges = (blockId: string) => find?.ranges(blockId);
     const {
         toolViewDetailLevelDefault,
         toolViewDetailLevelDefaultLocalControl,

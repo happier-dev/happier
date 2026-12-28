@@ -1000,7 +1000,7 @@ function TranscriptTextNoticeRow(props: Readonly<{
 }>) {
   const transcriptSource = useSessionTranscriptSource();
   const find = useTranscriptFindRow(props.message.id);
-  const findSourceRanges = find?.blocks.find((block) => block.id === 'text')?.sourceRanges;
+  const findSourceRanges = find?.ranges('text');
   const repeatCount = useTranscriptRuntimeIssueRepeatCount(props.message.id);
   const sessionRestart = transcriptSource.useSessionRestart?.();
   const runtimeIssue = props.tone === 'failure' && props.message.kind === 'agent-text' ? readRuntimeIssueMessageMeta(props.message.meta) : null;
@@ -1084,7 +1084,7 @@ function UserTextBlock(props: {
   const transcriptTextStyle = useTranscriptMarkdownTextStyle();
   const find = useTranscriptFindRow(props.message.id);
   const findActive = useTranscriptFindActive();
-  const findSourceRanges = find?.blocks.find((block) => block.id === 'text')?.sourceRanges;
+  const findSourceRanges = find?.ranges('text');
   const { isHovered: isMessageHovered, hoverProps } = useRowActionHoverHost();
   const [isActionRowFocused, setIsActionRowFocused] = React.useState(false);
   const handleActionsFocus = React.useCallback(() => setIsActionRowFocused(true), []);
@@ -1514,7 +1514,7 @@ function AgentTextBlock(props: {
   const transcriptTextStyle = useTranscriptMarkdownTextStyle();
   const find = useTranscriptFindRow(props.message.id);
   const findActive = useTranscriptFindActive();
-  const findSourceRanges = find?.blocks.find((block) => block.id === 'text')?.sourceRanges;
+  const findSourceRanges = find?.ranges('text');
   const findRevealId = find?.reveal?.blockId === 'text' ? find.reveal.requestId : undefined;
   React.useEffect(() => {
     if (findRevealId !== undefined && props.message.isThinking) setThinkingExpandedRef.current(true);

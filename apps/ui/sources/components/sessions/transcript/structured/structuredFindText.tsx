@@ -38,7 +38,7 @@ export function useStructuredFindState() {
     const row = useTranscriptFindRow(messageId);
     const findActive = useTranscriptFindActive();
     return {
-        ranges: (blockId: string) => row?.blocks.find((block) => block.id === blockId)?.sourceRanges,
+        ranges: (blockId: string) => row?.ranges(blockId),
         revealBlockId: row?.reveal?.blockId,
         revealRequestId: row?.reveal?.requestId,
         active: Boolean(row?.blocks.length),

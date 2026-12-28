@@ -67,7 +67,7 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
     compactPath?: string | null;
     wrapTitle?: boolean;
     wrapPathDetail?: boolean;
-    findBlocks?: TranscriptFindRowSnapshot['blocks'];
+    findRanges?: TranscriptFindRowSnapshot['ranges'];
     findRevealBlockId?: string;
     subtitle?: string | null;
     /**
@@ -99,7 +99,6 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
     disclosure?: ToolTimelineRowHeaderDisclosure | null;
 }) {
     const { theme } = useUnistyles();
-    const findRanges = (blockId: string) => props.findBlocks?.find((block) => block.id === blockId)?.sourceRanges;
 
     const compactPath = props.findRevealBlockId ? null : props.compactPath;
     const showSubtitleInline = !compactPath && Boolean(props.subtitle && String(props.subtitle).trim().length > 0);
@@ -195,7 +194,7 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
                             style={[styles.title, styles.titleCompact, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'title', state: 'default' })]}
                             value={compactPath.replaceAll('\\', '/')}
                             accessibilityLabel={compactPath === props.title ? props.title : `${props.title} ${compactPath}`}
-                            highlightRanges={findRanges(compactPath === props.title ? 'tool-title' : 'tool-subtitle')}
+                            highlightRanges={props.findRanges?.(compactPath === props.title ? 'tool-title' : 'tool-subtitle')}
                         />
                     ) : (
                         <Text
@@ -203,17 +202,17 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
                             style={[styles.title, showSubtitleInline || showStatusInline ? styles.titleBesideDetail : null, props.density === 'compact' ? styles.titleCompact : null, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'title', state: 'default' })]}
                             numberOfLines={props.wrapTitle || props.findRevealBlockId === 'tool-title' ? undefined : 1}
                         >
-                            {findRanges('tool-title')?.length ? <FindHighlightedText text={props.title} ranges={findRanges('tool-title')} /> : props.title}
+                            {props.findRanges?.('tool-title')?.length ? <FindHighlightedText text={props.title} ranges={props.findRanges?.('tool-title')} /> : props.title}
                         </Text>
                     )}
                     {showSubtitleInline ? (
                         <Text {...{ dataSet: themeSurfaceDataSet('tool-row', 'detail', 'default') }} style={[styles.subtitleInline, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'detail', state: 'default' })]} numberOfLines={props.findRevealBlockId === 'tool-subtitle' ? undefined : subtitleWraps === 'whole' ? undefined : subtitleWraps ? 3 : 1}>
-                            {findRanges('tool-subtitle')?.length ? <FindHighlightedText text={props.subtitle!} ranges={findRanges('tool-subtitle')} /> : props.subtitle}
+                            {props.findRanges?.('tool-subtitle')?.length ? <FindHighlightedText text={props.subtitle!} ranges={props.findRanges?.('tool-subtitle')} /> : props.subtitle}
                         </Text>
                     ) : null}
                     {showStatusInline ? (
                         <Text {...{ dataSet: themeSurfaceDataSet('tool-row', 'detail', 'default') }} style={[styles.statusInline, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'detail', state: 'default' })]} numberOfLines={props.findRevealBlockId === 'tool-status' ? undefined : 1}>
-                            {' · '}{findRanges('tool-status')?.length ? <FindHighlightedText text={props.statusText!} ranges={findRanges('tool-status')} /> : props.statusText}
+                            {' · '}{props.findRanges?.('tool-status')?.length ? <FindHighlightedText text={props.statusText!} ranges={props.findRanges?.('tool-status')} /> : props.statusText}
                         </Text>
                     ) : null}
                 </View>
