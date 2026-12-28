@@ -141,7 +141,7 @@ describe('TabBarNewSessionButton', () => {
         // Everything inside fills that square; nothing re-derives its own size.
         expect(views.slice(1).filter((view) => flatten(view.props.style).aspectRatio !== undefined)).toHaveLength(0);
         const surface = views.find((view) => view !== views[0] && flatten(view.props.style).borderWidth !== undefined);
-        expect(flatten(surface?.props.style)).toMatchObject({ flex: 1 });
+        expect(flatten(surface?.props.style)).toMatchObject({ flexGrow: 1, flexShrink: 1, flexBasis: 'auto' });
     });
 });
 
