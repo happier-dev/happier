@@ -167,7 +167,7 @@ describe('public-profile media admission', () => {
             expect(normalized.code.match(/@media not\s*\(min-width:640px\)\{\.public-profile-wide\{display:none\}\.public-profile-phone\{display:block\}\}/)?.[0]).toBeDefined();
             expect(first.body).toContain('Ada &lt;Painter&gt; · Local collection');
             expect(first.body).not.toContain('data:image/png;base64,');
-            const images = new Set([...first.body.matchAll(/\/prefix\/@delivery_owner\/background\?[^"\s,]+/g)].map(match => match[0].replaceAll('&amp;', '&')));
+            const images = new Set([...first.body.matchAll(/\/prefix\/@delivery_owner\/background\?[^"\s,]+?(?=&quot;|["\s,])/g)].map(match => match[0].replaceAll('&amp;', '&')));
             expect(images.size).toBe(8);
             const dimensions = await Promise.all([...images].map(async source => {
                 const image = new URL(source, env.HAPPIER_PUBLIC_SERVER_URL);
