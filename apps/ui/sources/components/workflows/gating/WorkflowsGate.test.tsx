@@ -7,14 +7,18 @@ import {
     createHomeGovernanceHarness,
     installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
-const routerPush = vi.hoisted(() => vi.fn());
+const { routerPush, route } = vi.hoisted(() => ({
+    routerPush: vi.fn(),
+    route: { params: {} as Record<string, string> },
+}));
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ router: { push: routerPush } }).module;
+    return createExpoRouterMock({ params: () => route.params, router: { push: routerPush } }).module;
 });
 
 vi.mock('react-native-unistyles', async () => {
@@ -47,6 +51,7 @@ beforeEach(async () => {
 
 afterEach(() => {
     standardCleanup();
+    route.params = {};
     routerPush.mockReset();
     vi.restoreAllMocks();
 });
@@ -177,7 +182,75 @@ describe('WorkflowsGate', () => {
             reason: 'workflows.destination.gate.dependencyBody',
         });
         local.props.action.onPress();
-        expect(routerPush).toHaveBeenCalledWith('/settings/features?setting=features.workflows');
+        expect(routerPush).toHaveBeenCalledWith(`/settings/features?serverId=${encodeURIComponent(serverId)}&setting=features.workflows`);
+    });
+
+    it('recovers the addressed Workflows switch with All Homes selected', async () => {
+        const serverUrl = 'https://workflow-gate.example';
+        const accountId = 'gate-account';
+        const otherUrl = 'https://workflows-unavailable.example';
+        await publishFeatures(true);
+        const other = await homes.addHome({
+            name: 'Unavailable Home', serverUrl: otherUrl,
+            accountId: 'other-account', active: false,
+        });
+        answerFeatures(other, { body: createRootLayoutFeaturesResponse({ features: {
+            workflows: { enabled: false }, automations: { enabled: false },
+        } }) });
+        const settingsHttp = createAccountSettingsHttpBoundary({ serverUrl, initialAccounts: [{
+            accountId, snapshot: { version: 1, content: { t: 'plain', v: {
+                featureToggles: { automations: false },
+                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+            } } },
+        }] });
+        homes.answer(serverId, '/v1/account/encryption/currentness', {
+            body: (await import('@/dev/testkit/fixtures/accountEncryptionCurrentness')).createPlainAccountEncryptionCurrentnessFixture(),
+        });
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        homes.answer(serverId, '/v1/account/profile', { body: { ...profileDefaults, id: accountId } });
+        const connection = await restoreServerAccountForTest({
+            serverUrl, accountId, additionalRequestOrigins: [otherUrl],
+            request: async (url, init) => settingsHttp.handle(url, init) ?? await homes.request(url, init),
+        });
+        try {
+            const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            await getServerFeaturesSnapshot({ serverId, force: true });
+            await getServerFeaturesSnapshot({ serverId: other, force: true });
+            const { selectAllHomes } = await import('@/sync/domains/server/selection/homeViewSelectionState');
+            const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+            const { getStorage } = await import('@/sync/domains/state/storage');
+            await selectAllHomes({ scope: 'device' });
+            await vi.waitFor(() => expect(getStorage().getState().settings.featureToggles.automations).toBe(false));
+            route.params = { serverId };
+            const tree = await renderGate('destination');
+            tree.root.findByProps({ testID: 'workflows-gate-local' }).props.action.onPress();
+            await act(async () => tree.unmount());
+
+            const href = routerPush.mock.calls[0]?.[0];
+            expect(typeof href).toBe('string');
+            route.params = Object.fromEntries(new URL(href, 'https://app.example').searchParams);
+            const { WorkspaceRouteBody } = await import('@/app/(app)/settings/features');
+            const settings = await renderScreen(<WorkspaceRouteBody />);
+            const toggle = settings.findAllByTestId('settings-feature-toggle-workflows')
+                .find(node => typeof node.props.onValueChange === 'function');
+            expect(toggle?.props.value).toBe(false);
+            expect(toggle?.props.disabled).toBe(false);
+            await act(async () => toggle!.props.onValueChange(true));
+            await vi.waitFor(() => expect(getStorage().getState().settings.featureToggles.automations).toBe(true));
+            await settings.unmount();
+
+            route.params = { serverId };
+            const reopened = await renderGate('destination');
+            expect(reopened.root.findByProps({ testID: 'workflows-allowed-child' })).toBeDefined();
+            await act(async () => reopened.unmount());
+            route.params = { serverId: other };
+            const unavailable = await renderGate('destination');
+            expect(unavailable.root.findByProps({ testID: 'workflows-gate-disabled' }).props.action).toBeUndefined();
+            await act(async () => unavailable.unmount());
+            expect(getActiveServerId()).toBe(serverId);
+        } finally {
+            await connection.dispose();
+        }
     });
 
     it('offers the destination repair on the home that also governs triggers', async () => {

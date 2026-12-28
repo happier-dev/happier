@@ -40,7 +40,7 @@ export function WorkflowsGate(props: Readonly<{
 
     if (access.kind === 'locallyDisabled') {
         const destination = props.surface === 'destination';
-        const settingHref = resolveFeatureToggleHref('workflows', experimentsEnabled);
+        const settingHref = resolveFeatureToggleHref('workflows', experimentsEnabled, access.serverId);
         return (
             <SurfaceStateCard replacesContent
                 testID="workflows-gate-local"

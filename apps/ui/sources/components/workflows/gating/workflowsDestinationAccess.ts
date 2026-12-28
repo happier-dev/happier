@@ -44,8 +44,10 @@ export function resolveWorkflowsDestinationAccess(input: Readonly<{
 }
 
 /** The destination reads Workflows at the same runtime or addressed-Home scope as its gate. */
-export function useWorkflowsDestinationAccess(exactServerId?: string | null): WorkflowsDestinationAccess {
-    const activeServerId = useActiveServerSnapshot().serverId;
+export function useWorkflowsDestinationAccess(
+    exactServerId?: string | null,
+): WorkflowsDestinationAccess & Readonly<{ serverId: string }> {
+    const activeServerId = useActiveServerSnapshot(!exactServerId).serverId;
     const serverId = exactServerId ?? activeServerId;
     const scope = exactServerId ? { scopeKind: 'spawn' as const, serverId } : undefined;
     const workflows = useFeatureDecision('workflows', scope ?? { scopeKind: 'runtime' });
@@ -60,7 +62,7 @@ export function useWorkflowsDestinationAccess(exactServerId?: string | null): Wo
         if (settledRef.current?.serverId !== serverId || settledRef.current.access !== access) {
             settledRef.current = { serverId, access };
         }
-        return access;
     }
-    return settledRef.current?.serverId === serverId ? settledRef.current.access : access;
+    const currentAccess = settledRef.current?.serverId === serverId ? settledRef.current.access : access;
+    return React.useMemo(() => ({ ...currentAccess, serverId }), [currentAccess, serverId]);
 }
