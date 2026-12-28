@@ -10,6 +10,7 @@ import { describeRetention, describeRetentionPolicy, formatRetentionDuration } f
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { InputHintsSchema, LocalizedInputHintsSchema, normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
+import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { PLUGIN as E2B_PLUGIN } from '../../../../../../../packages/plugins/machine-e2b/src/manifest';
 import { CRABBOX_PLUGIN } from '../../../../../../../packages/plugins/machine-crabbox/src/manifest';
 import { DEVCONTAINER_PLUGIN } from '../../../../../../../packages/plugins/devcontainer/src/manifest';
@@ -53,13 +54,14 @@ describe('saved image roles', () => {
 });
 
 describe('the declared billing of a provider that also makes machines elsewhere', () => {
-    const descriptor = CRABBOX_PLUGIN.manifest.contributes?.machineProvisioners?.find(entry => entry.id === 'crabbox');
+    const descriptor = MachineProvisionerContributionV1Schema.parse(
+        CRABBOX_PLUGIN.manifest.contributes?.machineProvisioners?.find(entry => entry.id === 'crabbox'),
+    );
     it.each([
         ['nothing is chosen', {}, 'unpriced'],
         ['a cloud way is chosen', { transport: 'direct', backendId: 'aws' }, 'unpriced'],
         ['the managing computer is chosen', { transport: 'direct', backendId: 'local-container' }, 'local'],
     ])('answers when %s', (_case, choices, kind) => {
-        if (!descriptor) throw new Error('Missing provisioner declaration');
         const receipt = buildManagedConfigurationReceipt({ providerTitle: 'Crabbox', declaredBilling: readDeclaredManagedBilling(descriptor, choices),
             launch: { provider: { pluginId: CRABBOX_PLUGIN.manifest.id, localId: 'crabbox' }, schemaVersion: 1, name: 'Guest', choices } });
         expect(receipt.cost?.kind).toBe(kind);

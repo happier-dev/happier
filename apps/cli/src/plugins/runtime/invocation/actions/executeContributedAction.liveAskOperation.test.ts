@@ -233,7 +233,9 @@ const allowsSql = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [
 
 async function guestAgentRunsSql(mode: 'read' | 'write', level: DatabaseMachineLocalAgentAccessV1 | typeof closed = closed,
   { actionsSettings = normalizeActionsSettingsV1({ v: 1 }), session }: Readonly<{
-    actionsSettings?: ReturnType<typeof normalizeActionsSettingsV1>; session?: Partial<ActionExecutorContext> }> = {}) {
+    actionsSettings?: ReturnType<typeof normalizeActionsSettingsV1>;
+    session?: Pick<ActionExecutorContext, 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfile'>;
+  }> = {}) {
   const pluginId = savedConnection.pluginId;
   const scope = { accountId: 'member', machineId: 'machine' };
   const authorization = memberRequest('agent-call');

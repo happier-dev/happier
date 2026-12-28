@@ -61,7 +61,7 @@ import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugi
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { MachinePresetItemV1Schema, MachineSetupV1Schema, type MachinePresetItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
-import type { MachinePresetEditContinuation, MachinePresetEditDraft } from './machinePresetEditDraft';
+import type { MachinePresetEditDraft } from './machinePresetEditDraft';
 import { type PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { defineProtocolObject, defineProtocolNumber, defineProtocolString, defineProtocolUnion, defineProtocolLiteral } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
@@ -3858,7 +3858,7 @@ describe('mounted managed configurator', () => {
   });
 
   /** P20.9: an Add-to-Preset continuation reopens the one existing editor; only its explicit Save writes. */
-  async function mountContinuation(host: string, item: MachinePresetEditContinuation['item']) {
+  async function mountContinuation(host: string, item: ReturnType<typeof appOrSoftware>) {
     const initial = await mountAddRoute(host);
     const serverId = route.params.serverId!;
     await initial.unmount();

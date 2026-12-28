@@ -958,7 +958,7 @@ describe('editor workflow composer', () => {
                 expect(target?.admission.status).toBe('allowed');
                 await act(async () => expect(await runtime.perform(source, target!.targetId)).toEqual({ status: 'applied' }));
                 expect(ids(screen)).toEqual(['second', 'first']);
-                const compareAction = screen.root.findByType(WorkflowEditorBody).props.menuActions.find((action: { id: string }) => action.id === 'compareFile');
+                const compareAction = screen.root.findByType(WorkflowEditorBody).props.menuActions?.find(action => action.id === 'compareFile');
                 if (!compareAction) throw new Error('Expected the compare action');
                 expect(compareAction.disabled).toBe(false);
                 await act(async () => compareAction.onSelect());
@@ -1027,7 +1027,9 @@ describe('editor workflow composer', () => {
             expect(writes).toMatchObject([{ workflow, expectedHash: opened.digest, definition: { blocks: [{ id: 'saved-visual-step' }] } }]);
             const saved = body().props.draftStore.get();
             await act(async () => body().props.onChange({ ...saved, blocks: [{ ...saved.blocks[0]!, id: 'next-visual-step' }] }));
-            await act(async () => body().props.menuActions.find((action: { id: string }) => action.id === 'yaml').onSelect());
+            const yamlAction = body().props.menuActions?.find(action => action.id === 'yaml');
+            if (!yamlAction) throw new Error('Expected the YAML editor action');
+            await act(async () => yamlAction.onSelect());
             const editor = () => screen.root.findByType(CodeEditor);
             await waitForHomeGovernance(() => expect(editor().props.value).toContain('id: next-visual-step'));
             await act(async () => editor().props.onChange(yaml));
@@ -1371,7 +1373,9 @@ describe('editor workflow composer', () => {
                 await screen.pressByTestIdAsync('workflow-repository-editor:steps');
                 await waitForHomeGovernance(() => expect(body().props.draftStore.get().name).toBe(document.title));
                 expect(body().props.description).toBe(document.description);
-                await act(async () => body().props.menuActions.find((action: { id: string }) => action.id === 'yaml').onSelect());
+                const yamlAction = body().props.menuActions?.find(action => action.id === 'yaml');
+                if (!yamlAction) throw new Error('Expected the YAML editor action');
+                await act(async () => yamlAction.onSelect());
                 await waitForHomeGovernance(() => expect(editor().props.value).toBe(repaired));
                 // A remounted physical editor needs its own ready handshake.
                 await act(async () => emit('ready', {}));
@@ -1410,21 +1414,26 @@ describe('editor workflow composer', () => {
             if (scenario === 'enables Run after direct Save') {
                 // The person's own saved file with nothing to choose starts on this one press.
                 const editorState = workspace!.state;
-                const editorTabId = editorState.groups[editorState.focusedGroupId].activeTabId;
+                const editorTabId = editorState.groups[editorState.focusedGroupId]?.activeTabId;
+                if (!editorTabId) throw new Error('Expected an active editor tab');
                 await screen.pressByTestIdAsync('workflow-repository-editor:run');
                 await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
                 expect(startRequests()[0]).toMatchObject({ source: { kind: 'repo', workflow } });
                 await waitForHomeGovernance(() => {
                     const state = workspace!.state;
-                    expect(state.tabs[state.groups[state.focusedGroupId].activeTabId].target.params.runId).toBe(startRequests()[0]!.runId);
+                    const activeTabId = state.groups[state.focusedGroupId]?.activeTabId;
+                    const runTab = activeTabId ? state.tabs[activeTabId] : undefined;
+                    expect(runTab?.target.params).toMatchObject({ runId: startRequests()[0]!.runId });
                 });
                 await act(async () => {
                     const state = workspace!.state;
-                    workspace!.navigationForTab(state.groups[state.focusedGroupId].activeTabId).back();
+                    const activeTabId = state.groups[state.focusedGroupId]?.activeTabId;
+                    if (!activeTabId) throw new Error('Expected an active run tab');
+                    workspace!.navigationForTab(activeTabId).back();
                 });
                 await waitForHomeGovernance(() => {
                     const state = workspace!.state;
-                    expect(state.groups[state.focusedGroupId].activeTabId).toBe(editorTabId);
+                    expect(state.groups[state.focusedGroupId]?.activeTabId).toBe(editorTabId);
                     expect(editor().props.value).toBe(repaired);
                 });
                 return;
@@ -1607,9 +1616,9 @@ describe('editor workflow composer', () => {
         const builtin = resolveBuiltinWorkflowDefinitionV1('repository-review')!.definition;
         const directory = '/prepared/hunt-repository';
         applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [
-            { v: 1, id: 'first-checkout', serverId: appliedHome.serverId, machineId: 'machine-1', rootPath: directory,
+            { id: 'first-checkout', serverId: appliedHome.serverId, machineId: 'machine-1', rootPath: directory,
                 label: null, createdAtMs: 1, lastOpenedAtMs: null },
-            { v: 1, id: 'second-checkout', serverId: appliedHome.serverId, machineId: 'machine-1', rootPath: '/edited/hunt-repository',
+            { id: 'second-checkout', serverId: appliedHome.serverId, machineId: 'machine-1', rootPath: '/edited/hunt-repository',
                 label: null, createdAtMs: 1, lastOpenedAtMs: null },
         ] });
         const definition = source === 'default' ? { ...builtin, inputs: builtin.inputs.map(input => input.name === 'cwd'
@@ -1954,7 +1963,7 @@ describe('editor workflow composer', () => {
         } satisfies WorkflowBlock;
         const later = {
             ...first, id: 'later', name: 'Review notes', document: { ...first.document, text: 'Review the notes' },
-            input: [{ kind: 'result', producer: { blockId: first.id, scope: { kind: 'current' } } }],
+            input: [{ kind: 'result', producer: { blockId: first.id, scope: { kind: 'current' } }, path: [] }],
         } satisfies WorkflowBlock;
         const nested = { ...first, id: 'nested', name: 'Check the review' };
         const definition = createWorkflowDefinitionFixture({

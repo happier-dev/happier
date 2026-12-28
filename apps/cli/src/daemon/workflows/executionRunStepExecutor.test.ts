@@ -772,7 +772,7 @@ describe('workflow detached Execution Run step executor', () => {
             });
           },
         });
-        const buildContext: WorkflowActionExecutor['buildContext'] = execution => ({
+        const buildContext: WorkflowActionExecutor['buildContext'] = async execution => ({
           ...buildWorkflowActionContext(execution), serverId: 'home', runtimeAccountId: 'account-1', defaultSessionId: 'origin',
           sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
         });
