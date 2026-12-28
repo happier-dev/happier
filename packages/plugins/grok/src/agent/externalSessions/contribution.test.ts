@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { appendFile, chmod, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +26,27 @@ async function setup() {
 }
 
 describe('registered Grok native history', () => {
+  it('finds multiline text across legacy blocks with a working raw prefilter', async () => {
+    const f = await setup();
+    await f.writeRecords([{ type: 'assistant', content: [
+      { type: 'text', text: 'one part' }, { type: 'text', text: 'two parts' },
+    ] }]);
+    const unsupported = await createGrokNativeHistoryFixture(join(f.root, '..', '..'), '22222222-2222-4222-8222-222222222222');
+    await unsupported.writeRecords([{ type: 'reasoning', content: 'unsupported content' }]);
+    const run = vi.fn<AgentExternalSessionsInvocation['ripgrep']['run']>(async ({ args, paths }) => {
+      const result = spawnSync('rg', [...args, '--', ...paths], { encoding: 'utf8' });
+      if (result.error) throw result.error;
+      if (result.status === null) throw new Error('ripgrep did not exit normally');
+      return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr };
+    });
+    const request = { ...f.request, ripgrep: { run }, searchTarget: 'content' as const };
+    const single = await f.reader.listCandidates({ ...request, searchTerm: 'one part' });
+    expect(single).toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: f.id }], contentCoverage: 'complete' } });
+    expect(run).toHaveResolvedWith(expect.objectContaining({ exitCode: 0 }));
+    expect(await f.reader.listCandidates({ ...request, searchTerm: 'one part\ntwo parts' }))
+      .toMatchObject({ ok: true, value: { candidates: [{ remoteSessionId: f.id }], contentCoverage: 'partial' } });
+  });
+
   it('matches metadata within a field without stitching together a title and path', async () => {
     const f = await setup();
     for (const searchTerm of ['NATIVE CONVERSATION', 'LONG-CWD', f.id]) {
