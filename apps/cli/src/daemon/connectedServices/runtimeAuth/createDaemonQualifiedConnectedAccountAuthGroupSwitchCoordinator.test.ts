@@ -643,6 +643,63 @@ describe('createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator', () =
         expect(effects).toEqual([]);
     });
 
+    it.each(['quota reset', 'plan refusal'] as const)('settles a plan refusal with a backup %s', async backup => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000);
+        const resetAtMs = 180_000;
+        const modelId = 'restricted-model';
+        const groupId = 'fallbacks';
+        const serviceId = buildQualifiedPluginContributionKey(service);
+        const sessionId = 'plan-recovery-session';
+        let currentGroup = group({ activeConnectedAccountId: 'primary', generation: 7, runtimeStateRevision: 3 });
+        currentGroup = { ...currentGroup, members: currentGroup.members.map(member =>
+            isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === 'backup'
+                ? QualifiedConnectedAccountGroupMemberV4Schema.parse({ ...member, state: backup === 'quota reset'
+                    ? { lastFailureKind: 'usage_limit', quotaExhaustedUntilMs: resetAtMs, providerResetsAtMs: resetAtMs }
+                    : { modelUnavailableUntilMsByModelId: { [modelId]: resetAtMs } } })
+                : member) };
+        const coordinator = createPoolWakeCoordinator({ poolService: service, groupId,
+            accountUsageStore: createProviderAccountUsageStore(), readGroup: () => currentGroup,
+            writeGroup: next => { currentGroup = next; } });
+        const classification: ConnectedServiceRuntimeFailureClassification = {
+            kind: 'plan', limitCategory: 'plan_invalid', serviceId, groupId, profileId: 'primary',
+            resetsAtMs: null, retryAfterMs: null, quotaScope: 'model', providerLimitId: modelId,
+            action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+            runtimeIssueFingerprint: 'plan:restricted-model',
+        };
+        const recover = async () => ({ status: 'switch_attempted' as const, result: await coordinator.switchAfterClassifiedFailure({
+            serviceId: service, groupId, sessionId, reason: classification.kind, observedProfileId: classification.profileId,
+            limitCategory: classification.limitCategory, quotaScope: classification.quotaScope, providerLimitId: modelId,
+        }) });
+        const wakeAtMs: number[] = [];
+        const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: Date.now, recover: async () => {
+            wakeAtMs.push(Date.now());
+            return await recover();
+        } });
+        try {
+            const intake = await scheduler.beginClassifiedFailure({ sessionId, classification, resumePromptMode: 'standard' });
+            if (intake.status !== 'scheduled') throw new Error('Expected the Session to enter recovery');
+            const result = await recover();
+            expect(result.result).toMatchObject({ status: 'no_eligible_member', groupExhausted: true,
+                excluded: expect.arrayContaining([expect.objectContaining({ profileId: 'backup', retryAtMs: resetAtMs,
+                    reason: backup === 'quota reset' ? 'quota_exhausted' : 'plan_unavailable' })]) });
+            const settled = await scheduler.settleResultByKey({ sessionId, serviceId, groupId, profileId: classification.profileId,
+                expectedAttemptId: intake.attemptId, result, classificationFailureKind: classification.kind, classificationResetsAtMs: null });
+            if (backup === 'quota reset') {
+                expect(settled).toMatchObject({ status: 'waiting', nextRetryAtMs: resetAtMs });
+            } else {
+                expect(settled).toMatchObject({ status: 'cancelled', terminalReason: 'no_eligible_member', nextRetryAtMs: null });
+            }
+            await vi.advanceTimersByTimeAsync(resetAtMs - Date.now() - 1);
+            expect(wakeAtMs).toEqual([]);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(wakeAtMs).toEqual(backup === 'quota reset' ? [resetAtMs] : []);
+        } finally {
+            scheduler.dispose();
+            vi.useRealTimers();
+        }
+    });
+
     const currentAccountRecovery = {
         Codex: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, providerId: 'openai-codex',
             meterId: 'five_hour', organization: null },

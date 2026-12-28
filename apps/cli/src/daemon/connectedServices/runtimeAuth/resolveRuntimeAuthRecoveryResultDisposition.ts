@@ -132,18 +132,15 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
         return { kind: 'temporary_retry_handoff', status: outer.status, ready: isLocallyCompleteWithoutProof(input.result) };
     }
 
-    // An entitlement refusal has no reset to wait for: when no member can serve
-    // the requested model, the typed refusal surfaces instead of a durable wait.
-    const currentMemberHasIndependentWait = readString(switchResult.activeProfileId) !== null
-        && readString(switchResult.activeProfileId) !== readString(input.classificationProfileId)
-        && Array.isArray(switchResult.excluded)
-        && switchResult.excluded.some(entry => isRecord(entry)
-            && entry.profileId === switchResult.activeProfileId
-            && entry.reason !== 'plan_unavailable'
-            && resolveEarliestFutureWaitCandidateMs([readNonNegativeNumber(entry.retryAtMs)], input.nowMs) !== null);
-    if (switchResult.status === 'no_eligible_member' && input.classificationFailureKind === 'plan'
-        && !currentMemberHasIndependentWait) {
-        return { kind: 'terminal', reason: 'no_eligible_member' };
+    // A plan refusal can recover when a different member's limit clears.
+    if (switchResult.status === 'no_eligible_member' && input.classificationFailureKind === 'plan') {
+        const excluded = Array.isArray(switchResult.excluded) ? switchResult.excluded : [];
+        const nextRetryAtMs = resolveEarliestFutureWaitCandidateMs(excluded.map(entry =>
+            isRecord(entry) && entry.profileId !== input.classificationProfileId && entry.reason !== 'plan_unavailable'
+                ? readNonNegativeNumber(entry.retryAtMs) : null), input.nowMs);
+        return nextRetryAtMs === null
+            ? { kind: 'terminal', reason: 'no_eligible_member' }
+            : { kind: 'durable_wait', reason: 'no_eligible_member', nextRetryAtMs };
     }
     if (switchResult.status === 'quota_proof_unavailable') {
         return { kind: 'durable_wait', reason: 'quota_proof_unavailable', nextRetryAtMs: resolveEarliestFutureWaitCandidateMs([readNonNegativeNumber(switchResult.retryAtMs)], input.nowMs)
