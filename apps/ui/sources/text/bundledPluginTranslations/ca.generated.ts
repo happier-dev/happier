@@ -3799,6 +3799,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.designs": "Dissenys",
   "plugins.design.ui.designsAppearOnTheNewSessions": "Els dissenys apareixen al tauler de la sessió nova.",
   "plugins.design.ui.designsCreated": "S’han creat {count} dissenys",
+  "plugins.design.ui.designsNotReviewed": "Sense revisió: {designs}.",
   "plugins.design.ui.desktop": "Ordinador",
   "plugins.design.ui.detach": "Desvincula",
   "plugins.design.ui.detachedFromLibrary": "Desvinculat de la biblioteca",

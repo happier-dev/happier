@@ -3799,6 +3799,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.designs": "Дизайны",
   "plugins.design.ui.designsAppearOnTheNewSessions": "Дизайны появятся на доске новой сессии.",
   "plugins.design.ui.designsCreated": "Создано дизайнов: {count}",
+  "plugins.design.ui.designsNotReviewed": "Без проверки: {designs}.",
   "plugins.design.ui.desktop": "Компьютер",
   "plugins.design.ui.detach": "Отсоединить",
   "plugins.design.ui.detachedFromLibrary": "Отсоединено от библиотеки",
