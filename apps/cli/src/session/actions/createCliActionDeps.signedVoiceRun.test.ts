@@ -280,7 +280,8 @@ it.each(['missing Run', 'settled Codex Run'] as const)('carries signed Side Ques
         });
     }
     const request = { runId, actionId: SIDE_QUESTION_PROMOTE_ACTION_ID };
-    const envelope = { v: 1 as const, requestId: 'side-question-promotion', target, input: { sessionId, ...request } };
+    const input = { sessionId, ...request };
+    const envelope = { v: 1 as const, requestId: 'side-question-promotion', target, input };
     const serverHttpBaseUrl = 'https://side-question-promotion.example.test';
     const features = FeaturesResponseSchema.parse({
         features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } },
@@ -318,10 +319,6 @@ it.each(['missing Run', 'settled Codex Run'] as const)('carries signed Side Ques
         accountEncryptionMode: 'plain', serverIdentityId: serverId, machineId: target.machineId, installationId,
         actionId, requestId: envelope.requestId, target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     }, { input: envelope.input });
-    const authorization = sealExternalActionRequesterAccountContextV1({ authorization: root,
-        credentials: { token }, invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
-        purpose: { kind: 'machine_rpc', method, params: request }, ...installationRecipientFixture(keys), randomBytes,
-    });
     const receiver = createExecutionRunRpcActionExecutor({
         manager, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true,
         context: { sessionId, cwd: stateDir, serverId, machineId: target.machineId, runtimeAccountId: 'owner' },
@@ -345,7 +342,11 @@ it.each(['missing Run', 'settled Codex Run'] as const)('carries signed Side Ques
     currentnessServer.url = currentnessChannel.serverUrl;
     onTestFinished(() => { currentnessServer.url = null; return currentnessChannel.close(); });
     const replies: unknown[] = [];
+    let homeReachable = fixture === 'missing Run';
     deliver = async packet => {
+        if (!homeReachable) {
+            return { ok: false, errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, error: 'Home temporarily unavailable', effectAttempted: false };
+        }
         const execution = packet.externalActionExecution;
         if (!execution) return { ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN };
         const verified = await verifyExternalActionMachineRpcExecution(execution, packet);
@@ -362,17 +363,45 @@ it.each(['missing Run', 'settled Codex Run'] as const)('carries signed Side Ques
         externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: keys.secretKey,
         resolveServerFeaturesSnapshot: () => ({ status: 'ready', features }),
     });
-    const result = await deps.executionRunAction!(sessionId, request, {
-        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner',
-        externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+    const invocation = { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } } as const;
+    const requester = await admitRequesterAccountActionContext({ authorization: root, credentials, invocation,
+        serverId, serverIdentityId: serverId, serverHttpBaseUrl, isCurrent: async () => true });
+    if (!requester) throw new Error('Expected real requester Account admission');
+    onTestFinished(() => requester.dispose());
+
+    const authorization = await projectExternalActionRequesterHttpAuthorization({
+        authorization: requester.authorization, serverId, serverIdentityId: serverId, serverHttpBaseUrl,
+        target, installationId, privateKey: keys.secretKey, rootAdmitted: true,
     });
+    if (!authorization) throw new Error('Expected the admitted requester HTTP projection');
+    const executor = createActionExecutor(deps);
+    const context: ActionExecutorContext = {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'owner',
+        actionRequestId: envelope.requestId, serverId, serverIdentityId: serverId, bypassApprovals: true,
+        externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+    };
+    if (fixture === 'settled Codex Run') {
+        await expect(executor.execute(actionId, input, context)).resolves.toMatchObject({
+            ok: false, errorCode: 'execution_run_target_unavailable',
+        });
+        expect(manager.getPublic(runId)).toMatchObject({ runId, status: 'succeeded' });
+        expect(manager.getPublic(runId)?.promoted).not.toBe(true);
+        expect(replies).toHaveLength(0);
+        homeReachable = true;
+    }
+
+    const result = await executor.execute(actionId, input, context);
+    const scopedMethod = `${sessionId}:${method}`;
+    expect(packets.map(packet => packet.method), JSON.stringify(result)).toEqual(
+        fixture === 'settled Codex Run' ? [scopedMethod, scopedMethod] : [scopedMethod],
+    );
     if (fixture === 'missing Run') {
         expect(replies[0], JSON.stringify({ result, method: packets[0]?.method })).toMatchObject({
             ok: false, errorCode: 'execution_run_not_found', error: 'Not found',
         });
-        expect(result).toMatchObject({ ok: false, code: 'execution_run_not_found', message: 'Not found' });
+        expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_not_found', error: 'Not found' });
     } else {
-        expect(result, JSON.stringify({ result, reply: replies[0] })).toMatchObject({ ok: true, data: { result: { runId, promoted: true } } });
+        expect(result, JSON.stringify({ result, reply: replies[0] })).toMatchObject({ ok: true, result: { ok: true, result: { runId, promoted: true } } });
         expect(manager.getPublic(runId)).toMatchObject({ runId, promoted: true, status: 'succeeded' });
     }
 });

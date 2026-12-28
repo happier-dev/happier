@@ -608,7 +608,11 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           };
           const capability = await checkDetachedExecutionRunProtocolV2(deps, sessionId, nestedActionOptions, { startAndWait: false });
           if (!capability.ok) return capability;
-          const res = await deps.executionRunAction(sessionId, { runId: data.runId, actionId: data.actionId, input: data.input }, capability.opts);
+          const res = await deps.executionRunAction(sessionId, {
+            runId: data.runId,
+            actionId: data.actionId,
+            ...(data.input === undefined ? {} : { input: data.input }),
+          }, capability.opts);
           return completeExecutionRunServiceActionResult(actionId, res);
         }
   return null;
