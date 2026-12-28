@@ -304,6 +304,7 @@ await vi.hoisted(async () => {
         }).module,
     });
 });
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 // The unified search owner consumes real store hooks; partial store mocks can
 // deadlock their dependency cycle and cannot characterize the content boundary.
 vi.unmock('@/sync/domains/state/storage');
@@ -2341,6 +2342,50 @@ describe('ExternalSessionsBrowseScreen', () => {
         });
         expect(linkEnsureSpy).not.toHaveBeenCalled();
         expect(routerPushSpy).not.toHaveBeenCalled();
+    });
+
+    it('closes the fullscreen Resume Browse picker from its phone header', async () => {
+        const { Dimensions, Text, TextInput, View } = await import('react-native');
+        const { ModalProvider, useVisibleModalKind } = await import('@/modal/ModalProvider');
+        const { Modal } = await import('@/modal/ModalManager');
+        const modalBoundary = await import('@/modal');
+        const { openExternalSessionsResumeIdPickerModal } = await import('./openExternalSessionsResumeIdPickerModal');
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const resolved = vi.fn();
+        function Draft() {
+            const modalKind = useVisibleModalKind();
+            const [resumeId, setResumeId] = React.useState('');
+            return <View>
+                <Text>{modalKind === null ? 'Draft available' : 'Draft covered'}</Text>
+                <TextInput testID="draft-resume-id" value={resumeId} onChangeText={setResumeId} />
+            </View>;
+        }
+
+        try {
+            const screen = await renderScreen(<ModalProvider><Draft /></ModalProvider>);
+            await act(async () => screen.changeTextByTestId('draft-resume-id', 'existing-resume-id'));
+            vi.mocked(modalBoundary.Modal.show).mockImplementationOnce(Modal.show);
+            await act(async () => {
+                void openExternalSessionsResumeIdPickerModal({
+                    lockScope: {
+                        machineId: 'machine-1',
+                        serverId: home.homes.focused!.id,
+                        providerId: 'codex',
+                        source: { kind: 'codexHome', home: 'user' },
+                    },
+                }).then(resolved);
+            });
+
+            expect(screen.getTextContent()).toContain('Draft covered');
+            const close = screen.findByTestId('external-sessions-browse-close');
+            expect(close).not.toBeNull();
+            await screen.pressByTestIdAsync('external-sessions-browse-close');
+            expect(resolved).toHaveBeenCalledExactlyOnceWith(null);
+            expect(screen.getTextContent()).toContain('Draft available');
+            expect(screen.findByTestId('draft-resume-id')?.props.value).toBe('existing-resume-id');
+        } finally {
+            dimensions.mockRestore();
+        }
     });
 
     it('fences a stale-scope candidate press before it picks a remote session id', async () => {
