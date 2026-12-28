@@ -166,6 +166,9 @@ function HomeCertificateMappingReviewSheet(props: ReviewProps & CustomModalInjec
                     {group.status === 'needs_attention' && !startsFingerprints ? (
                         <Text variant="meta" style={styles.secondary}>{t('homeGovernance.certificate.mappingReview.disconnectInstead')}</Text>
                     ) : null}
+                    {group.status === 'needs_attention' ? (
+                        <Text variant="meta" style={styles.secondary}>{t('homeGovernance.certificate.mappingReview.earlierChoice')}</Text>
+                    ) : null}
                 </View>
             ))}
             {impactChanged || pageFailed ? (

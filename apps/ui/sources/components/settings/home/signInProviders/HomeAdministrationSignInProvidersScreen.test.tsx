@@ -1124,6 +1124,7 @@ describe('Certificate on Sign-in platforms', () => {
         expect(lines('member-aaaaa')).toContain(`${REVIEW}.${relink}`);
         expect(lines('member-ccccc')).toContain(`${REVIEW}.${lastLogin}`);
         expect(screen.getTextContent().includes(`${REVIEW}.disconnectInstead`)).toBe(instead);
+        expect(screen.getTextContent()).toContain(`${REVIEW}.earlierChoice`);
         expect(lines('member-aaaaa')).toContain('accountDisplay.unnamed');
         expect(lines('member-aaaaa')).not.toEqual(lines('member-bbbbb'));
 
