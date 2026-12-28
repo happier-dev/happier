@@ -9,6 +9,8 @@ afterEach(() => vi.unstubAllGlobals());
 it.each([
     ['/ingest/e/', 'https://eu.i.posthog.com/e/'],
     ['/ingest/static/array.js', 'https://eu-assets.i.posthog.com/static/array.js'],
+    ['/ingest//other.example/page?v=1', 'https://eu.i.posthog.com//other.example/page?v=1'],
+    ['/ingest/\\other.example/page?v=1', 'https://eu.i.posthog.com//other.example/page?v=1'],
 ])('forwards %s to PostHog without visitor credentials', async (path, target) => {
     const upstream = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }));
     vi.stubGlobal('fetch', upstream);
