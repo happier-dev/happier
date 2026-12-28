@@ -606,12 +606,15 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             requesterAccountId ?? null, request.sourceInstanceId, checkId]);
                         for (const check of checks) unfinishedObservations.get(observationKey(check.checkId))?.();
                         const environment = await readEnvironment(subject.environmentId, signal);
-                        // Built-in endpoint/Domain probes run from the Environment controller.
-                        // Contributed checks own their saved observer placement (for example a
-                        // collector); the adopted source already admits that observer.
-                        if (environment.environment.controllerMachineId !== observer.machineId
-                            && checks.some(check => !contributions.has(check.checkId))) {
-                            return unavailable('health_check_subject_mismatch');
+                        // Unbound built-in endpoints still run from the controller. A Domain
+                        // probe uses the saved source's admitted watcher and the Domain's vantage.
+                        if (environment.environment.controllerMachineId !== observer.machineId) {
+                            for (const check of checks) {
+                                if (check.binding.kind === 'healthCheck' && !contributions.has(check.checkId)) {
+                                    leaveUnread(check, 'health_check_subject_mismatch');
+                                }
+                            }
+                            if (checks.every(check => unread.has(check.checkId))) return unavailable('health_check_subject_mismatch');
                         }
                         const domainBindings: Readonly<{ domainId: string; targetLinkId: string }>[] = [];
                         for (const check of checks) {
@@ -662,6 +665,9 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             const memberTargets = service && check.kind.localId === 'http' && check.binding.kind === 'environmentHealth'
                                 && current.targetLink.targetKind === 'ownServer'
                                 && current.targetLink.id === environment.environment.runtimeTargetLinkId
+                                && (observer.machineId === environment.environment.controllerMachineId
+                                    || current.targetLink.members.some(member => member.state === 'active'
+                                        && member.machineId === observer.machineId && member.installationId === observer.installationId))
                                 && (current.domain.state === 'active' || current.domain.state === 'warning')
                                 ? current.targetLink.members.flatMap(member => {
                                     if (member.state !== 'active') return [];

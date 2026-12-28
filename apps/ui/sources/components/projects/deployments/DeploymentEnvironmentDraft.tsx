@@ -916,15 +916,15 @@ export const DeploymentEnvironmentDraft = React.memo(
     const caretakerMachines = React.useMemo(() => {
       if (lookedAfterMachineId === null) return undefined;
       const others = (allMachines ?? [])
-        .filter((entry) => entry.id !== lookedAfterMachineId && answers(entry))
+        .filter((entry) => entry.id !== lookedAfterMachineId)
         .map((entry) => ({
           id: entry.id,
           name: getMachineDisplayName(entry, allMachines ?? []),
-          online: true,
+          online: answers(entry),
         }));
       if (others.length === 0) return undefined;
       return lookedAfterMachineName !== null
-        ? [...others, { id: lookedAfterMachineId, name: lookedAfterMachineName, online: lookedAfterMachineOnline }]
+        ? [{ id: lookedAfterMachineId, name: lookedAfterMachineName, online: lookedAfterMachineOnline }, ...others]
         : others;
     }, [allMachines, answers, lookedAfterMachineId, lookedAfterMachineName, lookedAfterMachineOnline]);
     const alwaysOn = useAlwaysOnLookAfter({ serverId: props.lifetime?.scope.serverId ?? null, machine: lookedAfterMachine,
@@ -1246,6 +1246,8 @@ export const DeploymentEnvironmentDraft = React.memo(
             ...(onPlatform && platformTarget ? { intendedPlatform: { pluginId: platformTarget.pluginId, localId: platformTarget.targetId } } : {}),
             ...(onPlatform ? { controllerMachineId: place.machine.id } : {
               firstTargetLink: { machines: [{ machineId: place.machine.id, installationId: place.installationId }] },
+              ...(alwaysOn.selectedCaretakerMachineId && alwaysOn.selectedCaretakerMachineId !== place.machine.id
+                ? { healthObserverMachineId: alwaysOn.selectedCaretakerMachineId } : {}),
               ...deploymentManagedRetention(retention),
             }),
           }), undefined, stepped ? confirmFromPress : createFromReview, !stepped || !props.catalogApp);

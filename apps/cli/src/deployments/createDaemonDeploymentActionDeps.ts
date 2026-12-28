@@ -107,7 +107,7 @@ import type { HostActionOperationRuntime } from '@/daemon/actionOperations/creat
 import { buildDeploymentChildMachineReadProof, callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { createExternalActionAuthorizedRequestHeaders, createExternalActionMachineRpcExecution,
     ExternalActionInstalledMachineUnavailableSchema, isReviewedDeploymentChild,
-    readExternalActionInstalledMachineResult } from '@/api/externalActionExecutionAuthorization';
+    readExternalActionInstalledMachineResult, resolveExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 import { retainLocalDeploymentChildContext } from '@/api/deploymentChildExecutionAuthorization';
 import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -190,6 +190,7 @@ import { openDeploymentReceiptForHost, readDeploymentReceiptForHost, readDeploym
     type DeploymentLiveReferencesForHost } from './readReceiptForHost';
 import { readDeploymentCreationDefaultInputsForHost, prepareDeploymentCreationDefaultsForHost, prepareDeploymentEnvironmentDefaultsForHost,
     readDeploymentDefaultsAccountSnapshot, type DeploymentCreationDefaultRequestForHost } from './readCreationDefaultsForHost';
+import { listCurrentAccountMachines, readCurrentAccountPluginMaterializations } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { prepareNativeDomainHealthEnrollment } from './healthChecks/domainHealthEnrollment';
 import { createEnvironmentCreatePlannerForHost, resolveEnvironmentCreateCopyForHost,
@@ -2913,7 +2914,28 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                     open: (id, current) => open(id, current, artifactAuthorization(current, 'deployments.environments.update')) });
                                 return { channels: preview.creationDefaults.values.alertChannels ?? [], phases: ['open', 'recovered'] as ('open' | 'recovered')[] };
                             }),
-                            async resolveWatcher() {
+                            async resolveWatcher(machineId, admitted) {
+                                if (machineId !== host.machineId) {
+                                    const serverHttpBaseUrl = normalizeServerHttpBaseUrl(host.serverHttpBaseUrl);
+                                    const watcherHeaders = async (proof: Readonly<{ method: string; path: string; body?: unknown }>) => {
+                                        if (!admitted.externalActionExecutionAuthorization) return headers(admitted, request.actionId, proof);
+                                        const signed = await resolveExternalActionRequesterServerRequestHeaders({
+                                            ...proof, context: admitted, effectActionId: request.actionId, serverHttpBaseUrl,
+                                        });
+                                        return signed ?? refuse('action_forbidden');
+                                    };
+                                    const rows = await readCurrentAccountPluginMaterializations({ token: host.credentials.token,
+                                        serverHttpBaseUrl, pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1,
+                                        authorization: admitted.externalActionExecutionAuthorization,
+                                        requestHeaders: watcherHeaders, signal: admitted.signal });
+                                    const watcher = rows.find(row => row.machineId === machineId);
+                                    if (!watcher) return null;
+                                    const [machine] = await listCurrentAccountMachines({ machineIds: [machineId], projection: 'hostFacts',
+                                        serverHttpBaseUrl, authorization: admitted.externalActionExecutionAuthorization,
+                                        requestHeaders: watcherHeaders, signal: admitted.signal });
+                                    if (!machine || machine.replacedByMachineId || !isMachineOnlineV1(machine)) return null;
+                                    return { machineId, pluginId: watcher.pluginId, materializationId: watcher.materializationId };
+                                }
                                 const lease = host.acquirePluginRuntimeRegistryLease
                                     ? await host.acquirePluginRuntimeRegistryLease() : tryAcquireAuthoritativePluginRuntimeRegistryLease();
                                 if (!lease) return null;

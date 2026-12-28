@@ -104,6 +104,7 @@ import { ManagedMachineError, projectMachineDevcontainerChildrenInTx, readManage
 import { MachineContentKeyTransitionInputV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, MachinePublishedRowV1Schema } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MACHINE_PREPARED_BIRTH_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { isDeploymentDomainAddActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { transitionMachineContentKeyInTx, readMachineContentKeySnapshotInTx } from "@/app/machines/transitionMachineContentKeyInTx";
 import { readCurrentManagedGuestActivityInTx } from '@/app/auth/externalActionExecutionAuthorization';
@@ -131,6 +132,9 @@ function readMachineProjection(request: FastifyRequest): 'hostFacts' | undefined
     if (request.externalActionExecutionAuthorized === true
         && binding?.actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1
         && binding.presetPreparationAdmission) return 'hostFacts';
+    const effect = request.externalActionEffectActionId;
+    if (request.externalActionExecutionAuthorized === true && !request.externalActionDeploymentChildMachineRead
+        && effect && isDeploymentDomainAddActionIdV1(effect)) return 'hostFacts';
     return request.headers.accept === 'application/json;happier-machine-projection=host-facts' ? 'hostFacts' : undefined;
 }
 

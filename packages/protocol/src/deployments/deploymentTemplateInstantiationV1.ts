@@ -317,6 +317,7 @@ export const DeploymentEnvironmentCreateIntentInputV1Schema = lazyZodSchema(() =
   generatedSecretAudience: DeploymentTemplateInstantiateInputV1Schema.shape.generatedSecretAudience,
   domainBindings: DeploymentTemplateInstantiateInputV1Schema.shape.domainBindings,
   firstTargetLink: z.optional(z.strictObject({ machines: DeploymentOwnServerTargetMachinesV1Schema })),
+  healthObserverMachineId: z.optional(id),
 }).check(z.refine(input => hasOneDeploymentProjectV1(input.projectSourceId, input.newProject), actionInputRefinementMessage('Select an existing or reviewed new Project.')),
   z.refine(input => input.purpose === 'preview' || input.previewCompanionOfEnvironmentId !== undefined
     ? (input.purpose !== 'preview' || input.previewCompanionOfEnvironmentId === undefined)

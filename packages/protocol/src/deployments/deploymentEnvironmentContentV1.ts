@@ -46,6 +46,8 @@ const environmentContentShape = () => ({
     /** Presentation of a saved draft, until a runtime Link records the actual target. */
     intendedPlatform: DeploymentEnvironmentIntendedPlatformV1Schema,
     ownServer: z.optional(OwnServerEnvironmentConfigurationV1Schema),
+    /** The computer chosen to watch the first Domain; it stays out of `ownServer`, whose policy the deploy reviews. */
+    healthObserverMachineId: z.optional(text),
     ingress: z.optional(DeploymentIngressV1Schema),
     /** Vendor-acknowledged creation of the Environment's shared tunnel. */
     cloudflareTunnels: z.optional(z.array(z.strictObject({ accountId: text, tunnelId: text }))),

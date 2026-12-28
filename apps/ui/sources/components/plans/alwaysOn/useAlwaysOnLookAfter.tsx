@@ -99,6 +99,7 @@ export type AlwaysOnLookAfter = Readonly<{
     billing: React.ReactElement | null;
     /** The last press's typed outcome, or what a purchase this app cannot make needs; null when there is nothing to say. */
     notice: React.ReactElement | null;
+    selectedCaretakerMachineId: string | undefined;
     /** The choice differs from what the Home does now, so a press would change it. */
     changed: boolean;
     /** The change needs a purchase this app cannot make here (App Store 3.1.1(a)): no press applies it. */
@@ -231,12 +232,15 @@ export function useAlwaysOnLookAfter(params: Readonly<{
         return price ? t('alwaysOnLookAfter.addServer', { price }) : t('alwaysOnLookAfter.addServerNoPrice');
     }, [billing, waitsForPurchase]);
 
+    const selectedCaretakerMachineId = !byHome && choice?.machineId === machineId ? choice?.caretakerMachineId : undefined;
     const machines = React.useMemo<readonly LookedAfterByMachine[]>(
         () => {
-            if (params.caretakerMachines && params.caretakerMachines.length > 0) return params.caretakerMachines;
+            if (params.caretakerMachines && params.caretakerMachines.length > 0) return params.caretakerMachines.filter(
+                candidate => candidate.online || candidate.id === machineId || candidate.id === selectedCaretakerMachineId,
+            );
             return machine ? [{ id: machine.id, name: machine.name, online: machine.online }] : [];
         },
-        [machine, params.caretakerMachines],
+        [machine, machineId, params.caretakerMachines, selectedCaretakerMachineId],
     );
     const chosenCaretakerMachineId =
         (choice && choice.machineId === machineId && choice.caretakerMachineId
@@ -285,5 +289,5 @@ export function useAlwaysOnLookAfter(params: Readonly<{
         : enrolled ? { kind: 'home' as const, name: home } : { kind: 'machine' as const, name: machine.name };
     return { field, current, token: params.presentation === 'rows' ? null : token,
         billing: params.presentation === 'rows' ? null : billingBlock, notice,
-        changed, waitsForPurchase, chargeTitle, apply, reset };
+        changed, waitsForPurchase, chargeTitle, apply, reset, selectedCaretakerMachineId };
 }

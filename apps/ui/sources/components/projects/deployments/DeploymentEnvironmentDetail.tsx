@@ -234,6 +234,8 @@ import { DeploymentPullRequestDeploy } from './DeploymentPullRequestDeploy';
 import { DeploymentPendingRequest } from './DeploymentPendingRequest';
 import { DeploymentLiveAddressActions } from './deploymentLiveAddress';
 import { formatDeploymentLiveAddress, resolveDeploymentLiveAddress } from './deploymentLiveAddressFacts';
+import { useDeploymentSavedCheckSnapshot } from './useDeploymentSavedChecks';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { DomainStateLine } from './DeploymentDomainRow';
 import { readPlatformResourceName } from './platformTargetLink';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
@@ -504,11 +506,6 @@ export const DeploymentEnvironmentDetail = React.memo(
     const selectedPluginPage = pluginPageSelection.destination
       ? resolvePluginPageForRoute({ pages: pluginPageCatalog.pages, ...pluginPageSelection.destination }) : null;
     const buildMachineId = detail?.environment.buildMachineId ?? null;
-    const namedMachineIds = React.useMemo(
-      () => [...new Set([...machineIds, ...(controllerMachineId ? [controllerMachineId] : []), ...(buildMachineId ? [buildMachineId] : [])])],
-      [buildMachineId, controllerMachineId, machineIds],
-    );
-    const machineNames = useMachineDisplayNamesById(namedMachineIds, { serverId: props.serverId });
     // A platform Environment's header names its platform (lab d4), as the rail row does; Delete also names its databases' providers.
     const platforms = useDeploymentPlatformTargets((runtime?.source.kind === 'plugin' || targetPluginIdsKey !== '') && props.demand.mounted && props.demand.visible
       ? props.lifetime ?? null : null);
@@ -629,6 +626,27 @@ export const DeploymentEnvironmentDetail = React.memo(
 
     const activeValue = active.snapshot.value;
     const activeReceipt = activeValue?.content ? activeValue : null;
+    // What serves is live at its address; a first deploy that serves ends there (P60 §1 step 5): its address
+    // leads the page and Open is the one primary until the Environment has deployed again.
+    // The active receipt serves by definition; the live-address owner decides which states and Domains count.
+    const liveAddress = activeReceipt ? resolveDeploymentLiveAddress(activeReceipt, domains.result.items, true) : null;
+    const requestedObserver = detail?.content?.healthObserverMachineId;
+    const runtimeDomains = requestedObserver && activeReceipt ? ownDomains.filter(({ domain, content }) =>
+      domain.targetLinkId === activeReceipt.deployment.targetLinkId && Boolean(content.hostname)
+        && (domain.state === 'active' || domain.state === 'warning')) : [];
+    const { snapshot: savedChecks } = useDeploymentSavedCheckSnapshot(props.lifetime ?? null, props.environmentId,
+      runtimeDomains.length > 0 && props.demand.mounted && props.demand.visible, true);
+    const savedObserver = savedChecks?.definitions.sources.find(source => source.enabled
+      && source.observer && source.source.checks.some(({ binding, kind }) => binding.kind === 'environmentHealth'
+        && kind.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 && (kind.localId === 'http' || kind.localId === 'certificate')
+        && runtimeDomains.some(({ domain }) => domain.id === binding.domainId && domain.targetLinkId === binding.targetLinkId)))
+      ?.observer?.machineId;
+    const namedMachineIds = React.useMemo(
+      () => [...new Set([...machineIds, ...(controllerMachineId ? [controllerMachineId] : []),
+        ...(buildMachineId ? [buildMachineId] : []), ...(savedObserver ? [savedObserver] : [])])],
+      [buildMachineId, controllerMachineId, machineIds, savedObserver],
+    );
+    const machineNames = useMachineDisplayNamesById(namedMachineIds, { serverId: props.serverId });
     const referenceFacts = useDeploymentReferenceFacts({ active: referencesOpen,
       environment: detail?.environment, link: runtime, receipt: activeReceipt,
       lifetime: props.lifetime ?? null, read: previewActions?.readReferenceFacts });
@@ -819,10 +837,6 @@ export const DeploymentEnvironmentDetail = React.memo(
 
     const machineName = (machineId: string) =>
       machineNames[machineId] ?? t('projects.deployments.aMachine');
-    // What serves is live at its address; a first deploy that serves ends there (P60 §1 step 5): its address
-    // leads the page and Open is the one primary until the Environment has deployed again.
-    // The active receipt serves by definition; the live-address owner decides which states and Domains count.
-    const liveAddress = activeReceipt ? resolveDeploymentLiveAddress(activeReceipt, domains.result.items, true) : null;
     const liveUrl = liveAddress?.url ?? null;
     const historyPage = history.snapshot.status === 'ready' ? history.snapshot.value : null;
     const deployedServices = !activeId && historyPage && !historyPage.hasPreviousPage && !historyPage.hasNextPage && historyPage.coverage !== 'partial'
@@ -858,8 +872,15 @@ export const DeploymentEnvironmentDetail = React.memo(
         const name = knownMachine(machineId);
         if (!name) return [];
         // Lab f-g1: a server the Home looks after says so; without an offer to read, nothing is said about it.
-        const text = homeOffer.kind !== 'unavailable' && isMachineLookedAfterByHome(homeOffer, machineId)
-          ? t('newApp.deploy.serverLookedAfterBy', { server: name, caretaker: homeOffer.homeName }) : name;
+        const placementMachine = controllerMachineId && machineIds.includes(controllerMachineId) ? controllerMachineId : machineIds[0];
+        const caretaker = requestedObserver && machineId === placementMachine && savedObserver !== machineId
+          ? knownMachine(savedObserver) : null;
+        const unchecked = requestedObserver && machineId === placementMachine && !savedObserver
+          && (runtimeDomains.length === 0 || savedChecks?.definitions.status === 'ready');
+        const text = caretaker ? t('newApp.deploy.serverLookedAfterBy', { server: name, caretaker })
+          : unchecked ? `${name} · ${t('projects.deployments.monitoring.notChecked')}`
+          : homeOffer.kind !== 'unavailable' && isMachineLookedAfterByHome(homeOffer, machineId)
+            ? t('newApp.deploy.serverLookedAfterBy', { server: name, caretaker: homeOffer.homeName }) : name;
         const prefix = t('newApp.deploy.serverPrefix');
         return [{
           key: `machine:${machineId}`,

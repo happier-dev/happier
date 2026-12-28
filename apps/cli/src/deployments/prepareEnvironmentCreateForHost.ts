@@ -225,6 +225,9 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
             const definition = input.definition.from === 'folder' || input.definition.from === 'repository'
                 ? storedDeploymentCodeDefinitionV1(input.definition)
                 : await normalizeStoredComposeDefinitionInput(input.definition, targetLinkContent.nativeOrigin);
+            const healthObserverMachineId = input.firstTargetLink && input.healthObserverMachineId
+                && input.firstTargetLink.machines.every(machine => machine.machineId !== input.healthObserverMachineId)
+                ? input.healthObserverMachineId : undefined;
             const content = DeploymentEnvironmentContentV1Schema.parse({ name: input.name,
                 retainPreviousDeployments: input.retainPreviousDeployments, definition, bindings: [],
                 ...(input.intendedPlatform ? { intendedPlatform: input.intendedPlatform } : {}),
@@ -232,6 +235,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                 ownServer: preview.nativeTemplate?.serviceExports ? { ...createOwnServerEnvironmentConfigurationV1(),
                     serviceExports: preview.nativeTemplate.serviceExports }
                     : copy?.content?.ownServer ?? createOwnServerEnvironmentConfigurationV1(),
+                ...(healthObserverMachineId ? { healthObserverMachineId } : {}),
                 ...(preview.nativeTemplate ? { template: preview.nativeTemplate.template } : {}),
                 ...(copy?.copyPlan?.restores?.length ? { pendingCopyRestores: copy.copyPlan.restores } : {}),
                 ...(preview.provenance === undefined ? {} : { previewProvenance: preview.provenance,

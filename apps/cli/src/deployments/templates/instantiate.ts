@@ -98,6 +98,7 @@ type SavedSecrets = Extract<DeploymentTemplateInstantiateResultV1, { kind: 'appl
 type TemplateCreateEnvironment = Extract<DeploymentTemplateInstantiateInputV1['environment'], { kind: 'create' }>;
 type TemplatePreparationInput = Omit<DeploymentTemplateInstantiateInputV1, 'environment' | 'target'> & Readonly<{
     target?: DeploymentTemplateInstantiateInputV1['target'];
+    healthObserverMachineId?: string;
     environment: Exclude<DeploymentTemplateInstantiateInputV1['environment'], { kind: 'create' }>
         | Omit<TemplateCreateEnvironment, 'controllerMachineId'> & { controllerMachineId?: string };
 }>;
@@ -391,7 +392,8 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
         const content = DeploymentEnvironmentContentV1Schema.parse(current ? { ...current.content, definition }
             : { name, retainPreviousDeployments: defaults.values.retainPreviousDeployments, definition, bindings: [],
                 ...(defaults.values.telemetry ? { telemetry: defaults.values.telemetry } : {}),
-                ownServer: createOwnServerEnvironmentConfigurationV1() });
+                ownServer: createOwnServerEnvironmentConfigurationV1(),
+                ...(input.healthObserverMachineId ? { healthObserverMachineId: input.healthObserverMachineId } : {}) });
         for (const secret of prepared.generatedSecrets) validateDeploymentTemplateGeneratedSecretProfileForHost({ name: `${name} · ${secret.name}`, profile: secret.profile });
         context.signal?.throwIfAborted();
         const review: DeploymentTemplateInstantiationReviewV1 = { templateRef: input.templateRef,
@@ -435,6 +437,8 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
         const { templateRef, appMappingCorrection } = input.definition;
         return { mode: input.mode ?? 'apply', serverId: input.serverId, machineId: target?.machineId ?? host.machineId,
             managedRetention: input.managedRetention,
+            ...(target && input.healthObserverMachineId && input.healthObserverMachineId !== target.machineId
+                ? { healthObserverMachineId: input.healthObserverMachineId } : {}),
             projectSourceId: input.projectSourceId, newProject: input.newProject, templateRef,
             ...(appMappingCorrection === undefined ? {} : { appMappingCorrection }),
             environment: { kind: 'create', name: input.name, requestKey: input.requestKey,

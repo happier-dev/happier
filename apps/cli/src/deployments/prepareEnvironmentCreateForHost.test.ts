@@ -775,6 +775,7 @@ describe('authored Environment creation through protected preparation and the ex
             deployerPrincipals: [{ kind: 'account', accountId: 'teammate' }],
             controllerMachineId: 'controller', buildMachineId: 'builder', retainPreviousDeployments: 0, managedRetention: 'keep',
             firstTargetLink: { machines: [{ machineId: 'runtime', installationId: 'runtime-installation' }] },
+            healthObserverMachineId: adopted ? 'watcher-b' : 'runtime',
             definition: adopted ? { from: 'compose', document: JSON.stringify({ services: { app: { image: 'example/app:1', expose: ['8080'] } } }),
                 profiles: [], services: ['app'], primaryService: 'app' }
                 : { from: 'image', image: 'example/app:1', port: 8080 } });
@@ -806,8 +807,11 @@ describe('authored Environment creation through protected preparation and the ex
         const definition = opened.content.definition;
         expect(opened.content).toMatchObject({ name: input.name, retainPreviousDeployments: 0, bindings: [], telemetry });
         expect(prepared).not.toHaveProperty('telemetry');
+        expect(prepared).not.toHaveProperty('healthObserverMachineId');
+        if (mode === 'e2ee') expect(JSON.stringify(artifactWrites)).not.toContain('watcher-b');
         expect(opened.content.ownServer).toEqual({ rollout: 'recreate', autoRestorePreviousRelease: true,
             backupBeforeMigration: true, migrationFailurePolicy: 'ask', serviceExports: [] });
+        expect(opened.content.healthObserverMachineId).toBe(adopted ? 'watcher-b' : undefined);
         // The file Happier writes for an image comes back after a restart, like the one it writes for built code. A person's own file stays as written.
         expect(JSON.parse(definition.document)).toEqual({ services: { app: { image: 'example/app:1', expose: ['8080'],
             ...(adopted ? {} : { restart: 'unless-stopped' }) } } });

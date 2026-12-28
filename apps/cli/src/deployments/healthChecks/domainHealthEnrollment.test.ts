@@ -4,6 +4,7 @@ import { selectDeploymentEdgeDomainControllerV1 } from '@happier-dev/deployments
 import { createHostReviewedChildPortV1, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { prepareNativeDomainHealthEnrollment } from './domainHealthEnrollment';
 import { createSavedHealthChecksHost } from './savedHealthChecks';
@@ -65,8 +66,17 @@ describe('native Domain Add automatic health-check enrollment', () => {
         })).toEqual({ kind: 'notApplicable' });
     });
 
-    it('enrolls a native edge Domain through savedHealthChecks deploymentDomainHealthSetup admission and replays idempotently', async () => {
-        const detail = nativeEdgeDetail();
+    it.each(['controller-machine', 'watcher-machine', 'offline-watcher', 'forbidden-watcher'])('enrolls a native edge Domain through savedHealthChecks deploymentDomainHealthSetup admission and replays idempotently on %s', async watcherMachineId => {
+        const original = nativeEdgeDetail();
+        const detail = watcherMachineId === 'controller-machine' ? original : { ...original,
+            content: { ...original.content!, healthObserverMachineId: watcherMachineId } };
+        const refusalCode = {
+            'offline-watcher': 'machine_unavailable', 'forbidden-watcher': 'action_forbidden',
+        }[watcherMachineId as string];
+        const resolveWatcher = vi.fn(async (machineId?: string) => {
+            if (refusalCode && machineId === watcherMachineId) throw createActionExecuteFailureError({ ok: false, errorCode: refusalCode, error: refusalCode });
+            return { pluginId: 'happier.machine.services', machineId: machineId ?? 'controller-machine', materializationId: 'mat-1' };
+        });
         const sourceInstanceId = createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId: detail.environment.id });
         const executeAction = vi.fn(async () => {
             throw new Error('deploymentDomainHealthSetup should not re-read the Environment');
@@ -98,11 +108,7 @@ describe('native Domain Add automatic health-check enrollment', () => {
             domain: nativeDomain,
             machineId: 'controller-machine',
             readAlerts: async () => ({ channels: [], phases: ['open', 'recovered'] }),
-            resolveWatcher: async () => ({
-                pluginId: 'happier.machine.services',
-                machineId: 'controller-machine',
-                materializationId: 'mat-1',
-            }),
+            resolveWatcher,
         }, baseContext);
         expect(plan).not.toBeNull();
         expect(plan!.children.map(child => child.role)).toEqual([
@@ -142,7 +148,8 @@ describe('native Domain Add automatic health-check enrollment', () => {
                                 automationId: 'auto-1',
                                 triggerId: 'trig-1',
                                 enabled: true,
-                                observer: null,
+                                observer: { machineId: watcherMachineId, machineInstallationId: 'install-1',
+                                    pluginId: 'happier.machine.services', materializationId: 'mat-1' },
                                 revision: 'auto-1:trig-1:1',
                                 templateVersion: 1,
                                 source: savedSource,
@@ -197,7 +204,15 @@ describe('native Domain Add automatic health-check enrollment', () => {
         };
 
         const first = await prepared.deploymentDomainHealthEnrollment!(savedDomain, prepared);
+        if (refusalCode) {
+            expect(first).toMatchObject({ status: 'unavailable', errorCode: refusalCode });
+            expect(addedTriggers).toEqual([]);
+            return;
+        }
         expect(first).toEqual({ status: 'enrolled' });
+        expect(addedTriggers[0]).toMatchObject({
+            trigger: { observationTransport: { watcherMaterializationRef: { machineId: watcherMachineId } } },
+        });
         expect(addedTriggers).toHaveLength(1);
         expect(executeAction).not.toHaveBeenCalled();
 

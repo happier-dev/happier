@@ -98,6 +98,8 @@ export async function isAnotherPersonsMachine({ credentials, machineId, signal }
   return !!machine?.access && machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token);
 }
 
+type CurrentAccountReadHeaders = (request: Readonly<{ method: string; path: string; body?: unknown }>) => Promise<Record<string, string>>;
+
 export async function listCurrentAccountMachines(params: Readonly<{
   token?: string;
   credentials?: StoredCredentials;
@@ -109,6 +111,7 @@ export async function listCurrentAccountMachines(params: Readonly<{
   projection?: 'hostFacts' | 'fullPublication';
   machineIds?: readonly string[];
   sharedWithTeamId?: string;
+  requestHeaders?: CurrentAccountReadHeaders;
 }>): Promise<readonly CurrentAccountMachineInventoryItem[]> {
   params.signal?.throwIfAborted();
   try {
@@ -119,14 +122,15 @@ export async function listCurrentAccountMachines(params: Readonly<{
     if (params.authorization && (!projection || projection.accountId !== params.authorization.binding.accountId
       || normalizeServerHttpBaseUrl(projection.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(serverHttpBaseUrl)
       || !await projection.isCurrent())) throw new Error('Requester Machine inventory authority is unavailable');
-    if (!params.authorization && !params.token) throw new Error('Machine inventory authentication is unavailable');
+    if (!params.authorization && !params.token && !params.requestHeaders) throw new Error('Machine inventory authentication is unavailable');
     const demandedIds = params.machineIds === undefined ? undefined : new Set(params.machineIds);
     if (!params.authorization && demandedIds?.size === 0) return [];
     // A selected host uses the exact read under its incumbent credential;
     // requester projections retain the admitted root and reviewed child proof.
-    const exactId = (params.credentials || params.authorization) && demandedIds?.size === 1 ? [...demandedIds][0] : undefined;
+    const exactId = (params.credentials || params.authorization || params.requestHeaders) && demandedIds?.size === 1 ? [...demandedIds][0] : undefined;
     const path = exactId === undefined ? '/v1/machines' : `/v1/machines/${encodeURIComponent(exactId)}`;
-    const headers = projection ? await projection.createRequestHeaders({
+    const headers = params.requestHeaders ? await params.requestHeaders({ method: 'GET', path })
+      : projection ? await projection.createRequestHeaders({
       effectActionId: params.effectActionId ?? params.authorization!.binding.actionId, method: 'GET', path,
       ...(params.signal ? { signal: params.signal } : {}),
     }) : { Authorization: `Bearer ${params.token}` };
@@ -156,7 +160,8 @@ export async function listCurrentAccountMachines(params: Readonly<{
       exactId === undefined ? data : readCurrentAccountMachinePublicationRows(response), demandedIds);
   } catch (error) {
     params.signal?.throwIfAborted();
-    if (error instanceof SignedHomeAuthorizationHttpError) throw error;
+    if (error instanceof SignedHomeAuthorizationHttpError
+      || params.requestHeaders && parseActionExecuteFailure(error instanceof Error ? error.cause : error)) throw error;
     if (!params.authorization && readHttpStatus(error) === 401) {
       const failure = projectUnsignedHomeAuthorizationHttpFailure(401);
       throw Object.assign(createHttpStatusError(401, failure.error, failure.errorCode), failure);
@@ -297,6 +302,40 @@ export function formatOfflineSessionResumeMessage(offlineMachine: string): strin
   return `${offlineMachine}. Nothing was started. Try again when it is on.`;
 }
 
+/** The Home census shared by Account administration and saved watcher selection. */
+export async function readCurrentAccountPluginMaterializations(params: Readonly<{
+  token: string; pluginId: string; serverHttpBaseUrl?: string; authorization?: ExternalActionExecutionAuthorizationV1;
+  effectActionId?: string; signal?: AbortSignal;
+  requestHeaders?: CurrentAccountReadHeaders;
+}>) {
+  try {
+    const projection = params.authorization?.requesterHttpProjection;
+    const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
+    const body = { pluginIds: [params.pluginId] };
+    const headers = params.requestHeaders ? await params.requestHeaders({ method: 'POST', path, body })
+      : projection ? await projection.createRequestHeaders({ method: 'POST', path, body,
+      effectActionId: params.effectActionId ?? params.authorization!.binding.actionId,
+      ...(params.signal ? { signal: params.signal } : {}),
+    }) : { Authorization: `Bearer ${params.token}` };
+    if (!headers || params.authorization && !projection) throw new Error('Requester plugin inventory authority is unavailable');
+    const home = normalizeServerHttpBaseUrl(params.serverHttpBaseUrl ?? projection?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl());
+    const response = await axios.post(`${home}${path}`, body, {
+      headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Accept: PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE, ...headers },
+      timeout: 0, ...(params.signal ? { signal: params.signal } : {}),
+    });
+    params.signal?.throwIfAborted();
+    if (projection && !await projection.isCurrent()) throw new Error('Requester plugin inventory authority retired');
+    const census = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(response.data);
+    if (!census.inventoryComplete) throw new Error('Plugin inventory is incomplete');
+    return census.snapshots.flatMap(snapshot => snapshot.materializations
+      .filter(entry => entry.pluginId === params.pluginId && entry.enabled && entry.trustState === 'trusted'));
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    if (params.requestHeaders && (error instanceof SignedHomeAuthorizationHttpError || parseActionExecuteFailure(error instanceof Error ? error.cause : error))) throw error;
+    throw Object.assign(new Error('The current plugin Machine inventory is unavailable.'), { code: 'machine_inventory_unavailable', cause: error });
+  }
+}
+
 /**
  * Background Account administration preserves explicit targets and otherwise lists the reachable daemons in the
  * exact Home, preferred Machine first. Presence is only the first filter: a Machine row whose daemon is connected
@@ -311,34 +350,9 @@ export async function listCurrentAccountAdministrationMachines(params: Parameter
     return resolution.kind === 'selected' ? [resolution.target.machineId] : [];
   }
   const machinesPromise = listCurrentAccountMachines({ ...params, projection: 'hostFacts' });
-  const pluginMachinesPromise: Promise<ReadonlySet<string> | undefined> = params.requiredPluginId
-    ? (async () => {
-      try {
-        const projection = params.authorization?.requesterHttpProjection;
-        const path = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'];
-        const body = { pluginIds: [params.requiredPluginId] };
-        const headers = projection ? await projection.createRequestHeaders({ method: 'POST', path, body,
-          effectActionId: params.effectActionId ?? params.authorization!.binding.actionId,
-          ...(params.signal ? { signal: params.signal } : {}),
-        }) : { Authorization: `Bearer ${params.token}` };
-        if (!headers) throw new Error('Requester plugin inventory authority is unavailable');
-        const home = normalizeServerHttpBaseUrl(params.serverHttpBaseUrl ?? projection?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl());
-        const response = await axios.post(`${home}${path}`, body, {
-          headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Accept: PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE, ...headers },
-          timeout: 0, ...(params.signal ? { signal: params.signal } : {}),
-        });
-        params.signal?.throwIfAborted();
-        if (projection && !await projection.isCurrent()) throw new Error('Requester plugin inventory authority retired');
-        const census = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(response.data);
-        if (!census.inventoryComplete) throw new Error('Plugin inventory is incomplete');
-        return new Set(census.snapshots.flatMap(snapshot => snapshot.materializations
-          .filter(entry => entry.pluginId === params.requiredPluginId && entry.enabled && entry.trustState === 'trusted')
-          .map(entry => entry.machineId)));
-      } catch (error) {
-        params.signal?.throwIfAborted();
-        throw Object.assign(new Error('The current plugin Machine inventory is unavailable.'), { code: 'machine_inventory_unavailable', cause: error });
-      }
-    })()
+  const pluginMachinesPromise = params.requiredPluginId
+    ? readCurrentAccountPluginMaterializations({ ...params, pluginId: params.requiredPluginId })
+      .then(rows => new Set(rows.map(entry => entry.machineId)))
     : Promise.resolve(undefined);
   const [machines, pluginMachines] = await Promise.all([machinesPromise, pluginMachinesPromise]);
   const reachable = machines.filter(machine => machine.kind === 'persistent' && !machine.replacedByMachineId
