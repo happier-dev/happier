@@ -12,6 +12,7 @@ import { argvBeforeOptionTerminator, hasFlagValue, readFlagValueUnlessFlagToken 
 
 const forcedDaemonStopMessage = 'Daemon did not respond and was force-stopped';
 const missingIrohMessage = 'This Home is reached only over Iroh, and this computer’s Iroh component isn’t installed. The daemon downloads it when it starts: check your internet connection, then start it again.';
+const signInUnusableMessage = 'This computer has no valid sign-in for this Home. Run `happier auth login --force` to sign in, then start the daemon again.';
 const pendingMachineControlMessage = 'This computer isn’t connected for Sessions yet. Its Home hasn’t confirmed Session controls are ready.';
 
 function formatDaemonStopIncomplete(error: DaemonStopIncompleteError) {
@@ -351,11 +352,17 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
 
       const [{ resolveCurrentCliHomeTargetWithProfile }, { readMissingIrohForHome }] = await Promise.all([
         import('@/server/homeTarget'), import('@/daemon/startup/prepareDaemonMachineIrohRuntime')]);
-      const reason = startProcessExited()
+      const missingIrohReason = startProcessExited()
         ? await resolveCurrentCliHomeTargetWithProfile()
           .then(async ({ profile }) => await readMissingIrohForHome(profile?.homeConnectionDescriptor)).catch(() => undefined)
         : undefined;
-      const detail = reason && missingIrohMessage;
+      const signInUnusable = startProcessExited() && !missingIrohReason
+        ? await import('@/auth/resolveActiveServerAuthReadiness')
+          .then(async ({ resolveActiveServerAuthReadiness }) => (await resolveActiveServerAuthReadiness()).unusableReason !== null)
+          .catch(() => false)
+        : false;
+      const reason = missingIrohReason ?? (signInUnusable ? 'not_authenticated' : undefined);
+      const detail = missingIrohReason ? missingIrohMessage : signInUnusable ? signInUnusableMessage : undefined;
       if (jsonRequested) {
         await printDaemonJson({
           ok: false,

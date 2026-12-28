@@ -2,6 +2,7 @@
 import './daemonControl';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 
 import type { DaemonRunningInspection } from '@/daemon/controlClient';
@@ -296,7 +297,7 @@ describe('happier daemon start output', () => {
 
   it.each([
     { route: 'only over Iroh', endpoints: [{ kind: 'iroh', endpointId: 'c'.repeat(64) }], reason: 'native_unavailable' },
-    { route: 'over HTTPS too', endpoints: [{ kind: 'iroh', endpointId: 'c'.repeat(64) }, { kind: 'https', url: 'https://home.example' }], reason: undefined },
+    { route: 'over HTTPS too', endpoints: [{ kind: 'iroh', endpointId: 'c'.repeat(64) }, { kind: 'https', url: 'https://home.example' }], reason: 'not_authenticated' },
   ] as const)('says why the first start failed when Iroh is not installed and the Home is reached $route', async ({ endpoints, reason }) => {
     vi.useRealTimers();
     const tmp = await createTempDir('happier-daemon-start-iroh-');
@@ -312,7 +313,7 @@ describe('happier daemon start output', () => {
       spawnDetachedDaemonStartSyncMock.mockResolvedValue({ pid: 12345, exitCode: 1, unref: () => {} });
       await expect(handleDaemonCliCommand({ args: ['daemon', 'start'], rawArgv: [], terminalRuntime: null })).rejects.toThrow('exit:1');
       expect(output.text()).toContain('Failed to start daemon');
-      expect(output.text().includes('Iroh component isn’t installed')).toBe(reason !== undefined);
+      expect(output.text().includes('Iroh component isn’t installed')).toBe(reason === 'native_unavailable');
       json.chunks.length = 0;
       await expect(handleDaemonCliCommand({ args: ['daemon', 'start', '--json'], rawArgv: [], terminalRuntime: null })).rejects.toThrow('exit:1');
       expect(json.json()).toMatchObject({ ok: false, error: 'start_failed' });
@@ -322,6 +323,43 @@ describe('happier daemon start output', () => {
       json.restore();
       output.restore();
       env.restore();
+      await removeTempDir(tmp);
+    }
+  }, 60_000);
+
+  it('says the sign-in ended when the start process ended and the Home refuses the saved sign-in', async () => {
+    vi.useRealTimers();
+    const tmp = await createTempDir('happier-daemon-start-refused-');
+    const home = createServer((_request, response) => {
+      response.writeHead(401, { 'content-type': 'application/json' }).end('{"error":"unauthorized"}');
+    });
+    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('no port');
+    const url = `http://127.0.0.1:${address.port}`;
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
+    const output = captureConsoleText();
+    const json = captureStdoutJsonOutput<Record<string, unknown>>();
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => { throw new Error(`exit:${code ?? ''}`); });
+    try {
+      env.patch({ HAPPIER_HOME_DIR: tmp, HAPPIER_SERVER_URL: url, HAPPIER_LOCAL_SERVER_URL: undefined,
+        HAPPIER_WEBAPP_URL: url, HAPPIER_ACTIVE_SERVER_ID: 'refusing-home' });
+      reloadConfiguration();
+      await writeTextFile(join(tmp, 'servers', 'refusing-home', 'access.key'), JSON.stringify({
+        token: buildJwtWithSub('refused-account'), secret: Buffer.alloc(32, 7).toString('base64'),
+      }));
+      spawnDetachedDaemonStartSyncMock.mockResolvedValue({ pid: 12345, exitCode: 1, unref: () => {} });
+      await expect(handleDaemonCliCommand({ args: ['daemon', 'start'], rawArgv: [], terminalRuntime: null })).rejects.toThrow('exit:1');
+      expect(output.text()).toContain('happier auth login --force');
+      json.chunks.length = 0;
+      await expect(handleDaemonCliCommand({ args: ['daemon', 'start', '--json'], rawArgv: [], terminalRuntime: null })).rejects.toThrow('exit:1');
+      expect(json.json()).toMatchObject({ ok: false, error: 'start_failed', reason: 'not_authenticated' });
+    } finally {
+      exitSpy.mockRestore();
+      json.restore();
+      output.restore();
+      env.restore();
+      await new Promise(resolve => home.close(resolve));
       await removeTempDir(tmp);
     }
   }, 60_000);
