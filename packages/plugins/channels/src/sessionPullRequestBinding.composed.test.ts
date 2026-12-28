@@ -54,7 +54,7 @@ describe('registered Session PR URL attach', () => {
       }
       const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
         : path === '/user' ? viewer
-        : path === '/repos/acme/widgets/issues/comments' ? []
+        : path === '/repositories/77/issues/comments' ? []
         : /^\/repos\/acme\/widgets\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
         : path === '/search/users' ? { items: [{ id: 99, login: 'native-user', type: 'User' }] }
         : undefined;
@@ -199,7 +199,7 @@ describe('registered Session PR URL attach', () => {
       // Setup reads repository/viewer; test reads viewer/comment access. The
       // admitted endpoint and audience each need only their own native read.
       expect(requests.map(request => new URL(request.url).pathname).sort()).toEqual([
-        '/repos/acme/widgets', '/repos/acme/widgets/issues/12', '/repos/acme/widgets/issues/comments',
+        '/repos/acme/widgets', '/repos/acme/widgets/issues/12', '/repositories/77/issues/comments',
         '/search/users', '/user', '/user',
       ]);
       expect(completions).toEqual([{ v: 1, session: { serverId: 'srv_plugin_testkit', sessionId: 'session-1' } }]);
@@ -331,7 +331,7 @@ describe('registered Session PR URL attach', () => {
       expect(materializedAccounts.length).toBeGreaterThan(0);
       for (const account of materializedAccounts) expect(account).toEqual(rejoinCredential);
       expect(requests.map(request => new URL(request.url).pathname).sort()).toEqual([
-        '/repos/acme/widgets', '/repos/acme/widgets/issues/12', '/repos/acme/widgets/issues/comments',
+        '/repos/acme/widgets', '/repos/acme/widgets/issues/12', '/repositories/77/issues/comments',
         '/search/users', '/user', '/user',
       ]);
       expect(await state.get(String(connectionId))).toEqual(retainedConnection);
@@ -553,7 +553,7 @@ describe('registered Session PR URL attach', () => {
       const path = new URL(request.url).pathname;
       const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
         : path === '/user' ? { id: 99, login: 'native-user' }
-        : path === '/repos/acme/widgets/issues/comments' ? []
+        : path === '/repositories/77/issues/comments' ? []
         : /^\/repos\/acme\/widgets\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
         : path === '/search/users' ? { items: [{ id: 99, login: 'native-user', type: 'User' }] }
         : undefined;
@@ -666,7 +666,7 @@ describe('registered Session PR URL attach', () => {
       const path = new URL(request.url).pathname;
       const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
         : path === '/user' ? { id: 99, login: 'native-user' }
-        : path === '/repos/acme/widgets/issues/comments' ? []
+        : path === '/repositories/77/issues/comments' ? []
         : /^\/repos\/acme\/widgets\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
         : path === '/search/users' ? { items: [{ id: 99, login: 'native-user', type: 'User' }] }
         : undefined;

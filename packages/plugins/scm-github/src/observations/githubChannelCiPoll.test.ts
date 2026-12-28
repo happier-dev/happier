@@ -247,7 +247,7 @@ describe('GitHub Channel CI observations', () => {
       message: { providerTimestamp: Date.parse(hasTimestamps ? '2026-08-10T12:00:01Z' : '2026-08-10T11:59:59Z'),
         text: expect.stringContaining('Tests') },
     } } });
-    expect(urls).toContain('https://api.github.com/repos/acme/widgets/collaborators/happier-bot/permission');
+    expect(urls).toContain('https://api.github.com/repositories/77/collaborators/happier-bot/permission');
     const replay = await pollGithubIssueCommentsForChannels({ ...input, checkpoint: first.checkpointAfterBatch });
     expect(replay.kind === 'batch' ? replay.observations : []).toEqual([]);
     const lostResponseReplay = await pollGithubIssueCommentsForChannels({ ...input, nowMs: nowMs + 60_000 });

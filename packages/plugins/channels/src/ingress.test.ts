@@ -11268,7 +11268,7 @@ describe('Conversation checkpointed-poll ingress', () => {
       requestWithoutFollowingRedirects: async () => { throw new Error('PR state reads do not follow transfers.'); },
       async request({ url }) {
         const path = new URL(url).pathname;
-        const body = path === '/repos/acme/widgets/issues/comments' ? []
+        const body = path === '/repositories/77/issues/comments' ? []
           : path === '/repositories/77/pulls/1' ? { number: 1, base: { repo: { id: 77 } }, state: merged ? 'closed' : 'open', merged,
               ...(merged ? { merged_by: { id: 99, login: 'maintainer' } } : {}) }
               : undefined;

@@ -56,6 +56,7 @@ import {
 } from './observations/githubIssueCommentPollRuntime.js';
 import {
   createGithubRepositorySourceConfig,
+  githubRepositoryApiPath,
   isGithubConnectedAccountRef,
   parseGithubChannelProviderConfig,
   readGithubPositiveDecimal,
@@ -117,7 +118,7 @@ function commentUrl(repository: GithubRepositorySourceConfigV1, issueNumber: num
 /** The repository issue-comment collection this Channel observes, read once. */
 function repositoryIssueCommentsProbeUrl(repository: GithubRepositorySourceConfigV1): string {
   const url = new URL(
-    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/issues/comments`,
+    `${githubRepositoryApiPath(repository.repositoryId)}/issues/comments`,
     'https://api.github.com',
   );
   url.searchParams.set('per_page', '1');

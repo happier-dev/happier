@@ -20,6 +20,20 @@ export const GITHUB_AUTOMATION_REPOSITORY_BASELINE_RESET_ACTION_ID = 'automation
 export const GITHUB_AUTOMATION_REPOSITORY_EVENT_BACKGROUND_SERVICE_ID = 'automation-repository-event-checkpointed-pull';
 export const GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION = 1;
 export const GITHUB_API_ORIGIN = 'https://api.github.com';
+export function githubRepositoryApiPath(repositoryId: string): string {
+  return `/repositories/${encodeURIComponent(repositoryId)}`;
+}
+
+/** The fixed-ID request supplies repository identity; payload URLs only supply the number. */
+export function readGithubIssueOrPullRequestNumberFromApiUrl(raw: string, kind: 'issues' | 'pulls'): number | null {
+  const url = new URL(raw);
+  if (url.origin !== GITHUB_API_ORIGIN) return null;
+  const match = /^\/repos\/[^/]+\/[^/]+\/(issues|pulls)\/([1-9][0-9]*)$/u.exec(url.pathname);
+  if (match?.[1] !== kind) return null;
+  const number = Number(match[2]);
+  return Number.isSafeInteger(number) ? number : null;
+}
+
 export const GITHUB_API_VERSION = '2026-03-10';
 export const GithubRepositorySourceConfigV1Schema = defineProtocolObject({
   v: defineProtocolLiteral(1),

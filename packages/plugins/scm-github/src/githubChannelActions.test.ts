@@ -50,7 +50,7 @@ describe('headerless GitHub Channel cadence', () => {
     const result = await pollGithubChannelObservations({ ...githubChannelConnectionInput(), checkpoint: null, limit: 10, waitMs: 0 },
       coreContext({ connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture' } }) }, http }));
     expect(result).toMatchObject({ kind: 'checkpointOnly', retryHint: { retryAfterMs: 60_000 } });
-    expect(reads).toEqual(['/repos/acme/widgets/issues/comments']);
+    expect(reads).toEqual(['/repositories/77/issues/comments']);
   });
 });
 
@@ -208,7 +208,7 @@ describe('GitHub Channel Actions', () => {
         facts: { githubInstallationId: '606', githubRepositoryId: '77', githubBotLogin: 'acme[bot]' },
       }) },
       http: { request: async request => {
-        expect(new URL(request.url).pathname).toBe('/repos/acme/widgets/collaborators/octocat/permission');
+        expect(new URL(request.url).pathname).toBe('/repositories/77/collaborators/octocat/permission');
         return jsonResponse({ permission: 'write', user: { id: 123, login: 'octocat' } });
       } },
     });
@@ -236,7 +236,7 @@ describe('GitHub Channel Actions', () => {
       if (path === '/repos/acme/widgets') return jsonResponse({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } });
       if (path === '/repos/acme/other') return jsonResponse({ id: 78, name: 'other', full_name: 'acme/other', owner: { login: 'acme' } });
       if (path === '/users/acme%5Bbot%5D') return jsonResponse({ id: 230, login: 'acme[bot]', type: 'Bot' });
-      if (path === '/repos/acme/widgets/issues/comments') return jsonResponse([]);
+      if (path === '/repositories/77/issues/comments') return jsonResponse([]);
       return jsonResponse({ message: 'A GitHub installation token cannot authenticate as a user.' }, 403);
     } } });
     const setup = await setupGithubChannels({ repository: 'acme/widgets', credentialRef: GITHUB_ACCOUNT }, context);
@@ -255,7 +255,7 @@ describe('GitHub Channel Actions', () => {
       credentialRef: setup.credentialRef, providerConnectionKey: setup.providerConnectionKey,
       providerConfigVersion: setup.providerConfigVersion, providerConfig: setup.providerConfig,
     }, context)).resolves.toMatchObject({ kind: 'ready', integrationPrincipal: { id: '230', label: 'acme[bot]' } });
-    expect(paths).toEqual(['/repos/acme/widgets', '/users/acme%5Bbot%5D', '/repos/acme/other', '/repos/acme/widgets/issues/comments']);
+    expect(paths).toEqual(['/repos/acme/widgets', '/users/acme%5Bbot%5D', '/repos/acme/other', '/repositories/77/issues/comments']);
   });
 
   it('refuses unsupported new threads before any GitHub request', async () => {
@@ -444,13 +444,13 @@ describe('GitHub Channel Actions', () => {
     const permissionRequests: GithubHttpRequestInput[] = [];
     const http = { request: vi.fn(async (request: GithubHttpRequestInput) => {
       const path = new URL(request.url).pathname;
-      if (path === '/repos/acme/widgets/issues/comments') return jsonResponse([1, 2].map((id) => ({
+      if (path === '/repositories/77/issues/comments') return jsonResponse([1, 2].map((id) => ({
         id, body: `Comment ${id}`, created_at: '2026-08-10T12:00:01Z', updated_at: '2026-08-10T12:00:01Z',
         issue_url: 'https://api.github.com/repos/acme/widgets/issues/1',
         user: { id: 123, login: 'octocat', type: 'User' },
       })));
-      if (path === '/repos/acme/widgets/issues/1') return jsonResponse({ id: 5, number: 1, pull_request: {} });
-      if (path === '/repos/acme/widgets/collaborators/octocat/permission') {
+      if (path === '/repositories/77/issues/1') return jsonResponse({ id: 5, number: 1, pull_request: {} });
+      if (path === '/repositories/77/collaborators/octocat/permission') {
         permissionRequests.push(request);
         return jsonResponse({ permission, user: { id: userId, login: 'octocat' } }, status);
       }
@@ -679,9 +679,9 @@ describe('GitHub Channel Actions', () => {
                   user: { id: 124, login: 'hubot', type: 'Bot' },
                 },
               ])
-              : request.url === 'https://api.github.com/repos/acme/widgets/issues/1'
+              : request.url === 'https://api.github.com/repositories/77/issues/1'
                 ? jsonResponse({ id: 5, number: 1, title: 'First issue' })
-                : request.url === 'https://api.github.com/repos/acme/widgets/issues/2'
+                : request.url === 'https://api.github.com/repositories/77/issues/2'
                   ? jsonResponse({ id: 6, number: 2, title: 'Second issue' })
                   : Promise.reject(new Error(`Unexpected GitHub request: ${request.url}`))
       )),
@@ -825,7 +825,7 @@ describe('GitHub Channel Actions', () => {
     };
     const http = {
       request: vi.fn(async (_request: GithubHttpRequestInput) => jsonResponse([], 200, {
-        link: '<https://api.github.com/repos/acme/widgets/issues/comments?sort=updated&direction=asc&per_page=100&page=2>; rel="next"',
+        link: '<https://api.github.com/repositories/77/issues/comments?sort=updated&direction=asc&per_page=100&page=2>; rel="next"',
       })),
     };
     const providerConfig = {
@@ -874,7 +874,7 @@ describe('GitHub Channel Actions', () => {
             issue_url: 'https://api.github.com/repos/acme/widgets/issues/1',
             user: { id: 123, login: 'octocat', type: 'User' },
           }])
-          : request.url === 'https://api.github.com/repos/acme/widgets/issues/1'
+          : request.url === 'https://api.github.com/repositories/77/issues/1'
             ? jsonResponse({ id: 5, number: 1, title: 'Issue title' })
             : Promise.reject(new Error(`Unexpected GitHub request: ${request.url}`))
       )),
@@ -988,7 +988,7 @@ describe('GitHub Channel Actions', () => {
             issue_url: 'https://api.github.com/repos/acme/widgets/issues/1',
             user: { id: 123, login: 'octocat', type: 'User' },
           }])
-          : request.url === 'https://api.github.com/repos/acme/widgets/issues/1'
+          : request.url === 'https://api.github.com/repositories/77/issues/1'
             ? jsonResponse({ id: 5, number: 1, title: 'Issue title' })
             : Promise.reject(new Error(`Unexpected GitHub request: ${request.url}`))
       )),
@@ -2133,7 +2133,7 @@ describe('GitHub Channel readiness probe', () => {
   });
 
   const ISSUE_COMMENTS_PROBE_URL =
-    'https://api.github.com/repos/acme/widgets/issues/comments?per_page=1';
+    'https://api.github.com/repositories/77/issues/comments?per_page=1';
 
   // A PAT that authenticates is not a PAT that can read this repository's issue
   // comments. READY is the gate the Channels core creates a connection behind,

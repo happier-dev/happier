@@ -71,14 +71,14 @@ describe('W25-A GitHub Events, PR Updates, Deployment Monitor & Webhook cost con
               })),
             };
           }
-          if (url.pathname === '/repos/acme/widgets/pulls/comments') {
+          if (url.pathname === '/repositories/77/pulls/comments') {
             return {
               status: 200,
               headers: {},
               body: new TextEncoder().encode(JSON.stringify(inlineRows)),
             };
           }
-          if (/^\/repos\/acme\/widgets\/pulls\/\d+\/reviews$/u.test(url.pathname)) {
+          if (/^\/repositories\/77\/pulls\/\d+\/reviews$/u.test(url.pathname)) {
             return { status: 200, headers: {}, body: new TextEncoder().encode('[]') };
           }
           return await baseRequest(request);

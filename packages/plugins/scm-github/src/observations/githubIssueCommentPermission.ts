@@ -1,5 +1,5 @@
 import type { GithubApiClientV1 } from './githubApiClient.js';
-import { GITHUB_API_ORIGIN, type GithubRepositorySourceConfigV1 } from './githubProviderContracts.js';
+import { GITHUB_API_ORIGIN, githubRepositoryApiPath, type GithubRepositorySourceConfigV1 } from './githubProviderContracts.js';
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -13,7 +13,7 @@ export async function readCommenterRepositoryWriteAccess(
 ): Promise<boolean | null> {
   if (actor.id === null || actor.label === undefined) return null;
   const url = new URL(
-    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/collaborators/${encodeURIComponent(actor.label)}/permission`,
+    `${githubRepositoryApiPath(repository.repositoryId)}/collaborators/${encodeURIComponent(actor.label)}/permission`,
     GITHUB_API_ORIGIN,
   ).toString();
   const response = await client.request({ url });

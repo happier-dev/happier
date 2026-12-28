@@ -3,11 +3,7 @@ import {
   type GithubIssueCommentCursorV1,
 } from './githubIssueCommentCursor.js';
 
-function encodeRepositorySegment(value: string, label: string): string {
-  const trimmed = value.trim();
-  if (!trimmed) throw new RangeError(`GitHub ${label} is required`);
-  return encodeURIComponent(trimmed);
-}
+import { githubRepositoryApiPath } from './githubProviderContracts.js';
 
 /**
  * Repository comments deliberately use GitHub's documented updated ascending
@@ -16,12 +12,11 @@ function encodeRepositorySegment(value: string, label: string): string {
  */
 export function createGithubRepositoryIssueCommentsUrl(input: Readonly<{
   apiBaseUrl: string;
-  owner: string;
-  repository: string;
+  repositoryId: string;
   cursor: GithubIssueCommentCursorV1;
 }>): string {
   const url = new URL(
-    `/repos/${encodeRepositorySegment(input.owner, 'repository owner')}/${encodeRepositorySegment(input.repository, 'repository name')}/issues/comments`,
+    `${githubRepositoryApiPath(input.repositoryId)}/issues/comments`,
     input.apiBaseUrl,
   );
   url.searchParams.set('sort', 'updated');

@@ -25,7 +25,7 @@ import type {
   GithubChannelProviderConfigV1,
   GithubRepositorySourceConfigV1,
 } from './githubProviderContracts.js';
-import { GITHUB_API_ORIGIN, readGithubPositiveDecimal } from './githubProviderContracts.js';
+import { GITHUB_API_ORIGIN, githubRepositoryApiPath, readGithubIssueOrPullRequestNumberFromApiUrl, readGithubPositiveDecimal } from './githubProviderContracts.js';
 import { parseGithubChannelEndpoint } from './githubChannelEndpoint.js';
 import type { GithubCheckObservationV1 } from '../triage/checks.js';
 import { readGithubChecksConditionBatch } from '../triage/checksCondition.js';
@@ -194,7 +194,6 @@ function cursorAtPosition(position: GithubIssueCommentCursorPositionV1): GithubI
  */
 function validateGithubIssueCommentPageUrl(input: Readonly<{
   value: string;
-  repository: GithubRepositorySourceConfigV1;
   expectedFilterUrl: string;
 }>): string {
   try {
@@ -207,7 +206,6 @@ function validateGithubIssueCommentPageUrl(input: Readonly<{
 
 function validateGithubIssueCommentPageUrlUnchecked(input: Readonly<{
   value: string;
-  repository: GithubRepositorySourceConfigV1;
   expectedFilterUrl: string;
 }>): string {
   let url: URL;
@@ -225,11 +223,10 @@ function validateGithubIssueCommentPageUrlUnchecked(input: Readonly<{
   ) {
     throw new RangeError('GitHub issue-comment page URL must stay on the declared GitHub API origin');
   }
-  const expectedPath = `/repos/${encodeURIComponent(input.repository.owner)}/${encodeURIComponent(input.repository.name)}/issues/comments`;
-  if (url.pathname !== expectedPath) {
+  const expectedFilter = new URL(input.expectedFilterUrl);
+  if (url.pathname !== expectedFilter.pathname) {
     throw new RangeError('GitHub issue-comment page URL must stay in the configured repository stream');
   }
-  const expectedFilter = new URL(input.expectedFilterUrl);
   const allowedQueryNames = new Set(['sort', 'direction', 'since', 'per_page', 'page']);
   for (const key of url.searchParams.keys()) {
     if (!allowedQueryNames.has(key)) {
@@ -259,17 +256,10 @@ function validateGithubIssueCommentPageUrlUnchecked(input: Readonly<{
   return url.toString();
 }
 
-function parseIssueNumberFromUrl(value: unknown, repository: GithubRepositorySourceConfigV1): number {
-  const raw = readString(value, 'comment issue URL');
-  const url = new URL(raw);
-  if (url.origin !== 'https://api.github.com') {
-    throw new RangeError('GitHub comment issue URL must target the GitHub API');
-  }
-  const expected = `/repos/${repository.owner}/${repository.name}/issues/`;
-  if (!url.pathname.startsWith(expected)) {
-    throw new RangeError('GitHub comment issue URL must stay inside the configured repository');
-  }
-  return readPositiveInteger(Number(url.pathname.slice(expected.length)), 'issue number');
+function parseIssueNumberFromUrl(value: unknown): number {
+  const number = readGithubIssueOrPullRequestNumberFromApiUrl(readString(value, 'comment issue URL'), 'issues');
+  if (number === null) throw new RangeError('GitHub comment issue URL must identify a GitHub API issue');
+  return number;
 }
 
 function parseActor(value: unknown): GithubIssueCommentRecordV1['actor'] {
@@ -296,17 +286,14 @@ function parseActor(value: unknown): GithubIssueCommentRecordV1['actor'] {
   });
 }
 
-function parseIssueComment(
-  value: unknown,
-  repository: GithubRepositorySourceConfigV1,
-): GithubIssueCommentRecordV1 {
+function parseIssueComment(value: unknown): GithubIssueCommentRecordV1 {
   if (!isRecord(value)) throw new RangeError('GitHub issue-comment entry must be an object');
   return Object.freeze({
     id: readGithubPositiveDecimal(value.id, 'comment ID'),
     body: typeof value.body === 'string' ? value.body : null,
     createdAtIso: readTimestamp(value.created_at, 'comment creation time'),
     updatedAtIso: readTimestamp(value.updated_at, 'comment update time'),
-    issueNumber: parseIssueNumberFromUrl(value.issue_url, repository),
+    issueNumber: parseIssueNumberFromUrl(value.issue_url),
     actor: parseActor(value.user),
   });
 }
@@ -323,7 +310,7 @@ export function parseGithubIssue(value: unknown): GithubIssueRecordV1 {
 
 function issueUrl(repository: GithubRepositorySourceConfigV1, issueNumber: number): string {
   return new URL(
-    `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.name)}/issues/${issueNumber}`,
+    `${githubRepositoryApiPath(repository.repositoryId)}/issues/${issueNumber}`,
     'https://api.github.com',
   ).toString();
 }
@@ -385,7 +372,7 @@ async function readIssueCommentPage(input: Readonly<{
   client: GithubApiClientV1;
   url: string;
   etag: string | null;
-  repository: GithubRepositorySourceConfigV1;
+  repositoryId: string;
   expectedFilterUrl: string;
   readLastPageLink: boolean;
 }>): Promise<GithubIssueCommentPageV1> {
@@ -411,12 +398,12 @@ async function readIssueCommentPage(input: Readonly<{
   const parsed = decodeJson(response);
   if (!Array.isArray(parsed)) throw new RangeError('GitHub issue-comment API response must be an array');
   const last = input.readLastPageLink ? parseLastLink(response.headers) : null;
-  const next = readValidatedGithubFollowUpPage(response.headers, input.url, input.repository.repositoryId);
+  const next = readValidatedGithubFollowUpPage(response.headers, input.url, input.repositoryId);
   if (next.kind === 'invalid') throw new GithubIssueCommentHistoryGapError();
   const nextPageUrl = next.kind === 'next' ? next.url : null;
   return Object.freeze({
     kind: 'page',
-    comments: Object.freeze(parsed.map((entry) => parseIssueComment(entry, input.repository))),
+    comments: Object.freeze(parsed.map(parseIssueComment)),
     etag: readTriageResponseHeaderV1(response.headers, 'etag'),
     morePages: nextPageUrl !== null,
     nextPageUrl,
@@ -424,7 +411,6 @@ async function readIssueCommentPage(input: Readonly<{
       ? null
       : validateGithubIssueCommentPageUrl({
         value: last,
-        repository: input.repository,
         expectedFilterUrl: input.expectedFilterUrl,
       }),
     headers: response.headers,
@@ -457,7 +443,7 @@ function withoutOpenTrailingGroup(
  */
 async function readIssueCommentWindow(input: Readonly<{
   client: GithubApiClientV1;
-  repository: GithubRepositorySourceConfigV1;
+  repositoryId: string;
   startPosition: GithubIssueCommentCursorPositionV1;
   etag: string | null;
 }>): Promise<Readonly<{
@@ -473,8 +459,7 @@ async function readIssueCommentWindow(input: Readonly<{
     readPage: async (position, etag, nextPageUrl) => {
     const url = createGithubRepositoryIssueCommentsUrl({
       apiBaseUrl: 'https://api.github.com',
-      owner: input.repository.owner,
-      repository: input.repository.name,
+      repositoryId: input.repositoryId,
       cursor: cursorAtPosition(position),
     });
     return readIssueCommentPage({
@@ -483,7 +468,7 @@ async function readIssueCommentWindow(input: Readonly<{
       // An ETag validates the complete ordered head only. It is never sent for
       // a continuation request, whose boundary has already moved.
       etag,
-      repository: input.repository,
+      repositoryId: input.repositoryId,
       expectedFilterUrl: url,
       readLastPageLink: false,
     });
@@ -609,7 +594,7 @@ async function pollGithubIssueCommentsAndPullRequests(input: GithubChannelPollIn
       if (parsed.kind !== 'githubPullRequest') throw new RangeError('GitHub CI polling requires a pull-request endpoint');
       // PR numbers do not transfer between repositories. Pin the repository ID so
       // rename/reuse cannot substitute another PR at the old owner/name route.
-      const repositoryRoute = `/repositories/${encodeURIComponent(input.config.repository.repositoryId)}`;
+      const repositoryRoute = githubRepositoryApiPath(input.config.repository.repositoryId);
       const pullRequestUrl = `${GITHUB_API_ORIGIN}${repositoryRoute}/pulls/${parsed.issueNumber}`;
       const prResponse = await input.client.request({ url: pullRequestUrl });
       if (prResponse.status !== 200) throw new GithubIssueCommentPollResponseError(prResponse);
@@ -633,11 +618,7 @@ async function pollGithubIssueCommentsAndPullRequests(input: GithubChannelPollIn
   if (inlineOutcome.kind === 'historyGap') return providerHistoryGapResult();
   const bucketedInline = inlineOutcome.rows === undefined
     ? undefined
-    : bucketGithubPullRequestInlineComments({
-        inlineRows: inlineOutcome.rows,
-        owner: input.config.repository.owner,
-        name: input.config.repository.name,
-      });
+    : bucketGithubPullRequestInlineComments(inlineOutcome.rows);
   const pullRequestEndpoints: ConversationResolvedEndpointV1[] = [];
   const ciPullRequests = pullRequests.filter(({ endpoint }) => ciEndpointIds.has(endpoint.id));
   const checks = await readGithubChecksConditionBatch(ciPullRequests.map(({ number, headSha, pullRequestUrl }) => ({
@@ -856,7 +837,7 @@ async function pollGithubIssueComments(input: GithubChannelPollInput, writeAcces
     // once, then use GitHub's validated `rel="last"` link to establish the
     // current tail without walking historical pages.
     const headUrl = new URL(
-      `/repos/${encodeURIComponent(input.config.repository.owner)}/${encodeURIComponent(input.config.repository.name)}/issues/comments?sort=updated&direction=asc&per_page=100`,
+      `${githubRepositoryApiPath(input.config.repository.repositoryId)}/issues/comments?sort=updated&direction=asc&per_page=100`,
       'https://api.github.com',
     ).toString();
     let head: GithubIssueCommentPageV1;
@@ -866,7 +847,7 @@ async function pollGithubIssueComments(input: GithubChannelPollInput, writeAcces
         client: input.client,
         url: headUrl,
         etag: null,
-        repository: input.config.repository,
+        repositoryId: input.config.repository.repositoryId,
         expectedFilterUrl: headUrl,
         readLastPageLink: true,
       });
@@ -876,7 +857,7 @@ async function pollGithubIssueComments(input: GithubChannelPollInput, writeAcces
           client: input.client,
           url: head.lastPageUrl,
           etag: null,
-          repository: input.config.repository,
+          repositoryId: input.config.repository.repositoryId,
           expectedFilterUrl: headUrl,
           readLastPageLink: false,
         });
@@ -904,7 +885,7 @@ async function pollGithubIssueComments(input: GithubChannelPollInput, writeAcces
   try {
     window = await readIssueCommentWindow({
       client: input.client,
-      repository: input.config.repository,
+      repositoryId: input.config.repository.repositoryId,
       startPosition: cursorPosition(checkpoint),
       etag: checkpoint.etag,
     });
