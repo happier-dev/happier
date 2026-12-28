@@ -27,26 +27,23 @@ async function listQaBrowserWorkerFiles() {
   const files = new Set(['./remote_execution_custody.sh', './qa_browser.mjs']
     .map(file => fileURLToPath(new URL(file, import.meta.url))));
   for (const file of files) {
-    for (const [, path] of (await readFile(file, 'utf8')).matchAll(/(?:from '|import '|new URL\('|BASH_SOURCE\[0\]%\/\*\}\/)([^'"]+\.(?:mjs|ts|sh))['"]/g)) {
+    for (const [, path] of (await readFile(file, 'utf8')).matchAll(/(?:from '|import\(?'|new URL\('|BASH_SOURCE\[0\]%\/\*\}\/)([^'"]+\.(?:mjs|ts|sh))['"]/g)) {
       files.add(resolve(dirname(file), path));
     }
   }
   return [...files].map(file => relative(repoDir, file)).sort();
 }
 
-/** Its folder on the browser's computer is named after its content: sent once per version, never changed. */
-async function sendQaBrowserWorker({ target, sshArgs, env, capture }) {
+/** What receives it on the browser's computer. The folder is named after the content: written once per version, never changed. */
+async function packQaBrowserWorker(target) {
   const files = await listQaBrowserWorkerFiles();
   const hash = createHash('sha256');
   for (const file of files) hash.update(file).update(await readFile(join(repoDir, file)));
   const folder = `${target.cliHomeDir.replace(/\/+$/, '')}/cache/qa-browser/${hash.digest('hex').slice(0, 16)}`;
   const { stdout } = await promisify(execFile)('tar', ['-cz', '-C', repoDir, ...files], { encoding: 'buffer', maxBuffer: Infinity });
   const to = posixQuote(folder);
-  const sent = await captureQaBrowserSsh(buildSshWorkerArgs(target, { tty: false, sshArgs, remoteCommand: wrapRemoteScript(target,
-    `set -eo pipefail; if ! test -d ${to}; then mkdir -p ${to}.$$; base64 -d | tar -xz -C ${to}.$$; mv ${to}.$$ ${to}; fi`) }),
-  { env, capture, input: stdout.toString('base64') });
-  if (!sent.ok) throw new Error(`[dev-targets] QA browser could not be sent to ${target.name}: ${sent.err || sent.exitCode}`);
-  return folder;
+  return { folder, input: stdout.toString('base64'),
+    receive: `set -eo pipefail; if ! test -d ${to}; then mkdir -p ${to}.$$; base64 -d | tar -xz -C ${to}.$$; mv ${to}.$$ ${to}; fi` };
 }
 
 async function captureQaBrowserSsh(args, { env, capture, input: stdin }) {
@@ -91,12 +88,13 @@ export async function stopStackQaBrowsers({ stackName, baseDir, sourceDir, env, 
   const targets = loaded.config.targets.filter(target => target.platform === 'posix');
   const results = await Promise.allSettled(targets.map(async target => {
     const sshConfig = resolveDevTargetSshConfigFile(target, { stackBaseDir: loaded.authority.producerStackBaseDir ?? baseDir, env });
+    const { folder: repoDir, receive, input } = await packQaBrowserWorker(target);
     let result;
     try {
       result = await captureQaBrowserSsh(buildSshWorkerArgs(target, { tty: false,
         sshArgs: sshConfig ? ['-F', sshConfig] : [],
-        remoteCommand: buildRemoteQaBrowserStopCommand(target, { stackName, ownerStartedAt }),
-      }), { env, capture });
+        remoteCommand: buildRemoteQaBrowserStopCommand({ ...target, repoDir }, { stackName, ownerStartedAt, receive }),
+      }), { env, capture, input });
     } catch (error) {
       return { warning: { code: `browser_cleanup_unreachable:${target.name}`, target: target.name, retryable: true,
         error: redactFailureDiagnostic(error instanceof Error ? error.message : String(error), env) } };
@@ -359,7 +357,10 @@ async function runQaBrowserAttempt({ target, stackName, stackBaseDir, sessionNam
     if (fakeAudio || gpu) args.push(fakeAudio ? (audioBytes ? 'file' : 'device') : '');
     if (gpu) args.push('gpu');
     if (cancelled) return;
-    const toolingRepoDir = await sendQaBrowserWorker({ target, sshArgs, env, capture });
+    const { folder: toolingRepoDir, receive, input } = await packQaBrowserWorker(target);
+    const sent = await captureQaBrowserSsh(buildSshWorkerArgs(target, { tty: false, sshArgs,
+      remoteCommand: wrapRemoteScript(target, receive) }), { env, capture, input });
+    if (!sent.ok) throw new Error(`[dev-targets] QA browser could not be sent to ${target.name}: ${sent.err || sent.exitCode}`);
     if (cancelled) return;
     const result = await runDevTargetCommand({ target, stackBaseDir, toolingRepoDir, commandArgs: ['node', ...args],
       environment: workerEnv, env, onLine, silent: true, controlStdin: true, signal: executionAbort.signal,
