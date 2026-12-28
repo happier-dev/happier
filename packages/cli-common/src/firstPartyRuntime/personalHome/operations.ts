@@ -685,6 +685,7 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
         stopHome: () => deps.lifecycle.stop(),
         startHome: () => deps.lifecycle.start(),
         healthCheck: healthCheck ?? (async () => false),
+        readDataCountsFromDatabase: readDataCounts && ((databasePath) => readDataCounts(layout, databasePath)),
         recoverConfiguration: (artifact) => deps.recoverConfiguration(layout, artifact),
         finalizeConfiguration: (artifact) => deps.finalizeConfiguration
           ? deps.finalizeConfiguration(layout, artifact)

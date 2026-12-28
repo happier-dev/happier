@@ -1773,10 +1773,16 @@ describe('PersonalHomeOperations facade', () => {
     }
   });
 
-  it.each(['prepared', 'preserving', 'promoting', 'applying_configuration', 'activating', 'completed', 'rolling_back'] as const)(
-    'recovers and restores again after an interrupted %s phase',
+  it.each([
+    ...(['prepared', 'preserving', 'promoting', 'applying_configuration', 'activating', 'completed', 'rolling_back'] as const)
+      .map((phase) => [phase, 'initialized'] as const),
+    ['prepared', 'empty'],
+    ...(['prepared', 'preserving', 'promoting', 'applying_configuration', 'activating', 'completed', 'rolling_back'] as const)
+      .map((phase) => [phase, 'uninitialized'] as const),
+  ] as const)(
+    'recovers and restores again after an interrupted %s phase (%s destination)',
     { timeout: 60_000 },
-    async (phase) => {
+    async (phase, incumbent) => {
       const source = await fixture('interruption-source');
       const { root, layout } = await fixture('interruption-target');
       try {
@@ -1784,6 +1790,11 @@ describe('PersonalHomeOperations facade', () => {
         const publicPath = join(layout.publicFilesDir, 'nested', 'readme.txt');
         await mkdir(layout.configDir, { recursive: true });
         await writeFile(configPath, 'previous-configuration');
+        if (incumbent === 'empty') {
+          await rm(layout.dataDir, { recursive: true, force: true });
+        } else if (incumbent === 'uninitialized') {
+          await writeFile(layout.databasePath, 'uninitialized-database');
+        }
         await writeFile(source.layout.databasePath, 'incoming-database');
         await writeFile(join(source.layout.publicFilesDir, 'nested', 'readme.txt'), 'incoming-file');
         const incoming = await createPersonalHomeBackup({
@@ -1800,7 +1811,7 @@ describe('PersonalHomeOperations facade', () => {
         const loader = fileURLToPath(new URL('../../../registerSourceRuntime.mjs', import.meta.url));
         const child = fileURLToPath(new URL('./restoreInterruptionChild.mjs', import.meta.url));
         const interruption = await promisify(execFile)(process.execPath, [
-          '--conditions=happier-source', '--import', loader, child, root, incoming.path, recoveryPath, phase,
+          '--conditions=happier-source', '--import', loader, child, root, incoming.path, recoveryPath, phase, incumbent,
         ], { env: { ...process.env, HOME: root, USERPROFILE: root, TMPDIR: root, TMP: root, TEMP: root } }).catch((error: NodeJS.ErrnoException) => {
           if (Number(error.code) !== 42) throw error;
           return error.code;
@@ -1811,7 +1822,12 @@ describe('PersonalHomeOperations facade', () => {
         const journalPath = join(layout.dataDir, '.operations', 'restore-journal.json');
         const journal = JSON.parse(await readFile(journalPath, 'utf8')) as { stage: string; configurationRollbackArtifact?: string };
         const completed = phase === 'completed';
+        const shouldRun = completed || incumbent === 'initialized';
         const { deps, events } = makeDeps(layout, {
+          readDataCountsFromDatabase: async (_layout, databasePath) => ({
+            accountCount: (await readFile(databasePath, 'utf8')) === 'uninitialized-database' ? 0 : 1,
+            sessionCount: 0,
+          }),
           recoverConfiguration: async (_layout, artifact) => writeFile(configPath, await readFile(artifact)),
         });
         let checkingRecovery = true;
@@ -1821,6 +1837,9 @@ describe('PersonalHomeOperations facade', () => {
             ...deps.lifecycle,
             start: async () => {
               await assertPersonalHomeBootAdmission(layout);
+              if (checkingRecovery && !shouldRun) {
+                throw new Error('Personal Home lifecycle start did not produce a fresh matching startup receipt');
+              }
               await deps.lifecycle.start();
             },
             healthCheck: async () => {
@@ -1843,16 +1862,25 @@ describe('PersonalHomeOperations facade', () => {
         });
         expect(inspection.restoreRecovery.affectedTargets.length).toBeGreaterThan(0);
         await expect(ops.recoverRestore()).resolves.toMatchObject({
-          outcome: completed ? 'restored' : 'rolled_back', restartedHome: true,
+          outcome: completed ? 'restored' : 'rolled_back', restartedHome: shouldRun,
         });
-        expect(events).toEqual(['home:start']);
+        expect(events).toEqual(shouldRun ? ['home:start'] : []);
         checkingRecovery = false;
-        await expect(ops.inspect()).resolves.toMatchObject({ running: true, restoreRecovery: { status: 'none' } });
+        await expect(ops.inspect()).resolves.toMatchObject({ running: shouldRun, restoreRecovery: { status: 'none' } });
         await expect(stat(journal.stage)).rejects.toMatchObject({ code: 'ENOENT' });
         if (journal.configurationRollbackArtifact) {
           await expect(stat(journal.configurationRollbackArtifact)).rejects.toMatchObject({ code: 'ENOENT' });
         }
-        await expect(verifyPersonalHomeArchive(recoveryPath)).resolves.toMatchObject({ homeServerIdentityId: 'home-identity' });
+        if (incumbent === 'initialized') {
+          await expect(verifyPersonalHomeArchive(recoveryPath)).resolves.toMatchObject({ homeServerIdentityId: 'home-identity' });
+        } else if (!completed) {
+          if (incumbent === 'empty') {
+            await expect(stat(layout.databasePath)).rejects.toMatchObject({ code: 'ENOENT' });
+          } else {
+            await expect(readFile(layout.databasePath, 'utf8')).resolves.toBe('uninitialized-database');
+          }
+          await expect(readFile(configPath, 'utf8')).resolves.toBe('previous-configuration');
+        }
         await expect(ops.restore({ archivePath: incoming.path, confirmOverwrite: true })).resolves.toMatchObject({ outcome: 'restored' });
         await expect(readFile(layout.databasePath, 'utf8')).resolves.toBe('incoming-database');
       } finally {

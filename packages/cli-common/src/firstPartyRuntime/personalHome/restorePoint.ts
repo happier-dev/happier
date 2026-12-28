@@ -60,6 +60,7 @@ function createPersonalHomeRestorePointHandle(params: Readonly<{
       stopHome: async () => undefined,
       startHome: async () => undefined,
       healthCheck: async () => true,
+      readDataCountsFromDatabase: params.readDataCountsFromDatabase,
       recoverConfiguration: params.recoverConfiguration,
     }),
     finalize: () => finalizePersonalHomeRestoreWithLease({

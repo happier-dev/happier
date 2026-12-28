@@ -8,7 +8,7 @@ import { syncPersonalHomeParentDirectory } from './durableFile.ts';
 import { resolvePersonalHomeRuntimeLayout } from './layout.ts';
 import { restorePersonalHomeBackup } from './restore.ts';
 
-const [root, archivePath, recoveryPath, phase] = process.argv.slice(2);
+const [root, archivePath, recoveryPath, phase, incumbent] = process.argv.slice(2);
 const layout = resolvePersonalHomeRuntimeLayout({ homeDir: root, platform: 'linux', mode: 'user' });
 const journalPath = join(layout.dataDir, '.operations', 'restore-journal.json');
 const configPath = join(layout.configDir, 'server.env');
@@ -50,7 +50,7 @@ const result = await restorePersonalHomeBackup({
   runMigrations: async () => undefined,
   verifyStagedIdentity: async () => true,
   inspectConfigurationStorage: async () => ({ targetPath: configPath, incomingBytes: 32, rollbackBytes: 32 }),
-  requireRecoveryArchiveBeforeMutation: true,
+  requireRecoveryArchiveBeforeMutation: incumbent === 'initialized',
   createRecoveryArchiveBeforeMutation: async () => {
     const wasRunning = running;
     await stopHome();

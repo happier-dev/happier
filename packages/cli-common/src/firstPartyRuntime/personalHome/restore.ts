@@ -318,6 +318,7 @@ export async function recoverPersonalHomeRestoreWithLease(params: Readonly<{
   stopHome(): Promise<void>;
   startHome(): Promise<void>;
   healthCheck(): Promise<boolean>;
+  readDataCountsFromDatabase?: PersonalHomeRestoreHooks['readDataCountsFromDatabase'];
   recoverConfiguration(rollbackArtifact: string): Promise<void>;
   finalizeConfiguration?(rollbackArtifact: string): Promise<void>;
 }>): Promise<PersonalHomeRestoreRecoveryResult> {
@@ -352,7 +353,11 @@ export async function recoverPersonalHomeRestoreWithLease(params: Readonly<{
     await assertJournalMutationPathsSafe(params.layout, journal);
     await rollbackConfigurationFromJournal(params.layout, journal, params.recoverConfiguration);
     await rollbackFromJournal(params.layout, journal);
-    if (journal.wasRunning) { await params.startHome(); restartedHome = true; if (!(await params.healthCheck())) throw new Error('Recovered Personal Home failed health verification'); }
+    if (journal.wasRunning && await hasInitializedPersonalHome(params.layout, params.readDataCountsFromDatabase)) {
+      await params.startHome();
+      restartedHome = true;
+      if (!(await params.healthCheck())) throw new Error('Recovered Personal Home failed health verification');
+    }
     if (journal.configurationRollbackArtifact) await removePathDurably(journal.configurationRollbackArtifact);
     await cleanupJournalPromotionSources(journal);
     await removePathDurably(journal.stage);
@@ -570,6 +575,11 @@ async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: 
     }
     const recoveryArchive = recoveryPreparation?.archive;
     const wasRunning = recoveryPreparation?.wasRunning ?? await params.isHomeRunning?.() ?? false;
+    const restartPreviousHome = async (): Promise<void> => {
+      if (!wasRunning || !params.startHome || !(await hasInitializedPersonalHome(params.layout, params.readDataCountsFromDatabase))) return;
+      await params.startHome();
+      if (params.healthCheck && !(await params.healthCheck())) throw new Error('Recovered Personal Home failed health verification');
+    };
     let journal: RestoreJournal | undefined;
     let journalPersisted = false;
     let configurationRollback: (() => Promise<void>) | undefined;
@@ -622,11 +632,7 @@ async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: 
       return { outcome: 'restored', manifest, ...(recoveryArchive ? { recoveryArchive } : {}), rollbackPaths: journal.entries.filter((entry) => entry.hadTarget).map((entry) => entry.rollback), configurationArtifact: 'applied_by_owner' };
     } catch (error) {
       if (!journalPersisted || !journal) {
-        let failed = false;
-        if (wasRunning && params.startHome) {
-          await params.startHome().catch(() => { failed = true; });
-          if (!failed && params.healthCheck && !(await params.healthCheck())) failed = true;
-        }
+        const failed = await restartPreviousHome().then(() => false, () => true);
         return { outcome: failed ? 'recovery_required' : 'rolled_back', manifest, ...(recoveryArchive ? { recoveryArchive } : {}), error: error instanceof Error ? error.message : String(error), configurationArtifact: 'applied_by_owner' };
       }
       const persistedJournal = journal;
@@ -635,7 +641,7 @@ async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: 
       if (!failed && configurationRollback) await rollbackConfigurationFromJournal(params.layout, persistedJournal, async () => configurationRollback!()).catch(() => { failed = true; });
       if (!failed) { persistedJournal.phase = 'rolling_back'; await writeJournal(journalPath, persistedJournal).catch(() => { failed = true; }); }
       if (!failed) await rollbackFromJournal(params.layout, persistedJournal).catch(() => { failed = true; });
-      if (!failed && wasRunning && params.startHome) { await params.startHome().catch(() => { failed = true; }); if (!failed && params.healthCheck && !(await params.healthCheck())) failed = true; }
+      if (!failed) await restartPreviousHome().catch(() => { failed = true; });
       if (!failed && persistedJournal.configurationRollbackArtifact) await removePathDurably(persistedJournal.configurationRollbackArtifact).catch(() => { failed = true; });
       if (!failed) await unlinkDurably(journalPath).catch(() => { failed = true; });
       retainStage = failed;

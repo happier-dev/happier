@@ -659,6 +659,7 @@ export async function createCanonicalPersonalHomeRelocationDestinationOwner(para
         stopHome: params.quarantine,
         startHome: async () => { throw new Error('A relocation destination abort must not activate the destination.'); },
         healthCheck: async () => false,
+        readDataCountsFromDatabase: readPersonalHomeDataCountsFromSqlite,
         recoverConfiguration: (artifact) => recoverPersonalHomeSanitizedConfiguration(layout, artifact),
       });
       if (recovery.outcome !== 'rolled_back') {
