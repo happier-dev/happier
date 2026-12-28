@@ -408,10 +408,13 @@ async function qualifyAttachedRunRequester(
   const machineAdmission = caller?.machineAdmission ?? caller?.admittedHostWorkflowRequester;
   const localRoot = caller?.authenticatedLocalRootCustody;
   const binding = attachedRequesterAuthorization?.binding ?? caller?.callerInputAuthorization?.binding;
-  const hasAdmittedRequester = !!(binding || machineAdmission || localRoot
-    || caller?.requesterWorkAttributionV1 || caller?.requesterSessionBootstrap);
   const carriedRequester = projectRpcRequesterWorkAttribution(attachedRequesterAuthorization
     ? { callerInputAuthorization: attachedRequesterAuthorization } : caller, host.serverId);
+  if (caller?.admittedWorkflowRunNativeRequester !== undefined) {
+    return { hasAdmittedRequester: true, carriedRequester, nativeRequester: caller.admittedWorkflowRunNativeRequester };
+  }
+  const hasAdmittedRequester = !!(binding || machineAdmission || localRoot
+    || caller?.requesterWorkAttributionV1 || caller?.requesterSessionBootstrap);
   if (!hasAdmittedRequester) return { hasAdmittedRequester, carriedRequester, nativeRequester: undefined };
   let nativeRequester: RunRequesterQualification['nativeRequester'] = null;
   const receiver = machineAdmission ?? binding ?? localRoot;

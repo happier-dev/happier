@@ -45,6 +45,8 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     resumeActionContext?: ActionExecutorContext;
     /** A Home-admitted person starting a Run through the peer-admitted local Session channel. */
     admittedSessionRunStarter?: Readonly<{ sessionId: string; accountId: string }>;
+    /** Native requester already qualified for this attached Workflow Start by the local daemon. */
+    admittedWorkflowRunNativeRequester?: import('@/agent/runtime/session/process/executionRunSnapshotProtocol').ExecutionRunNativeRequesterIdentity | null;
     /** Exact common-issuer child retained by an in-process execution-run handoff. */
     reviewedChildActionContext?: ActionExecutorContext;
     /** Exact Workflow invocation store, admitted only by an in-process host. */

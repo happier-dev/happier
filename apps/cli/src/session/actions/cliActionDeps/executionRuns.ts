@@ -12,7 +12,8 @@ import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/mac
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { isApiTokenGrantRestrictedV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { canUseLocalRuntimeAccount, hasOriginalRuntimeAccountAuthorities } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveTokenStartContext } from '../tokenStartContext';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
@@ -250,6 +251,25 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     opts?: ExecutionRunActionTransportOptions,
     sessionId?: string,
   ): Promise<LocalSessionRpcActionContext | null> => {
+    const context = opts?.runtimeAccountContext;
+    const direct = params.machineActionDirectTargetTransport;
+    const workflowRunId = opts?.workflowRunId;
+    if (sessionId && workflowRunId && direct && direct.workflowRunId === workflowRunId) {
+      const { requesterSessionBootstrap: requester, ...authority } = context ?? {};
+      const admission = authority.machineAdmission;
+      if (!requester || requester.credentials.token !== params.token || admission?.machineId !== direct.machineId
+        || !hasOriginalRuntimeAccountAuthorities(authority, admission.actorAccountId) || opts?.signal?.aborted) return null;
+      // The claimed coordinator holds the requester's sign-in. Qualify it while
+      // the claim is still in-process; the Session consumes this launch result.
+      const identity = resolveHostRequesterAgentExecutionIdentity(selectHostRequesterExecutionIdentity({
+        actionContext: context,
+        hostHomeServerIdentityId: requester.homeServerIdentityId ?? null,
+      }));
+      return {
+        ...projectExecutionRunContext({ ...opts, admittedHostWorkflowRequester: undefined }),
+        admittedWorkflowRunNativeRequester: identity.kind === 'isolated' ? identity : null,
+      };
+    }
     const binding = opts?.externalActionExecutionAuthorization?.binding;
     const addressedCrewRun = sessionId && opts?.startedCrewRow && opts.authority === 'present_user'
       && binding && isCrewRowRunActionV1(binding.actionId) && isAdmittedForSessionHere(sessionId, opts);
