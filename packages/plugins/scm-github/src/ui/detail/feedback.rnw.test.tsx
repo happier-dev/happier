@@ -150,6 +150,7 @@ async function mountFeedback(
   platform: 'web' | 'ios' = 'web',
   feedbackContext?: Parameters<typeof readGithubFeedback>[1],
   readThreadReplies?: (cursor: string) => JsonValue,
+  commentReply: 'applied' | 'uncertain' = 'applied',
 ): Promise<PluginUiTestkit> {
   let fixture!: PluginUiTestkit;
   let refreshPage = () => {};
@@ -355,7 +356,8 @@ async function mountFeedback(
           if (request.preparation === null) return;
           const actionInput = request.preparation.input;
           mutationInputs.push(actionInput);
-          publish({ kind: 'settled', requestId: request.requestId, execution: { ok: true, result: {
+          publish({ kind: 'settled', requestId: request.requestId, execution: { ok: true, result: commentReply === 'uncertain'
+            ? { kind: 'uncertain' } : {
             kind: 'applied', effect: 'changed', comment: {
               id: 'IC_posted', body: (actionInput as { body: string }).body, author: 'me', createdAtMs: OBSERVED_AT_MS,
             },
@@ -571,6 +573,37 @@ describe('the mounted GitHub Feedback plane', () => {
       expect(dispatched.filter((action) => action.endsWith(':comments'))).toHaveLength(1);
     }
   });
+
+  it.each([['issue', 'Comments', 'comments'], ['pull-request', 'Feedback', 'all']] as const)(
+    'releases the %s comment after a successful page refresh following a lost reply', async (kind, tab, connection) => {
+      const detail = await mountFeedback(launchInput(kind), 'web', undefined, undefined, 'uncertain');
+      await act(async () => { await detail.press(await detail.getByRole('tab', { name: tab })); });
+      const field = [...document.querySelectorAll('textarea')]
+        .find(area => area.placeholder === 'Reply on GitHub…')!;
+      const control = () => publishControls.get(detail)!()!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Keep this draft.');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(control().presentation.disabled).not.toBe(true);
+      await act(async () => { control().publish({ kind: 'prepare', requestId: 'publish-comment' }); });
+      expect(control().presentation.disabled).toBe(true);
+      const conversationReads = () => dispatched.filter(action => action.endsWith(':' + connection));
+      const initialReads = conversationReads().length;
+
+      answers.comments = { kind: 'unavailable', failure: { class: 'transient', code: 'github_timeout' } };
+      await refreshPage(detail);
+      expect(conversationReads()).toHaveLength(initialReads + 1);
+      expect(control().presentation.disabled).toBe(true);
+
+      answers.comments = { kind: 'comments', rows: [] };
+      await refreshPage(detail);
+      expect(conversationReads()).toHaveLength(initialReads + 2);
+      expect(field.value).toBe('Keep this draft.');
+      expect(mutationInputs).toHaveLength(1);
+      expect(control().presentation.disabled).not.toBe(true);
+    },
+  );
 
   it('posts a new comment from the box at the end of Activity and shows it without re-reading', async () => {
     answers.comments = {

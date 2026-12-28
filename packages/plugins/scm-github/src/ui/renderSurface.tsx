@@ -2247,7 +2247,7 @@ type GithubActivityStreamV1 = Readonly<{
   /** The conversation's comment box, after the last event. */
   composer?: React.ReactNode;
   summary: React.ReactNode;
-  refresh: () => void;
+  refresh?: () => void;
   pending: boolean;
   empty: React.ReactNode;
 }>;
@@ -2410,7 +2410,7 @@ function GithubActivityView({
         label: refreshLabel,
         labelKey: refreshLabelKey,
         pending: streams.some((stream) => stream.pending),
-        onRefresh: () => { for (const stream of streams) stream.refresh(); },
+        onRefresh: () => { for (const stream of streams) stream.refresh?.(); },
       }}
       footer={(
         <Stack gap="small">
@@ -3075,9 +3075,11 @@ function readGithubCommentCreateSettlementV1(value: unknown): TriageSourceWriteS
 function GithubCommentComposer({
   context,
   capabilities,
+  refreshFirstPage,
 }: Readonly<{
   context: GithubRemarkEditContextV1;
   capabilities: GithubReadStateV1<GithubRepositoryCapabilitiesV1>;
+  refreshFirstPage: () => Promise<boolean>;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const { edits, input } = context;
@@ -3104,6 +3106,7 @@ function GithubCommentComposer({
       {...(webUrl === undefined ? {} : { sourceUrl: webUrl })}
       {...(displayPath === undefined ? {} : { destination: displayPath })}
       readResult={readGithubCommentCreateSettlementV1}
+      refreshFirstPage={refreshFirstPage}
       unavailableReason={githubOperationCapabilityReason(text, capabilities, 'commentCreate')}
       onPublished={onPublished}
       internal={{ anchor: input.observation.entryRef }}
@@ -3429,7 +3432,7 @@ function useGithubCommentsStream(
         reads: 'earlier',
       }]
       : [],
-    composer: <GithubCommentComposer context={editContext} capabilities={capabilities} />,
+    composer: <GithubCommentComposer context={editContext} capabilities={capabilities} refreshFirstPage={controller.refresh} />,
     summary: (
       <Stack gap="small">
         {state.omittedRowCount === 0 ? null : <Text
@@ -3452,7 +3455,6 @@ function useGithubCommentsStream(
         {incomplete === null ? null : <Text variant="micro" tone="neutral">{incomplete}</Text>}
       </Stack>
     ),
-    refresh: controller.refresh,
     pending: state.pending,
     empty: (
       <EmptyState
@@ -4028,7 +4030,7 @@ function useGithubFeedbackStream(context: GithubFeedbackWriteContextV1): GithubA
         ? [{ key: 'requests', title: 'Load more review requests', titleKey: 'plugins.github.ui.loadMoreReviewRequests', pending: requests.state.pending, onLoadMore: requests.loadMore }]
         : []),
     ],
-    composer: <GithubCommentComposer context={eventContext.editContext} capabilities={context.capabilities} />,
+    composer: <GithubCommentComposer context={eventContext.editContext} capabilities={context.capabilities} refreshFirstPage={conversation.refresh} />,
     summary: conversation.state.kind !== 'ready' ? null : (
       <Stack gap="small">
         {conversation.state.omittedRowCount === 0 ? null : <Text
@@ -4054,7 +4056,6 @@ function useGithubFeedbackStream(context: GithubFeedbackWriteContextV1): GithubA
       </Stack>
     ),
     refresh: () => {
-      conversation.refresh();
       threads.refresh();
       reviews.refresh();
       requests.refresh();
