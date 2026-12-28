@@ -656,6 +656,8 @@ type StreamPlayerMessageKey =
 
 type PluginRuntimeMessageKey =
     | 'errors.dataViewQueryFailed'
+    | 'deploymentTelemetry.exceptionSummary.ownerOpenEnvironment'
+    | 'plugins.channels.surface.bindingCreatePrivateChatOnly'
     | 'plugins.database.failure.database_connection_unavailable'
     | 'plugins.database.failure.database_target_unavailable'
     | 'errors.authenticationFailed'
