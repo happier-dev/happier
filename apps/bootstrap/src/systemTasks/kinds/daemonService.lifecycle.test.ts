@@ -154,6 +154,27 @@ async function setAutostart() {
     expect(pinStop).toBeGreaterThanOrEqual(0);
   });
 
+  it('reports the label of a failed restart even while that daemon is still running, and restarts the other target', async () => {
+    const fake = fixture();
+    const [first, next] = (await readCurrentHappierServices()).filter(service =>
+      service.happierHomeDir === process.env.HAPPIER_HOME_DIR &&
+      (service.targetMode === 'default-following' || service.managedBy === 'desktop'));
+    const statePath = join(dirname(fake.cliPath), 'scenario.json');
+    const state = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, unknown>;
+    state.serviceCommandFailuresByServerId = {
+      [first.instanceId ?? '__default__']: { restart: 'service manager refused restart' },
+    };
+    writeFileSync(statePath, JSON.stringify(state));
+    await expect(run(createDaemonServiceRestartHandler())).rejects.toMatchObject({
+      code: 'daemon_service_control_failed', message: expect.stringContaining(first.label),
+    });
+    const command = (instanceId: string | null | undefined) =>
+      [...(instanceId ? ['--server', instanceId] : []), 'service', 'restart', '--json'];
+    expect(fake.readInvocations().filter(args => args.includes('restart'))).toEqual([
+      command(first.instanceId), command(next.instanceId),
+    ]);
+  });
+
   it('restarts and starts every installed owned target through the existing readiness checks', async () => {
     const fake = fixture({ pinRunning: false });
     await run(createDaemonServiceStartHandler());

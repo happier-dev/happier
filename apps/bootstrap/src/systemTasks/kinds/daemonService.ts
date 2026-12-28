@@ -153,17 +153,19 @@ function createManagedServiceHandler(action: ServiceAction | 'autostart', makeKi
         } catch (error) {
           if (isCancellation(error, ctx)) throw error;
           let message = error instanceof Error ? error.message : String(error);
-          // A failed command may still have changed the service. Observe it before moving on.
-          try {
-            const observed = await deps.readStatus(params, ctx);
-            const settled = action === 'stop' ? !observed.daemonRunning
-              : action === 'autostart' ? observed.serviceInstalled && observed.serviceAutostart === params.autostart
-                : observed.serviceInstalled && observed.daemonRunning && !observed.needsAuth;
-            if (settled) continue;
-          }
-          catch (readError) {
-            if (isCancellation(readError, ctx)) throw readError;
-            message += `; status could not be read: ${readError instanceof Error ? readError.message : String(readError)}`;
+          // A running daemon can confirm a start, but cannot confirm a restart.
+          if (action !== 'restart') {
+            try {
+              const observed = await deps.readStatus(params, ctx);
+              const settled = action === 'stop' ? !observed.daemonRunning
+                : action === 'autostart' ? observed.serviceInstalled && observed.serviceAutostart === params.autostart
+                  : observed.serviceInstalled && observed.daemonRunning && !observed.needsAuth;
+              if (settled) continue;
+            }
+            catch (readError) {
+              if (isCancellation(readError, ctx)) throw readError;
+              message += `; status could not be read: ${readError instanceof Error ? readError.message : String(readError)}`;
+            }
           }
           failures.push(`${service.label}: ${message}`);
         }
