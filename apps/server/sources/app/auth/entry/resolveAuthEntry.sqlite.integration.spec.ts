@@ -1,4 +1,4 @@
-import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, AuthEntryRequestV1Schema, FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, AuthEntryProjectionV1Schema, AuthEntryRequestV1Schema, FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import Fastify from 'fastify';
@@ -1167,7 +1167,37 @@ describe('resolveAuthEntry', () => {
             v: 1, scope: { kind: 'invitation', continuation },
         });
         const env = { HAPPIER_FEATURE_TEAMS__ENABLED: '1' };
-        const entry = await resolveAuthEntry(request, { env, principal: { accountId: account.id } });
+        const credentialFor = (accountId: string) => auth.createToken(accountId, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+            authenticationEvidence: [{ kind: 'home_method', methodId: 'mtls' }],
+        });
+        const app = routeApp();
+        const read = async (payload: typeof request, accountId: string) => {
+            const response = await app.inject({
+                method: 'POST', url: '/v1/auth/entry',
+                headers: { authorization: `Bearer ${await credentialFor(accountId)}` },
+                payload,
+            });
+            expect(response.statusCode).toBe(200);
+            return AuthEntryProjectionV1Schema.parse(response.json());
+        };
+        let entry: Awaited<ReturnType<typeof read>>;
+        try {
+            const original = await read(AuthEntryRequestV1Schema.parse({
+                v: 1, scope: { kind: 'invitation', token: INVITATION_TOKEN },
+            }), account.id);
+            expect(original).toMatchObject({
+                state: 'admission_required', currentAccountRecipientStatus: 'verification_required',
+            });
+            expect(original.state === 'admission_required' && original.actions.some((action) => action.kind === 'switch_account')).toBe(true);
+            expect(await read(request, other.id)).toMatchObject({
+                state: 'unavailable', reason: 'invitation_unavailable',
+            });
+            entry = await read(request, account.id);
+        } finally {
+            await app.close();
+        }
+        expect(entry.state === 'admission_required' && entry.actions.some((action) => action.kind === 'switch_account')).toBe(false);
         expect(entry).toMatchObject({
             state: 'admission_required',
             scope: { kind: 'invitation' },

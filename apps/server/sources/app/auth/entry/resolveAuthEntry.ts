@@ -681,8 +681,11 @@ async function resolveInvitationAuthEntryInTx(
     emailDeliveryReady: boolean,
     principal: AuthEntryPrincipal | null,
     home: JoinScreenHomeIdentity,
-    preview?: TeamInvitationPreviewV1,
-    mailboxProof?: "verified",
+    { canSwitchAccount, preview, mailboxProof }: Readonly<{
+        canSwitchAccount: boolean;
+        preview?: TeamInvitationPreviewV1;
+        mailboxProof?: "verified";
+    }>,
 ): Promise<AuthEntryProjectionV1> {
     const admission = { kind: 'team_invitation' as const };
     const homeGovernancePolicy = await readHomeGovernancePolicyInTx(tx);
@@ -749,7 +752,7 @@ async function resolveInvitationAuthEntryInTx(
             ...connectionActions.available,
             ...connectionActions.unavailable,
             ...homeActions,
-            ...(currentAccountRecipientStatus === 'verification_required'
+            ...(canSwitchAccount && currentAccountRecipientStatus === 'verification_required'
                 ? [{ kind: 'switch_account' as const }]
                 : []),
         ],
@@ -801,7 +804,10 @@ async function resolveInvitationAuthEntry(
         // The bearer is the proof of visibility here: naming a spent, revoked or
         // unknown invitation tells a holder what to do next and names no Team.
         return entry
-            ? await resolveInvitationAuthEntryInTx(tx, entry, env, emailDeliveryReady, principal, home, heldOffer?.preview)
+            ? await resolveInvitationAuthEntryInTx(tx, entry, env, emailDeliveryReady, principal, home, {
+                canSwitchAccount: 'token' in scope,
+                ...(heldOffer ? { preview: heldOffer.preview } : {}),
+            })
             : unavailableInvitationProjection('invitation_unavailable');
     });
 }
@@ -865,8 +871,7 @@ export async function resolveAuthEntry(
                         emailDeliveryReady,
                         context.principal ?? null,
                         home,
-                        undefined,
-                        'verified',
+                        { canSwitchAccount: true, mailboxProof: 'verified' },
                     )
                     : unavailableInvitationProjection('invitation_unavailable');
             }

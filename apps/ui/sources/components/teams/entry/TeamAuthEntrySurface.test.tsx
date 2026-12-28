@@ -900,7 +900,7 @@ describe('TeamAuthEntrySurface', () => {
     it('requires explicit Join for a server-held post-auth invitation continuation', async () => {
         entryScope = 'invitation';
         entryInvitationPreview = activePreview({ role: 'guest', recipientEmailMask: 'i•••@example.test' });
-        authorityFetch.mockImplementation(async () => readyResponse('invitation', 'verification_required'));
+        authorityFetch.mockImplementation(async () => readyResponse('invitation', 'verification_required', undefined, 'Acme Home', []));
         acceptHttpResponse.mockReturnValueOnce({ body: TeamInvitationAcceptResultV1Schema.parse({ outcome: 'joined', teamId: 'team-1' }) });
         const accountScope = Object.freeze({ serverId: homeId, accountId: 'account-1' });
         const continuation = Object.freeze({
@@ -923,7 +923,8 @@ describe('TeamAuthEntrySurface', () => {
         await waitForTestId(screen, 'team-auth-entry-ready');
         expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(0);
         expect(screen.findByTestId('team-join-preview')).not.toBeNull();
-        expect(screen.findByTestId('team-auth-entry-use-another-account')).not.toBeNull();
+        expect(screen.findByTestId('team-auth-entry-use-another-account')).toBeNull();
+        expect(screen.getTextContent()).toContain(t('teams.join.joinWithCurrentAccount'));
         expect(screen.getTextContent()).toContain('i•••@example.test');
         const entryRequest = authenticatedEntryRequests()[0]!.input as { scope: unknown };
         expect(entryRequest.scope).toEqual({ kind: 'invitation', continuation });
