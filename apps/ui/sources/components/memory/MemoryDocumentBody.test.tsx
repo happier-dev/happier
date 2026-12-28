@@ -1065,6 +1065,8 @@ describe('a save that cannot be written', () => {
     const ref = await seedDocument({ v: 1, index: [fact('one', 'One')], topics: [] });
     const screen = await renderDocument(ref, { composing: true });
     if (offline) {
+      // Save asks the Home again before refusing. Its probe must see the outage too.
+      homes.answer(serverId, '/v1/auth/ping', { select: () => { throw new TypeError('Failed to fetch'); } });
       await act(async () =>
         storage.getState().setEndpointConnectivity({
           status: 'offline', reason: null, attempt: 1, nextRetryAt: null,
@@ -1098,7 +1100,7 @@ describe('a save that cannot be written', () => {
     await flushHookEffects();
     expect(screen.findByTestId('memory.offline')).toBeTruthy();
     expect(screen.findByTestId('memory.refused')).toBeNull();
-    expect(screen.findByTestId('memory.draft')).toBeTruthy();
+    expect(screen.findByTestId('memory.draft')?.props.value).toBe('A fact that cannot be saved');
     await screen.unmount();
   });
 });
