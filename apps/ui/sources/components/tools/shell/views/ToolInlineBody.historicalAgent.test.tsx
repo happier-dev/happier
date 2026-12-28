@@ -1,7 +1,9 @@
 import React from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
+import { act } from 'react-test-renderer';
+import { createUseSettingMock } from '@/dev/testkit/mocks/storage';
 
-import { collectHostText, makeToolCall, renderScreen, standardCleanup } from '@/dev/testkit';
+import { collectHostText, createSessionFixture, makeToolCall, renderScreen, renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { createMixedAgentTranscriptFixture } from "../../../../../../../packages/session-core/src/testkit/sessionAgentTransitionFixtures.js";
 import { buildSessionTranscriptAgentAttributionIndex } from "@happier-dev/session-core/messages";
 import {
@@ -13,10 +15,55 @@ import { installToolShellCommonModuleMocks } from './ToolView.testHelpers';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 installToolShellCommonModuleMocks({
+    storage: async (importOriginal) => {
+        const { createStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+        return createStorageModuleMock({
+            importOriginal,
+            overrides: {
+                useSetting: createUseSettingMock({ fallback: (key) =>
+                    key === 'toolViewTapAction' ? 'expand' : key === 'toolViewExpandedDetailLevelDefault' ? 'full' : null,
+                }),
+            },
+        });
+    },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({ translate: (key) => key });
     },
+});
+
+const { ToolView } = await import('./ToolView');
+const { ToolTimelineRow } = await import('./ToolTimelineRow');
+
+describe('Agent tool body policy', () => {
+    afterEach(standardCleanup);
+
+    it.each([
+        { shell: 'card', Tool: ToolView, header: 'tool-view-header-primary' },
+        { shell: 'timeline', Tool: ToolTimelineRow, header: 'tool-timeline-row' },
+    ])('hides the generic body of an internal memory call in the $shell', async ({ Tool, header }) => {
+        const tool = makeToolCall({ name: 'save_memory', state: 'completed', input: { fact: 'Fixture memory' }, result: { status: 'saved' } });
+        const metadata = { ...createSessionFixture().metadata!, flavor: 'gemini' };
+        const screen = await renderWithSessionTranscriptSource(<Tool tool={tool} metadata={metadata} />);
+        await act(async () => { screen.pressByTestId(header); });
+        expect(collectHostText(screen.tree)).not.toContain('toolView.input');
+    });
+
+    it('keeps known and MCP tools available under the same Agent policy', async () => {
+        const { buildToolHeaderModel } = await import('../presentation/buildToolHeaderModel');
+        const metadata = { ...createSessionFixture().metadata!, flavor: 'gemini' };
+        for (const name of ['Read', 'mcp__test__search']) {
+            const model = buildToolHeaderModel({
+                tool: makeToolCall({ name }),
+                metadata,
+                iconSize: 16,
+                iconColorPrimary: '#111',
+                iconColorSecondary: '#555',
+            });
+            expect(model.hasSpecificView).toBe(true);
+            expect(model.shouldHideBodyPermanently).toBe(false);
+        }
+    });
 });
 
 /**

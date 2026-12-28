@@ -1,5 +1,4 @@
 import { CODE_HIGHLIGHTING_LIMITS } from '@/components/ui/code/highlighting/evaluateCodeHighlightingBudget';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import * as React from 'react';
 import { Pressable } from 'react-native';
 
@@ -25,9 +24,6 @@ import { CodeView } from '@/components/ui/media/CodeView';
 import { useSetting } from '@/sync/domains/state/storage';
 import { Text, TextSelectabilityScope } from '@/components/ui/text/Text';
 import { parseToolUseError } from '@/utils/errors/toolErrorParser';
-import {
-    getAgentCore,
-    } from '@/agents/catalog/catalog';
 import { t } from '@/text';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveToolActionFailure } from '@/components/tools/shell/presentation/resolveToolActionFailure';
@@ -154,12 +150,6 @@ export const ToolInlineBody = React.memo(function ToolInlineBody(props: {
         parseToolUseError(tool.result).isToolUseError;
 
     let minimal = false;
-
-    const agentId = historicalAgentId ?? resolveAgentIdFromSessionMetadata(props.metadata);
-    const hideUnknownToolsByDefault = getAgentCore(agentId ?? '')?.toolRendering.hideUnknownToolsByDefault === true;
-    if (!knownTool && hideUnknownToolsByDefault) {
-        minimal = true;
-    }
 
     if (knownTool && knownTool.minimal !== undefined) {
         if (typeof knownTool.minimal === 'function') {

@@ -258,12 +258,6 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     let minimal = false;
     let noStatus = false;
     let hideDefaultError = false;
-    
-    // For some agents (e.g. Gemini): unknown tools should be rendered as minimal (hidden)
-    // to avoid showing raw INPUT/OUTPUT for internal tools we haven't explicitly supported yet.
-    if (headerModel.shouldHideBodyPermanently) {
-        minimal = true;
-    }
 
     // Handle optional title and function type
     const toolTitle = headerModel.title;
@@ -413,7 +407,8 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                 : null;
 
     const [headerActions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
-    const isBodyVisible = effectiveDetailLevel !== 'title' && effectiveDetailLevel !== 'compact';
+    const isBodyVisible = !headerModel.shouldHideBodyPermanently
+        && effectiveDetailLevel !== 'title' && effectiveDetailLevel !== 'compact';
     const scriptChildApproval = normalizedToolName === 'Script' ? selectScriptChildApprovalRequest({
         requests: props.approvalRequests, sessionId, messageId, parentToolCallId: toolForRendering.id,
     }) : undefined;
@@ -557,32 +552,34 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             </View>
 
             {/* Content area - either custom children or tool-specific view */}
-            <TranscriptCollapsible id={collapsibleId} createdAt={toolForRendering.createdAt} expanded={isBodyVisible}>
-                <View style={styles.content}>
-                    {showSidechainHydrationStatus ? (
-                        <SidechainHydrationInlineStatus
-                            testID="tool-view-sidechain-hydration-status"
-                            status={sidechainHydrationStatus}
+            {headerModel.shouldHideBodyPermanently ? null : (
+                <TranscriptCollapsible id={collapsibleId} createdAt={toolForRendering.createdAt} expanded={isBodyVisible}>
+                    <View style={styles.content}>
+                        {showSidechainHydrationStatus ? (
+                            <SidechainHydrationInlineStatus
+                                testID="tool-view-sidechain-hydration-status"
+                                status={sidechainHydrationStatus}
+                            />
+                        ) : null}
+                        <ToolInlineBody
+                            mode="card"
+                            tool={toolForRendering}
+                            normalizedToolName={normalizedToolName}
+                            metadata={props.metadata}
+                            messages={normalizedToolName !== 'Script' || isBodyVisible ? props.messages ?? EMPTY_MESSAGES : EMPTY_MESSAGES}
+                            sessionId={sessionId}
+                            serverId={props.serverId}
+                            messageId={messageId}
+                            findBodyBlockId={props.findBodyBlockId}
+                            interaction={interaction}
+                            detailLevel={renderBodyDetailLevel}
+                            setHeaderActions={setHeaderActions}
+                            declinedApprovalShown={declinedApprovalShown}
                         />
-                    ) : null}
-                    <ToolInlineBody
-                        mode="card"
-                        tool={toolForRendering}
-                        normalizedToolName={normalizedToolName}
-                        metadata={props.metadata}
-                        messages={normalizedToolName !== 'Script' || isBodyVisible ? props.messages ?? EMPTY_MESSAGES : EMPTY_MESSAGES}
-                        sessionId={sessionId}
-                        serverId={props.serverId}
-                        messageId={messageId}
-                        findBodyBlockId={props.findBodyBlockId}
-                        interaction={interaction}
-                        detailLevel={renderBodyDetailLevel}
-                        setHeaderActions={setHeaderActions}
-                        declinedApprovalShown={declinedApprovalShown}
-                    />
-                    {isExpanded ? props.children : null}
-                </View>
-            </TranscriptCollapsible>
+                        {isExpanded ? props.children : null}
+                    </View>
+                </TranscriptCollapsible>
+            )}
 
             {renderToolPermissionFooter({
                 tool: toolForRendering, toolName: normalizedToolName, sessionId, serverId: props.serverId, messageId,
