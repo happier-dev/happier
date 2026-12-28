@@ -1026,7 +1026,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "Consulta a les instruccions del teu proveïdor de correu l’accés IMAP i SMTP i la configuració de servidor necessària.",
   "plugins.channelEmail.text.defaultsToTheMailboxAddress": "Per defecte, l’adreça de la bústia.",
   "plugins.channelEmail.text.email": "Correu",
-  "plugins.channelEmail.text.emailImapSmtp": "Compte de correu",
+  "plugins.channelEmail.text.emailImapSmtp": "Correu",
   "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "Introdueix aquí aquesta contrasenya i la configuració corresponent de la bústia i del servidor.",
   "plugins.channelEmail.text.enterTheAddressResendListsAsThe": "Només si Resend mostra una adreça diferent de la teva bústia.",
   "plugins.channelEmail.text.entraTenantIdOrDomain": "ID o domini del tenant d’Entra",

@@ -471,6 +471,7 @@ export type ConnectedServicesConfigurationActionResultById = {
             phase: 'awaitingDeviceAuthorization' | 'awaitingManual' | 'awaitingOAuth' | 'configurationRequired' | 'outcomeUnknown';
             createdAtMs: number;
             expiresAtMs: number;
+            reconnectAccountId?: string | undefined;
         }[];
     } | ActionDtoShape_15576dc5462d0ebe;
     readonly "connectedServices.subscription.price.set": {

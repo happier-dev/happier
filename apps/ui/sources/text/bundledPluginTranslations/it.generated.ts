@@ -1026,7 +1026,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "Controlla nelle istruzioni del tuo provider di posta l’accesso IMAP e SMTP e le impostazioni del server richieste.",
   "plugins.channelEmail.text.defaultsToTheMailboxAddress": "Per impostazione predefinita, l’indirizzo della casella di posta.",
   "plugins.channelEmail.text.email": "E-mail",
-  "plugins.channelEmail.text.emailImapSmtp": "Account email",
+  "plugins.channelEmail.text.emailImapSmtp": "Email",
   "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "Inserisci qui quella password e le impostazioni corrispondenti della casella e del server.",
   "plugins.channelEmail.text.enterTheAddressResendListsAsThe": "Solo se Resend mostra un indirizzo diverso dalla tua casella.",
   "plugins.channelEmail.text.entraTenantIdOrDomain": "ID tenant Entra o dominio",

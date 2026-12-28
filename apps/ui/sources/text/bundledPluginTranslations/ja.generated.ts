@@ -1026,7 +1026,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "IMAP と SMTP の利用方法と必要なサーバー設定を、メールプロバイダーの案内で確認してください。",
   "plugins.channelEmail.text.defaultsToTheMailboxAddress": "未入力の場合はメールボックスのアドレスが使われます。",
   "plugins.channelEmail.text.email": "メール",
-  "plugins.channelEmail.text.emailImapSmtp": "メールアカウント",
+  "plugins.channelEmail.text.emailImapSmtp": "メール",
   "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "そのパスワードと、対応するメールボックスおよびサーバーの設定をここに入力してください。",
   "plugins.channelEmail.text.enterTheAddressResendListsAsThe": "Resend に表示されるアドレスがメールボックスと異なる場合のみ。",
   "plugins.channelEmail.text.entraTenantIdOrDomain": "EntraテナントIDまたはドメイン",
