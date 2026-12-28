@@ -65,8 +65,7 @@ export async function publishTriageIssueTransitionV1(
     PluginInvocationContext['services']['notifications']['send']
   >[0];
   const result = await publishTriageAttentionV1(context, {
-    entryRef: input.entryRef,
-    reason: 'watchedAlert',
+    watchedIssue: input.transition,
     notice,
   });
   context.signal.throwIfAborted();
