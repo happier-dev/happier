@@ -97,6 +97,14 @@ async function changeText(screen: Awaited<ReturnType<typeof renderScreen>>, valu
     });
 }
 
+async function addGitHubHome() {
+    surface.scope.serverId = await harness.addHome({ name: 'GitHub Home', serverUrl: 'https://github-home.test', accountId: 'account-1' });
+    surface.routes.signIn = homeAdministrationPoliciesPath(surface.scope.serverId);
+    surface.routes.directory = teamDirectoryPath({ serverId: surface.scope.serverId, teamId: 'team-1' });
+    surface.githubEnterpriseOriginPolicyPath = homeAdministrationSignInProvidersPath(surface.scope.serverId);
+    harness.answer(surface.scope.serverId, listPath, { body: apps });
+}
+
 beforeEach(async () => {
     standardCleanup();
     routeParams.value = {};
@@ -109,17 +117,14 @@ beforeEach(async () => {
         location: { assign: assignLocation },
     }));
     await harness.reset();
-    surface.scope.serverId = await harness.addHome({ name: 'GitHub Home', serverUrl: 'https://github-home.test', accountId: 'account-1' });
-    surface.routes.signIn = homeAdministrationPoliciesPath(surface.scope.serverId);
-    surface.routes.directory = teamDirectoryPath({ serverId: surface.scope.serverId, teamId: 'team-1' });
-    surface.githubEnterpriseOriginPolicyPath = homeAdministrationSignInProvidersPath(surface.scope.serverId);
-    harness.answer(surface.scope.serverId, listPath, { body: apps });
+    await addGitHubHome();
     replaceMock.mockReset(); pushMock.mockReset(); approvalPendingMock.mockReset();
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
     consumePendingGitHubAppManifestSetup(); consumePendingGitHubAppVerification('registration-1');
 });
 
-afterEach(() => {
+afterEach(async () => {
+    if (Platform.OS === 'ios') await harness.reset();
     standardCleanup();
     vi.unstubAllGlobals();
     Platform.OS = previousPlatform;
@@ -276,6 +281,50 @@ describe('managed GitHub App present-user mutations', () => {
             expect(openPopup).not.toHaveBeenCalled();
             expect(consumePendingGitHubAppManifestSetup()).toEqual({ kind: 'home', serverId: surface.scope.serverId });
         }
+    });
+
+    it.each([
+        { kind: 'create', path: createPath, field: 'github-app-client-id' },
+        { kind: 'update', path: '/v1/identity/github-apps/update', field: 'github-app-client-id' },
+        { kind: 'manifest', path: manifestPath, field: 'github-manifest-app-name' },
+        { kind: 'manifest', path: manifestPath, field: 'github-manifest-organization', native: true },
+    ] as const)('locks $kind fields until the Home replies and restores the draft on failure', async fixture => {
+        const { kind, path, field } = fixture;
+        if ('native' in fixture) {
+            await harness.reset();
+            Platform.OS = 'ios';
+            await addGitHubHome();
+        }
+        const held = createDeferred<void>();
+        harness.answer(surface.scope.serverId, path, { status: 500, body: { error: 'internal_error' }, respondAfter: held.promise });
+        const screen = await renderReady(<ManagedGitHubAppEditorContent surface={surface}
+            {...(kind === 'update' ? { registrationId: 'registration-1' } : {})}
+            manifestReturn={{ kind: 'home', serverId: surface.scope.serverId }} />);
+        if (kind === 'manifest') await screen.pressByTestIdAsync('github-manifest-organization-toggle');
+        const values: Record<string, string> = kind === 'manifest' ? { 'github-manifest-app-name': 'Docs', 'github-manifest-organization': 'docs-org' } : kind === 'update'
+            ? { 'github-app-client-id': 'Iv1.changed' }
+            : { 'github-app-client-id': 'Iv1.changed', 'github-app-id': '12', 'github-app-private-key': 'private-key' };
+        await changeText(screen, values);
+        const input = () => screen.findByTestId(field)!;
+        const organization = () => screen.findByTestId('github-manifest-organization-toggle');
+        const submit = kind === 'manifest' ? 'github-manifest-start' : 'github-app-save';
+        act(() => { screen.pressByTestId(submit); });
+        try {
+            await waitForHomeGovernance(() => expect(harness.requestsFor(path)).toHaveLength(1));
+            expect(input().props.editable).toBe(false);
+            if (kind === 'manifest') expect(organization()?.props.disabled).toBe(true);
+        } finally {
+            await act(async () => held.resolve());
+        }
+        await waitForHomeGovernance(() => expect(input().props.editable).toBe(true));
+        expect(input().props.value).toBe(field === 'github-manifest-organization' ? 'docs-org' : kind === 'manifest' ? 'Docs' : 'Iv1.changed');
+        if (kind === 'update') {
+            expect(screen.findByTestId('github-app-host')?.props.editable).toBe(false);
+            expect(screen.findByTestId('github-app-id')?.props.editable).toBe(false);
+        }
+        if (kind === 'manifest') expect(organization()!.props.disabled).toBeFalsy();
+        expect(replaceMock).not.toHaveBeenCalled();
+        expect(assignLocation).not.toHaveBeenCalled();
     });
 
     it.each(['create', 'update', 'manifest', 'verify', 'remove'] as const)('waits for native Ask before a %s effect and continues through the real success path', async kind => {
