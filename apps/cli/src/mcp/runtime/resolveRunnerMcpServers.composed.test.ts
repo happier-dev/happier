@@ -1016,6 +1016,66 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     machineId: 'machine-1', directory: '/repo', includeHappierMcpServer: false })).rejects.toThrow(/^mcp_request_auth_unavailable$/);
     expect(notices).toEqual([]);
   });
+  it.each(['materialization', 'notice publication'] as const)('preserves %s failure when endpoint cleanup fails', async phase => {
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    const strict = phase === 'materialization';
+    const oauth = (id: string): McpServerCatalogEntryV1 => ({ id, name: id, transport: 'http',
+      remote: { url: 'https://mcp.example.test/path', headers: {}, auth: { kind: 'oauth' } },
+      env: {}, createdAt: 1, updatedAt: 1 });
+    const local = { ...server('local'), stdio: { command: 'echo', args: ['local'], cwd: { t: 'session' as const } } };
+    const captured = { ...snapshot([oauth('admitted'), oauth('refused'), local]),
+      settings: accountSettingsParse({ mcpServersStrictMode: strict }) };
+    const root = await mkdtemp(join(tmpdir(), 'runner-startup-failure-'));
+    const noticeError = new Error('Fixture transcript commit failed');
+    const issued = new Set<string>();
+    const retired: string[] = [];
+    const dispose = vi.fn(async () => {});
+    let materialAtPublication: string | undefined;
+    const port: McpRequestAuthPort = {
+      async open(input) {
+        if (input.serverId === 'refused') throw new Error('mcp_request_auth_unavailable');
+        issued.add(input.materializationId);
+        return { capabilityFile: join(root, 'capability.json'), resource: input.resource };
+      },
+      async close(input) { retired.push(input.materializationId); },
+    };
+    endpointRetirementFailure.armed = true;
+    try {
+      const outcome = await resolveRunnerMcpServers({ session: { ...session(),
+        getMcpRequestAuthPort: () => port,
+        getPluginMcpPort: () => ({ prepare: async () => ({
+          preparationId: '8888511a-7215-4f28-a706-ce09732d4194', items: [],
+          discoverNativeServers: async () => [], materialize: async selected => selected, dispose,
+        }) }),
+        enqueueSessionEventCommitted: async () => {
+          materialAtPublication = await findPrivateStdioConfig(root);
+          throw noticeError;
+        },
+      }, credentials, accountSettings: captured.settings, accountSettingsSnapshot: captured,
+      machineId: 'machine-1', directory: '/repo', tmpDir: root, env: {} }).then(async profile => {
+        await profile.happierMcpServer.stop();
+        return null;
+      }, (error: unknown) => error);
+
+      expect.soft(endpointRetirementFailure.path).toBeDefined();
+      if (strict) expect.soft(outcome).toMatchObject({ message: 'mcp_request_auth_unavailable' });
+      else {
+        expect.soft(outcome).toBe(noticeError);
+        expect.soft(materialAtPublication).toBeDefined();
+      }
+      expect.soft(issued.size).toBe(1);
+      expect.soft(retired).toEqual([...issued]);
+      expect.soft(dispose).toHaveBeenCalledOnce();
+      expect.soft(await readdir(root)).toEqual([]);
+    } finally {
+      endpointRetirementFailure.armed = false;
+      const failedDirectory = endpointRetirementFailure.path;
+      endpointRetirementFailure.path = undefined;
+      if (failedDirectory) await rm(failedDirectory, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('opens a per-server OAuth capability through the admitted Session port and closes it with the MCP profile', async () => {
     const diagnostics = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     let elapsedMs = 0;

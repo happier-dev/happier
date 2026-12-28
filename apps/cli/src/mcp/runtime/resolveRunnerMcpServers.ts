@@ -1540,18 +1540,20 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
       })),
     });
   } catch (error) {
-    await ownedBridge.stop();
+    await retireUnpublishedBridge();
     await retireRequestAuth();
-    await disposePluginAttachments();
     throw error;
   }
+  const retireUnpublishedMaterial = () => {
+    try { materialized.cleanup(); }
+    catch { logger.debug('[mcp] Unpublished MCP material cleanup failed'); }
+  };
   try {
     if (operationContext && !await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
     await assertCatalogCurrent();
   } catch (error) {
     await retireUnpublishedBridge();
-    try { materialized.cleanup(); }
-    catch { logger.debug('[mcp] Unpublished MCP material cleanup failed'); }
+    retireUnpublishedMaterial();
     await retireRequestAuth();
     throw error;
   }
@@ -1584,8 +1586,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
   })) as Record<string, McpServerIdentity>;
   const managedNativeConfigs = await registerManagedNativeConfigs().catch(async error => {
       await retireUnpublishedBridge();
-      try { await materialized.cleanup(); }
-      catch { logger.debug('[mcp] Selected MCP configuration cleanup failed'); }
+      retireUnpublishedMaterial();
       await retireRequestAuth();
       throw error;
   });
@@ -1610,10 +1611,9 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
       code: warning.code, detail: warning.detail,
     }))]);
   } catch (error) {
-    await ownedBridge.stop();
-    materialized.cleanup();
+    await retireUnpublishedBridge();
+    retireUnpublishedMaterial();
     await retireRequestAuth();
-    await disposePluginAttachments();
     throw error;
   }
   recordStartupPhase('capability_notice');
