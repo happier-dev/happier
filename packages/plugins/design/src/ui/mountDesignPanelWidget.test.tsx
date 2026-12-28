@@ -2267,9 +2267,20 @@ describe('Design Panel journeys from the mounted card', () => {
         } } }];
         const discussions = publishedDiscussions(targetSession.serverId, 'account-1');
         let commentAttempt = 0;
+        let allowClear = false;
+        let allowDraft = true;
+        const drafts = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
         const sticker = { kind: 'pack_asset', packId: 'published-icons', assetId: 'shipit', version: '2', label: 'shipit' } as const;
         const open = () => mountJourney(runId, {
             version: () => ({ apiVersion: '1.10.0', wireVersion: 1, methods: ['openExpressionPicker', 'suggestExpressions'] }),
+            async deviceState(request) {
+                if (request.operation === 'update') {
+                    if (!allowDraft || (request.set.text === '' && !allowClear)) return { status: 'unavailable', reason: 'scope_unavailable' };
+                    const before = drafts.get(request.key) as Record<string, import('@happier-dev/plugin-sdk').JsonValue> | undefined;
+                    drafts.set(request.key, { ...(before ?? request.initial), ...request.set });
+                }
+                return { status: 'ready', value: drafts.get(request.key) ?? null };
+            },
             openExpressionPicker: async () => ({ kind: 'compose', delivery: 'send', choice: sticker }),
             suggestExpressions: async ({ text }) => ({
                 rows: text === ':wave' ? [{ key: 'wave', label: ':wave:', choice: { kind: 'unicode', emoji: '👋' },
@@ -2300,6 +2311,8 @@ describe('Design Panel journeys from the mounted card', () => {
         const page = await open();
         expect(comments(page.element)).toBeUndefined();
         for (const text of ['The plan picker sits too low', 'The price needs more room']) {
+            // The second post succeeds even though typing had never saved its draft.
+            allowDraft = text === 'The plan picker sits too low';
             await page.click('More');
             await page.click('Feedback');
             await page.click('Comment on design');
@@ -2316,9 +2329,23 @@ describe('Design Panel journeys from the mounted card', () => {
                 await page.click('Post comment');
             }
             await vi.waitFor(() => expect(comments(page.element)).toContain(text));
+            if (!allowClear) {
+                expect(page.element.querySelector('textarea')?.value).toBe('');
+                expect(page.element.querySelector('[role="alert"]')?.textContent).toContain('Not saved');
+                const attempts = commentAttempt;
+                allowClear = true;
+                const retry = page.element.querySelector<HTMLButtonElement>('.dce-thread [role="alert"] button');
+                expect(retry?.textContent).toBe('Retry');
+                await act(async () => retry!.click());
+                await vi.waitFor(() => expect(page.element.querySelector('textarea')).toBeNull());
+                expect(commentAttempt).toBe(attempts);
+            } else {
+                expect(page.element.querySelector('textarea')).toBeNull();
+            }
         }
         expect(comments(page.element)).toContain('2');
         page.close();
+        allowDraft = true;
         const reopened = await open();
         await vi.waitFor(() => expect(comments(reopened.element)).toContain('The price needs more room'));
 
@@ -2327,6 +2354,7 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(reopened.element.querySelector('[aria-label="Add expression"]')).toBeNull();
         await reopened.click('Comment on design');
         const field = reopened.element.querySelector('textarea')!;
+        expect(field.value).toBe('');
         await act(async () => {
             field.focus();
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, ':wave');

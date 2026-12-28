@@ -133,7 +133,6 @@ export function DesignFeedbackSheet(props: Readonly<{
       }
       prepared.current = undefined;
       props.onPosted?.();
-      close();
       return { accepted: true, ...(result.kind === 'thread' ? { threadId: result.created.discussion.id } : {}) };
     } catch (error) {
       setPosted({ tone: 'failed', text: await failureText(error, say('plugins.design.ui.theCommentWasNotPosted', 'The comment was not posted.'),
@@ -150,7 +149,7 @@ export function DesignFeedbackSheet(props: Readonly<{
             expressionHost={props.presentation.expressionHost}
             itemEncryptionMode={subject.storageMode} accountEncryptionMode={props.presentation.surface.accountEncryptionMode}
             draftDevice={draftRequest && designFeedbackDraftTarget({ request: draftRequest, key: designFeedbackDraftKey(subject.ref) }, target, null)}
-            onAskAgent={tell} onReply={comment} onClose={close} />
+            onAskAgent={tell} onReply={comment} onCommentSettled={close} onClose={close} />
           {posted ? <div className="dce-thread sheet"><p className={`tell ${posted.tone}`} role={posted.tone === 'failed' ? 'alert' : 'status'}>
             <DesignIcon name="alert" size={13} /><span>{posted.text}</span></p></div> : null}
         </div>

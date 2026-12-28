@@ -450,6 +450,48 @@ describe('Design collaboration', () => {
         expect(onComment).toHaveBeenCalledOnce();
     });
 
+    it.each(refusedMedia.flatMap(choice => [true, false].map(accepted => ({ choice, accepted }))))(
+        'keeps a replacement draft when a one-press $choice.kind settles (accepted: $accepted)', async ({ choice, accepted }) => {
+            const work = createPricingWork();
+            const frameId = 'pricing-page';
+            const layerId = layerIdByName(work, frameId, 'Start a Team');
+            const posted = Promise.withResolvers<{ accepted: boolean; threadId?: string }>();
+            const onComment = vi.fn(() => posted.promise);
+            type DraftValue = Extract<Parameters<PluginUiHostApi['deviceState']>[0], { operation: 'update' }>['initial'];
+            const drafts = new Map<string, DraftValue>();
+            const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+                if (mutation.operation === 'update') {
+                    drafts.set(mutation.key, { ...(drafts.get(mutation.key) ?? mutation.initial), ...mutation.set });
+                }
+                return { status: 'ready', value: drafts.get(mutation.key) ?? null };
+            };
+            const editor = await mount({ work, chrome: 'touch', initialSelection: { frameId, layerId }, onComment,
+                onAskAgent: async () => undefined, tellsThisSession: true, commentDraftDevice: { request, key: 'pricing-draft' },
+                expressionHost: { openExpressionPicker: async () => ({ kind: 'compose', delivery: 'send', choice }) } });
+            onTestFinished(editor.unmount);
+            const field = () => editor.container.querySelector('.dce-thread')!;
+            const close = () => act(async () => editor.button('Cancel')!.click());
+            const open = async () => {
+                await act(async () => editor.button('Ask agent')!.click());
+                const audience = field().querySelector('[role=radio][aria-checked=true]')!;
+                await act(async () => audience.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
+            };
+            await open();
+            await writeNote(field(), 'Earlier note');
+            await act(async () => editor.button('Add expression')!.click());
+            expect(onComment).toHaveBeenCalledOnce();
+            await close();
+            await open();
+            await writeNote(field(), 'New note');
+            await act(async () => posted.resolve(accepted ? { accepted, threadId: 'earlier-thread' } : { accepted }));
+            await close();
+            await open();
+            expect(field().querySelector('textarea')?.value).toBe('New note');
+            expect(field().querySelector('.dce-expr-tray')?.textContent?.includes(choice.label) ?? false).toBe(!accepted);
+            expect([...drafts.values()].map(item => item.text)).toEqual(['New note']);
+            expect(onComment).toHaveBeenCalledOnce();
+        });
+
     it('addresses the first note of someone who can only look to the design, and leaves the agent as their other choice', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');

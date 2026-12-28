@@ -1814,6 +1814,55 @@ describe('Studio canvas tools', () => {
     } finally { await editor.unmount(); }
   });
 
+  it('replies in the posted canvas thread even when the comment draft cannot be cleared', async () => {
+    const work = createPricingWork();
+    const parent = { messageId: 'published-canvas-comment' };
+    const discussion = { id: 'new-thread', where: 'Pricing', resolved: false, parent,
+      messages: [{ id: 'first', author: { name: 'Pat', initials: 'PA', color: '#446688' }, at: 'now', text: 'More space?' }] };
+    const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>();
+    type Thread = NonNullable<DesignCanvasEditorProps['comments']>[number];
+    type Device = NonNullable<DesignCanvasEditorProps['commentDraftDevice']>;
+    const stored = new Map<string, Record<string, JsonValue>>();
+    const request: Device['request'] = async input => {
+      if (input.operation === 'update') {
+        if (input.set.text === '') return { status: 'unavailable', reason: 'storage_unavailable' };
+        stored.set(input.key, { ...stored.get(input.key), ...input.set });
+      }
+      return { status: 'ready', value: stored.get(input.key) ?? null };
+    };
+    function Editor() {
+      const [comments, setComments] = useState<readonly Thread[]>([]);
+      onComment.mockImplementation(async (target, _draft, replyTo) => {
+        if (replyTo) return { accepted: true };
+        setComments([{ ...discussion, ...target }]);
+        return { accepted: true, threadId: discussion.id };
+      });
+      return <DesignCanvasEditor title="Pricing" work={work} chrome="studio" initialSelection={null}
+        onEdit={() => {}} readCode={async () => ''} comments={comments}
+        commentDraftDevice={{ request, key: 'pricing' }} onComment={onComment} />;
+    }
+    const editor = await mount({ work, chrome: 'studio' });
+    try {
+      await act(async () => editor.root.render(<Editor />));
+      await act(async () => key({ key: 'c' }));
+      await act(async () => pressAt(editor.container.querySelector('.dce-canvas')!, 76, 134));
+      const thread = () => editor.container.querySelector('.dce-thread')!;
+      const post = async (value: string) => {
+        await act(async () => {
+          const field = thread().querySelector('textarea')!;
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => thread().querySelector<HTMLButtonElement>('.send')!.click());
+      };
+      await post('More space?');
+      expect(thread().querySelector('[role="alert"]')?.textContent).toContain('Not saved');
+      expect.soft(thread().textContent).toContain('More space?');
+      await post('Above the heading.');
+      expect(onComment.mock.lastCall?.slice(1)).toEqual(['Above the heading.', parent]);
+    } finally { await editor.unmount(); }
+  });
+
   it.each(['text', 'sticker'] as const)('reopens the companion reply under the thread started by %s', async (firstPost) => {
     const work = createPricingWork();
     const discussion = { id: 'new-thread', where: 'Pricing', resolved: false, parent: null,
