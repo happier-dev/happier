@@ -62,6 +62,41 @@ describe('bulk host Action control preparation', () => {
                 failure: { codes: ['catalog_busy'], requestId: 'bulk-partial-17' } });
         } finally { owner.dispose(); }
     });
+    it('keeps partial results and exposes the refusal when the configured Action was disabled', async () => {
+        let enabled = true;
+        const starts: string[] = [];
+        const entries = [request.entries[0]!, { ...request.entries[0]!, key: 'entry-two', entryRef: testkitEntryRef({ entryId: '18' }) }];
+        const executeAction = async (ref: unknown, input: unknown) => {
+            const actionId = testkitTriageActionId(ref);
+            if (actionId === 'projects.list') return { items: [], truncated: false };
+            if (actionId === 'actions/read-v1') return { v: 1, availability: 'parsed', revision: '1', actions: [{ ...request.action, enabled }] };
+            if (actionId === 'sessions/start-entry-v1') {
+                const { entryRef } = TriageStartEntrySessionInputV1Schema.parse(input);
+                starts.push(entryRef.entryId);
+                if (entryRef.entryId === '18') throw createPluginActionHandlerUnavailableFixture();
+                return { v: 1, type: 'linked', sessionId: 'session-one', disposition: 'created',
+                    delivery: 'accepted', finalOpen: 'suppressed' };
+            }
+            throw new Error('Unexpected host Action: ' + actionId);
+        };
+        const owner = createTriageBulkEntrySessionsController({ executeAction } as unknown as TriageBulkHostV1);
+        try {
+            owner.getSnapshot().run({ ...request, entries, settlementForEntries: () => ({
+                executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.example.agent', localId: 'example' } },
+                directory: { kind: 'path', path: '/workspaces/example' },
+            }) });
+            const { phase: initial } = await owner.waitForSettled();
+            expect(initial).toMatchObject({ kind: 'settled', results: [
+                { status: 'settled', outcome: { start: { sessionId: 'session-one' } } }, { status: 'notStarted' },
+            ] });
+            enabled = false;
+            owner.getSnapshot().retry();
+            const { phase: refused } = await owner.waitForSettled();
+            expect(refused).toEqual({ ...initial, retryRefusal: 'actionInapplicable' });
+            expect(starts).toEqual(['17', '18']);
+        } finally { owner.dispose(); }
+    });
     it('clears a prior typed retry failure after the next retry completes', async () => {
         let catalogAvailable = false;
         const executeAction = vi.fn(async (ref: unknown) => {

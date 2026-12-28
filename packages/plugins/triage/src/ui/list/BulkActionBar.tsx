@@ -355,9 +355,20 @@ function TriageBulkPhaseStatus(props: Readonly<{
       '{opened} started, {unknown} unconfirmed, {notStarted} not started, {left} could not be used',
       { opened: String(opened), unknown: String(unknown), notStarted: String(notStarted), left: String(left) },
     );
-    return phase.failure === undefined
+    const settlement = phase.failure === undefined
       ? <Status tone={unknown > 0 || left > 0 || notStarted > 0 ? 'warning' : 'secondary'} label={label} />
       : <TriageBulkFailureLine label={label} failure={phase.failure} />;
+    if (phase.retryRefusal === undefined) return settlement;
+    return (
+      <Stack gap="xsmall">
+        {settlement}
+        {phase.retryRefusal === 'catalogUnavailable'
+          ? <Status tone="warning" labelKey="plugins.triage.surface.actions.startUnavailable"
+              label="Happier cannot reach your account right now, so this action cannot start. Try again in a moment." />
+          : <Status tone="warning" labelKey="plugins.triage.surface.session.handoffUnavailable.configuredActionUnavailable"
+              label="This configured action is no longer available." />}
+      </Stack>
+    );
   }
   return <TriageBulkUnavailableStatus reason={phase.reason} failure={phase.failure} />;
 }

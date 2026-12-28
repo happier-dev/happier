@@ -119,6 +119,7 @@ function readBulkStartFailure(results: readonly TriageBulkSessionOutcomeV1[]) {
 
 export type TriageBulkSettledPhaseV1 = Readonly<{
     kind: 'settled';
+    retryRefusal?: 'catalogUnavailable' | 'unknownAction' | 'actionInapplicable';
     failure?: TriageNewSessionFailureV1;
     results: readonly TriageBulkSessionOutcomeV1[];
     /** The exact List set this result and its same-key retries belong to. */
@@ -654,7 +655,7 @@ export function readTriageBulkDestinationUnavailableReasonV1(input: Readonly<{
 export function createTriageBulkEntrySessionsController(
     host: TriageBulkHostV1,
     options?: TriageBulkSessionsOptionsV1,
-): Readonly<{ getSnapshot: () => TriageBulkSessionsControllerV1; getRecovery: () => TriageBulkStartRecoveryV1 | null; getRetryRefusal: () => 'catalogUnavailable' | 'unknownAction' | 'actionInapplicable' | null; restore: (recovery: TriageBulkStartRecoveryV1, entries: TriageBulkSessionsRequestV1['entries']) => boolean; subscribe: (listener: () => void) => () => void; activate: () => void; dispose: () => void; waitForSettled: () => Promise<TriageBulkSessionsControllerV1> }> {
+): Readonly<{ getSnapshot: () => TriageBulkSessionsControllerV1; getRecovery: () => TriageBulkStartRecoveryV1 | null; getRetryRefusal: () => NonNullable<TriageBulkSettledPhaseV1['retryRefusal']> | null; restore: (recovery: TriageBulkStartRecoveryV1, entries: TriageBulkSessionsRequestV1['entries']) => boolean; subscribe: (listener: () => void) => () => void; activate: () => void; dispose: () => void; waitForSettled: () => Promise<TriageBulkSessionsControllerV1> }> {
     let phase: TriageBulkSessionsPhaseV1 = IDLE;
     const listeners = new Set<() => void>();
     let snapshot: TriageBulkSessionsControllerV1;
@@ -666,7 +667,6 @@ export function createTriageBulkEntrySessionsController(
     const retired = ({ current: false } as { current: boolean });
     const abort = ({ current: null } as { current: AbortController | null });
     let stopped = false;
-    let retryRefusal: 'catalogUnavailable' | 'unknownAction' | 'actionInapplicable' | null = null;
     let activeRequestIdentity: Readonly<{ actionId: string; requestId: string }> | null = null;
     let completion: Promise<void> = Promise.resolve();
     const retryContext = ({ current: null } as { current: TriageBulkRetryContextV1 | null });
@@ -676,7 +676,6 @@ export function createTriageBulkEntrySessionsController(
         if (inFlight.current) return;
         clearConfiguredProjection();
         retryContext.current = null;
-        retryRefusal = null;
         const action = request.action;
         if (requiresTriageActionInstructionV1(action.target)
             && !hasTriageActionInstructionSourceV1(action.target)) {
@@ -1012,10 +1011,9 @@ export function createTriageBulkEntrySessionsController(
         const units = readTriageBulkRetryUnitsV1(phase.results);
         if (units.length === 0) return;
 
-        const prior = phase;
+        const { retryRefusal: _retryRefusal, ...prior } = phase;
         inFlight.current = true;
         stopped = false;
-        retryRefusal = null;
         const controller = new AbortController();
         abort.current = controller;
         let started = 0;
@@ -1029,8 +1027,7 @@ export function createTriageBulkEntrySessionsController(
                     return;
                 }
                 if (resolved.status !== 'resolved') {
-                    retryRefusal = resolved.reason;
-                    setPhase(prior);
+                    setPhase(Object.freeze({ ...prior, retryRefusal: resolved.reason }));
                     return;
                 }
                 const subjects = new Map(context.entries.map((entry) => [entry.key, entry.workflowSubject]));
@@ -1202,7 +1199,7 @@ export function createTriageBulkEntrySessionsController(
     snapshot = readSnapshot();
     return Object.freeze({
         getSnapshot: () => snapshot,
-        getRetryRefusal: () => retryRefusal,
+        getRetryRefusal: () => phase.kind === 'settled' ? phase.retryRefusal ?? null : null,
         getRecovery: (): TriageBulkStartRecoveryV1 | null => {
             const context = retryContext.current;
             if (phase.kind !== 'settled' || !readRetryable() || context === null) return null;
@@ -1245,7 +1242,6 @@ export function createTriageBulkEntrySessionsController(
             }
             retryContext.current = { entries, action: recovery.action, destination: recovery.destination, promptText: recovery.promptText,
                 inputs: recovery.units.map((unit) => ({ creationKey: unit.result.creationKey, input: unit.input })) };
-            retryRefusal = null;
             setPhase({ kind: 'settled', results, refusals, unavailableKeys: recovery.unavailableKeys,
                 selectionKeys: [...entries.map((entry) => entry.key), ...recovery.unavailableKeys] });
             return true;
