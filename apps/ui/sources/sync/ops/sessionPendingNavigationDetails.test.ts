@@ -144,8 +144,9 @@ function pendingInbox(source: ActivityAttentionSource, nowMs: number) {
 }
 
 async function selectNext(source: ActivityAttentionSource, nowMs = 1_000) {
-    const { nextPendingRequest } = await import('@/activity/source/nextPendingRequest');
-    return nextPendingRequest({ source, inbox: pendingInbox(source, nowMs), nowMs });
+    const { nextPendingRequest, selectNextPendingInboxItems } = await import('@/activity/source/nextPendingRequest');
+    const inbox = pendingInbox(source, nowMs);
+    return nextPendingRequest({ source, inbox: { ...inbox, items: selectNextPendingInboxItems(inbox.items, {}) }, nowMs });
 }
 
 describe('exact-Home pending navigation details', () => {

@@ -22,25 +22,30 @@ export type NextPendingRequestResult =
     | Readonly<{ kind: 'none' }>
     | Readonly<{ kind: 'unavailable'; reason: 'not_ready' | 'cancelled' | 'details_unavailable' }>;
 
-export async function nextPendingRequest(params: Readonly<{
-    source: ActivityAttentionSource;
-    inbox: Pick<InboxModel, 'items' | 'actionOperationEntries'>;
-    nowMs: number;
+export function selectNextPendingInboxItems(items: readonly InboxItem[], exclusions: Readonly<{
     excluding?: SessionAddress | null;
     /** The open approvals the excluded Session already shows. */
     onScreenApprovalIds?: ReadonlySet<string>;
     /** The Inbox item just decided, which may still read as waiting until its owner's projection catches up. */
     excludingItem?: InboxItemFocus | null;
+}>): readonly InboxItem[] {
+    const decided = findInboxItemForFocus(items, exclusions.excludingItem ?? null);
+    return selectInboxItemsForView(items, 'needs_you', exclusions.excluding, exclusions.onScreenApprovalIds).filter(item => item !== decided);
+}
+
+export async function nextPendingRequest(params: Readonly<{
+    source: ActivityAttentionSource;
+    inbox: Pick<InboxModel, 'items' | 'actionOperationEntries'>;
+    nowMs: number;
+    excluding?: SessionAddress | null;
     excludingAnsweredRequests?: AnsweredPendingRequests;
     signal?: AbortSignal;
 }>): Promise<NextPendingRequestResult> {
     if (params.signal?.aborted) return { kind: 'unavailable', reason: 'cancelled' };
     if (!params.source.isDataReady) return { kind: 'unavailable', reason: 'not_ready' };
-    const decided = findInboxItemForFocus(params.inbox.items, params.excludingItem ?? null);
-    const items = selectInboxItemsForView(params.inbox.items, 'needs_you', params.excluding, params.onScreenApprovalIds).filter(item => item !== decided);
     const candidates = buildPendingNavigationFromSource(params);
     let unavailableCount = 0;
-    for (const item of items) {
+    for (const item of params.inbox.items) {
         const focus = item.focus;
         const address = focus.kind === 'session' ? { serverId: focus.serverId, sessionId: focus.id } : null;
         const candidate = address ? candidates.find(candidate => areSessionAddressesEqual(candidate.address, address)) : undefined;
