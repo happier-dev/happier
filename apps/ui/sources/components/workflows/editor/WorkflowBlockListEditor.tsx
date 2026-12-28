@@ -103,6 +103,7 @@ import {
   type WorkflowBlockNameEditor,
 } from './WorkflowBlockHeading';
 import { LazyMountOnScreen } from '@/components/ui/performance/LazyMountOnScreen';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { WorkflowBlockSummary, WORKFLOW_SUMMARY_ROW_ESTIMATE } from './WorkflowBlockSummary';
 import { WorkflowStepListCard } from './WorkflowStepListCard';
 import {
@@ -336,7 +337,9 @@ function WorkflowBlockList(
   const scopeLabel = props.scopeLabel ?? t('workflows.a11y.blockList');
   // Only a top-level list narrows to one block; nested lists (which inherit these props) keep every row.
   const onlyBlockId = isTopLevelList(props.list) ? props.onlyBlockId : undefined;
-  const { composerScope } = props;
+  const previousComposerScope = React.useRef<AuthoringComposerScope>(undefined);
+  const composerScope = retainShallow(previousComposerScope.current, props.composerScope);
+  previousComposerScope.current = composerScope;
 
   // One numbering for the whole document (lab E1): leaves 1…n in execution order, containers none.
   // The steps that run after the run are numbered after it, as the map numbers them.
