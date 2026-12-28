@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginActionApprovalRequestCreated, type ActionExecuteResult } from '@happier-dev/plugin-sdk/actions';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
   Action,
@@ -51,8 +53,7 @@ import { readInspectorSelfCheckStatus, type InspectorSelfCheckSettlement } from 
  * rationale.
  *
  * Generated renderers receive the canonical public Plugin UI render context.
- * The Inspector declares and uses only `executeAction`; the host owns its wire
- * adaptation and action-executor routing.
+ * The host owns Action routing and deferred result delivery.
  */
 
 export type InspectorRenderSurfaceContext = RenderContext;
@@ -118,6 +119,22 @@ function readPluginDiagnostics(value: unknown): readonly InspectorPluginDiagnost
       ...(message === undefined ? {} : { message }),
     }];
   });
+}
+
+async function settleInspectorAction(
+  hostApi: RenderContext['hostApi'],
+  actionId: 'plugins.list' | 'plugins.reload',
+  answer: unknown,
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (!isPluginActionApprovalRequestCreated(answer)) return answer;
+  const { bytes } = await hostApi.readResource({
+    hostRead: 'approval.result',
+    input: { artifactId: answer.artifactId, actionId },
+  }, { signal });
+  const { result } = JSON.parse(new TextDecoder().decode(bytes)) as { result: ActionExecuteResult };
+  if (!result.ok) throw new PluginError({ code: result.errorCode, message: result.error });
+  return result.result;
 }
 
 function readPluginsListResult(result: unknown):
@@ -211,7 +228,7 @@ function inspectorPluginSearchText(plugin: InspectorPluginSummary) {
 const NO_PLUGINS: readonly InspectorPluginSummary[] = [];
 const noOpenRow = () => {};
 
-export function InspectorSurface({ hostApi, surface, subPath }: InspectorRenderSurfaceContext): React.ReactElement {
+export function InspectorSurface({ hostApi, signal, surface, subPath }: InspectorRenderSurfaceContext): React.ReactElement {
   const [plugins, setPlugins] = React.useState<readonly InspectorPluginSummary[] | null>(null);
   const [search, setSearch] = React.useState('');
   const [loading, setLoading] = React.useState(false);
@@ -301,7 +318,9 @@ export function InspectorSurface({ hostApi, surface, subPath }: InspectorRenderS
     const read = Promise.resolve().then(async () => {
       try {
         // The list shows identity, state and diagnostics only, so it asks for the summary projection.
-        const result = await hostApi.executeAction('plugins.list', { projection: 'summary' });
+        const actionId = 'plugins.list';
+        const answer = await hostApi.executeAction(actionId, { projection: 'summary' });
+        const result = await settleInspectorAction(hostApi, actionId, answer, signal);
         if (inventoryRead.current !== read) return;
         const inventory = readPluginsListResult(result);
         if (inventory.ok) {
@@ -323,7 +342,7 @@ export function InspectorSurface({ hostApi, surface, subPath }: InspectorRenderS
     });
     inventoryRead.current = read;
     return read;
-  }, [hostApi, readiness.pending, readiness.ready, text]);
+  }, [hostApi, readiness.pending, readiness.ready, signal, text]);
 
   React.useEffect(() => {
     void refreshPluginList();
@@ -339,22 +358,19 @@ export function InspectorSurface({ hostApi, surface, subPath }: InspectorRenderS
     setReloadingPluginId(pluginId);
     setError(null);
     try {
-      const result = await hostApi.executeAction(
-        'plugins.reload',
-        { pluginId },
-      );
-      setLastReload(readReloadResult(result));
-      // The reload action result is the canonical completion signal. Refetch
-      // the list from that result instead of adding a second event path for
-      // the same information.
-      await refreshPluginList(true);
+      const actionId = 'plugins.reload';
+      const answer = await hostApi.executeAction(actionId, { pluginId });
+      const result = await settleInspectorAction(hostApi, actionId, answer, signal);
+      const reload = readReloadResult(result);
+      setLastReload(reload);
+      if (reload?.ok) await refreshPluginList(true);
     } catch (requestError) {
       setError({ kind: 'reload', ...readRequestError(requestError,
         text('plugins.inspector.surface.reloadUnavailable', 'Plugin reload failed')), pluginId });
     } finally {
       setReloadingPluginId(null);
     }
-  }, [hostApi, refreshPluginList, text]);
+  }, [hostApi, refreshPluginList, signal, text]);
 
   const retryError = React.useCallback(() => {
     if (!error) return;
