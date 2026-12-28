@@ -9,14 +9,14 @@ import { useRegistryItems } from '@/registries/useRegistryItems';
 import { useRegistryItem } from '@/registries/useRegistryItem';
 import { useRegistrySources } from '@/registries/useRegistrySources';
 import { t } from '@/text';
-import { projectRegistryMarketplacePage, type PluginMarketplaceDiscoverPage,
+import { matchesPluginMarketplaceListing, projectRegistryMarketplacePage, type PluginMarketplaceDiscoverPage,
     type PluginMarketplaceCatalogSourceKind } from '../readPluginMarketplaceCatalog';
 import type { PluginListingRouteParams } from './pluginsSurfaceRoutes';
 import type { RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 
 export type PluginCatalogSelection = PluginListingRouteParams | Readonly<Omit<RegistryItemPointerV1, 'version'> & { version?: string }>;
 type CatalogQuery = Readonly<{ text: string; sourceId: string | null; sourceIds?: readonly string[]; listing?: PluginCatalogSelection }>;
-type InstallListing = Readonly<{ pluginId: string; sourceId?: string }>;
+type InstallListing = Omit<PluginListingRouteParams, 'sourceId'> & Readonly<{ sourceId?: string }>;
 
 export type PluginCatalogState = Readonly<{
     execution: ReturnType<typeof useMountedActionExecution>;
@@ -93,7 +93,9 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
         query: desired?.text.trim() ?? '' }, enabled && desired !== null && !primaryListing && execution.ready);
     const source = sources.sources.find(source => source.enabled && source.id === listing?.sourceId);
     const admitted = listing && (!listing.itemId || !listing.version) && browse.items.find(item => item.sourceId === listing.sourceId
-        && item.pluginListing?.pluginId === pluginId && (!listing.version || item.version === listing.version));
+        && (listing.itemId === undefined || item.itemId === listing.itemId)
+        && (pluginId === undefined || item.pluginListing?.pluginId === pluginId)
+        && (!listing.version || item.version === listing.version));
     // npm item ids are package names; a cold Plugin-id-only link has no inverse locator.
     const itemId = listing?.itemId ?? (admitted ? admitted.itemId : source?.format === 'happier-catalog' ? pluginId : undefined);
     const version = listing?.version ?? (admitted ? admitted.version : undefined);
@@ -168,7 +170,7 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
     const current = enabled && execution.ready && desired !== null && (primaryListing ? listingCurrent : !browse.stale);
     const resolveInstallEntry = React.useCallback((listing: InstallListing, pane?: true) => {
         const entries = pane ? paneEntries : page.entries;
-        const entry = entries.find(entry => entry.id === listing.pluginId && entry.sourceId === listing.sourceId);
+        const entry = entries.find(entry => matchesPluginMarketplaceListing(entry, listing));
         return (pane ? listingCurrent : current) && entry?.installable && (entry.version || entry.gitCatalogItemId) ? entry : null;
     }, [current, listingCurrent, page.entries, paneEntries]);
     const discoverSources = React.useMemo(() => sources.sources.flatMap(source => {

@@ -11,7 +11,8 @@ import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import type { usePluginCatalog } from './usePluginCatalog';
 import { buildPluginCatalogInstallInput } from './buildPluginCatalogInstallInput';
 
-type InstallListing = Readonly<{ pluginId: string; sourceId: string }>;
+import type { PluginListingRouteParams } from './pluginsSurfaceRoutes';
+
 type ReviewTarget = Readonly<{
     target: MachineAdministrationTargetV1;
     targetLabel: Readonly<{ machine: string; server: string }>;
@@ -47,7 +48,7 @@ export function usePluginInstallReviewSet(params: Readonly<{
         review: PluginInstallReviewSet;
         isCurrent: () => boolean;
     }> | null>(null);
-    const run = React.useCallback(async (listing: InstallListing, targets: readonly MachineAdministrationTargetV1[],
+    const run = React.useCallback(async (listing: PluginListingRouteParams, targets: readonly MachineAdministrationTargetV1[],
         presentation?: Readonly<{ pane: true; getSignal: () => AbortSignal }>) => {
         const entry = params.resolveInstallEntry(listing, presentation?.pane);
         if (!account?.isCurrent() || !entry || targets.length === 0) return;

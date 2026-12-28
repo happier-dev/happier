@@ -101,7 +101,7 @@ describe('Browse source issues', () => {
         expect(onAction).not.toHaveBeenCalled();
         onOpenListing.mockClear();
         await screen.pressByTestIdAsync(actionTestID);
-        expect(onAction).toHaveBeenCalledExactlyOnceWith({ pluginId: entry.id, sourceId: entry.sourceId });
+        expect(onAction).toHaveBeenCalledExactlyOnceWith({ pluginId: entry.id, sourceId: entry.sourceId, version: entry.version });
         expect(onOpenListing).not.toHaveBeenCalled();
     });
 });

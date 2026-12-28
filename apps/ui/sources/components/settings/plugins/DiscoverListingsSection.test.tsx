@@ -96,7 +96,7 @@ describe('DiscoverListingsSection', () => {
         expect(screen.getTextContent()).toContain('Community');
         // "+" is "Install on <machine>": the press is the consent, so it installs at once (owner 2026-11-19).
         await screen.pressByTestIdAsync('settings.plugins.marketplace.action.install.community.acme.plugin');
-        expect(action).toHaveBeenCalledExactlyOnceWith({ pluginId: entry.id, sourceId: entry.sourceId });
+        expect(action).toHaveBeenCalledExactlyOnceWith({ pluginId: entry.id, sourceId: entry.sourceId, version: entry.version });
     });
     it('lists the same listings as rows, with the same open and install targets', async () => {
         const onOpenListing = vi.fn();
@@ -108,7 +108,7 @@ describe('DiscoverListingsSection', () => {
         await screen.pressByTestIdAsync('settings.plugins.marketplace.entry.community.acme.plugin');
         expect(onOpenListing).toHaveBeenCalledWith(entry);
         await screen.pressByTestIdAsync('settings.plugins.marketplace.action.install.community.acme.plugin');
-        expect(onAction).toHaveBeenCalledExactlyOnceWith({ pluginId: entry.id, sourceId: entry.sourceId });
+        expect(onAction).toHaveBeenCalledExactlyOnceWith({ pluginId: entry.id, sourceId: entry.sourceId, version: entry.version });
     });
 
     it('does not snap back to a stale "All" when the results change and change back', async () => {

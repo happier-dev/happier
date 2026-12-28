@@ -238,6 +238,8 @@ export type PluginMarketplaceActionRequest = Readonly<{
     method: 'install' | 'update' | 'setUpdatePolicy' | 'rollback' | 'uninstall' | 'forgetTrust' | 'enable' | 'disable';
     pluginId: string;
     sourceId?: string;
+    itemId?: string;
+    version?: string;
     policy?: PluginUpdatePolicyV1;
     scope?: 'account' | 'machine';
 }>;

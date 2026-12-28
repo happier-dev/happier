@@ -259,7 +259,7 @@ export type PluginSettingsScreenState = Readonly<{
      * Browse's "+" ("Install on <machine>"): the press is the consent, as Install & Trust on the listing is (owner
      * 2026-11-19), so it installs this exact catalog release at once; its outcome settles inline on the card.
      */
-    installFromBrowse: (listing: Readonly<{ pluginId: string; sourceId: string }>) => void;
+    installFromBrowse: (listing: PluginListingRouteParams) => void;
     runDevelopmentCreate: (params: Readonly<{
         targetDir: string;
         displayName: string;
@@ -814,7 +814,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
         return settlement;
     }, [administrationTargetSelection, daemonAdministrationAvailable, catalog.resolveInstallEntry, executionTarget, installedExecution.execute, captureMutationPublication, isPluginActionInFlight, markPluginActionFinished, markPluginActionStarted, reportUnknownMutation, refreshPluginTruth, resolveCurrentExecutionTarget, selectedMachineScopeKey]);
 
-    const installFromBrowse = React.useCallback((listing: Readonly<{ pluginId: string; sourceId: string }>) => {
+    const installFromBrowse = React.useCallback((listing: PluginListingRouteParams) => {
         if (!canRunDiscoverActions) return;
         const entry = catalog.resolveInstallEntry(listing);
         if (entry) runCatalogAction({ method: 'install', ...listing }, entry);

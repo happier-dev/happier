@@ -96,7 +96,7 @@ describe('PluginListingScreen', () => {
         expect(text).toContain('Curated Marketplace');
         expect(text).toContain('Build Mac');
         await act(async () => { screen.pressByTestId('settings.plugins.listing.install'); });
-        expect(state.value.runCatalogAction).toHaveBeenCalledWith({ method: 'install', pluginId: 'acme.tools', sourceId: 'marketplace:curated' });
+        expect(state.value.runCatalogAction).toHaveBeenCalledWith({ method: 'install', pluginId: 'acme.tools', sourceId: 'marketplace:curated', version: '0.1.0' });
     });
 
     it('offers Manage instead of Install once the plugin is installed', async () => {

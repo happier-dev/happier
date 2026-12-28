@@ -42,12 +42,15 @@ import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContri
 type PluginProjectionFactsById = Readonly<Record<string, Pick<PluginProjectionEntry, 'iconAgentId' | 'contributionKinds' | 'installedPackage'> | undefined>>;
 import type { PluginsCollectionState } from './model/pluginsCollectionState';
 import { PluginDiagnosticsSection } from './diagnostics/PluginDiagnosticsSection';
-import type {
-    PluginMarketplaceCatalogEntry,
-    PluginMarketplaceDiscoverDiagnostic,
-    PluginMarketplaceDiscoverSourceStatus,
-    PluginMarketplaceNonInstallableListing,
+import {
+    pluginMarketplaceListingKey,
+    pluginMarketplaceListingPointer,
+    type PluginMarketplaceCatalogEntry,
+    type PluginMarketplaceDiscoverDiagnostic,
+    type PluginMarketplaceDiscoverSourceStatus,
+    type PluginMarketplaceNonInstallableListing,
 } from './readPluginMarketplaceCatalog';
+import type { PluginListingRouteParams } from './model/pluginsSurfaceRoutes';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
@@ -1237,7 +1240,7 @@ export function DiscoverListingsSection(props: Readonly<{
     entries: readonly PluginMarketplaceCatalogEntry[];
     presentation?: PluginsCollectionPresentation;
     /** The listing whose detail is open beside the collection. */
-    selectedListing?: Readonly<{ sourceId: string; pluginId: string }> | null;
+    selectedListing?: PluginListingRouteParams | null;
     loading: boolean;
     loadingMore: boolean;
     canLoadMore: boolean;
@@ -1295,7 +1298,7 @@ export function DiscoverListingsSection(props: Readonly<{
         items,
         keyOf: readDiscoverListingKey,
         groups,
-        openKey: props.selectedListing ? `${props.selectedListing.sourceId}:${props.selectedListing.pluginId}` : null,
+        openKey: props.selectedListing ? pluginMarketplaceListingKey(props.selectedListing) : null,
         onOpenChange,
     });
     const installedIdForEntry = React.useMemo(
@@ -1350,7 +1353,7 @@ export function DiscoverListingsSection(props: Readonly<{
 
 type DiscoverListingItem = Readonly<{ entry: PluginMarketplaceCatalogEntry; sectionId: string }>;
 
-const readDiscoverListingKey = (item: DiscoverListingItem) => `${item.entry.sourceId}:${item.entry.id}`;
+const readDiscoverListingKey = (item: DiscoverListingItem) => pluginMarketplaceListingKey(pluginMarketplaceListingPointer(item.entry));
 
 const DiscoverListingControlsContext = React.createContext<ReadonlyMap<string, React.ReactNode>>(new Map());
 
@@ -1412,7 +1415,7 @@ function DiscoverQuickInstall({ entry, machineName, disabled, pending, disabledR
             accessibilityLabel={buildActionRowAccessibilityLabel([label, entry.title, entry.sourceTitle]) ?? label}
             accessibilityHint={t('settingsPlugins.discover.installSubtitle', { source: entry.sourceTitle })}
             disabled={disabled}
-            onPress={() => installFromBrowse({ pluginId: entry.id, sourceId: entry.sourceId })}
+            onPress={() => installFromBrowse(pluginMarketplaceListingPointer(entry))}
         />
     );
 }
@@ -1425,8 +1428,7 @@ function useDiscoverListingAnatomy(props: DiscoverListingActionInputs & Readonly
     const { projectionByPluginId } = props;
     return React.useMemo(() => ({
         destination: ({ entry }) => ({ href: buildPluginsHomeRoute(host, {
-            view: 'browse', open: { kind: 'listing', sourceId: entry.sourceId, pluginId: entry.id,
-                ...(entry.itemId ? { itemId: entry.itemId } : {}), ...(entry.version ? { version: entry.version } : {}) },
+            view: 'browse', open: { kind: 'listing', ...pluginMarketplaceListingPointer(entry) },
         }) }),
         glyph: ({ entry }) => {
             const pluginId = installedIdForEntry(entry) ?? entry.id;

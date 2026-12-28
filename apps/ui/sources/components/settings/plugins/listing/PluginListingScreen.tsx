@@ -37,7 +37,7 @@ import type { PluginListingRouteParams, PluginsSurfaceHost } from '../model/plug
 import { PluginMark } from '../PluginMark';
 import { PluginRoutineOperationSettlementRow } from '../PluginMarketplaceSections';
 import { PluginReadOnlySnapshotNotice } from '../PluginReadOnlySnapshotNotice';
-import type { PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
+import { matchesPluginMarketplaceListing, pluginMarketplaceListingPointer, type PluginMarketplaceCatalogEntry } from '../readPluginMarketplaceCatalog';
 import { describePluginListingConsent, PluginListingAddsSection, PluginListingFacts, type PluginSuggestedAutomation } from './PluginListingFacts';
 import { usePluginInstallOnMachines } from './PluginInstallOnMachines';
 import { PluginProjectScopeItem } from '../detail/PluginProjectScopeItem';
@@ -118,9 +118,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     const showsMachineTarget = pluginPageShowsMachineChip(state.readOnlySnapshotNotice);
     const listingRequested = pane || props.listingRequested === true;
 
-    const entry = state.discoverEntries.find((candidate) => (
-        candidate.id === props.pluginId && candidate.sourceId === props.sourceId
-    )) ?? null;
+    const entry = state.discoverEntries.find(candidate => matchesPluginMarketplaceListing(candidate, props)) ?? null;
     const catalogAccountLifetime = state.catalogAccountLifetime;
     // One opener for the suggestion's Use control and its mounted agent command: a private, unsaved draft.
     const openSuggestedAutomation = React.useCallback(async (automation: PluginSuggestedAutomation) => {
@@ -178,7 +176,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             // The page's notice already asks for a Machine; the pane has none, so its consent says it.
             targetPrompt={pane || showsMachineTarget ? state.installTargetPrompt : undefined}
             outcome={installOutcome ? { message: installOutcome.detail ?? installOutcome.message } : null}
-            onInstall={() => state.runCatalogAction({ method: 'install', pluginId: entry.id, sourceId: entry.sourceId })}
+            onInstall={() => state.runCatalogAction({ method: 'install', ...pluginMarketplaceListingPointer(entry) })}
             onInstallOnMachines={installOnMachines.available ? installOnMachines.open : undefined}
             // The target is a row in the install block (lab scene 2, pane and page alike): the same Machine
             // selection the page chip owns, and left out with it when the Home has no Machine to choose.

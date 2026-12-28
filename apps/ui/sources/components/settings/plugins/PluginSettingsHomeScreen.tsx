@@ -59,6 +59,7 @@ import { listPluginsDeveloperLinks, type PluginsDeveloperRoute } from './model/p
 import { resolvePluginMachineCoverageLabels } from './machines/pluginMachineCoverage';
 import { usePluginMachineMatrix } from './machines/usePluginMachineMatrix';
 import { PluginListingPane } from './listing/PluginListingScreen';
+import { pluginMarketplaceListingPointer } from './readPluginMarketplaceCatalog';
 import { PLUGIN_CARD_MIN_WIDTH_PX } from './collection/PluginsPageCollection';
 import {
     createPluginSettingsViews,
@@ -271,9 +272,8 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
         }
         router.push(buildPluginDetailRoute(host, pluginId, readStoreProjectRoute(routeParams), undefined, routedMachine));
     }, [besidePage, host, router, setOpenItem, routeParams.project, routedMachine]);
-    const openListing = React.useCallback((entry: Readonly<{ id: string; sourceId: string; itemId?: string; version?: string | null }>) => {
-        const listing = { sourceId: entry.sourceId, pluginId: entry.id,
-            ...(entry.itemId ? { itemId: entry.itemId } : {}), ...(entry.version ? { version: entry.version } : {}) };
+    const openListing = React.useCallback((entry: Parameters<typeof pluginMarketplaceListingPointer>[0]) => {
+        const listing = pluginMarketplaceListingPointer(entry);
         if (besidePage) {
             setOpenItem({ kind: 'listing', ...listing });
             return;

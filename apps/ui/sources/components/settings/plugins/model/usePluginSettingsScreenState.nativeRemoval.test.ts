@@ -20,8 +20,8 @@ import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/m
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability';
-import { createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
-import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '@happier-dev/protocol/marketplace';
+import { createRegistryNpmPackageFixture, createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
+import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '@happier-dev/protocol/marketplace';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 
@@ -125,6 +125,7 @@ async function renderRemovalOwner(
         actionError?: string; catalog?: boolean; browse?: boolean; management?: boolean; focused?: boolean; installOutcomeUnknown?: boolean; declineInstall?: boolean; noTarget?: boolean;
         deferredInstall?: boolean; installErrorsByMachine?: Readonly<Record<string, string>>;
         installRegistryRequirement?: Readonly<{ registryOrigin: string; packageName: string; registryProfileId: string | null }>;
+        communityPackages?: readonly ReturnType<typeof createRegistryNpmPackageFixture>[];
         /** A second online Machine beside the selected one. */
         secondMachine?: boolean; bundled?: boolean; bundledAccountEnabled?: boolean;
     }> = {},
@@ -348,7 +349,16 @@ async function renderRemovalOwner(
             if (String(rawUrl) === DEFAULT_CURATED_MARKETPLACE_SOURCE_URL) return Response.json(createRegistryPluginCatalogFixture({
                 sourceUrl: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, kind: 'curated', entries: [],
             }));
-            if (String(rawUrl).startsWith('https://registry.npmjs.org/-/v1/search')) return Response.json({ total: 0, objects: [] });
+            if (String(rawUrl).startsWith('https://registry.npmjs.org/-/v1/search')) {
+                const packages = options.communityPackages ?? [];
+                return Response.json({ total: packages.length, objects: packages.map(item => ({
+                    package: { name: item.name, version: item.version, publisher: { username: 'test' } },
+                })) });
+            }
+            if (new URL(String(rawUrl)).origin === 'https://registry.npmjs.org') {
+                const item = options.communityPackages?.find(pkg => pkg.name === decodeURIComponent(path.slice(1)));
+                if (item) return Response.json({ name: item.name, versions: { [item.version]: item }, 'dist-tags': { latest: item.version } });
+            }
             if (path === '/v1/machines') return Response.json(twoMachines ? [machineCensus, secondMachineCensus] : [machineCensus]);
             if (path === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body,
                 id => id === machineCensus.id ? machineCensus
@@ -564,6 +574,46 @@ describe('Plugin install/update originating approval state', () => {
         expect(censusReads).toEqual([{ machineId: 'controller-1', installed: [expect.objectContaining({
             pluginId: 'example.compute', version: '1.2.3',
         })] }]);
+    });
+
+    it('installs the chosen npm package when two Browse cards declare the same plugin', async () => {
+        const pluginId = 'example.compute';
+        const sourceId = COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1;
+        const first = createRegistryNpmPackageFixture({ packageName: '@test/first', pluginId, title: 'First package', version: '1.0.0' });
+        const second = createRegistryNpmPackageFixture({ packageName: '@test/second', pluginId, title: 'Second package', version: '2.0.0' });
+        const { hook, actionRequests } = await renderRemovalOwner('disable', [], {
+            catalog: true, browse: true, management: false, communityPackages: [first, second],
+        });
+        const { DiscoverListingsSection } = await import('../PluginMarketplaceSections');
+        const open = vi.fn();
+        await act(async () => hook.getCurrent().setSelectedDiscoverSourceId(sourceId));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().discoverEntries.filter(entry => entry.sourceId === sourceId)).toHaveLength(2));
+        const entries = hook.getCurrent().discoverEntries.filter(entry => entry.sourceId === sourceId);
+        const screen = await renderSettingsView(React.createElement(DiscoverListingsSection, {
+            entries, presentation: 'list', loading: false, loadingMore: false, canLoadMore: false,
+            installedPluginById: new Map(), canRunActions: true, isPluginActionInFlight: () => false,
+            installFromBrowse: hook.getCurrent().installFromBrowse, onLoadMore: () => {},
+            onNavigateToPlugin: () => {}, onOpenListing: open,
+        }));
+        const { measureMountedCollections } = await import('@/dev/testkit');
+        await measureMountedCollections(screen);
+        expect(screen.getTextContent()).toContain('First package');
+        expect(screen.getTextContent()).toContain('Second package');
+        const openedRow = screen.findAll(node => node.props.testID === `settings.plugins.marketplace.entry.${sourceId}.${pluginId}`
+            && typeof node.props.onPress === 'function' && String(node.props.accessibilityLabel).includes('Second package'))[0];
+        expect(openedRow).toBeDefined();
+        await act(async () => openedRow!.props.onPress());
+        expect(open).toHaveBeenCalledWith(expect.objectContaining({ itemId: second.name, version: second.version }));
+        const plus = screen.findAll(node => typeof node.props.onPress === 'function'
+            && typeof node.props.accessibilityLabel === 'string'
+            && node.props.accessibilityLabel.includes('Second package')
+            && String(node.props.testID).startsWith('settings.plugins.marketplace.action.install.'))[0];
+        expect(plus).toBeDefined();
+        await act(async () => { plus?.props.onPress(); });
+        await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+        expect(actionRequests[0]?.envelope.input).toMatchObject({
+            source: { sourceId, pluginId, version: second.version, packageName: second.name },
+        });
     });
 
     it('projects Browse install progress only for the selected source while retaining the plugin guard', async () => {
