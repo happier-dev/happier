@@ -124,6 +124,7 @@ describe('TeamOverviewScreen Team identity', () => {
             .toEqual(['all', 'owners_admins']);
 
         const { Item } = await import('@/components/ui/lists/Item');
+        const { t } = await import('@/text');
         const { applyTeamProjection } = await import('@/sync/store/teams/teamsSnapshots');
         const rows = () => new Map(screen.tree.findAllByType(Item)
             .filter(item => String(item.props.testID).startsWith('team-overview-shared:'))
@@ -145,7 +146,7 @@ describe('TeamOverviewScreen Team identity', () => {
         });
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         await act(async () => publishHomeAccountChange(serverId, [PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1]));
-        await vi.waitFor(() => expect(rows().get('team-overview-shared:sessions')?.detail).toBe('4'));
+        await vi.waitFor(() => expect(rows().get('team-overview-shared:sessions')?.subtitle).toBe(t('teams.overview.summary.credentialsShared', { count: 4 })));
         expect([...rows()].filter(([id, row]) => row !== before.get(id)).map(([id]) => id))
             .toEqual(['team-overview-shared:sessions']);
     });

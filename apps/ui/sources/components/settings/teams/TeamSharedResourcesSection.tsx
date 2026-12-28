@@ -232,15 +232,17 @@ const TeamSharedResourceRow = React.memo(function TeamSharedResourceRow(props: R
     );
   }
   const { count } = row;
+  const description = presentation.description ? t(presentation.description) : undefined;
+  const subtitle = collection?.pluginId ?? description;
   return (
     <Item
       testID={`team-overview-shared:${rowKey}`}
       showDivider={showDivider}
       icon={<Icon name={presentation.icon} />}
       title={title}
-      subtitle={collection?.pluginId}
+      subtitle={subtitle ?? t('teams.overview.summary.credentialsShared', { count })}
       accessibilityLabel={t('teams.overview.shared.countA11y', { kind: label, count })}
-      detail={String(count)}
+      detail={subtitle ? String(count) : undefined}
       mode={destination ? 'interactive' : 'info'}
       showChevron={destination !== null}
       selected={props.selected}
