@@ -207,6 +207,7 @@ export type ActivePluginCollectionClientV1<
     TValue extends PluginAccountCollectionValue<PluginAccountCollectionDefinition> = PluginAccountCollectionValue<PluginAccountCollectionDefinition>,
 > = Readonly<{
     sharing: PluginCollectionSharing<TValue>;
+    repairOwedRecipients: ReturnType<typeof createPluginCollectionSharingClientV1<TValue>>['repairOwedRecipients'];
     listSharedIdentities: ReturnType<typeof createPluginCollectionSharingClientV1<TValue>>['sharedIdentities'];
     /**
      * Derive this collection's Account-mode-aware identity value for one field
@@ -1458,6 +1459,7 @@ export function createActivePluginCollectionClient<
 
     return Object.freeze({
         sharing,
+        repairOwedRecipients: items => withSharing(undefined, client => client.repairOwedRecipients(items)),
         listSharedIdentities: request => withSharing(undefined, client => client.sharedIdentities(request)),
         identityTag,
         get,

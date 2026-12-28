@@ -323,16 +323,17 @@ repair require the current recipient wrap. The existing
 Account encryption transition carries recipient wraps when converting shared rows
 to E2EE and removes them when converting to Plain. Recipient key readiness uses
 the same signed Account content-key binding as other shared resources. An E2EE
-item remains unavailable to a keyless Plain recipient. A member who becomes
-eligible later, for example by joining a granted Team, gets an envelope the next
-time the owner reads it through the sharing client (`get` or `sharedWithMe`), if
-the owner's own record names them
-([The owner's record of shared items](encryption-sharing.md#the-owners-record-of-shared-items-03-development-contract)).
-Somebody who may edit the row hands out no keys. An addressed `get` reads the row's census.
-`sharedWithMe` includes only the censuses with work owed for that page in a
-separate best-effort snapshot, and only for the reader's own rows. The client uses
-`commit-keys` to seal only what the census owes to people in the record, so
-outsiders and removed members get nothing new. Everybody but the owner skips this step.
+item remains unavailable to a keyless Plain recipient. In 0.3 development, the
+existing Team change wakes the owner's App to ask Home which of their rows owe
+a recipient key.
+When an owed row's sealed share record names the recipient or their qualifying
+Team or Group, the App opens the row to verify the current key and uses
+`commit-keys` to deliver the recipient's copy. A row that cannot be repaired
+stays owed for the next wake or owner read. Only the owner hands out keys. See
+[the owner's record of shared items](encryption-sharing.md#the-owners-record-of-shared-items-03-development-contract).
+The sharing client can also deliver on an owner's addressed `get`, which reads
+the row's census, or `sharedWithMe`, which includes owed censuses only for the
+reader's own rows on that page.
 
 Grantees receive the complete logical item, including its declared server-readable
 projection. Those declared fields were already plaintext and indexable to the

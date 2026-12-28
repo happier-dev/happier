@@ -9,6 +9,7 @@ import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttp
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { TeamLabelEnvelopeRepairsV1Schema, type TeamLabelEnvelopeBindingV1 } from '@happier-dev/protocol/teams';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -272,6 +273,7 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         const expectedRepairReads = [
             'GET /v1/artifacts/access/recipients/owed',
             `GET ${presetOwedPath}`,
+            `GET ${PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.owed}`,
             'GET /v1/tasks/recipients/owed',
         ];
         const credentials = mode === 'e2ee'
@@ -296,6 +298,10 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
                 return Promise.resolve(jsonResponse({ teams: [] }));
             }
             // The Task inventory and any per-resource census are the reverted O(owned) walk; record them too.
+            if (path.startsWith('/v1/plugins/data/')) {
+                repairReads.push(`${init?.method ?? 'GET'} ${path}`);
+                return Promise.resolve(jsonResponse({ items: [] }));
+            }
             if (path === '/v1/tasks' || path === presetOwedPath || path.endsWith('/recipients/owed') || path.endsWith('/recipients/census') || path.endsWith('/access/recipients')) {
                 repairReads.push(`${init?.method ?? 'GET'} ${path}`);
                 return Promise.resolve(jsonResponse(path === '/v1/tasks' ? { tasks: [] } : path === presetOwedPath ? { items: [] } : { items: [], nextCursor: null }));

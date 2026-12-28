@@ -12,11 +12,14 @@ import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/pl
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as paths, PluginCollectionSharingListResponseV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+import { createAccountKvCipher, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
+import { buildItemSharesKvKeyV1, createItemShareStoreV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import * as accountMlDsa65 from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
+import { createPluginCollectionSharingClientV1, repairOwedPluginCollectionRecipientsV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createItemShareRecordForTest } from '@/testkit/itemShareRecord';
@@ -28,11 +31,14 @@ import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accou
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { admitTeamMemberInTx } from '@/app/teams/memberships/membershipService';
+import { addTeamGroupMemberForActorInTx } from '@/app/teams/groups/groupService';
 import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
 import { DatabaseConnectionV1Schema, type DatabaseConnectionV1 } from '../../../../../../../../packages/plugins/database-workbench/src/connectionRecords';
 import { PLUGIN_MANIFEST as databaseManifest } from '../../../../../../../../packages/plugins/database-workbench/src/manifest';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
+import { kvRoutes } from '@/app/api/routes/kv/kvRoutes';
+import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
 import { pluginDataRoutes } from './pluginDataRoutes';
 
 const manifest = PluginManifestV2Schema.parse({
@@ -322,6 +328,8 @@ describe('Collection sharing Team guests through authenticated routes', () => {
         await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: owner.id, input: { manifest: databaseManifest } });
         const app = createAuthenticatedTestApp({ authentication: 'real' });
         pluginDataRoutes(app);
+        kvRoutes(app);
+        registerAccountProfileRoute(app);
         await app.ready();
         try {
             const homeId = await getOrCreateServerIdentityId();
@@ -329,13 +337,37 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             const policy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
             const post = (account: typeof owner, url: string, payload: unknown) =>
                 injectJson(app, { method: 'POST', url, payload, headers: account.headers });
+            const ownerRequests: string[] = [];
+            let failRowRead = false;
+            const failingRowId = '00-failing';
+            const shareKey = buildItemSharesKvKeyV1('collection');
+            const shareRecordPath = `/v1/kv/${encodeURIComponent(shareKey)}`;
             const client = (account: typeof owner) => {
                 if (!account.rotated) throw new Error('Expected encrypted Account material');
                 const { rotatedRoot, currentRecipient } = account.rotated;
-                const shareRecord = createItemShareRecordForTest('collection');
+                const cipher = createAccountKvCipher({
+                    mode: 'e2ee', material: { type: 'contentRoot', contentRoot: rotatedRoot }, writePolicy: policy, randomBytes,
+                    dataKeyCipher: () => { throw new Error('Rotated Account KV uses current content frames'); },
+                });
+                const readRecord = async () => {
+                    if (account.id === owner.id) ownerRequests.push(shareRecordPath);
+                    const reply = await injectJson(app, { method: 'GET', url: shareRecordPath, headers: account.headers });
+                    if (reply.statusCode === 404) return { value: null, version: -1 };
+                    expect(reply.statusCode).toBe(200);
+                    return openAccountKvJsonRow({ row: reply.json(), cipher, requireCurrent: () => {} });
+                };
+                const store = createItemShareStoreV1('collection', {
+                    read: readRecord,
+                    compareAndSet: async (value, version) => {
+                        const reply = await post(account, '/v1/kv', { mutations: [{ key: shareKey, version, value: await cipher.seal(value) }] });
+                        if (reply.statusCode === 409) return { success: false, ...await readRecord() };
+                        expect(reply.statusCode, reply.body).toBe(200);
+                        return { success: true, version: reply.json().results[0].version };
+                    },
+                });
                 return createPluginCollectionSharingClientV1<DatabaseConnectionV1>({
                     accountId: account.id, accountMode: 'e2ee', contract,
-                    openShareRecord: async () => shareRecord,
+                    openShareRecord: async () => ({ mode: 'e2ee', accountId: account.id, store }),
                     isValidLogicalValue: (input): input is DatabaseConnectionV1 => DatabaseConnectionV1Schema.safeParse(input).success,
                     parseStoredLogicalValue: input => {
                         const parsed = DatabaseConnectionV1Schema.safeParse(input);
@@ -343,6 +375,11 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                     },
                     requireCurrent: () => {}, readHomeId: () => homeId,
                     request: async (url, body) => {
+                        if (account.id === owner.id) {
+                            ownerRequests.push(url);
+                            if (failRowRead && url === paths.get && typeof body === 'object' && body !== null
+                                && 'rowId' in body && body.rowId === failingRowId) throw new Error('row response dropped');
+                        }
                         const response = await post(account, url, body);
                         return { status: response.statusCode, body: response.json() };
                     },
@@ -360,7 +397,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                 });
             };
             const ownerClient = client(owner);
-            const share = async (connectionId: string) => {
+            const share = async (connectionId: string, principal: PrincipalRefV1 = { kind: 'team', teamId: team.id }) => {
                 const created = await post(owner, '/v1/plugins/data/mutate', {
                     pluginId: ref.pluginId, collectionId: ref.collectionId,
                     writerContext: { schemaVersion: ref.schemaVersion, contractDigest: ref.contractDigest },
@@ -375,10 +412,32 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                 });
                 expect(created.statusCode, created.body).toBe(200);
                 expect(await ownerClient.setGrant(connectionId, {
-                    principal: { kind: 'team', teamId: team.id }, accessLevel: 'view', expectedRevision: 1,
+                    principal, accessLevel: 'view', expectedRevision: 1,
                 })).toMatchObject({ changed: true });
             };
             await share('shared-before-join');
+            const profileCandidates = async (account: typeof owner) => {
+                const response = await injectJson(app, { method: 'GET', url: '/v1/account/profile?includeRepairCandidates=1', headers: account.headers });
+                expect(response.statusCode).toBe(200);
+                return response.json().repairCandidates;
+            };
+            expect(await profileCandidates(owner)).toMatchObject({ collections: true });
+            expect(await profileCandidates(member)).toMatchObject({ collections: false });
+            // The same sweep the App uses reads Home's owed work and the sealed Account share record.
+            const wake = async (account: typeof owner, collection = ownerClient) => {
+                await repairOwedPluginCollectionRecipientsV1({
+                    accountId: account.id,
+                    readOwed: async () => {
+                        if (account.id === owner.id) ownerRequests.push(paths.owed);
+                        const response = await injectJson(app, { method: 'GET', url: paths.owed, headers: account.headers });
+                        expect(response.statusCode, response.body).toBe(200);
+                        if (account.id !== owner.id) expect(response.json()).toEqual({ items: [] });
+                        return response.json();
+                    },
+                    repair: async (_ref, items) => collection.repairOwedRecipients(items),
+                });
+            };
+
             const joined = await inTx(tx => admitTeamMemberInTx(tx, {
                 teamId: team.id, accountId: member.id, role: 'member', historyAccess: 'all_existing',
             }));
@@ -397,6 +456,49 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             });
             await expect(memberClient.get(before)).rejects.toMatchObject({ code: 'collection_content_unavailable' });
             await expect(memberClient.sharedWithMe(selectedTeam)).resolves.toMatchObject({ rows: [after], identities: [before] });
+
+            const unrecordedTeam = await db.team.create({ data: { name: 'Team absent from the share record' } });
+            await db.teamMembership.create({ data: { teamId: unrecordedTeam.id, accountId: owner.id, role: 'owner' } });
+            const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Group named in the share record' } });
+            await share(failingRowId, { kind: 'group', teamId: team.id, groupId: group.id });
+            await share('shared-unrecorded', { kind: 'team', teamId: unrecordedTeam.id });
+            const unrecordedRow = await db.pluginCollectionRow.findFirstOrThrow({
+                where: { accountId: owner.id, rowId: 'shared-unrecorded' }, select: { id: true },
+            });
+            // Simulate Home keeping a grant the owner never recorded for this row.
+            await db.pluginCollectionGrant.create({ data: { rowDbId: unrecordedRow.id, principalKind: 'team',
+                teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id } });
+            expect(await inTx(tx => addTeamGroupMemberForActorInTx(tx, {
+                teamId: team.id, actorAccountId: owner.id, groupId: group.id, accountId: member.id,
+                historyAccess: 'all_existing', authentication: { authenticationAuthority: 'present_user' },
+            }))).toMatchObject({ ok: true, value: { status: 'added' } });
+            // Drop this Team from the unrecorded row's Home audience, keeping the unrelated Home grant.
+            await db.pluginCollectionGrant.delete({ where: { rowDbId_teamId: { rowDbId: unrecordedRow.id, teamId: unrecordedTeam.id } } });
+            const failing = { ownerAccountId: owner.id, rowId: failingRowId };
+            const unrecorded = { ownerAccountId: owner.id, rowId: 'shared-unrecorded' };
+            const owed = await injectJson(app, { method: 'GET', url: paths.owed, headers: owner.headers });
+            expect(owed.statusCode, owed.body).toBe(200);
+            expect(owed.json().items).toEqual(expect.arrayContaining([expect.objectContaining({
+                census: expect.objectContaining({ rowId: unrecorded.rowId,
+                    recipients: expect.arrayContaining([expect.objectContaining({ recipientAccountId: member.id })]) }),
+                rosters: [{ principal: { kind: 'team', teamId: team.id }, accountIds: [member.id] }],
+            })]));
+            ownerRequests.length = 0;
+            await wake(member, memberClient);
+            await expect(memberClient.get(before)).rejects.toMatchObject({ code: 'collection_content_unavailable' });
+            failRowRead = true;
+            await expect(wake(owner)).resolves.toBeUndefined();
+            await expect(memberClient.get(before)).resolves.toMatchObject({ value: { connectionId: before.rowId } });
+            await expect(memberClient.get(failing)).rejects.toMatchObject({ code: 'collection_content_unavailable' });
+            await expect(memberClient.get(unrecorded)).rejects.toMatchObject({ code: 'collection_content_unavailable' });
+            expect(ownerRequests).toEqual([paths.owed, shareRecordPath, paths.get, paths.get, paths.commitKeys]);
+            failRowRead = false;
+            await expect(wake(owner)).resolves.toBeUndefined();
+            await expect(memberClient.get(failing)).resolves.toMatchObject({ value: { connectionId: failing.rowId } });
+            await db.pluginCollectionGrant.delete({ where: { rowDbId_teamId: { rowDbId: unrecordedRow.id, teamId: team.id } } });
+            ownerRequests.length = 0;
+            await wake(owner);
+            expect(ownerRequests).toEqual([paths.owed]);
         } finally { await app.close(); }
     });
 

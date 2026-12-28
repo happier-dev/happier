@@ -31,7 +31,7 @@ export interface ResourceGrantAccessFacts {
     accountGrants: readonly Readonly<{ accountId: string; accessLevel: ResourceContributedAccessLevelV1; account: Readonly<{ status: AccountStatus }> }>[];
     teamGrants: readonly Readonly<{ teamId?: string; accessLevel: ResourceContributedAccessLevelV1; team: Readonly<{ archivedAt: Date | null; memberships: readonly (Member & { role: TeamRoleV1 })[] }> }>[];
     groupGrants: readonly Readonly<{ teamGroupId?: string; accessLevel: ResourceContributedAccessLevelV1; teamGroup: Readonly<{
-        archivedAt: Date | null; team: Readonly<{ archivedAt: Date | null }>;
+        teamId?: string; archivedAt: Date | null; team: Readonly<{ archivedAt: Date | null }>;
         memberships: readonly Readonly<{ teamMembership: Member }>[];
     }> }>[];
 }

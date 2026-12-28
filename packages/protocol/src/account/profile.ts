@@ -210,6 +210,7 @@ const AccountEnvelopeRepairCandidatesV1Schema = lazyZodSchema(() => z.object({
   artifacts: z.boolean(),
   tasks: z.boolean(),
   savedSecrets: z.boolean(),
+  collections: z.optional(z.boolean()),
   machinePresets: z.boolean(),
   teamLabels: z.boolean(),
   sessionMetadataUpgrades: z.optional(z.boolean()),

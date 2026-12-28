@@ -333,7 +333,7 @@ describe("Account profile (integration)", () => {
             const empty = await app.inject(query);
             expect(empty.statusCode).toBe(200);
             const candidates = { artifacts: false, tasks: false, savedSecrets: false, machinePresets: false, teamLabels: false,
-                sessionMetadataUpgrades: false };
+                sessionMetadataUpgrades: false, collections: false };
             expect(empty.json().repairCandidates).toEqual(candidates);
             const legacy = await db.session.create({ data: {
                 accountId: account.id, tag: crypto.randomUUID(), metadata: 'legacy', metadataLayoutVersion: 0,

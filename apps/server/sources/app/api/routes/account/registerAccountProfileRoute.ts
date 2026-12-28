@@ -25,6 +25,7 @@ import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorCon
 import { hasArtifactEnvelopeRepairCandidatesInTx } from "@/app/artifacts/artifactAccessService";
 import { hasReleasedEncryptedContentInTx } from '@/app/artifacts/artifactAccountEncryptionMigrationInventory';
 import { hasTaskEnvelopeRepairCandidatesInTx } from "@/app/todos/taskAccessService";
+import { hasOwnedCollectionEnvelopeRepairCandidatesInTx } from "@/app/plugins/data/collections/sharingRecipientCensus";
 import { hasSavedSecretEnvelopeRepairCandidatesInTx } from "@/app/account/savedSecrets/savedSecretRecipientAudience";
 import { hasSessionMetadataPrivacyUpgradeCandidatesInTx } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { listPendingMachineContentRootIdsInTx } from "@/app/machines/machineContentRootReadiness";
@@ -42,7 +43,8 @@ async function readEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string, plain
         managedMachinePresets: { some: { archivedAt: null } },
     } }, select: { id: true } });
     const sessionMetadataUpgrades = await hasSessionMetadataPrivacyUpgradeCandidatesInTx(tx, accountId);
-    return { artifacts, tasks, savedSecrets, teamLabels, machinePresets: presetTeam !== null, sessionMetadataUpgrades,
+    const collections = !plainAccount && await hasOwnedCollectionEnvelopeRepairCandidatesInTx(tx, accountId);
+    return { artifacts, tasks, savedSecrets, teamLabels, machinePresets: presetTeam !== null, sessionMetadataUpgrades, collections,
         ...(plainAccount ? { releasedContent: await hasReleasedEncryptedContentInTx(tx, accountId) } : {}) };
 }
 

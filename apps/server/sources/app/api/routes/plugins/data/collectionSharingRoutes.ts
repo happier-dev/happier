@@ -6,7 +6,7 @@ import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as paths, PluginCollectionShari
     PluginCollectionSharingCommitKeysRequestV1Schema, PluginCollectionSharingCommitKeysResponseV1Schema,
     PluginCollectionSharingGetRequestV1Schema, PluginCollectionSharingResourceV1Schema,
     PluginCollectionSharingPutRequestV1Schema, PluginCollectionSharingListRequestV1Schema, PluginCollectionSharingListResponseV1Schema,
-    PluginCollectionSharingErrorV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
+    PluginCollectionSharingErrorV1Schema, PluginCollectionOwedRecipientWorkResponseV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { listCollectionGrants, readCollectionRecipientCensus, setCollectionGrant, revokeCollectionGrant,
     commitCollectionRecipientKeys } from '@/app/plugins/data/collections/sharingAccessService';
 import { CollectionSharingError, readSharedCollectionResource, putSharedCollectionResource,
@@ -15,6 +15,8 @@ import { PluginCollectionReadOperationError } from '@/app/plugins/data/collectio
 import { PluginCollectionMutationOperationError } from '@/app/plugins/data/collections/mutation';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import type { Fastify } from '@/app/api/types';
+import { readOwnedCollectionRecipientWorkInTx } from '@/app/plugins/data/collections/sharingRecipientCensus';
+import { inReadSnapshot } from '@/storage/inTx';
 
 const failures = { 400: PluginCollectionSharingErrorV1Schema, 403: PluginCollectionSharingErrorV1Schema,
     404: PluginCollectionSharingErrorV1Schema, 409: PluginCollectionSharingErrorV1Schema };
@@ -45,6 +47,8 @@ export function collectionSharingRoutes(app: Fastify) {
         if (request.validationError) return reply.code(400).send({ error: 'collection_query_invalid' });
         return respond(reply, () => readCollectionRecipientCensus(request.userId, request.body, readSessionAccessAuthenticationFromRequest(request)));
     });
+    app.get(paths.owed, { preHandler: app.authenticate, schema: { response: { 200: PluginCollectionOwedRecipientWorkResponseV1Schema } } },
+        async (request, reply) => reply.send({ items: await inReadSnapshot(tx => readOwnedCollectionRecipientWorkInTx(tx, request.userId)) }));
     app.post(paths.setGrant, { ...options, schema: { body: PluginCollectionSharingSetGrantRequestV1Schema,
         response: { 200: PluginCollectionSharingMutationResponseV1Schema, ...failures } } }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: 'collection_query_invalid' });

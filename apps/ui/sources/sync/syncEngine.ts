@@ -9632,7 +9632,7 @@ class Sync {
           // `null` is a queued run for every kind, which includes this one.
           if (queued !== null) {
               this.pendingResourceEnvelopeRepair = { scope: context.scope, candidates: {
-                  tasks: false, savedSecrets: false, machinePresets: false, teamLabels: false, ...queued?.candidates, artifacts: true } };
+                  tasks: false, savedSecrets: false, machinePresets: false, teamLabels: false, collections: false, ...queued?.candidates, artifacts: true } };
           }
           await this.teamResourceEnvelopeSync.invalidateAndAwait({ settleOnFirstAttempt: true }).catch(() => undefined);
       };
@@ -10271,7 +10271,7 @@ class Sync {
                   return;
               }
               const candidates = { ...repairProfile.candidates, ...repairProfile.changes };
-              if (candidates.artifacts || candidates.tasks || candidates.savedSecrets || candidates.machinePresets) {
+              if (candidates.artifacts || candidates.tasks || candidates.savedSecrets || candidates.machinePresets || candidates.collections) {
                   // An already queued live wake has broader authority than this bootstrap snapshot.
                   if (this.pendingResourceEnvelopeRepair === undefined) {
                       this.pendingResourceEnvelopeRepair = { scope: context.scope, candidates };

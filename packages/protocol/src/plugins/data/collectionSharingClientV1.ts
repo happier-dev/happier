@@ -14,10 +14,10 @@ import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from './collectionLimitsV1.js';
 import { PluginCollectionRowIdV1Schema, type NormalizedPluginAccountCollectionContractV1 } from './collectionsV1.js';
 import {
   PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as paths,
-  PluginCollectionSharingCensusResponseV1Schema, PluginCollectionSharingCommitKeysResponseV1Schema, PluginCollectionSharingErrorV1Schema,
+  PluginCollectionOwedRecipientWorkV1Schema, PluginCollectionSharingCensusResponseV1Schema, PluginCollectionSharingCommitKeysResponseV1Schema, PluginCollectionSharingErrorV1Schema,
   PluginCollectionSharingGrantsResponseV1Schema, PluginCollectionSharingListResponseV1Schema,
   PluginCollectionSharingMutationResponseV1Schema, PluginCollectionSharingResourceV1Schema,
-  type PluginCollectionSharingAddressV1, type PluginCollectionSharingCensusResponseV1, type PluginCollectionSharingResourceV1,
+  type PluginCollectionOwedRecipientWorkV1, type PluginCollectionSharingAddressV1, type PluginCollectionSharingCensusResponseV1, type PluginCollectionSharingResourceV1,
   type PluginCollectionSharingSetGrantRequestV1, type PluginCollectionSharingListRequestV1,
 } from './collectionSharingV1.js';
 
@@ -62,6 +62,30 @@ export type PluginCollectionSharingClientOptionsV1<TValue extends PluginCollecti
   /** A realm error already classified by its canonical transport is not reinterpreted. */
   isTypedError?: (error: unknown) => boolean;
 }>;
+
+/** One Account census, followed only by work for the returned owner rows. */
+export async function repairOwedPluginCollectionRecipientsV1(options: Readonly<{
+  accountId: string;
+  readOwed: () => Promise<unknown>;
+  repair: (ref: PluginCollectionOwedRecipientWorkV1['ref'], items: readonly PluginCollectionOwedRecipientWorkV1[]) => Promise<void>;
+}>): Promise<void> {
+  const response = await options.readOwed();
+  if (!response || typeof response !== 'object' || !('items' in response) || !Array.isArray(response.items)) return;
+  const byContract = new Map<string, PluginCollectionOwedRecipientWorkV1[]>();
+  for (const entry of response.items as unknown[]) {
+    const item = PluginCollectionOwedRecipientWorkV1Schema.safeParse(entry);
+    if (!item.success || item.data.census.ownerAccountId !== options.accountId || item.data.census.access !== 'owner'
+      || item.data.census.encryptionMode !== 'e2ee' || item.data.census.recipients.length === 0) continue;
+    const { ref } = item.data;
+    const key = JSON.stringify([ref.pluginId, ref.collectionId, ref.schemaVersion, ref.contractDigest]);
+    const group = byContract.get(key);
+    if (group) group.push(item.data);
+    else byContract.set(key, [item.data]);
+  }
+  for (const items of byContract.values()) {
+    await options.repair(items[0]!.ref, items).catch(() => undefined);
+  }
+}
 
 export function createPluginCollectionSharingClientV1<TValue extends PluginCollectionLogicalValueV1>(
   options: PluginCollectionSharingClientOptionsV1<TValue>,
@@ -199,8 +223,9 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
   /** One read of the record for a whole page. A record this device can't read admits nobody, so another device delivers. */
   const readAdmissions = () => {
     let shares: Promise<ItemSharesV1 | null> | undefined;
-    return async (rowId: string): Promise<ItemRecipientAdmissionV1> => admitItemRecipientsV1(await (shares ??= options.openShareRecord()
-      .then(async host => host.mode === 'e2ee' ? await host.store.read() : null).catch(() => null)), recordId(rowId));
+    return async (rowId: string, membersOf?: Parameters<typeof admitItemRecipientsV1>[2]): Promise<ItemRecipientAdmissionV1> =>
+      admitItemRecipientsV1(await (shares ??= options.openShareRecord()
+        .then(async host => host.mode === 'e2ee' ? await host.store.read() : null).catch(() => null)), recordId(rowId), membersOf);
   };
   /**
    * The owner's later-member repair, run when the owner reads the row: whoever the owner's record admits and the Home
@@ -210,7 +235,8 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
   const prepareRecipients = async (
     opened: Awaited<ReturnType<typeof open>>,
     readCensus: (target: PluginCollectionSharingAddressV1) => Promise<PluginCollectionSharingCensusResponseV1>,
-    admissions: ReturnType<typeof readAdmissions>,
+    admissions: (rowId: string) => Promise<ItemRecipientAdmissionV1>,
+    reportUnavailable = true,
   ) => {
     const { resource, dataKey } = opened;
     if (!dataKey || !opened.namesRow || resource.encryptionMode !== 'e2ee' || resource.ownerAccountId !== options.accountId) return;
@@ -228,7 +254,7 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
       });
     } catch (cause) {
       // The owner's next read can retry. Report a declined write without withholding the authorized row.
-      if (cause && typeof cause === 'object'
+      if (reportUnavailable && cause && typeof cause === 'object'
         && 'code' in cause && cause.code === 'recipient_key_unavailable') {
         console.warn('Collection recipient key repair refused', cause.code);
       }
@@ -292,6 +318,26 @@ export function createPluginCollectionSharingClientV1<TValue extends PluginColle
     return encoded;
   };
   return {
+    repairOwedRecipients: async (items: readonly PluginCollectionOwedRecipientWorkV1[]) => {
+      if (options.accountMode !== 'e2ee') return;
+      const admissions = readAdmissions();
+      for (const { census, rosters } of items) {
+        try {
+          validateIdentity(census, address(options.accountId, census.rowId));
+          if (census.access !== 'owner' || census.encryptionMode !== 'e2ee') continue;
+          const teams = new Map(rosters.flatMap(({ principal, accountIds }) => principal.kind === 'team' ? [[principal.teamId, accountIds] as const] : []));
+          const groups = new Map(rosters.flatMap(({ principal, accountIds }) => principal.kind === 'group' ? [[principal.groupId, accountIds] as const] : []));
+          const admits = await admissions(census.rowId, (kind, id) => kind === 'team' ? teams.get(id) : groups.get(id));
+          if (!census.recipients.some(recipient => admits(recipient.recipientAccountId))) continue;
+          // Current custody only. The ordinary row opener proves the key against the row's encrypted identity.
+          const opened = await read(census);
+          try { await prepareRecipients(opened, async () => census, async () => admits, false); }
+          finally { opened.dataKey?.fill(0); }
+        } catch {
+          // A later wake or owner read can finish this row. Other owed rows continue now.
+        }
+      }
+    },
     get: (input: Readonly<{ ownerAccountId: string; rowId: string }>) => withResourceHistory(async history => {
       const opened = await read(input, history);
       await prepareRecipients(opened, readCensus, readAdmissions());

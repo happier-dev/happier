@@ -17,6 +17,7 @@ import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from './collectionLimitsV1.js';
 
 export const PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 = {
   grants: '/v1/plugins/data/sharing/grants', census: '/v1/plugins/data/sharing/census',
+  owed: '/v1/plugins/data/sharing/envelope-census/owed',
   setGrant: '/v1/plugins/data/sharing/set-grant', revokeGrant: '/v1/plugins/data/sharing/revoke-grant',
   commitKeys: '/v1/plugins/data/sharing/commit-keys', get: '/v1/plugins/data/sharing/get',
   put: '/v1/plugins/data/sharing/put', sharedWithMe: '/v1/plugins/data/sharing/shared-with-me',
@@ -44,6 +45,16 @@ export const PluginCollectionSharingCensusResponseV1Schema = lazyZodSchema(() =>
   ...ResourceAccessRecipientCensusV1Schema.shape,
 }));
 export type PluginCollectionSharingCensusResponseV1 = z.infer<typeof PluginCollectionSharingCensusResponseV1Schema>;
+/** Owner Account work whose recipients still need a wrap. Each roster is restricted to the owed recipients. */
+export const PluginCollectionOwedRecipientWorkV1Schema = lazyZodSchema(() => z.strictObject({
+  ref: PluginCollectionContractRefV1Schema,
+  census: PluginCollectionSharingCensusResponseV1Schema,
+  rosters: z.array(z.strictObject({ principal: PrincipalRefV1Schema, accountIds: z.array(z.string()) })),
+}));
+export type PluginCollectionOwedRecipientWorkV1 = z.infer<typeof PluginCollectionOwedRecipientWorkV1Schema>;
+export const PluginCollectionOwedRecipientWorkResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  items: z.array(PluginCollectionOwedRecipientWorkV1Schema),
+}));
 export const PluginCollectionSharingGrantsResponseV1Schema = lazyZodSchema(() => z.strictObject({
   ...address(), access: ResourceCallerAccessV1Schema, grants: z.array(ResourceAccessGrantRowV1Schema),
 }));
