@@ -11,7 +11,7 @@ import { isSessionApprovalConsentEligibleV1 } from '@happier-dev/protocol/action
 import type { SessionApprovalConsentModeChangeV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
-import { useOpenedArtifactHeaderProjections } from '@/components/artifacts/useArtifactTitleProjections';
+import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import {
   ActionScopedApprovalRow,
@@ -329,7 +329,7 @@ export function useSessionConsentScopeName(serverId: string | null, scope: Actio
     const artifactId = scope?.kind === 'artifact' ? scope.artifactId : null;
     const account = useActiveServerAccountScope(serverId, artifactId !== null && serverId !== null);
     const ids = React.useMemo(() => account && artifactId ? [artifactId] : NO_ITEMS, [account, artifactId]);
-    const [artifactTitle] = useOpenedArtifactHeaderProjections(account, ids, artifact => artifact.title ?? null);
+    const [artifactTitle] = useArtifactTitleProjections(account, ids);
     if (!scope) return null;
     switch (scope.kind) {
         case 'machine': return machineLabel ?? scope.machineId;
