@@ -1,3 +1,4 @@
+import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { describe, expect, it } from 'vitest';
 import * as owners from '../index.js';
 import type { DeploymentBackupConfigurationV1, DeploymentBackupManifestV1 } from '@happier-dev/deployments/contracts/v1';
@@ -226,6 +227,20 @@ describe('selected repository backup operations', () => {
             } } });
         const deletions = requests.filter(request => request.argv.includes('forget'));
         expect(deletions.map(request => request.argv.at(-1))).toEqual(mode === 'unknownWrite' || mode === 'cancelled' ? [] : [snapshotId]);
+    });
+
+    it('requires Vault recovery when the existing repository rejects the provisional password', async () => {
+        const requested: string[][] = [];
+        const execute: DeploymentBackupRunInputV1['execute'] = async request => {
+            requested.push([...request.argv]);
+            return { kind: 'completed', exitCode: 12, stdout: '', stdoutTruncated: false };
+        };
+        await expect(operation('testDeploymentBackupDestinationV1')({
+            ...input(boundary()), destinationRef: BACKUP_VAULT_DESTINATION_REF_V1,
+            operationId: 'probe-operation', initializeIfMissing: true, execute,
+        })).rejects.toMatchObject({ code: 'backup_vault_recovery_required', step: 'repository' });
+        expect(requested).toHaveLength(1);
+        expect(requested[0]).toContain('config');
     });
 
     it.each([

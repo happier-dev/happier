@@ -1106,9 +1106,10 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     } finally { view.dispose(); }
   });
 
-  it('says that the place holds no backups any more, and leads to the backup setup', async () => {
+  it.each(['backup_repository_missing', 'vault_quota_exceeded', 'vault_entitlement_required', 'vault_unavailable'])(
+    'opens backup setup from the %s restore refusal', async errorCode => {
     const recovery = vi.fn();
-    const view = await renderRestore(() => ({ ok: false, errorCode: 'backup_repository_missing' }), 'postgres', recovery);
+    const view = await renderRestore(() => ({ ok: false, errorCode }), 'postgres', recovery);
     try {
       await view.until(restoreOpener);
       await view.screen.pressByTestIdAsync(restoreOpener);
@@ -1118,7 +1119,7 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       await view.screen.pressByTestIdAsync('project-deployments.restore.check');
       await view.until('project-deployments.restore.refused');
       const { readDeploymentFailureRecoveryText } = await import('./deploymentRecoveryText');
-      const { remedy, nextAction } = readDeploymentFailureRecoveryText('backup_repository_missing');
+      const { remedy, nextAction } = readDeploymentFailureRecoveryText(errorCode);
       expect(view.screen.getTextContent()).toContain(remedy);
       await view.screen.pressByTestIdAsync('project-deployments.restore.refused-action');
       expect(nextAction.destination).toBe('backupSetup');

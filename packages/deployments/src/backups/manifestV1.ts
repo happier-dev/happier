@@ -23,6 +23,10 @@ export function readResticSourceIdsV1(tags: readonly string[]): string[] {
 
 export const RESTIC_REPOSITORY_PASSWORD_INCORRECT_EXIT_CODE_V1 = 12;
 
+export function isResticVaultCredentialFailureV1(exitCode: number, vaultRepository: boolean): boolean {
+    return vaultRepository && exitCode === RESTIC_REPOSITORY_PASSWORD_INCORRECT_EXIT_CODE_V1;
+}
+
 export function resticEvidenceFailureV1(code: 'backup_failed' | 'backup_repository_missing' | 'outcome_unknown'): never {
     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
 }

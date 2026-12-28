@@ -4,8 +4,12 @@ export const BACKUP_VAULT_GRACE_MS = 30 * DAY_MS;
 const BACKUP_VAULT_WARNING_LEAD_MS = 7 * DAY_MS;
 export const BACKUP_VAULT_WARNING_MS = BACKUP_VAULT_GRACE_MS - BACKUP_VAULT_WARNING_LEAD_MS;
 
+export function backupVaultReadAccessDeadline(lapsedAt: number): number {
+    return lapsedAt + BACKUP_VAULT_GRACE_MS;
+}
+
 export function backupVaultDeletionDeadline(lapsedAt: number, warningAt: number): number {
-    return Math.max(lapsedAt + BACKUP_VAULT_GRACE_MS, warningAt + BACKUP_VAULT_WARNING_LEAD_MS);
+    return Math.max(backupVaultReadAccessDeadline(lapsedAt), warningAt + BACKUP_VAULT_WARNING_LEAD_MS);
 }
 
 export const backupVaultLapseKeyPrefix = 'backup-vault.lapsed-at.v1:';

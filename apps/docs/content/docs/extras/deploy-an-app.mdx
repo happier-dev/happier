@@ -912,7 +912,7 @@ this is not a claim of live AWS S3 certification. Test your chosen destination
 and perform a restore rehearsal before relying on it for important data.
 </Callout>
 
-In unreleased 0.3 development, **Happier Backup Vault** is a separate B2 destination with a verified 100 GB or 500 GB Account entitlement. It issues a short-lived Account-prefix key when the Machine opens the destination; the Machine seals the restic password locally, including for plaintext Accounts. The first backup needs no preparation. After it, the Environment's backup settings remind you to export your recovery phrase until you say you saved it; without the phrase nobody can open the backups if that Machine is lost. If your Account isn't end-to-end encrypted, the App shows the phrase only on the backup Machine itself. `happier auth vault-recovery export`, in a trusted local terminal outside an agent Session, shows it there too. Both show the phrase only after it opened your Vault, which uses Docker on that Machine. On a replacement Machine, sign in to the same Account and run `happier auth vault-recovery import` in a trusted local terminal before backing up or restoring; the command uses Docker to check one existing Vault folder before storing the phrase, and restore checks the folder for the selected Environment. Cancelling Vault starts a 30-day read-only period before deletion. The Home checks usage when admitting a new backup. Restore and prune remain available above the tier limit with the appropriate entitlement. B2 does not enforce a byte cap on writes made with an issued key.
+In unreleased 0.3 development, **Happier Backup Vault** is a separate B2 destination with a verified 100 GB or 500 GB Account entitlement. It issues a short-lived Account-prefix key when the Machine opens the destination; the Machine seals the restic password locally, including for plaintext Accounts. The first backup needs no preparation. After it, the Environment's backup settings remind you to export your recovery phrase until you say you saved it; without the phrase nobody can open the backups if that Machine is lost. If your Account isn't end-to-end encrypted, the App shows the phrase only on the backup Machine itself. `happier auth vault-recovery export`, in a trusted local terminal outside an agent Session, shows it there too. Both show the phrase only after it opened your Vault, which uses Docker on that Machine. On a replacement Machine, sign in to the same Account and run `happier auth vault-recovery import` in a trusted local terminal before backing up or restoring; the command uses Docker to check one existing Vault folder before storing the phrase, and restore checks the folder for the selected Environment. When Backup Vault entitlement ends, read access continues for 30 days. Deletion can occur after read access ends. The Home checks usage when admitting a new backup. Restore and prune remain available above the tier limit with the appropriate entitlement. B2 does not enforce a byte cap on writes made with an issued key.
 
 ## 5. Restore the database
 
@@ -932,8 +932,10 @@ one you intend to use.
    data as a safety backup, then replaces it. The app is offline until that is done,
    so a large database means a longer pause. If a service doesn't stop, Happier names it. If that
    happens or saving fails, the app starts again and its data stays as it was. The safety backup goes where the Environment's backups go
-   now, even when the selected backup is in an older place. Without a backup
-   destination, Happier doesn't replace the data.
+   now, even when the selected backup is in an older place. Replacing data
+   requires a writable backup destination. If Backup Vault is full or read-only,
+   choose another writable destination in the Environment's backup settings,
+   then select the original restore point again.
 5. Wait for the safety, stop, restore, start, and health steps to settle. Confirm
    the restored data in the app or database, rather than relying only on its health status.
 

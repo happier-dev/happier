@@ -1,4 +1,5 @@
 import { createDeferred } from '@/testkit/createDeferred';
+import { renderAuthEmailV1 } from '@/app/auth/email/renderAuthEmail';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Expo } from 'expo-server-sdk';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
@@ -739,8 +740,14 @@ describe('Backup Vault B2 admission', () => {
         if (warningDay === 23) await sendLapseNotices(lapsedAt, day(0), mailDelivery);
         await sendLapseNotices(lapsedAt, day(warningDay), mailDelivery);
         expect(delivered).toMatchObject([
-            { phase: 'read_only' }, { phase: 'deletion_warning', deletionAt: day(eraseDay) },
+            { phase: 'read_only', readAccessEndsAt: day(30) },
+            { phase: 'deletion_warning', readAccessEndsAt: day(30), deletionAt: day(eraseDay) },
         ]);
+        for (const message of delivered) {
+            const email = await renderAuthEmailV1(message);
+            expect(email.text).toContain('31 March 2026');
+            expect(email.text).not.toContain('remain available to read');
+        }
         expect(await db.artifact.count({ where: { accountId } })).toBe(2);
         if (warningDay === 30) expect(await eraseExpiredBackupVaults(process.env, day(30), polar)).toBe(0);
         expect(await eraseExpiredBackupVaults(process.env, new Date(day(eraseDay).getTime() - 1), polar)).toBe(0);
