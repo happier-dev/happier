@@ -29,7 +29,7 @@ function result(exitCode = 0): PluginProcessResult {
     stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
 }
 async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lost' | 'denied' | 'malformed' | 'uncompiled' | 'otherVersion'
-  | 'assets' | 'assetsCached' | 'unknownAsset' | 'preview' | 'compactVersion' = 'success', latestPreviewError?: number, assetBuckets?: string[][],
+  | 'assets' | 'assetsCached' | 'unknownAsset' | 'asset503' | 'assetLost' | 'assetNoJwt' | 'publicLost' | 'public503' | 'servingLost' | 'preview' | 'compactVersion' = 'success', latestPreviewError?: number, assetBuckets?: string[][],
   runBuildProgram?: (program: string, scratch: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'workers-upload-'));
   await writeFile(join(root, 'worker.ts'), 'export default { fetch: () => new Response("compiled") };');
@@ -57,7 +57,7 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lost' | 'd
       if (mode === 'buildFailure') return result(1);
       if (runBuildProgram && request.stdin) await runBuildProgram(new TextDecoder().decode(request.stdin), scratch);
       await writeFile(join(scratch, 'worker.bundle'), mode === 'uncompiled' ? 'export default { fetch() {} };' : body);
-      const hasAssets = ['assets', 'assetsCached', 'unknownAsset', 'preview'].includes(mode);
+      const hasAssets = ['assets', 'assetsCached', 'unknownAsset', 'asset503', 'assetLost', 'assetNoJwt', 'preview'].includes(mode);
       await mkdir(join(scratch, 'project', 'public'), { recursive: true });
       await writeFile(join(scratch, 'project', 'public', 'binary.bin'), binary);
       await writeFile(join(scratch, 'worker.prepared.json'), JSON.stringify({
@@ -79,6 +79,13 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lost' | 'd
     assertCurrent: async () => {}, commit: unsupported, abort: async () => {} }));
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
+    if (request.url === 'https://app.example.workers.dev') {
+      expect(request).toMatchObject({ method: 'GET', redirect: 'manual', responseBody: 'discard' });
+      expect(request.credentialBinding).toBeUndefined();
+      if (mode === 'publicLost') throw new Error('Public address unavailable');
+      return { status: 503, headers: {}, body: new Uint8Array() };
+    }
+    if (mode === 'servingLost' && request.method === 'GET') throw new Error('Serving read unavailable');
     if (mode === 'lost') throw new Error('private-provider-detail');
     if (latestPreviewError !== undefined && request.url.endsWith('/deployments/latest')) {
       return { status: 404, headers: {}, body: new TextEncoder().encode(JSON.stringify({
@@ -89,7 +96,13 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lost' | 'd
     if (request.url.endsWith('/workers/workers/worker-tag')) value = { id: 'worker-tag', name: 'app' };
     else if (request.url.endsWith('/assets-upload-session')) value = { jwt: 'asset-upload-token',
       buckets: assetBuckets ?? (mode === 'assetsCached' ? [] : [[mode === 'unknownAsset' ? 'unknown-hash' : 'asset-hash']]) };
-    else if (request.url.includes('/workers/assets/upload')) value = { jwt: 'asset-completion-token' };
+    else if (request.url.includes('/workers/assets/upload')) {
+      if (mode === 'asset503') return { status: 503, headers: {}, body: new Uint8Array() };
+      if (mode === 'assetLost') throw new Error('Asset response unavailable');
+      value = mode === 'assetNoJwt' ? {} : { jwt: 'asset-completion-token' };
+    } else if (request.url.endsWith('/workers/workers/app') && (mode === 'publicLost' || mode === 'public503')) {
+      value = { id: 'worker-tag', name: 'app', subdomain: { enabled: true, url: 'https://app.example.workers.dev' } };
+    }
     else if (request.url.endsWith('/previews/pr-1')) value = { id: previewId, name: 'pr-1' };
     else if (request.url.includes('/previews/')) value = { id: 'preview-deployment', urls: ['https://exact-app.example.workers.dev'],
       env: { EXISTING_SECRET: { type: 'secret_text' }, SYNCED_VALUE: { type: 'plain_text', text: 'synced' } } };
@@ -387,5 +400,35 @@ it('reports a provider error reading the latest deployment when the captured Pre
       preparedNative: { projectName: 'app', previewId, scriptName: 'app' },
     })).rejects.toMatchObject({ code: 'deployment_unavailable' });
     expect(h.requests.some(request => request.method === 'POST' || request.method === 'PUT')).toBe(false);
+  } finally { await h.dispose(); }
+});
+
+it.each([
+  ['asset503', 'provider_request_failed', { httpStatus: 503 }],
+  ['assetLost', 'provider_request_failed', { errorClass: 'Error' }],
+  ['assetNoJwt', 'provider_response_invalid', undefined],
+] as const)('settles %s before attempting Worker publication', async (mode, code, cause) => {
+  const h = await fixture(mode);
+  try {
+    await expect(h.invoke()).rejects.toMatchObject({ code, data: { effectAttempted: false,
+      ...(cause ? { failureCause: cause } : {}) } });
+    expect(h.requests.map(request => request.method)).toEqual(['POST', 'POST']);
+    expect(h.requests[1].url).toContain('/workers/assets/upload');
+  } finally { await h.dispose(); }
+});
+
+it.each([
+  ['publicLost', { state: 'succeeded', providerDeploymentId: `version:${versionId}` }],
+  ['public503', { state: 'succeeded', providerDeploymentId: `version:${versionId}`,
+    publicAddressFailure: { url: 'https://app.example.workers.dev', httpStatus: 503 } }],
+  ['servingLost', { state: 'outcome_unknown', providerDeploymentId: `version:${versionId}` }],
+] as const)('retains the Worker upload settlement after %s', async (mode, expected) => {
+  const h = await fixture(mode);
+  try {
+    const result = await h.invoke();
+    expect(result).toMatchObject(expected);
+    expect(result).not.toHaveProperty('urls');
+    expect(h.requests.filter(request => request.url === 'https://app.example.workers.dev')).toHaveLength(mode === 'servingLost' ? 0 : 1);
+    expect(h.requests.filter(request => request.method === 'PUT')).toHaveLength(1);
   } finally { await h.dispose(); }
 });

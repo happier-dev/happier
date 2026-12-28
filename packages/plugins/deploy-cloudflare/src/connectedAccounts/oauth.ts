@@ -7,7 +7,7 @@ import {
 import { isPluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import type { ConnectedAccountAuthCompletionResult, ConnectedAccountAuthenticationContext, ConnectedAccountAuthenticationModeRuntime, ConnectedAccountCredentialStore, ConnectedAccountHealthResult, ConnectedAccountMutationContext, ConnectedAccountReadContext, ConnectedAccountRuntime, PluginConnectedAccountConfigurationFieldV2 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
-import { cloudflareEnabledFeatures, cloudflareFeatureReadPaths, cloudflarePermissionNames, cloudflarePermissionScope } from './permissions.js';
+import { accountSettingsReadPermission, cloudflareEnabledFeatures, cloudflareFeatureReadPaths, cloudflarePermissionNames, cloudflarePermissionScope } from './permissions.js';
 import { CLOUDFLARE_API_ORIGIN, cloudflareRefused, diagnostic, isCloudflareId, isObject, validToken } from './probe.js';
 
 export const CLOUDFLARE_OAUTH_ORIGIN = 'https://dash.cloudflare.com';
@@ -116,7 +116,7 @@ async function verify(token: string, grants: readonly string[], context: Context
   const apiScopeSet = new Set(config.apiScopes);
   const grantSet = new Set(grants);
   if (!config.accountId) {
-    const item = catalogByName.get('Account Settings Read');
+    const item = catalogByName.get(accountSettingsReadPermission);
     if (!item || item === 'duplicate' || typeof item.id !== 'string' || !apiScopeSet.has(item.id) || !grantSet.has(item.id)
       || !Array.isArray(item.scopes) || !item.scopes.includes('com.cloudflare.api.account')) throw new OAuthFailure(missingPermissions());
   }

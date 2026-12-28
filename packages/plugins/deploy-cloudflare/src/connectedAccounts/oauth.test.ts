@@ -176,6 +176,17 @@ describe('Cloudflare OAuth through real plugin activation', () => {
 
   it('offers all authorized accounts after consent and resumes the selected account without another code exchange', async () => {
     const h = await harness('workers', { withoutAccount: true });
+    const descriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse(entry.manifest.contributes?.connectedAccountDescriptors?.[0]);
+    const permissions = descriptor.authentication.modes.flatMap(mode =>
+      mode.kind === 'oauthAuthorizationCode' ? mode.setup?.permissions?.flatMap(group => group.items) ?? [] : []);
+    const manualPermissions = descriptor.authentication.modes.flatMap(mode =>
+      mode.kind === 'manual' ? mode.setup?.permissions?.flatMap(group => group.items) ?? [] : []);
+    expect(manualPermissions).toContain('Workers Scripts Write');
+    expect(manualPermissions).not.toContain('Account Settings Read');
+    const registered = h.catalog.filter(item => permissions.includes(item.name)).map(item => item.id);
+    h.configuration.values.registeredScopes = registered.join(' ');
+    h.token({ token_type: 'Bearer', access_token: 'access-private', refresh_token: 'refresh-private', expires_in: 3600,
+      scope: ['openid', 'offline_access', ...registered].join(' ') });
     const secondId = 'b'.repeat(32);
     h.accounts([
       { success: true, result: [{ id: secondId, name: 'Second account' }], result_info: { page: 1, per_page: 1, total_count: 2 } },

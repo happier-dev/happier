@@ -16,25 +16,30 @@ const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRe
   sourceMethod: 'gitIntegration', sourceIntent: { kind: 'repository', projectSourceId: 'source', sourceRevision: 1, sha: 'a'.repeat(40) },
 };
 
-it('sends the configured Pages Git branch and declines uploads before upload IO', async () => {
+it.each([
+  { environment: 'production', selection: { kind: 'production' }, branch: 'main' },
+  { environment: 'preview', selection: { kind: 'preview', gitBranch: 'feature/site' }, branch: 'feature/site' },
+])('sends the configured Pages Git branch for $environment and declines uploads before upload IO', async ({ environment, selection, branch }) => {
+  const requestInput = { ...input, providerEnvironment: { kind: 'native', selection },
+    providerIdentity: { ...input.providerIdentity, providerEnvironment: environment } };
   const requests: HttpRequest[] = [];
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
-      result: { id: 'native', environment: 'production', latest_stage: { name: 'deploy', status: 'success' } } })) };
+      result: { id: 'native', environment, deployment_trigger: { metadata: { branch } }, latest_stage: { name: 'deploy', status: 'success' } } })) };
   } });
   const io = { http, signal: new AbortController().signal, now: () => 42 };
-  await expect(runCloudflarePagesHostedDeployment('deploy', input, io)).resolves.toMatchObject({
+  await expect(runCloudflarePagesHostedDeployment('deploy', requestInput, io)).resolves.toMatchObject({
     state: 'succeeded', providerDeploymentId: 'native', observedAtMs: 42,
   });
-  await expect(runCloudflarePagesHostedDeployment('deploy', { ...input, sourceMethod: 'upload' }, io))
+  await expect(runCloudflarePagesHostedDeployment('deploy', { ...requestInput, sourceMethod: 'upload' }, io))
     .rejects.toMatchObject({ code: 'invalid_input' });
   expect(requests).toHaveLength(1);
   expect(requests[0]).toMatchObject({ method: 'POST',
     url: 'https://api.cloudflare.com/client/v4/accounts/account/pages/projects/example-pages/deployments',
     credentialBinding: { purpose: 'deploy.manage' },
   });
-  expect(new TextDecoder().decode(requests[0]?.body)).toMatch(/name="branch"\r?\n\r?\nmain/);
+  expect(new TextDecoder().decode(requests[0]?.body)).toContain(`name="branch"\r\n\r\n${branch}\r\n`);
 });
 
 it('stops a Workers Git build with one native cancel and still refuses an uploaded version', async () => {

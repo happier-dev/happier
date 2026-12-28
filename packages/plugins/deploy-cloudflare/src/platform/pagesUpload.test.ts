@@ -27,7 +27,7 @@ function result(exitCode = 0): PluginProcessResult {
   return { termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } }, stdout: new Uint8Array(),
     stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
 }
-async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate' | 'malformedCreate' | 'denied' | 'cached' | 'observeLost' | 'observeDenied' | 'monorepo' | 'acceptedQueued' | 'assetRejected' = 'success', preparedBundle = workerBundle, missingAssetCount = 0, largeAssetBytes = 0) {
+async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate' | 'malformedCreate' | 'denied' | 'cached' | 'observeLost' | 'observeDenied' | 'monorepo' | 'acceptedQueued' | 'assetRejected' | 'hash503' | 'preview' = 'success', preparedBundle = workerBundle, missingAssetCount = 0, largeAssetBytes = 0) {
   const extraAssets = Array.from({ length: missingAssetCount }, (_, index) => ({
     path: `asset-${index}.txt`, hash: index.toString(16).padStart(32, '0'), contentType: 'text/plain',
   }));
@@ -86,6 +86,9 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: false,
         errors: [{ code: 10000, message: 'private-provider-detail private-upload-jwt' }], result: null })) };
     }
+    if (mode === 'hash503' && path.endsWith('/upsert-hashes')) {
+      return { status: 503, headers: {}, body: new Uint8Array() };
+    }
     // Cloudflare's upload/upsert-hashes ACK has no result property.
     if (path.endsWith('/assets/upload') || path.endsWith('/assets/upsert-hashes')) {
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, errors: [], messages: [] })) };
@@ -96,7 +99,10 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
     else if (path.endsWith('/deployments') || path.endsWith('/deployment-exact')) {
       if (mode === 'lostCreate' && request.method === 'POST') throw new Error('private-provider-detail');
       if (mode === 'observeLost' && request.method === 'GET') throw new Error('private-provider-detail');
-      value = { id: 'deployment-exact', environment: 'production', latest_stage: { name: mode === 'acceptedQueued' ? 'queued' : 'deploy',
+      value = { id: 'deployment-exact',
+        environment: mode === 'preview' ? 'preview' : 'production',
+        ...(mode === 'preview' ? { deployment_trigger: { metadata: { branch: 'feature/site' } } } : {}),
+        latest_stage: { name: mode === 'acceptedQueued' ? 'queued' : 'deploy',
         status: mode === 'acceptedQueued' && request.method === 'POST' ? 'active' : 'success' },
         url: 'https://exact.pages.dev' };
       if (mode === 'malformedCreate' && request.method === 'POST') value = { id: 'deployment-exact' };
@@ -226,7 +232,7 @@ it('settles a definitive asset rejection as failed before creating a deployment,
   const h = await fixture('assetRejected');
   try {
     const outcome = await h.invoke().catch((error: unknown) => error);
-    expect(outcome).toMatchObject({ code: 'provider_request_failed', retryable: false, details: { phase: 'send' } });
+    expect(outcome).toMatchObject({ code: 'provider_request_failed', retryable: false, details: { phase: 'send' }, data: { effectAttempted: false } });
     expect(JSON.stringify(outcome)).not.toContain('private-provider-detail');
     expect(JSON.stringify(outcome)).not.toContain('private-upload-jwt');
     expect(h.requests.map(request => request.method)).toEqual(['GET', 'POST']);
@@ -320,4 +326,27 @@ it('records the same output fingerprint across provider asset-cache hits and cha
     expect(await fingerprint(cached)).toBe(first);
     expect(await fingerprint(changed)).not.toBe(first);
   } finally { await original.dispose(); await cached.dispose(); await changed.dispose(); }
+});
+
+it('retains a Pages hash registration failure without creating a deployment', async () => {
+  const h = await fixture('hash503');
+  try {
+    await expect(h.invoke()).rejects.toMatchObject({ code: 'provider_request_failed',
+      data: { effectAttempted: false, failureCause: { httpStatus: 503 } } });
+    expect(h.requests.map(request => new URL(request.url).pathname.split('/').at(-1)))
+      .toEqual(['upload-token', 'check-missing', 'upload', 'upsert-hashes']);
+  } finally { await h.dispose(); }
+});
+
+it('publishes the pinned upload to the named Pages preview branch', async () => {
+  const h = await fixture('preview');
+  try {
+    await expect(h.invoke({
+      providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'feature/site' } },
+      providerIdentity: { ...input.providerIdentity, providerEnvironment: 'preview:feature/site' },
+    })).resolves.toMatchObject({ state: 'succeeded', providerDeploymentId: 'deployment-exact' });
+    const publication = h.requests.filter(request => request.url.endsWith('/deployments'));
+    expect(publication).toHaveLength(1);
+    expect(new TextDecoder().decode(publication[0]?.body)).toContain('name="branch"\r\n\r\nfeature/site\r\n');
+  } finally { await h.dispose(); }
 });

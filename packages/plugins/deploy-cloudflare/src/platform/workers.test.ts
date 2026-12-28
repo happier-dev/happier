@@ -88,7 +88,7 @@ it('prepares the exact tag/trigger and repository once, without credential or na
     ['GET', `${root}/builds/workers/${workerTag}/triggers`],
   ]);
   const missing = fixture([[]]);
-  expect(await entry.prepareWorker(selection, missing.context)).toMatchObject({ repositoryAccess: { status: 'needsGitAccess' } });
+  expect(await entry.prepareWorker(selection, missing.context)).toEqual({ liveTriggers: 0 });
   expect(missing.request.mock.calls.every(([request]) => request.method === 'GET')).toBe(true);
 });
 

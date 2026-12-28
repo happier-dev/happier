@@ -34,6 +34,19 @@ export function refuseCloudflareRole(outcome: DeploymentTargetRoleFailureV1): ne
   { phase, causeKind: 'native_failure', error: outcome });
 }
 
+/** A staging request can change asset storage, but cannot publish a deployment. */
+export async function uploadStagingReply(pending: Promise<Reply>): Promise<Exclude<Reply, DeploymentTargetRoleFailureV1>> {
+  try {
+    const reply = await pending;
+    if ('code' in reply) refuseCloudflareRole(reply);
+    return reply;
+  } catch (error) {
+    if (!isPluginError(error)) throw error;
+    throw new PluginError({ ...error.data, effectAttempted: false,
+      code: error.code === 'outcome_unknown' ? 'provider_request_failed' : error.code }, { cause: error });
+  }
+}
+
 function accountRoot(accountId: string) { return `${origin}/client/v4/accounts/${encodeURIComponent(accountId)}`; }
 
 /** The existing HTTP owner owns custody/redirects. No raw credentials or retries. */

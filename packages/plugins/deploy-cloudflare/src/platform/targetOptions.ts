@@ -7,7 +7,7 @@ import { createDeploymentTargetOptionsResource } from '@happier-dev/plugin-sdk/r
 import { isObject } from '../connectedAccounts/probe.js';
 import { request, requestAccounts, type DeploymentContext } from './deploymentHttp.js';
 import { cloudflareHasNextPage, CloudflareProviderRefusal } from './cloudflareRoutes.js';
-import { readWorkerScripts, resolveWorkerTag } from './workers.js';
+import { liveWorkerBuildTriggers, readWorkerScripts, resolveWorkerTag } from './workers.js';
 import { cloudflareRoleSchema } from './targetSelection.js';
 import { readConnectedCloudflareAccount } from './connectedCloudflareAccount.js';
 import { readWorkerBuildTokenChoices, workerBuildTokenChoicePath } from './buildTokens.js';
@@ -59,7 +59,7 @@ async function read(input: Input, context: DeploymentContext) {
   if (input.cursor) params.set('page', input.cursor);
   let reply;
   let selectedScript: string | undefined;
-  let selectedScriptOption: Option | undefined;
+  let scriptOptions: Option[] = [];
   if (input.fieldPath === 'providerIdentity.providerAccountId' || input.fieldPath === 'providerAccountId') {
     if (input.query) params.set('name', input.query);
     reply = await requestAccounts(context, params.size ? `?${params}` : '');
@@ -67,7 +67,6 @@ async function read(input: Input, context: DeploymentContext) {
     // Pages environments are fixed; a pre-Create draft names one before any Account is chosen.
     return { options: options([
       { value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production', icon: 'globe' },
-      { value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview', icon: 'preview' },
       ...(input.gitBranch ? [{
         value: { kind: 'native', selection: { kind: 'preview', gitBranch: input.gitBranch } },
         label: `Preview: ${input.gitBranch}`, icon: 'preview' as const,
@@ -104,37 +103,38 @@ async function read(input: Input, context: DeploymentContext) {
         return { options: options(scripts.map(script => input.fieldPath === 'providerEnvironment'
           ? workerScriptOption(script) : { value: script.workerTag, label: script.scriptName, icon: 'terminal' }), input.query) };
       }
-      const needsSelectedScriptOption = !input.cursor
-        && (!input.query || selectedScript.toLocaleLowerCase().includes(input.query.toLocaleLowerCase()));
       if (input.query) params.set('name', input.query);
       const previewsPath = `/workers/workers/${encodeURIComponent(selectedScript)}/previews${params.size ? `?${params}` : ''}`;
-      if (needsSelectedScriptOption) {
-        // The preview list is scoped to one script. Keep the original script
-        // choice and its immutable ID while
-        // overlapping tag resolution with the preview list read.
-        const [workerTag, previewsReply] = await Promise.all([
-          resolveWorkerTag(accountId, selectedScript, context),
+      if (input.cursor) {
+        reply = await request(context, accountId, previewsPath, 'link');
+      } else {
+        const [scripts, previews] = await Promise.all([
+          readWorkerScripts(accountId, context),
           request(context, accountId, previewsPath, 'link'),
         ]);
-        if (typeof workerTag !== 'string') refuse(workerTag);
-        selectedScriptOption = workerScriptOption({ scriptName: selectedScript, workerTag });
-        reply = previewsReply;
-      } else {
-        reply = await request(context, accountId, previewsPath, 'link');
+        if ('code' in scripts) refuse(scripts);
+        if ('code' in previews) refuse(previews);
+        scriptOptions = scripts.map(workerScriptOption);
+        if (!scripts.some(script => script.scriptName === selectedScript)
+          && (!input.query || selectedScript.toLocaleLowerCase().includes(input.query.toLocaleLowerCase()))) {
+          const workerTag = await resolveWorkerTag(accountId, selectedScript, context);
+          if (typeof workerTag !== 'string') refuse(workerTag);
+          scriptOptions.push(workerScriptOption({ scriptName: selectedScript, workerTag }));
+        }
+        reply = previews;
       }
     } else return missingDependency('product');
   }
   if ('code' in reply) refuse(reply);
   if (!Array.isArray(reply.value)) invalid();
+  if (input.fieldPath === 'triggerUuid') {
+    return { options: options(liveWorkerBuildTriggers(reply.value).map(row => ({ value: row.trigger_uuid, label: row.trigger_uuid })), input.query) };
+  }
   const rows: Option[] = reply.value.map((row: unknown): Option => {
     if (!isObject(row)) return invalid();
     if (input.fieldPath === 'providerIdentity.providerAccountId' || input.fieldPath === 'providerAccountId') {
       if (!name(row.id) || !name(row.name)) return invalid();
       return { value: row.id, label: row.name };
-    }
-    if (input.fieldPath === 'triggerUuid') {
-      if (!name(row.trigger_uuid)) return invalid();
-      return { value: row.trigger_uuid, label: row.trigger_uuid };
     }
     if (selectedScript) {
       if (!name(row.id) || !name(row.name)) return invalid();
@@ -151,20 +151,17 @@ async function read(input: Input, context: DeploymentContext) {
     return invalid();
   });
   let nextCursor: string | undefined;
-  // Worker scripts and triggers are unpaged. Collection endpoints may omit all page metadata.
-  if (input.fieldPath !== 'triggerUuid') {
-    const page = Number(input.cursor ?? 1);
-    try {
-      if (cloudflareHasNextPage({ result: rows,
-        ...(reply.resultInfo === undefined ? {} : { result_info: projectNativeJsonValueForTransport(reply.resultInfo) }),
-      }, page, 'target options')) nextCursor = String(page + 1);
-    } catch (error) {
-      if (error instanceof CloudflareProviderRefusal) invalid();
-      throw error;
-    }
+  // Only provider collection rows participate in pagination.
+  const page = Number(input.cursor ?? 1);
+  try {
+    if (cloudflareHasNextPage({ result: rows,
+      ...(reply.resultInfo === undefined ? {} : { result_info: projectNativeJsonValueForTransport(reply.resultInfo) }),
+    }, page, 'target options')) nextCursor = String(page + 1);
+  } catch (error) {
+    if (error instanceof CloudflareProviderRefusal) invalid();
+    throw error;
   }
-  if (selectedScriptOption) rows.unshift(selectedScriptOption);
-  return { options: options(rows, input.query), ...(nextCursor ? { nextCursor } : {}) };
+  return { options: options([...scriptOptions, ...rows], input.query), ...(nextCursor ? { nextCursor } : {}) };
 }
 
 export const targetOptionsRead = {

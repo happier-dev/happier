@@ -146,13 +146,10 @@ async function sync(product: Product, input: Sync, context: VariablesContext): P
 
   if (product === 'pages') {
     if (setEntries.length > 0 || removeKeys.length > 0) {
-      const envVars: Record<string, { type: 'plain_text' | 'secret_text'; value: string } | null> = {};
-      for (const entry of setEntries) {
-        envVars[entry.key] = { type: entry.secret ? 'secret_text' : 'plain_text', value: entry.value };
-      }
-      for (const key of removeKeys) {
-        envVars[key] = null;
-      }
+      const envVars = Object.fromEntries([
+        ...setEntries.map(entry => [entry.key, { type: entry.secret ? 'secret_text' : 'plain_text', value: entry.value }] as const),
+        ...removeKeys.map(key => [key, null] as const),
+      ]);
       const payload = {
         deployment_configs: {
           [observed.arm!]: {

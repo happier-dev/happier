@@ -106,3 +106,29 @@ it('rejects a Workers Preview selector at Pages Action admission before a native
     expect(requests).toHaveLength(1);
   } finally { await kit.dispose(); }
 });
+
+it.each(['gitIntegration', 'upload'] as const)('admits only named nonproduction Pages previews during %s preparation', async sourceMethod => {
+  const requests: HttpRequest[] = [];
+  const http = createPluginHttpFixture({ async request(request) {
+    requests.push(request);
+    return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
+      result: { id: 'project-id', name: 'existing-pages', production_branch: 'main' } })) };
+  } });
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
+  const draft = (gitBranch?: string) => ({ ...preparation, repository, sourceMethod,
+    providerEnvironment: { kind: 'native', selection: { kind: 'preview', ...(gitBranch ? { gitBranch } : {}) } } });
+  try {
+    const prepared = await kit.invokeAction('pages-inspect', draft('feature/upload'));
+    expect(prepared).toMatchObject({ providerIdentity: { providerEnvironment: 'preview:feature/upload' } });
+    if (!prepared || typeof prepared !== 'object' || Array.isArray(prepared)) throw new Error('Expected prepared Pages project');
+    const link = { ...preparation, ...prepared };
+    await expect(kit.invokeAction('pages-link', link)).resolves.toEqual(prepared);
+    for (const gitBranch of [undefined, 'main']) {
+      const invalid = draft(gitBranch);
+      await expect(kit.invokeAction('pages-inspect', invalid)).rejects.toMatchObject({ code: 'unsupported_action' });
+      await expect(kit.invokeAction('pages-link', { ...link, providerEnvironment: invalid.providerEnvironment }))
+        .rejects.toMatchObject({ code: 'unsupported_action' });
+    }
+    expect(requests.map(request => request.method)).toEqual(['GET', 'GET', 'GET']);
+  } finally { await kit.dispose(); }
+});

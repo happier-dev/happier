@@ -1,4 +1,4 @@
-import { isPluginError, type DeploymentTargetDeployInputV1, type DeploymentTargetObserveInputV1,
+import { type DeploymentTargetDeployInputV1, type DeploymentTargetObserveInputV1,
   type DeploymentTargetProviderIdentityV1,
   type DeploymentTargetRepositoryAccessV1, type DeploymentTargetRoleFailureV1,
   type DeploymentTargetRoleResultV1 } from '@happier-dev/plugin-sdk';
@@ -60,28 +60,28 @@ export function workerEnvironmentKey(scriptName: string, previewName?: string): 
   return previewName === undefined ? `script:${scriptName}` : `preview:${JSON.stringify([scriptName, previewName])}`;
 }
 
-/** Connect / explicit Check again only. The selection carries the actual native
- * script tag and name from provider options, never a tag derived from its name.
+export function liveWorkerBuildTriggers(rows: readonly unknown[]) {
+  return rows.filter((row): row is Record<string, unknown> & { trigger_uuid: string } =>
+    isObject(row) && row.deleted_on == null && text(row.trigger_uuid));
+}
+
+/** Prepare an explicit live trigger or the sole live trigger from the selected Worker.
  * https://developers.cloudflare.com/api/resources/workers_builds/subresources/triggers/methods/list/
  */
-/** Without a chosen trigger, the Worker's sole live trigger is prepared; otherwise the live count is the answer. */
 export async function prepareWorker(input: Omit<WorkerSelection, 'triggerUuid'> & { triggerUuid?: string }, context: WorkerContext)
   : Promise<PreparedWorker | DeploymentTargetRoleFailureV1 | Readonly<{ liveTriggers: number }>> {
   const reply = await request(context, input.accountId, `/builds/workers/${encodeURIComponent(input.workerTag)}/triggers`, 'link');
   if ('code' in reply) return reply;
   if (!Array.isArray(reply.value)) return failure('provider_response_invalid', 'link');
-  const live = reply.value.filter((row: unknown) => isObject(row) && row.deleted_on == null && text(row.trigger_uuid));
-  const sole: unknown = live.length === 1 ? live[0] : undefined;
-  const triggerUuid = input.triggerUuid ?? (isObject(sole) && text(sole.trigger_uuid) ? sole.trigger_uuid : undefined);
-  if (triggerUuid === undefined) return { liveTriggers: live.length };
-  const trigger: unknown = reply.value.find((row: unknown) => isObject(row) && row.trigger_uuid === triggerUuid);
-  let ready = false;
-  if (trigger !== undefined) {
-    if (!isObject(trigger) || trigger.external_script_id !== input.workerTag) return failure('provider_response_invalid', 'link');
-    ready = trigger.deleted_on == null && workerBuildsRepositoryMatches(trigger.repo_connection, input.repository);
-  }
+  const live = liveWorkerBuildTriggers(reply.value);
+  const trigger = input.triggerUuid === undefined
+    ? live.length === 1 ? live[0] : undefined
+    : live.find(row => row.trigger_uuid === input.triggerUuid);
+  if (!trigger) return { liveTriggers: live.length };
+  if (trigger.external_script_id !== input.workerTag) return failure('provider_response_invalid', 'link');
+  const ready = workerBuildsRepositoryMatches(trigger.repo_connection, input.repository);
   return { providerIdentity: { providerAccountId: input.accountId, providerResourceId: input.workerTag, providerEnvironment: workerEnvironmentKey(input.scriptName) },
-    providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: input.scriptName } }, triggerUuid,
+    providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: input.scriptName } }, triggerUuid: trigger.trigger_uuid,
     repositoryAccess: { status: ready ? 'ready' : 'needsGitAccess', repository: input.repository } };
 }
 
@@ -158,9 +158,8 @@ export async function withWorkerAddress(result: DeploymentTargetRoleResultV1, in
       return { ...result, publicAddressFailure: { url, httpStatus: response.status } };
     }
     return result;
-  } catch (error) {
-    if (context.signal.aborted || isPluginError(error)) return result;
-    throw error;
+  } catch {
+    return result;
   }
 }
 

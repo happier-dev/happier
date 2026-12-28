@@ -623,6 +623,22 @@ it('prepares the sole live Builds trigger when none is chosen', async () => {
   } finally { await kit.dispose(); }
 });
 
+it.each([true, false])('refuses an explicitly deleted Builds trigger (live alternative %s)', async hasLive => {
+  const { kit: pending, inspect } = existingWorkerInspect([
+    { trigger_uuid: 'deleted', external_script_id: 'worker-tag', deleted_on: '2026-11-01' },
+    ...(hasLive ? [{ trigger_uuid: triggerUuid, external_script_id: 'worker-tag', repo_connection: workerConnection('github') }] : []),
+  ]);
+  const kit = await pending;
+  try {
+    await expect(kit.invokeAction('workers-inspect', { ...inspect, triggerUuid: 'deleted' }))
+      .rejects.toMatchObject({ code: hasLive ? 'cloudflare_build_trigger_choice_required' : 'cloudflare_worker_build_trigger_missing' });
+    if (hasLive) {
+      await expect(kit.invokeAction('workers-inspect', { ...inspect, triggerUuid }))
+        .resolves.toMatchObject({ preparedNative: { triggerUuid }, repositoryAccess: { status: 'ready' } });
+    }
+  } finally { await kit.dispose(); }
+});
+
 it('refuses build-token choices when Cloudflare has no Workers Builds token', async () => {
   const { kit: pending, inspect } = existingWorkerInspect([], { tokens: 0 });
   const kit = await pending;

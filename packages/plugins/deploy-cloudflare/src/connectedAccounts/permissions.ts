@@ -6,6 +6,7 @@ import type { PluginConnectedAccountAuthenticationModeV2 } from '@happier-dev/pl
  * Each inner group contains equivalent permissions accepted by that API.
  */
 export const workersBuildsEditPermission = 'Workers Builds Configuration (Edit)';
+export const accountSettingsReadPermission = 'Account Settings Read';
 export const pagesWritePermission = 'Pages Write';
 
 const featurePermissions = {
@@ -39,8 +40,11 @@ const featureGuide = (token: boolean) => Object.entries(featurePermissions).map(
 
 export const cloudflarePermissionGuide = featureGuide(true) satisfies NonNullable<NonNullable<Extract<PluginConnectedAccountAuthenticationModeV2, { kind: 'manual' }>['setup']>['permissions']>;
 
-/** The same feature permissions as scopes on an own OAuth client; the token-only rows do not apply. */
-export const cloudflareClientPermissionGuide = featureGuide(false);
+/** OAuth can also discover authorized Accounts after consent. */
+export const cloudflareClientPermissionGuide = [
+  { feature: 'Account discovery', items: [accountSettingsReadPermission] },
+  ...featureGuide(false),
+];
 
 export const cloudflarePermissionNames = [...new Set(Object.values(featurePermissions).flat(2))];
 
