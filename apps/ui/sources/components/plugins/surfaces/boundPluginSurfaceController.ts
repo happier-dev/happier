@@ -1798,6 +1798,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         isClientExecutablePending(diagnostics, request, options)
         || (input.facts.isDaemonConnectionPending?.() === true
             && (isMachineUnavailable(diagnostics, request)
+                // A reachable Machine can still be publishing this mount's Resource binding.
+                || (request?.method === 'watchResource' && diagnostics.includes('plugin_resource_transport_unavailable'))
                 // The Account renderer may precede its exact mounted Action
                 // projection even while its selected Machine is online. That
                 // refusal holds only until the projection executes the Action;

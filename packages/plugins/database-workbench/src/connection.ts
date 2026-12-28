@@ -13,7 +13,7 @@ import { databaseConsoleStatementsV1, DatabaseStatementError } from '@happier-de
 import { builtinDatabaseCapabilities } from './capabilities.js';
 import { nativeStatementParameters } from './statementParameters.js';
 
-const databaseUnreachableCodes = new Set(['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH']);
+const databaseUnreachableCodes = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH']);
 
 export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1 & Readonly<{ databaseName?: string; engineVersion?: string }>;
 

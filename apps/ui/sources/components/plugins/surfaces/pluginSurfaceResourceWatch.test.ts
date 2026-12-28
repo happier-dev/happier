@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
@@ -204,10 +205,33 @@ it('admits the signed Connect once watch when the mounted surface lacks aggregat
 it.each([
     { scenario: 'stopped database', admission: 'ready', nativeCode: 'ECONNREFUSED', errorCode: 'database_target_unavailable' },
     { scenario: 'stopped database while the Machine placement is settling', admission: 'settling', nativeCode: 'ECONNREFUSED', errorCode: 'database_target_unavailable' },
+    { scenario: 'unknown host while its online Machine binding is arriving', admission: 'projecting', nativeCode: 'ENOTFOUND', errorCode: 'database_target_unavailable' },
+    { scenario: 'temporary DNS failure after a pending lookup', admission: 'ready', nativeCode: 'EAI_AGAIN', errorCode: 'database_target_unavailable' },
     { scenario: 'wrong database password', admission: 'ready', nativeCode: '28P01', errorCode: 'database_connection_refused' },
     { scenario: 'unreachable Machine', admission: 'offline', nativeCode: null, errorCode: 'plugin_resource_transport_unavailable' },
 ] as const)('carries the Connect once refusal for $scenario', async ({ admission, nativeCode, errorCode }) => {
     const canary = 'private-connect-once';
+    const dnsFailure = nativeCode === 'ENOTFOUND' || nativeCode === 'EAI_AGAIN' ? nativeCode : null;
+    const dnsHost = 'private-connect-once.invalid';
+    const lookupStarted = createDeferred<() => void>();
+    if (dnsFailure) {
+        type LookupCallback = Parameters<typeof dns.lookup>[1];
+        const lookup = dns.lookup;
+        const spy = vi.spyOn(dns, 'lookup').mockImplementation(function (
+            hostname, options: dns.LookupOptions | number | LookupCallback, callback?: LookupCallback,
+        ) {
+            if (hostname !== dnsHost) return Reflect.apply(lookup, dns, arguments);
+            const complete = typeof options === 'function' ? options : callback;
+            if (!complete) throw new TypeError('Expected a DNS lookup callback');
+            // Park the real pg socket at its OS resolver boundary until the
+            // test delivers the native lookup failure.
+            const failure = Object.assign(new Error(`getaddrinfo ${dnsFailure} ${hostname}`), {
+                code: dnsFailure, syscall: 'getaddrinfo', hostname,
+            });
+            lookupStarted.resolve(() => complete(failure, '', 0));
+        });
+        onTestFinished(() => { spy.mockRestore(); });
+    }
     // The real pg driver either reads an ErrorResponse or connects to a closed port.
     const body = Buffer.from(`SFATAL\0C28P01\0Mrejected ${canary}\0\0`);
     const packet = Buffer.alloc(body.length + 5);
@@ -270,8 +294,9 @@ it.each([
     const declaration = databasePlugin.manifest.contributes.actions!.find(action => action.id === describe.localId)!;
     const surface = createPluginSurfaceContextFixture({ mount: { kind: 'destination', container: 'appPage',
         destination: { pluginId: DATABASE_PLUGIN_ID_V1, localId: 'database-workbench' } }, target: { kind: 'app' } });
-    let ready = admission === 'ready';
-    let pending = admission === 'settling';
+    let ready = admission === 'ready' || admission === 'projecting';
+    let bound = admission === 'ready';
+    let pending = admission === 'settling' || admission === 'projecting';
     const firstWatch = createDeferred<void>();
     let reachedDaemon = 0;
     let executedActions = 0;
@@ -282,7 +307,7 @@ it.each([
             accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody },
             accountLifetime: CURRENT_ACCOUNT_LIFETIME, interactionEnabled: true, daemonInteractionEnabled: ready,
             isDaemonInteractionEnabled: () => ready, isDaemonConnectionPending: () => pending,
-            readActionInputFacts: () => ({ daemonOccurrenceId: ready ? 'database-occurrence' : undefined, daemonReachable: ready }),
+            readActionInputFacts: () => ({ daemonOccurrenceId: bound ? 'database-occurrence' : undefined, daemonReachable: ready }),
             resourceContext: context, resourceCapability: { readable: false, dynamic: false },
             resolveContributedAction: identity => identity.localId === describe.localId
                 ? { ...declaration, pluginId: identity.pluginId, occurrenceId: 'database-occurrence', available: true } : undefined },
@@ -338,19 +363,24 @@ it.each([
     });
     const client = createHostWorkbenchClient(adapter.api, { pageLocation: true, pageTarget: target });
     const takeCredential = vi.fn(() => ({
-        connectionString: `postgresql://fixture:${canary}@127.0.0.1:${address.port}/postgres`, placement,
+        connectionString: `postgresql://fixture:${canary}@${dnsFailure ? dnsHost : '127.0.0.1'}:${address.port}/postgres`, placement,
     }));
     try {
         expect(mounted.canInteractWithDaemon()).toBe(ready);
         const result = client.connectOnce(target, takeCredential, new AbortController().signal).catch((error: unknown) => error);
         await firstWatch.promise;
-        if (admission === 'settling') {
+        if (pending) {
             expect(reachedDaemon).toBe(0);
             expect(takeCredential).not.toHaveBeenCalled();
             ready = true;
+            bound = true;
             pending = false;
             mounted.updateMountedBindings?.({});
             mounted.hostApi.notifyConnectionSettled?.();
+        }
+        if (dnsFailure) {
+            const finishLookup = await Promise.race([lookupStarted.promise, result.then(() => null)]);
+            finishLookup?.();
         }
         const refusal = await result;
         inspect(refusal);
