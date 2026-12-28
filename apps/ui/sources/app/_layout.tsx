@@ -48,8 +48,7 @@ import { SideChatHost } from '@/components/sessions/sideChat/SideChatHost';
 import { WorkspaceAppShellProvider } from '@/components/appShell/workspace/WorkspaceAppShellProvider';
 import { WelcomeHost } from '@/components/onboarding/preAuth/WelcomeHost';
 import { AuthenticatedTeamSetupPlanProvider } from '@/components/teams/setup/TeamSetupPlanProvider';
-import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { useWorkspaceNavigationActive } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { RestartBugReportNavigation } from '@/components/settings/bugReports/RestartBugReportNavigation';
 import { BrowserPresentationRetentionProvider } from '@/components/browser/surfaces/browserPresentationRetention';
 import { SessionCockpitChromeRegistryProvider } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { StatusBarProvider } from '@/components/ui/layout/StatusBarProvider';
@@ -792,26 +791,6 @@ function FullAppRootLayout() {
             </CompanionNoDragRegionProvider>
         </AppPresentationPlatformProvider>
     );
-}
-
-/** Recovery enters through the same retained-destination owner as ordinary navigation. */
-function RestartBugReportNavigation(props: Readonly<{ pending: boolean; onDispatched: () => void }>) {
-    const router = useDestinationRouter();
-    // Reads only whether the workspace hosts the route, so tab and query writes do not wake it.
-    const workspaceActive = useWorkspaceNavigationActive();
-    // The provider also exists on native, where the stack owns navigation and
-    // an inactive workspace is not a hydration barrier for that stack.
-    const ready = Platform.OS !== 'web' || workspaceActive;
-    React.useEffect(() => {
-        if (!props.pending || !ready) return;
-        try {
-            router.push('/settings/report-issue');
-            props.onDispatched();
-        } catch {
-            console.warn('[bug-report] Could not open the saved crash report');
-        }
-    }, [props.onDispatched, props.pending, ready, router]);
-    return null;
 }
 
 const GESTURE_HANDLER_ROOT_STYLE = { flex: 1 } as const;
