@@ -49,6 +49,7 @@ export function buildProductEventsSnippet(
   const key = endpoint.publicKey;
   switch (kind) {
     case 'html':
+    case 'vite':
       return {
         language: 'html',
         code: `<script defer src="${scriptUrl}" data-key="${key}"></script>`,
@@ -69,18 +70,6 @@ export function buildProductEventsSnippet(
           '  useEffect(() => analytics.pageview(pathname), [pathname]);',
           '  return null;',
           '}',
-        ].join('\n'),
-      };
-    case 'vite':
-      return {
-        language: 'ts',
-        code: [
-          "import { createAnalyticsClient } from '@happier-dev/analytics';",
-          '',
-          `const analytics = createAnalyticsClient({ url: '${url}', key: '${key}' });`,
-          '',
-          'analytics.pageview();',
-          "addEventListener('popstate', () => analytics.pageview());",
         ].join('\n'),
       };
     case 'node': {
