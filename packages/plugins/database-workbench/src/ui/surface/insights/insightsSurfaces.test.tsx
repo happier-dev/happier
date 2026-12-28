@@ -2449,6 +2449,42 @@ describe('Database Insights surfaces', () => {
     }
   });
 
+  it('retries a refused exact statement read before reporting an evicted statement', async () => {
+    let refused = true;
+    const read = daemon(() => ({ ...statements(), data: [] }));
+    const detail = await createPluginUiTestkit({
+      identity: { instanceId: 'refused-statement', mountNonce: 'refused-statement' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'q-slow' }),
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-details' },
+          container: 'detailsTab' },
+        target: { kind: 'session', sessionId: 'session-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), executeAction: call => {
+        if (refused && call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)) {
+          const input = DatabaseOperationInputV1Schema.parse(call.input);
+          if (input.operation === 'stats.read' && input.request.group === 'statements' && input.request.selection.statementKey === 'q-slow') {
+            return { ok: false, status: 'failed', code: 'database_connection_unavailable' };
+          }
+        }
+        return read(call);
+      } },
+    });
+    try {
+      await settle();
+      expect(await detail.queryByText('This statement is no longer in the statistics')).toBeUndefined();
+      expect(await detail.getByText('Statement statistics could not be read')).toBeTruthy();
+      await detail.press(await detail.getByRole('button', { name: 'Details' }));
+      expect(await detail.getByText('database_connection_unavailable')).toBeTruthy();
+      refused = false;
+      await detail.press(await detail.getByRole('button', { name: 'Try again' }));
+      expect(await detail.getByText('This statement is no longer in the statistics')).toBeTruthy();
+    } finally { await detail.dispose(); }
+  });
+
   it('records only the shown rail statements and opens the selected details tab', async () => {
     const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});
     const observe = vi.fn<HostDatabaseLastLook['observe']>(() => ({

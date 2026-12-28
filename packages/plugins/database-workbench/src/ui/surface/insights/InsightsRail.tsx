@@ -220,6 +220,9 @@ function StatementDetailsTab(props: Readonly<{ context: RenderContext; targetKey
     return <InsightsSetup observation={observation} size="details" descriptor={descriptor} onRetry={stats.refresh} />;
   if (stats.status === 'loading')
     return <LoadingState layout="line" rows={4} />;
+  if (stats.status === 'unavailable')
+    return <CatalogueReadFailure error={stats.error} refresh={stats.refresh}
+      title={translate('plugins.database.insights.failed', 'Statement statistics could not be read')} />;
   if (!view) {
     return (
       <ErrorState
