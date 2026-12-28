@@ -185,7 +185,7 @@ it.each([1_797_435_880_266, 1_797_435_880_270])('distinguishes sampled traffic, 
     options?: { machineId?: string; signal?: AbortSignal }): Promise<unknown> => {
     if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) {
       expect(input).toEqual(address);
-      return { ok: true, environment: { telemetryMachineId: machine.machineId } };
+      return { ok: true, environment: { serverId: address.serverId, telemetryMachineId: machine.machineId } };
     }
     expect(options?.machineId).toBe(machine.machineId);
     if (typeof action !== 'string' && action.localId === metricsId) return invokeCollector(metricsId, input, options?.signal);
