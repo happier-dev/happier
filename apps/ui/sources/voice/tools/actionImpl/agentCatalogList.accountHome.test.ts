@@ -270,13 +270,14 @@ describe('Voice Agent model catalog at its admitted Account Home', () => {
         const request = daemon.state.requests.find(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION);
         expect(request?.payload).toMatchObject({ teamCredentialResources: [resource] });
         expect(account.home.requestsFor(membershipPath)).toHaveLength(membershipPages);
-        expect(result.refreshError).toBe(continuationFails ? true : undefined);
+        if (!continuationFails) expect(result).not.toHaveProperty('refreshError');
         if (continuationFails) {
+            expect(result).toMatchObject({ refreshError: true });
             fail = false;
             const recovered = await readModels();
-            expect(recovered.refreshError).toBeUndefined();
-            expect(recovered.items).toContainEqual(expect.objectContaining({ modelId: 'shared-model',
-                teamCredentialModel: resource.providerModels[0]!.selection }));
+            expect(recovered).not.toHaveProperty('refreshError');
+            expect(recovered).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ modelId: 'shared-model',
+                teamCredentialModel: resource.providerModels[0]!.selection })]) });
         }
     });
     it('loads rootless Provider catalog visibility on first demand through the actual model-list owner', async () => {
