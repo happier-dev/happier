@@ -76,13 +76,8 @@ function passiveRealtimeResult(
   return { v: 1, status, ...(failureCause ? { failureCause } : {}) };
 }
 
-function usesCodexAppServer(context: Pick<AgentPreflightSessionControlsProbeContextV1, 'accountSettings' | 'runtimeDescriptorV1' | 'runtimeKindOverride'>): boolean {
-  const backendMode = resolveCodexSessionBackendMode({
-    accountSettings: context.accountSettings,
-    runtimeDescriptorV1: context.runtimeDescriptorV1,
-    runtimeKindOverride: context.runtimeKindOverride,
-  }) ?? 'appServer';
-  return backendMode === 'appServer';
+function usesCodexAppServer(context: Parameters<typeof resolveCodexSessionBackendMode>[0]): boolean {
+  return resolveCodexSessionBackendMode(context) !== 'acp';
 }
 
 function readCodexPreflightAuthMethod(
@@ -187,10 +182,7 @@ export const CODEX_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
     CODEX_REALTIME_PREFLIGHT_JSON_RPC_COMMAND,
     CODEX_PREFLIGHT_ACP_COMMAND,
   ]),
-  resolveProbeVariant: ({ accountSettings, runtimeDescriptorV1, runtimeKindOverride }) => {
-    const backendMode = resolveCodexSessionBackendMode({ accountSettings, runtimeDescriptorV1, runtimeKindOverride }) ?? 'appServer';
-    return `codex:${backendMode}`;
-  },
+  resolveProbeVariant: input => `codex:${resolveCodexSessionBackendMode(input) ?? 'appServer'}`,
   observesConfiguredDefaultModel: true,
   probeModels: async (context) => {
     if (!usesCodexAppServer(context)) {
