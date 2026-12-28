@@ -28,9 +28,9 @@ const { createSecretSettingsTestHarness } = await import('@/components/settings/
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { useSetting } = await import('@/sync/store/hooks');
 const { getAgentCore } = await import('@/agents/catalog/catalog');
-const { ConnectedServicesProviderStateSharingDisclosure } = await import('./ConnectedServicesProviderStateSharingSettings');
+const { ConnectedServicesProviderStateSharingDisclosure, ConnectedServicesProviderStateSharingSettingsView } = await import('./ConnectedServicesProviderStateSharingSettings');
 const { ProviderStateSharingRows } = await import('./ProviderStateSharingRow');
-const { resolveProviderStateSharingAgentIds } = await import('./providerStateSharingSettings');
+const { resolveProviderStateSharingAgents } = await import('./providerStateSharingSettings');
 const { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection, retirePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
 const originalState = storage.getState();
 let account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>>;
@@ -114,7 +114,7 @@ function admitSharingCatalog(options: Readonly<{
 function SharingControls({ perAgent }: Readonly<{ perAgent: boolean }>) {
     const settings = useSetting('connectedServicesProviderStateSharingSettingsV1');
     return perAgent
-        ? <ProviderStateSharingRows agentId="codex" agentTitle="Codex"
+        ? <ProviderStateSharingRows agentId="codex"
             capability={getAgentCore('codex')?.connectedServices?.providerStateSharing} settings={settings} />
         : <ConnectedServicesProviderStateSharingDisclosure settings={settings} agentIds={['codex']} />;
 }
@@ -149,7 +149,7 @@ describe('provider state sharing through configurable Account Action approval', 
 
     it.each([false, true])('retains external privacy consent while changing sharing beside bundled Agents (perAgent=%s)', async perAgent => {
         admitSharingCatalog({ external: true });
-        expect(resolveProviderStateSharingAgentIds()).toContain(externalAgentId);
+        expect(resolveProviderStateSharingAgents().map(agent => agent.agentId)).toContain(externalAgentId);
         const { pending } = await startSharing(perAgent);
         await act(async () => { await pending; });
         const actual = account.persistedSettings.connectedServicesProviderStateSharingSettingsV1;
@@ -157,6 +157,22 @@ describe('provider state sharing through configurable Account Action approval', 
         expect(actual.acknowledgedRisksByAgentId.codex?.sharedStatePrivacy).toBe(true);
         if (!perAgent) expect(actual.acknowledgedRisksByAgentId[externalAgentId]?.sharedStatePrivacy).toBe(true);
         expect(account.settingsWrites.length).toBeGreaterThan(0);
+    });
+
+    it('renders external Agent sharing controls and saves the qualified override beside bundled Agents', async () => {
+        admitSharingCatalog({ external: true });
+        const screen = await renderScreen(<ConnectedServicesProviderStateSharingSettingsView />);
+        expect(screen.tree.root.findAllByProps({ title: 'Acme Agent' }).length).toBeGreaterThan(0);
+        const row = (agentId: string) => screen.tree.root.findAllByProps({
+            testID: `connected-services-provider-state-sharing-agent-${agentId}-state`,
+        })[0]!;
+        expect(row('codex').props.rightElement.props.value).toBe(false);
+        expect(row(externalAgentId).props.rightElement.props.value).toBe(false);
+        await act(async () => { await row(externalAgentId).props.rightElement.props.onValueChange(true); });
+        const actual = account.persistedSettings.connectedServicesProviderStateSharingSettingsV1;
+        expect(actual.byAgentId[externalAgentId]?.stateMode).toBe('shared');
+        expect(actual.byAgentId.codex).toBeUndefined();
+        expect(row(externalAgentId).props.rightElement.props.value).toBe(true);
     });
 
     it('retains every current installation privacy risk for the same external Agent', async () => {
@@ -196,7 +212,7 @@ describe('provider state sharing through configurable Account Action approval', 
         admitSharingCatalog({ external: state !== 'unavailable', incomplete: state === 'incomplete' });
         if (state === 'unavailable') clearPluginAccountAvailabilityProjection();
         if (state === 'retired') retirePluginAccountAvailabilityProjection([externalPluginId]);
-        expect(resolveProviderStateSharingAgentIds()).toContain('codex');
+        expect(resolveProviderStateSharingAgents().map(agent => agent.agentId)).toContain('codex');
         const before = account.persistedSettings.connectedServicesProviderStateSharingSettingsV1;
         const { pending } = await startSharing(false);
         await act(async () => { await pending; });
