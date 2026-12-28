@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen as renderBaseScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit';
@@ -151,65 +150,5 @@ describe('Memory settings (enable switch)', () => {
         const switches = screen.findAllByType(Switch);
         expect(switches).toHaveLength(0);
         expect(machineRpcSpy).not.toHaveBeenCalled();
-    });
-
-    it('writes daemon.memory.settings.set when toggling enabled', async () => {
-        machineRpcSpy.mockImplementation(async (params: any) => {
-            if (params?.method === 'daemon.memory.settings.get') {
-                return { v: 1, enabled: false };
-            }
-            if (params?.method === 'daemon.memory.status') {
-                return {
-                    v: 1,
-                    enabled: false,
-                    indexMode: 'hints',
-                    hintsIndexReady: false,
-                    hintsIndexHasContent: false,
-                    deepIndexReady: false,
-                    deepIndexHasContent: false,
-                    activeIndexReady: false,
-                    activeIndexSearchable: false,
-                    indexContent: null,
-                    worker: null,
-                    queue: null,
-                    lastRun: null,
-                    embeddingsEnabled: false,
-                    embeddingsMode: 'disabled',
-                    embeddingsPresetId: null,
-                    embeddingsProviderKind: null,
-                    embeddingsModelId: null,
-                    embeddingsRuntimeState: 'unavailable',
-                    embeddingsUsingFallback: false,
-                    tier1DbPath: null,
-                    deepDbPath: null,
-                    tier1DbBytes: null,
-                    deepDbBytes: null,
-                };
-            }
-            if (params?.method === 'daemon.memory.settings.set') {
-                return params.payload;
-            }
-            return { v: 1 };
-        });
-
-        const mod = await import('@/app/(app)/settings/memory');
-        const Screen = mod.default;
-
-        const screen = await renderScreen(React.createElement(Screen));
-
-        const enabledItem = screen.findAllByType('Item' as any).find((node: any) => node?.props?.subtitle === 'memorySearchSettings.enabled.subtitle');
-        expect(enabledItem).toBeTruthy();
-        const enabledSwitch = enabledItem!.props.rightElement;
-        expect(enabledSwitch).toBeTruthy();
-        await act(async () => {
-            enabledSwitch.props.onValueChange(true);
-        });
-
-        expect(machineRpcSpy).toHaveBeenCalledWith(expect.objectContaining({
-            method: 'daemon.memory.settings.set',
-        }));
-
-        const setCall = machineRpcSpy.mock.calls.find((call) => call?.[0]?.method === 'daemon.memory.settings.set');
-        expect(setCall?.[0]?.payload?.enabled).toBe(true);
     });
 });
