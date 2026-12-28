@@ -279,12 +279,8 @@ export async function mountDesignPage(context: RenderContext) {
             return fallback;
         }
         async function preferences() {
-            try {
-                const response = await executeAction(DESIGN_ACTION_IDS.settings, {}, readOptions);
-                return DesignPreferencesSchema.parse(isRecord(response) ? response.preferences : undefined);
-            } catch (error) {
-                return useFallback(error, {});
-            }
+            const response = await executeAction(DESIGN_ACTION_IDS.settings, {}, readOptions);
+            return DesignPreferencesSchema.parse(isRecord(response) ? response.preferences : undefined);
         }
         async function readProjectSource(sourceId: string) {
             const response = await executeAction(PROJECT_SOURCE_READ_ACTION_ID_V1, { serverId, sourceId }, readOptions);
@@ -299,13 +295,19 @@ export async function mountDesignPage(context: RenderContext) {
         function projectSource(sourceId: string) {
             let read = projects.get(sourceId);
             if (!read) {
-                read = readProjectSource(sourceId).catch(error => useFallback(error, undefined));
+                read = readProjectSource(sourceId).catch(error => {
+                    if (!onFailure) projects.delete(sourceId);
+                    return useFallback(error, undefined);
+                });
                 projects.set(sourceId, read);
             }
             return read;
         }
         return {
-            readPreferences: () => account ??= preferences(),
+            readPreferences: () => account ??= preferences().catch(error => {
+                if (!onFailure) account = undefined;
+                return useFallback(error, {});
+            }),
             async readProjectBreakpoints(sourceId: string) {
                 return (await projectSource(sourceId))?.designBreakpoints;
             },

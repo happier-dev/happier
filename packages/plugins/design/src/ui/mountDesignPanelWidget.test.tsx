@@ -18,7 +18,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import {
     CanvasEditDecisionInputV1Schema, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DocEditDecisionResultV1Schema,
-    SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
+    PROJECT_SOURCE_READ_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
     WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, prepareCanvasDiscussionMutationV1, type PluginAccountActionContext,
 } from '@happier-dev/plugin-sdk/actions';
 import { executeCanvasEditDecisionV1, resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
@@ -767,6 +767,60 @@ describe('mounted Design panel result', () => {
         );
         expect(panel.button('Select parts')).toBeDefined();
         expect(execute.mock.calls.filter(([id]) => id !== 'discussion.list')).toHaveLength(1);
+    });
+
+    it.each(['preferences', 'Project Source'] as const)('opens the same saved result after a failed %s read', async failedRead => {
+        const element = document.createElement('main');
+        element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+        document.body.append(element);
+        const lifetime = new AbortController();
+        disposers.push(() => { lifetime.abort(); element.remove(); });
+        const retained = createPricingHeroResult();
+        const sourceId = 'pricing-project';
+        const failedAction = failedRead === 'preferences' ? DESIGN_ACTION_IDS.settings : PROJECT_SOURCE_READ_ACTION_ID_V1;
+        const executeAction = vi.fn(async (id: string, value: Record<string, unknown>) => {
+            if (id === failedAction && executeAction.mock.calls.filter(([action]) => action === id).length === 1) {
+                throw new Error('Breakpoint context is temporarily unavailable.');
+            }
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants: [candidate(0, centered)] } });
+            if (id === 'artifact.get') return { artifact: {
+                artifactId: value.artifactId, header: { kind: retained.kind, title: 'Pinned variant', projectSourceId: sourceId },
+                ownerAccountId: 'account-a', access: 'owner', body: JSON.stringify(retained),
+                revision: centered.revision, seq: 1, createdAt: 1, updatedAt: 2,
+            } };
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: { breakpoints: [520] } };
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: {
+                id: sourceId, revision: 1, name: 'Pricing', owner: { kind: 'account', accountId: 'account-a' },
+                audience: [], createdByAccountId: 'account-a', designBreakpoints: [1120],
+            } };
+            if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
+            throw new Error(id);
+        });
+        const openSurface = vi.fn(async () => {});
+        await act(async () => mountDesignPageFixture({
+            surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
+                accountScope: { serverId: session.serverId, accountId: 'account-a' } },
+            launchInput, signal: lifetime.signal, hostApi: { executeAction, openSurface },
+        }));
+        const button = (text: string) => [...element.querySelectorAll('button')]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === text);
+        expect(element.querySelector('[role=alert]')?.textContent).toContain('Breakpoint context is temporarily unavailable.');
+        const openAgain = [...element.querySelectorAll('button')].find(item => /^Open .+ again$/u.test(item.textContent?.trim() ?? ''));
+        expect(openAgain).toBeDefined();
+        await act(async () => openAgain!.click());
+        expect(button('Open in Details')?.disabled, element.querySelector('[role=alert]')?.textContent ?? undefined).toBe(false);
+        await act(async () => button('Open in Details')!.click());
+        expect(openSurface).toHaveBeenCalledWith(DESIGN_DETAILS_ID, expect.objectContaining({
+            artifactId: centered.artifactId, revision: centered.revision, frameId: 'f1',
+        }), expect.anything());
+        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.get').map(([, request]) => request)).toEqual([
+            { artifactId: centered.artifactId, revision: centered.revision },
+            { artifactId: centered.artifactId, revision: centered.revision },
+        ]);
+        expect(executeAction.mock.calls.filter(([id]) => id === failedAction)).toHaveLength(2);
+        const sharedAction = failedRead === 'preferences' ? PROJECT_SOURCE_READ_ACTION_ID_V1 : DESIGN_ACTION_IDS.settings;
+        expect(executeAction.mock.calls.filter(([id]) => id === sharedAction)).toHaveLength(1);
+        expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.panelStart)).toBe(false);
     });
 
     it('boots the installed Session placement and wires the retained candidate to Details, Mix and Implement', async () => {
