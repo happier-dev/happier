@@ -8,6 +8,13 @@ import { logger } from '@/ui/logger';
 type InvocationBasis = Pick<QualifiedConnectedAccountEstablishedInvocationBasis,
   'credentialRevision' | 'credentialConfigurationRevision' | 'isCurrent'>;
 
+/** The provider refused the sign-in: HTTP 401, or a reader without an HTTP answer (an Agent's own CLI) says so. */
+export function isQuotaSignInRefused(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') return false;
+  const { status, quotaFetchErrorCode } = error as Readonly<{ status?: unknown; quotaFetchErrorCode?: unknown }>;
+  return status === 401 || (typeof status !== 'number' && quotaFetchErrorCode === 'auth_failure');
+}
+
 /** Qualified quota acquisition and one unauthorized recovery, sharing the incumbent budget. */
 export async function invokeQuota(input: Readonly<{
   runtime: QualifiedConnectedAccountQuotaRuntime['establishedRuntimeOwner'];
@@ -79,7 +86,7 @@ export async function invokeQuota(input: Readonly<{
         return { ...await initial, acquiredAtMs };
       } catch (error) {
         signal?.throwIfAborted();
-        if (error !== null && typeof error === 'object' && 'status' in error && error.status === 401
+        if (isQuotaSignInRefused(error)
           && input.recoverUnauthorized && await input.recoverUnauthorized(signal)) {
           signal?.throwIfAborted();
           // One replay uses the coordinator's settled credential, within this acquisition's budget.

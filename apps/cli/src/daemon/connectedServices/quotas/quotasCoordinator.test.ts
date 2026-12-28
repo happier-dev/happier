@@ -239,6 +239,7 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
           const scripted = ${options?.scriptedObservation
             ? `JSON.parse(await (await import('node:fs/promises')).readFile(${JSON.stringify(observationScript)}, 'utf8'))`
             : 'null'};
+          if (scripted?.failure) throw Object.assign(new Error('Private provider failure'), scripted.failure);
           return { observedAtMs: scripted?.observedAtMs ?? ${now}, ${options?.failQuota ? `...(() => { throw new Error('Provider quota unavailable'); })(),` : ''} ${options?.organizationQuota ? `providerOrganizationId: await context.credentials.get('organizationUuid'),` : ''} limits: ${JSON.stringify(options?.quotaLimitsByProfileId ?? {})}[context.account.accountId] ?? [{ id: 'weekly', used: 100 - (${JSON.stringify(options?.remainingByProfileId ?? {})}[context.account.accountId] ?? 75), remaining: ${JSON.stringify(options?.remainingByProfileId ?? {})}[context.account.accountId] ?? 75 }] };
         }
       });
@@ -1679,7 +1680,7 @@ type AccountLimitScenario = Readonly<{
   asked?: number;
   limits?: NonNullable<ConnectedAccountRuntimeEstablishedResult<{ kind: 'quota' }>>['limits'];
   withoutQuotaReader?: true;
-  failure?: Readonly<{ status: number }>;
+  failure?: Readonly<{ status?: number; quotaFetchErrorCode?: string }>;
 }>;
 
 it.each<AccountLimitScenario>([
@@ -1698,6 +1699,8 @@ it.each<AccountLimitScenario>([
   { name: 'a sign-in the refresh finds refused', failure: { status: 401 }, refresh: 'reconnect_required', answer: 'reconnect_required' },
   { name: 'a sign-in refused although the refresh had nothing to renew', failure: { status: 401 }, refresh: 'unchanged', answer: 'reconnect_required' },
   { name: 'a sign-in refused again after its refresh', failure: { status: 401 }, refresh: 'refreshed', asked: 2, answer: 'reconnect_required' },
+  { name: 'a sign-in its CLI refuses again after the refresh', failure: { quotaFetchErrorCode: 'auth_failure' }, refresh: 'refreshed', asked: 2, answer: 'reconnect_required' },
+  { name: 'a missing sign-in', failure: { quotaFetchErrorCode: 'missing_auth' }, refresh: 'refreshed', answer: 'unavailable' },
   { name: 'a sign-in somebody else renews right now', failure: { status: 401 }, refresh: 'refresh_failed', answer: 'unavailable' },
   { name: 'a refused token nothing could refresh', failure: { status: 401 }, answer: 'unavailable' },
   { name: 'a sign-in known as refused', before: 'needs_reauth', answer: 'reconnect_required' },
@@ -1870,6 +1873,7 @@ it('carries the qualified provider Retry-After through current-member observatio
 it.each([
   { status: 401, renewal: 'refreshed', kind: 'oauth', knownSignIn: true, nextRevision: 'defer' },
   { status: 401, renewal: 'refreshed', kind: 'oauth', knownSignIn: false, nextRevision: 'defer' },
+  { status: 'signed out CLI', renewal: 'refreshed', kind: 'oauth', knownSignIn: true, nextRevision: 'defer' },
   { status: 401, renewal: 'refresh_failed', kind: 'oauth', knownSignIn: true, nextRevision: 'read' },
   { status: 401, renewal: 'unchanged', kind: 'token', knownSignIn: false, nextRevision: 'read' },
   { status: 403, renewal: 'none', kind: 'token', knownSignIn: false, nextRevision: 'read' },
@@ -1895,7 +1899,8 @@ it.each([
     revision += 1;
     profiles[0] = { ...profiles[0]!, credentialRevision: credentialRevision(), authenticationProvenance };
   };
-  const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, { profiles, nativeFailure: { status } });
+  const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, { profiles,
+    nativeFailure: status === 'signed out CLI' ? { status: null, quotaFetchErrorCode: 'auth_failure' } : { status } });
   const refreshQualifiedCredential = vi.fn(async () => {
     if (renewal === 'refreshed') replaceCredential();
     return renewal === 'refreshed' || renewal === 'unchanged'
@@ -1922,7 +1927,7 @@ it.each([
   const quotaReadsPerAttempt = renewal === 'refreshed' ? 'work\nwork\n' : 'work\n';
   await coordinator.tickOnce();
   expect(await readAttempts()).toBe(quotaReadsPerAttempt);
-  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(status === 403 ? 0 : 1);
 
   if (renewal !== 'refreshed') replaceCredential();
   coordinator.invalidateInventory({ services: [profile.ref.service] });
@@ -1940,6 +1945,114 @@ it.each([
     await coordinator.tickOnce();
     expect(await readAttempts()).toBe(quotaReadsPerAttempt.repeat(2));
   }
+});
+
+it.each([
+  { status: 401 },
+  { quotaFetchErrorCode: 'auth_failure' },
+])('renews a persistently refused pool sign-in once across five probe intervals (%j)', async failure => {
+  let now = 1_000_000;
+  const probeIntervalMs = 60_000;
+  const service = { pluginId: 'example.pool-quota-auth', localId: 'account' };
+  const machine = { serverId: 'home', machineId: 'machine' };
+  const profile: QualifiedConnectedAccountProfileV4 = {
+    ref: { service, accountId: 'work' },
+    status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+    credentialRevision: 'csr_' + '1'.padStart(22, '0'), configurationRevision: null, configurationReady: true,
+    providerIdentity: { accountId: 'provider-work' }, scopes: [], kind: 'oauth',
+    authenticationProvenance: { authenticatedAt: now - 1, machine },
+  };
+  const profiles = [profile];
+  let revision = 1;
+  const replaceCredential = (authenticatedAt = profile.authenticationProvenance!.authenticatedAt) => {
+    const credentialRevision = 'csr_' + String(++revision).padStart(22, '0');
+    profiles[0] = { ...profile, credentialRevision, authenticationProvenance: { authenticatedAt, machine } };
+    return credentialRevision;
+  };
+  const fixture = await createQualifiedQuotaRuntimeFixture(profile, now, { profiles, scriptedObservation: true });
+  const providerRespondsWith = (failure: Readonly<Record<string, unknown>> | null) =>
+    writeFile(fixture.observationScript, JSON.stringify({ failure }));
+  await providerRespondsWith(failure);
+  const refreshQualifiedCredential = vi.fn(async () => ({
+    status: 'refreshed' as const, credentialRevision: replaceCredential(), metadata: { scopes: [] },
+  }));
+  const coordinator = createQuotaCoordinatorFixture({
+    credentials: fixture.credentials, probeIntervalMs, now: () => now, randomBytes: length => new Uint8Array(length),
+    api: { getAccountEncryptionMode: async () => 'plain',
+      getConnectedServiceQuotaSnapshotSealed: async () => null, getConnectedServiceCredentialSealed: async () => null },
+    qualifiedConnectedAccountRuntime: {
+      resolvePeerClass: () => 'advertised_v4', establishedRuntimeOwner: fixture.owner,
+      listScheduledAccounts: async () => profiles, listAccounts: async () => profiles,
+      listGroupQuotaTargets: async () => [{ profile: profiles[0]!, groupGeneration: 1 }],
+      readQuota: async () => null, writeProviderAccountUsage: async () => ({ success: true, source: { status: 'linked' } }),
+    },
+    qualifiedHealth: {
+      prepareScheduledQualifiedHealth: () => ({ due: false, nextDeadline: () => null, settle: async () => {} }),
+      retainScheduledQualifiedHealthAccounts() {},
+      refreshQualifiedCredential,
+    },
+  });
+  onTestFinished(() => coordinator.disposeInBandQuotaPersistence());
+  const serviceId = buildQualifiedPluginContributionKey(service);
+  coordinator.registerSpawnTarget({
+    pid: 123, sessionId: 'active-pool',
+    connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+      [serviceId]: { source: 'connected', selection: 'group', groupId: 'pool' },
+    } },
+    connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+      kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'work', fallbackProfileId: 'work', generation: 1,
+    }]) },
+  });
+  const checkLimit = () => coordinator.checkAccountLimit({ account: profile.ref, providerLimitId: 'weekly' });
+  await coordinator.tickOnce();
+  for (let interval = 0; interval < 5; interval++) {
+    now += probeIntervalMs;
+    await coordinator.tickOnce();
+  }
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(1);
+  expect(await readFile(fixture.marker, 'utf8')).toBe('work\n'.repeat(7));
+  await providerRespondsWith({ status: 503 });
+  now += probeIntervalMs;
+  await coordinator.tickOnce();
+  await expect(checkLimit()).resolves.toBe('reconnect_required');
+  await expect(checkLimit()).resolves.toBe('reconnect_required');
+
+  // A rotation elsewhere keeps the existing quota probe deadline.
+  await providerRespondsWith(failure);
+  replaceCredential();
+  coordinator.invalidateInventory({ services: [service] });
+  await coordinator.tickOnce();
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(1);
+  now += probeIntervalMs;
+  await coordinator.tickOnce();
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(2);
+
+  // A fresh sign-in can lack usage permission and only later need renewal.
+  replaceCredential(now);
+  await providerRespondsWith({ status: 403 });
+  coordinator.invalidateInventory({ services: [service] });
+  await coordinator.tickOnce();
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(2);
+  await providerRespondsWith({ status: 401 });
+  refreshQualifiedCredential.mockImplementationOnce(async () => {
+    await providerRespondsWith(null);
+    return { status: 'refreshed', credentialRevision: replaceCredential(), metadata: { scopes: [] } };
+  });
+  now += probeIntervalMs;
+  await expect(checkLimit()).resolves.toBe('ready');
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(3);
+
+  // A provider that accepts the renewed sign-in again needs no new one.
+  await providerRespondsWith(failure);
+  now += probeIntervalMs;
+  await expect(checkLimit()).resolves.toBe('reconnect_required');
+  await expect(checkLimit()).resolves.toBe('reconnect_required');
+  now += probeIntervalMs;
+  await expect(checkLimit()).resolves.toBe('reconnect_required');
+  await providerRespondsWith(null);
+  now += probeIntervalMs;
+  await expect(checkLimit()).resolves.toBe('ready');
+  expect(refreshQualifiedCredential).toHaveBeenCalledTimes(4);
 });
 
 it('rechecks provider backoff when polling resumes after credential admission', async () => {

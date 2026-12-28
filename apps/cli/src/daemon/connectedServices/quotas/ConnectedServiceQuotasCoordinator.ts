@@ -22,7 +22,7 @@ import type { ScheduledQualifiedAccountHealth } from '../refresh/ConnectedServic
 import { logger } from '@/ui/logger';
 import { mapWithConcurrency } from '../../../utils/async/mapWithConcurrency';
 import { matchesCurrentQuotaObservationCredential } from './proof/quotaProbeFreshProof';
-import { invokeQuota } from './invokeQuota';
+import { invokeQuota, isQuotaSignInRefused } from './invokeQuota';
 import { readQuotaLimitState } from '../usageLimitRecovery/readQuotaRecoveryTrigger';
 import type { SingleFlightLoopSchedule } from '@/daemon/lifecycle/singleFlightIntervalLoop';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
@@ -606,9 +606,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+type QuotaCredentialRefusal = Readonly<{ revision: string; afterRenewal: boolean }>;
+
 type FailureState = Readonly<{
   consecutiveFailures: number;
-  refusedCredentialRevision?: string;
+  credentialRefusal?: QuotaCredentialRefusal;
 }> & (Readonly<{ nextAllowedAt: number; providerDirected: boolean }>
   | Readonly<{ nextAllowedAt: null; providerDirected: false; nextResetAt: number | null }>);
 
@@ -2467,7 +2469,7 @@ export class ConnectedServiceQuotasCoordinator {
     idleObservation?: Pick<ProviderAccountUsageSnapshotV1, 'staleAfterMs' | 'meters'>;
     refreshAtResetForNotifications?: boolean;
     parkIdleFailure?: boolean;
-    refusedCredentialRevision?: string | null;
+    credentialRefusal?: QuotaCredentialRefusal;
   }>): FailureState {
     const existing = this.failureStateByBindingKey.get(params.key);
     const consecutiveFailures = (existing?.consecutiveFailures ?? 0) + 1;
@@ -2477,9 +2479,10 @@ export class ConnectedServiceQuotasCoordinator {
     });
     const error = isRecord(params.error) ? params.error : null;
     const providerDirected = providerRetryMs !== null || error?.status === 429 || error?.quotaFetchErrorCode === 'provider_backoff';
-    const refusedCredentialRevision = params.refusedCredentialRevision
-      ?? (params.error === undefined ? existing?.refusedCredentialRevision : undefined);
-    const history = { consecutiveFailures, ...(refusedCredentialRevision ? { refusedCredentialRevision } : {}) };
+    const previousRefusal = existing?.credentialRefusal;
+    const credentialRefusal = params.credentialRefusal
+      ?? (params.error === undefined || previousRefusal?.afterRenewal ? previousRefusal : undefined);
+    const history = { consecutiveFailures, ...(credentialRefusal ? { credentialRefusal } : {}) };
     let state: FailureState;
     if (params.parkIdleFailure && !providerDirected) {
       // An idle failure creates no demand. Keep the next witnessed quota reset.
@@ -2879,6 +2882,11 @@ export class ConnectedServiceQuotasCoordinator {
     }
   }
 
+  private isQuotaCredentialRefusedAfterRenewal(key: string, revision: string | null): boolean {
+    const refusal = this.failureStateByBindingKey.get(key)?.credentialRefusal;
+    return refusal?.afterRenewal === true && refusal.revision === revision;
+  }
+
   /** Reads one account's usage now to answer whether the limit that stopped its work still holds. */
   public async checkAccountLimit(input: Readonly<{
     account: QualifiedConnectedAccountRef;
@@ -2888,6 +2896,7 @@ export class ConnectedServiceQuotasCoordinator {
     if (!runtime?.listAccounts) return 'unavailable';
     let storage: QuotaAccountStorage | undefined;
     const refresh: { status?: Awaited<ReturnType<ConnectedServiceRefreshCoordinator['refreshQualifiedCredential']>>['status'] } = {};
+    let refusedAfterRenewal = false;
     try {
       const profile = (await runtime.listAccounts({ service: input.account.service }))
         .find(candidate => candidate.ref.accountId === input.account.accountId
@@ -2897,9 +2906,12 @@ export class ConnectedServiceQuotasCoordinator {
       const accountStatus = await this.resolveQualifiedAccountStatusConsent(profile);
       if (!accountStatus.consented) return 'cannot_check';
       if (!this.shouldRunQualifiedQuotaOperation(profile, 'quota_poll')) return 'unavailable';
+      refusedAfterRenewal = this.isQuotaCredentialRefusedAfterRenewal(
+        `qualified:${qualifiedAccountQuotaKey(profile.ref)}`, profile.credentialRevision);
       storage = await this.admitAccountStorage();
       const reading = await this.invokeQualifiedAccountQuota({ profile, storage, accountStatus,
         onUnauthorizedRefresh: status => { refresh.status = status; } });
+      if (!reading && refusedAfterRenewal) return 'reconnect_required';
       if (!reading?.basis.isCurrent()) return 'unavailable';
       if (!reading.result) return 'cannot_check';
       const snapshot = normalizeAcquiredProviderAccountUsageSnapshot(buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({
@@ -2917,8 +2929,8 @@ export class ConnectedServiceQuotasCoordinator {
     } catch (error) {
       // The sign-in may work and only lack permission to read usage.
       if (isRecord(error) && error.status === 403) return 'cannot_check';
-      // A 401 is a refused sign-in only once the refresh owner could settle that sign-in.
-      return isRecord(error) && error.status === 401 && refresh.status !== undefined && refresh.status !== 'refresh_failed'
+      // A refusal means a refused sign-in only once the refresh owner could settle that sign-in.
+      return isQuotaSignInRefused(error) && (refusedAfterRenewal || (refresh.status !== undefined && refresh.status !== 'refresh_failed'))
         ? 'reconnect_required' : 'unavailable';
     } finally {
       storage?.recoveryReader.dispose();
@@ -3682,7 +3694,7 @@ export class ConnectedServiceQuotasCoordinator {
     let admittedBasis: Pick<QualifiedConnectedAccountEstablishedInvocationBasis,
       'credentialRevision' | 'credentialConfigurationRevision' | 'isCurrent'> | undefined;
     let providerDeferred: Error | undefined;
-    let renewedAfterUnauthorized = false;
+    let renewedCredentialRevision: string | undefined;
     try {
       // Only attempts already ended when this acquisition starts can use its inventory.
       const completedRecoveryCreditAttempts = this.completedRecoveryCreditAttempts(profile);
@@ -3700,14 +3712,16 @@ export class ConnectedServiceQuotasCoordinator {
         recoverUnauthorized: async signal => {
           signal?.throwIfAborted();
           if (!admittedBasis?.credentialRevision || !admittedBasis.isCurrent()
-            || !this.qualifiedHealth?.refreshQualifiedCredential) return false;
-          const { status } = await this.qualifiedHealth.refreshQualifiedCredential({
+            || !this.qualifiedHealth?.refreshQualifiedCredential
+            || this.isQuotaCredentialRefusedAfterRenewal(key, admittedBasis.credentialRevision)) return false;
+          const refresh = await this.qualifiedHealth.refreshQualifiedCredential({
             account: input.profile.ref, expectedCredentialRevision: admittedBasis.credentialRevision,
             ...(signal ? { signal } : {}),
           });
-          input.onUnauthorizedRefresh?.(status);
-          renewedAfterUnauthorized = status === 'refreshed';
-          return renewedAfterUnauthorized;
+          input.onUnauthorizedRefresh?.(refresh.status);
+          if (refresh.status !== 'refreshed') return false;
+          renewedCredentialRevision = refresh.credentialRevision;
+          return true;
         },
         assertProviderCallAllowed: () => {
           if (!isDeferredByBackoff()) {
@@ -3749,14 +3763,19 @@ export class ConnectedServiceQuotasCoordinator {
       if (deferred && input.refreshRequestedAt === undefined) return null;
       if (!admittedBasis?.isCurrent()) throw error;
       const now = this.now();
-      const parkedBefore = this.failureStateByBindingKey.get(key)?.nextAllowedAt === null;
+      const previousFailureState = this.failureStateByBindingKey.get(key);
+      const parkedBefore = previousFailureState?.nextAllowedAt === null;
       const failure = isRecord(error) ? error : null;
-      // A 401 on the old credential can still be cured by another daemon's renewal.
-      const refusedCredentialRevision = failure?.status === 403 || (failure?.status === 401 && renewedAfterUnauthorized)
-        ? admittedBasis.credentialRevision : undefined;
-      const retry = deferred ? this.failureStateByBindingKey.get(key) : this.applyFailureBackoff({ now, key, error,
+      const revision = admittedBasis.credentialRevision;
+      // A 403 can park usage, but only a sign-in refusal on the renewed
+      // revision rules out another quota-triggered renewal of that revision.
+      const afterRenewal = revision === renewedCredentialRevision && isQuotaSignInRefused(error);
+      const credentialRefusal = revision && (afterRenewal || failure?.status === 403)
+        ? { revision, afterRenewal: afterRenewal || this.isQuotaCredentialRefusedAfterRenewal(key, revision) }
+        : undefined;
+      const retry = deferred ? previousFailureState : this.applyFailureBackoff({ now, key, error,
         idleObservation: lastKnown, parkIdleFailure: input.parkIdleFailure,
-        refreshAtResetForNotifications: input.refreshAtResetForNotifications, refusedCredentialRevision,
+        refreshAtResetForNotifications: input.refreshAtResetForNotifications, credentialRefusal,
       });
       if (accountStatus.gated && !parkedBefore && retry?.nextAllowedAt === null) {
         logger.infoFile('[ConnectedServices] Quota polling paused after a failure; resumes on next use or refresh', {
@@ -4235,7 +4254,7 @@ export class ConnectedServiceQuotasCoordinator {
         let failure = this.failureStateByBindingKey.get(key);
         // OAuth rotations can change the revision within a sign-in. A replaced
         // non-renewable key gets a new attempt on its new revision.
-        const refusedRevision = failure?.refusedCredentialRevision;
+        const refusedRevision = failure?.credentialRefusal?.revision;
         const retainAuthRefusal = schedule && refusedRevision && !accountChanged
           && (profile.kind === 'oauth' || refusedRevision === identity.credentialRevision);
         if (schedule && authorityChanged) {
@@ -4270,7 +4289,8 @@ export class ConnectedServiceQuotasCoordinator {
       }
       // Reconnect, addressed refresh and a new admission basis reopen a parked observation.
       // Provider-directed deadlines still apply at the provider boundary.
-      if (schedule.at === -Infinity && this.failureStateByBindingKey.get(key)?.nextAllowedAt === null) {
+      const failure = this.failureStateByBindingKey.get(key);
+      if (schedule.at === -Infinity && failure?.nextAllowedAt === null && !failure.credentialRefusal?.afterRenewal) {
         this.failureStateByBindingKey.delete(key);
       }
       const due = schedule.at !== null && schedule.at <= input.now;
@@ -4497,7 +4517,7 @@ export class ConnectedServiceQuotasCoordinator {
           });
           return;
         }
-        if (!pendingRefresh && failureState?.nextAllowedAt === null && !refreshWhenStale
+        if (!pendingRefresh && failureState?.nextAllowedAt === null && !refreshWhenStale && schedule.at !== -Infinity
           && (failureState.nextResetAt === null || failureState.nextResetAt > input.now)) {
           trace.reason = 'parked';
           return;
