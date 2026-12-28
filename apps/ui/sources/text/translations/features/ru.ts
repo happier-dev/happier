@@ -1433,6 +1433,7 @@ const screenCaptureCopy = {
       title: "Захват", notePlaceholder: "Добавьте заметку для агента (необязательно)", chooseSession: "Выбрать сессию", sameAsLastCapture: "Как при последнем захвате", nativeTitle: ({ subject }: Shared_screenCaptureTranslations.Copy<"subject">) => `Захват Happier — ${subject}`, region: "Область",
       sendTo: ({ session, machine }: Shared_screenCaptureTranslations.Copy<"session" | "machine">) => `Отправить в ${session} на ${machine}`,
       wholeWindowText: "Текст всего окна", addToDraft: "В черновик", send: "Отправить", discard: "Отменить", copy: "Копировать изображение", showInFolder: "Показать в папке", more: "Ещё",
+      sendIncludesDraftText: "Отправить с черновиком",
       attachRecent: "Прикрепить недавний захват", copyWindowText: "Копировать текст окна", settings: "Настройки захвата", justNow: "только что", flattenFailed: "Не удалось нанести пометки на изображение",
       unreachable: ({ machine }: Shared_screenCaptureTranslations.Copy<"machine">) => `${machine} недоступна`, lastSeen: ({ time }: Shared_screenCaptureTranslations.Copy<"time">) => `была в сети в ${time}`,
       addOrPick: "Добавьте захват в черновик или", pickAnother: "выберите другую сессию",

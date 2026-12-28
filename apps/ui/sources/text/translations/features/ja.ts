@@ -1423,6 +1423,7 @@ const screenCaptureCopy = {
       title: "キャプチャ", notePlaceholder: "エージェントへのメモを追加(任意)", chooseSession: "セッションを選択", sameAsLastCapture: "前回のキャプチャと同じ", nativeTitle: ({ subject }: Shared_screenCaptureTranslations.Copy<"subject">) => `Happier キャプチャ — ${subject}`, region: "範囲",
       sendTo: ({ session, machine }: Shared_screenCaptureTranslations.Copy<"session" | "machine">) => `${machine} の ${session} に送信`,
       wholeWindowText: "ウインドウ全体のテキスト", addToDraft: "下書きに追加", send: "送信", discard: "破棄", copy: "画像をコピー", showInFolder: "フォルダで表示", more: "その他",
+      sendIncludesDraftText: "下書きも送信",
       attachRecent: "最近のキャプチャを添付", copyWindowText: "ウインドウのテキストをコピー", settings: "キャプチャ設定", justNow: "たった今", flattenFailed: "マークを画像に適用できませんでした",
       unreachable: ({ machine }: Shared_screenCaptureTranslations.Copy<"machine">) => `${machine} に接続できません`, lastSeen: ({ time }: Shared_screenCaptureTranslations.Copy<"time">) => `最終確認 ${time}`,
       addOrPick: "キャプチャを下書きに追加するか、", pickAnother: "別のセッションを選択してください",

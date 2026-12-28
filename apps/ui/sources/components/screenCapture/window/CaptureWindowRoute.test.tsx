@@ -604,7 +604,7 @@ describe('Capture permission route', () => {
                     row: { id: `home:${sessionId}`, address, label: `Session ${sessionId}`,
                         subtitle: '/repo', agentId: '', machineId: null, machineName: 'Machine', place: '/repo', working: false,
                         statusText: '', statusTone: 'neutral', activityLabel: '' },
-                    uploadAvailable: true, machineReachability: 'reachable', hasDraftText: false } });
+                    uploadAvailable: true, machineReachability: 'reachable', hasDraftText: sessionId === 'A' } });
             }
             if (request.actionIdentifier === 'screenCapture.open' && request.intent === 'chooseSession') {
                 choiceWaiting = true;
@@ -633,6 +633,10 @@ describe('Capture permission route', () => {
         await settled(() => screen.findAllByType(CaptureWindowNote)[0]?.props.target?.title).toBe('Session A');
         await act(async () => { screen.findByType(CaptureWindowScreen).props.onMeasure({ chromeTop: 60, chromeBottom: 90, floorWidth: 500 }); });
         await settled(() => note().busy).toBe(false);
+        const sendButton = () => screen.findAllByType(RoundButton).find(button => button.props.testID === 'capture-window-send');
+        await settled(() => note().sendIncludesDraftText).toBe(true);
+        expect(sendButton()?.props.title).toBe(t('screenCapture.window.sendIncludesDraftText'));
+        expect(sendButton()?.props.accessibilityHint).toBe(t('screenCapture.window.sendIncludesDraftText'));
         if (operation === 'addToDraft') {
             delayLookup = true;
             await act(async () => { publish('A'); });
@@ -659,6 +663,9 @@ describe('Capture permission route', () => {
         }
         if (operation === 'addToDraft') await act(async () => { lateLookup.resolve(); });
         expect(note().target?.title).toBe('Session B');
+        await settled(() => note().sendIncludesDraftText).toBe(false);
+        expect(sendButton()?.props.title).toBe(t('screenCapture.window.send'));
+        expect(sendButton()?.props.accessibilityHint).toBeUndefined();
         holdPreparation = true;
         await act(async () => { press(); });
         await settled(() => preparationStarted).toBe(true);

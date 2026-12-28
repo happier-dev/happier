@@ -1426,6 +1426,7 @@ const screenCaptureCopy = {
       title: "Aufnahme", notePlaceholder: "Notiz für den Agenten hinzufügen (optional)", chooseSession: "Session wählen", sameAsLastCapture: "Wie bei der letzten Aufnahme", nativeTitle: ({ subject }: Shared_screenCaptureTranslations.Copy<"subject">) => `Happier-Aufnahme — ${subject}`, region: "Bereich",
       sendTo: ({ session, machine }: Shared_screenCaptureTranslations.Copy<"session" | "machine">) => `An ${session} auf ${machine} senden`,
       wholeWindowText: "Text des ganzen Fensters", addToDraft: "Zum Entwurf hinzufügen", send: "Senden", discard: "Verwerfen", copy: "Bild kopieren", showInFolder: "Im Ordner zeigen", more: "Mehr",
+      sendIncludesDraftText: "Mit Entwurf senden",
       attachRecent: "Letzte Aufnahme anhängen", copyWindowText: "Fenstertext kopieren", settings: "Aufnahmeeinstellungen", justNow: "gerade eben", flattenFailed: "Die Markierungen konnten nicht auf das Bild angewendet werden",
       unreachable: ({ machine }: Shared_screenCaptureTranslations.Copy<"machine">) => `${machine} ist nicht erreichbar`, lastSeen: ({ time }: Shared_screenCaptureTranslations.Copy<"time">) => `zuletzt gesehen ${time}`,
       addOrPick: "Füge die Aufnahme zum Entwurf hinzu oder", pickAnother: "wähle eine andere Session",

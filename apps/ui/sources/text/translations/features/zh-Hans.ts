@@ -1415,6 +1415,7 @@ const screenCaptureCopy = {
       title: "捕获", notePlaceholder: "为智能体添加备注(可选)", chooseSession: "选择会话", sameAsLastCapture: "与上次捕获相同", nativeTitle: ({ subject }: Shared_screenCaptureTranslations.Copy<"subject">) => `Happier 捕获 — ${subject}`, region: "区域",
       sendTo: ({ session, machine }: Shared_screenCaptureTranslations.Copy<"session" | "machine">) => `发送到 ${machine} 上的 ${session}`,
       wholeWindowText: "整个窗口的文本", addToDraft: "添加到草稿", send: "发送", discard: "放弃", copy: "复制图片", showInFolder: "在文件夹中显示", more: "更多",
+      sendIncludesDraftText: "连同草稿发送",
       attachRecent: "附加最近的捕获", copyWindowText: "复制窗口文本", settings: "捕获设置", justNow: "刚刚", flattenFailed: "无法将标记应用到图片",
       unreachable: ({ machine }: Shared_screenCaptureTranslations.Copy<"machine">) => `无法连接 ${machine}`, lastSeen: ({ time }: Shared_screenCaptureTranslations.Copy<"time">) => `最后在线 ${time}`,
       addOrPick: "将捕获添加到草稿,或", pickAnother: "选择其他会话",

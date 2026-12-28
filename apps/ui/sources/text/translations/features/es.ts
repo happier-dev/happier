@@ -1428,6 +1428,7 @@ const screenCaptureCopy = {
       title: "Captura", notePlaceholder: "Añade una nota para el agente (opcional)", chooseSession: "Elige una sesión", sameAsLastCapture: "Igual que la última captura", nativeTitle: ({ subject }: Shared_screenCaptureTranslations.Copy<"subject">) => `Captura de Happier — ${subject}`, region: "Región",
       sendTo: ({ session, machine }: Shared_screenCaptureTranslations.Copy<"session" | "machine">) => `Enviar a ${session} en ${machine}`,
       wholeWindowText: "Texto de toda la ventana", addToDraft: "Añadir al borrador", send: "Enviar", discard: "Descartar", copy: "Copiar imagen", showInFolder: "Mostrar en la carpeta", more: "Más",
+      sendIncludesDraftText: "Enviar con borrador",
       attachRecent: "Adjuntar captura reciente", copyWindowText: "Copiar texto de la ventana", settings: "Ajustes de captura", justNow: "ahora mismo", flattenFailed: "Las marcas no se pudieron aplicar a la imagen",
       unreachable: ({ machine }: Shared_screenCaptureTranslations.Copy<"machine">) => `${machine} no está accesible`, lastSeen: ({ time }: Shared_screenCaptureTranslations.Copy<"time">) => `visto por última vez a las ${time}`,
       addOrPick: "Añade la captura al borrador o", pickAnother: "elige otra sesión",

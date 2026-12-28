@@ -1436,6 +1436,7 @@ const screenCaptureCopy = {
       title: "擷取", notePlaceholder: "為代理新增備註(選填)", chooseSession: "選擇工作階段", sameAsLastCapture: "與上次擷取相同", nativeTitle: ({ subject }: Shared_screenCaptureTranslations.Copy<"subject">) => `Happier 擷取 — ${subject}`, region: "區域",
       sendTo: ({ session, machine }: Shared_screenCaptureTranslations.Copy<"session" | "machine">) => `傳送到 ${machine} 上的 ${session}`,
       wholeWindowText: "整個視窗的文字", addToDraft: "加入草稿", send: "傳送", discard: "捨棄", copy: "複製圖片", showInFolder: "在資料夾中顯示", more: "更多",
+      sendIncludesDraftText: "連同草稿傳送",
       attachRecent: "附加最近的擷取", copyWindowText: "複製視窗文字", settings: "擷取設定", justNow: "剛剛", flattenFailed: "無法將標記套用到圖片",
       unreachable: ({ machine }: Shared_screenCaptureTranslations.Copy<"machine">) => `無法連線 ${machine}`, lastSeen: ({ time }: Shared_screenCaptureTranslations.Copy<"time">) => `最後上線 ${time}`,
       addOrPick: "將擷取加入草稿,或", pickAnother: "選擇其他工作階段",
