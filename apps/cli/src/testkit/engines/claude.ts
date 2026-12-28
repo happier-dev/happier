@@ -25,10 +25,11 @@ export type ClaudeVendor = SimulatedVendor & {
   readEffectivePermissionMode(): string | null;
   readLivePermissionModes(): readonly string[];
   readSdkLaunchArgs(): readonly string[];
+  reachToolBoundary(): Promise<void>;
   runWithNativePermissionMode(tool: Parameters<SimulatedVendor['askForTool']>[0], run: () => Promise<void>): Promise<void>;
 };
 
-type WireRecord = Readonly<{ type?: string; request_id?: string; uuid?: string; message?: { content?: unknown };
+type WireRecord = Readonly<{ type?: string; subtype?: string; is_backgrounded?: boolean; request_id?: string; uuid?: string; message?: { content?: unknown };
   tool_use_result?: { answers?: Readonly<Record<string, string>> };
   request?: { subtype?: string; mode?: string; cancel_queued?: boolean }; response?: { request_id?: string; response?: { behavior?: string; interrupt?: boolean; message?: string; updatedPermissions?: readonly unknown[]; updatedInput?: { answers?: Readonly<Record<string, string>> } } } }>;
 
@@ -61,6 +62,7 @@ export const withClaudeEngine = (
   let args: readonly string[] = [];
   let sessionId = '';
   let turnRunning = false;
+  let foregroundTask = false;
   let promptUuid: string | undefined;
   let previousPromptUuid: string | undefined;
   let recordedStop: ((requestId: string | undefined) => Promise<void>) | undefined;
@@ -91,8 +93,19 @@ export const withClaudeEngine = (
   };
   const result = (extra: object) => {
     turnRunning = false;
+    foregroundTask = false;
     unread = [];
     return sdk.emit({ type: 'result', uuid: randomUUID(), subtype: 'success', is_error: false, session_id: sessionId, result: '', ...extra });
+  };
+  const reachToolBoundary = async () => {
+    foregroundTask = false;
+    const held = unread;
+    unread = [];
+    for (const { uuid, text } of held) {
+      await acceptPrompt(text);
+      prompts.push({ text, model: flag(args, '--model'), effort: flag(args, '--effort'), conversation: sessionId, resumed: flag(args, '--resume') });
+      await sdk.emit({ type: 'command_lifecycle', command_uuid: uuid, state: 'started', session_id: sessionId });
+    }
   };
   const base = createDetachedClaudeExec(sdk, async value => {
     const record = value as WireRecord;
@@ -112,6 +125,10 @@ export const withClaudeEngine = (
       })();
     } else if (record.type === 'control_request' && record.request?.subtype === 'set_permission_mode') {
       await sdk.emit({ type: 'control_response', response: { subtype: 'success', request_id: record.request_id, response: {} } });
+    } else if (record.type === 'control_request' && record.request?.subtype === 'background_tasks') {
+      await sdk.emit({ type: 'control_response', response: { subtype: 'success', request_id: record.request_id, response: {} } });
+      // Backgrounding the task opens the tool boundary before the task ends.
+      if (foregroundTask) void reachToolBoundary();
     } else if (record.type === 'control_request' && record.request?.subtype === 'interrupt') {
       stops += 1;
       if (recordedStop) {
@@ -219,7 +236,7 @@ export const withClaudeEngine = (
     prompts, steers, get stops() { return stops; }, get running() { return running; },
     readPermissionMode: () => flag(args, '--permission-mode'),
     readSdkLaunchArgs: () => args,
-    readEffectivePermissionMode,
+    readEffectivePermissionMode, reachToolBoundary,
     readLivePermissionModes: () => (sdk.written as WireRecord[]).flatMap(({ request }) =>
       request?.subtype === 'set_permission_mode' && typeof request.mode === 'string' ? [request.mode] : []),
     async say(text, use) {
@@ -284,7 +301,13 @@ export const withClaudeEngine = (
           ...(previousPromptUuid === undefined ? {} : { previousPrompt: previousPromptUuid }),
           ...(interrupt === undefined ? {} : { interrupt }),
         })) {
-          if (record.type === 'result') turnRunning = false;
+          if (record.type === 'system' && record.subtype === 'task_started' && record.is_backgrounded === false) {
+            foregroundTask = true;
+          }
+          if (record.type === 'result') {
+            turnRunning = false;
+            foregroundTask = false;
+          }
           if (record.type === 'control_request' && record.request?.subtype === 'can_use_tool') recordedPermission = record.request_id;
           await sdk.emit(record);
         }

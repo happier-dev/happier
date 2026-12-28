@@ -521,7 +521,11 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         });
     }
 
-    async sendUserMessage(text: SDKUserMessage['message']['content'], uuid?: string): Promise<ClaudeSdkPromptTransportOutcome> {
+    async sendUserMessage(
+        text: SDKUserMessage['message']['content'],
+        uuid?: string,
+        shouldBackgroundTasks?: () => boolean,
+    ): Promise<ClaudeSdkPromptTransportOutcome> {
         let handle: ClaudeSdkExecClientHandle;
         try {
             handle = await this.handlePromise;
@@ -535,6 +539,14 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             type: 'user',
             ...(uuid ? { uuid } : {}),
             message: { role: 'user', content: text },
+        }, {
+            onWritten: () => {
+                if (this.promptSubmissionClosed || !shouldBackgroundTasks?.()) return;
+                // Claude only acknowledges the user message after reading it. Release
+                // the tool boundary as soon as the user record is on the transport.
+                void this.requestControl({ subtype: 'background_tasks' }, handle, this.config.options?.abort)
+                    .catch(() => this.ctx.logger?.debug('Claude could not background running tasks for Steer now'));
+            },
         });
     }
 
@@ -542,10 +554,13 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     private async submitUserPrompt(
         client: ClaudeSdkJsonStreamClient,
         message: SDKMessage,
-        onOutcome?: (outcome: ClaudeSdkPromptTransportOutcome) => void,
+        callbacks: {
+            onOutcome?: (outcome: ClaudeSdkPromptTransportOutcome) => void;
+            onWritten?: () => void;
+        },
     ): Promise<ClaudeSdkPromptTransportOutcome> {
         const publishOutcome = (outcome: ClaudeSdkPromptTransportOutcome): ClaudeSdkPromptTransportOutcome => {
-            onOutcome?.(outcome);
+            callbacks.onOutcome?.(outcome);
             return outcome;
         };
         const signal = this.config.options?.abort;
@@ -572,14 +587,16 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         };
         try {
             void client.writeRecord({ ...message, uuid }, { signal }).then(outcome => {
-                if (outcome.kind !== 'written') {
-                    this.promptSettlement.settleSubmission(uuid, {
-                        kind: outcome.kind === 'rejected_before_write'
-                            ? 'rejected_before_effect'
-                            : 'effect_may_have_occurred',
-                        error: outcome.error,
-                    });
+                if (outcome.kind === 'written') {
+                    callbacks.onWritten?.();
+                    return;
                 }
+                this.promptSettlement.settleSubmission(uuid, {
+                    kind: outcome.kind === 'rejected_before_write'
+                        ? 'rejected_before_effect'
+                        : 'effect_may_have_occurred',
+                    error: outcome.error,
+                });
             }, failWrite);
         } catch (error) {
             failWrite(error);
@@ -814,8 +831,9 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 }
                 attemptedMessage = message;
                 this.promptTransportAttempted = true;
-                const outcome = await this.submitUserPrompt(client, message,
-                    outcome => this.settlePromptTransport(outcome));
+                const outcome = await this.submitUserPrompt(client, message, {
+                    onOutcome: outcome => this.settlePromptTransport(outcome),
+                });
                 if (outcome.kind !== 'accepted') {
                     this.messages.fail(outcome.error);
                     return;

@@ -877,6 +877,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             const steerSend = steer.steerText(dispatchText, {
               localId,
               ...queuedPromptIdentityFields,
+              ...(requestedAction?.kind === 'steer_now' ? { steerTiming: 'immediate' as const } : {}),
               ...(queuedPrompt[nativePendingVerifiedPresentOwner] === true
                 ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
               ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),

@@ -846,6 +846,8 @@ export type AgentSessionSendRequest = {
     | { kind: 'newTurn'; turnId: string }
     | { kind: 'steer'; turnId: string }
     | { kind: 'followUp'; turnId: string; afterTurnId: string };
+  /** Explicit Session steer. Omit to use the Agent's ordinary tool boundary. */
+  steerTiming?: 'immediate';
   /** Host-verified present Session owner for this exact native Pending input. */
   verifiedPresentOwner?: true;
   causalPermissionAuthority?: {

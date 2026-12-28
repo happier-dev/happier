@@ -2537,9 +2537,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     { kind: 'steer', turnId: activeTurnId },
                     authority ? copyCausalPermissionAuthorityForNativeRuntime(authority) : undefined,
                 );
-                result = await session.send(meta?.[nativePendingVerifiedPresentOwner] === true
-                    ? { ...request, verifiedPresentOwner: true }
-                    : request);
+                result = await session.send({
+                    ...request,
+                    ...(meta?.[nativePendingVerifiedPresentOwner] === true ? { verifiedPresentOwner: true } : {}),
+                    ...(meta?.steerTiming ? { steerTiming: meta.steerTiming } : {}),
+                });
             } catch (error) {
                 if (!acceptedInputIds.has(correlation.inputId) && !uncertainInputIds.has(correlation.inputId)) {
                     uncertainInputIds.add(correlation.inputId);

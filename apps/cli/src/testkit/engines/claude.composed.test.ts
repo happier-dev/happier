@@ -729,6 +729,37 @@ it('keeps a named Claude teammate sendable until the config edit succeeds, and r
   } finally { await conversation.dispose(); }
 }));
 
+it.each([
+  { choice: 'steer now', surface: 'Session', immediate: true },
+  { choice: 'add to turn', surface: 'Session', immediate: false },
+  { choice: 'steer now', surface: 'one-task Run', immediate: false },
+] as const)('reads $choice at the appropriate tool boundary in a $surface', ({ choice, surface, immediate }) => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = surface === 'Session'
+    ? await openSession(engine, 'Run a command.')
+    : await startRun(engine, 'Run a command.', { bounded: true });
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    await vendor.replay!([{
+      type: 'system', subtype: 'task_started', session_id: '$conversation', uuid: '$id',
+      task_id: 'bsw6649um', run_id: '0my6x8iih-020f8d38', tool_use_id: 'toolu_n527zu0foc',
+      description: 'Wait', is_backgrounded: false, task_type: 'local_bash',
+    }]);
+    const sent = conversation.sendWhileBusy('Read this update.', choice);
+    void sent.catch(() => undefined);
+    await vi.waitFor(() => expect(vendor.steers).toHaveLength(1));
+    if (!immediate) {
+      expect(vendor.prompts).toHaveLength(1);
+      await vendor.reachToolBoundary();
+    }
+    await vi.waitFor(() => expect(vendor.prompts[1]?.text).toEqual(expect.stringContaining('Read this update.')));
+    await sent;
+    await vendor.say('I read the update.');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await conversation.dispose(); }
+}));
+
 it.each(['claude-opus-5-5', 'default'])('resumes through the SDK with model %s after an oversized history row', model =>
   withClaudeEngine(async engine => {
     const sessionId = randomUUID();

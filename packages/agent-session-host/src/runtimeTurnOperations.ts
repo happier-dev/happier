@@ -113,6 +113,7 @@ export type RuntimeTurnPromptMeta = Readonly<{
   /** Raw Composer attachments have been resolved away before a runtime sees this envelope. */
   structuredInput?: AgentSessionInput['structuredInput'];
   outputSchema?: AgentSessionInput['outputSchema'];
+  steerTiming?: Parameters<AgentSessionRuntime['send']>[0]['steerTiming'];
   modelId?: string | null;
   userMessageSeq?: number | null;
   userMessageSeqs?: readonly number[];

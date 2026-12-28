@@ -3798,7 +3798,10 @@ export function createClaudeAgentSdkTurnOperations(
                 return { kind: 'rejected_before_effect', code: 'native_steer_requires_turn_admission',
                     reason: 'Claude Agent SDK turn settled before steer submission.' };
             }
-            return projectPromptTransportOutcome(await turnQuery.sendUserMessage(content, uuid));
+            const shouldBackgroundTasks = sessionContext && meta?.steerTiming === 'immediate'
+                ? () => readSteerQuery() === turnQuery && activeCompletion === completion
+                : undefined;
+            return projectPromptTransportOutcome(await turnQuery.sendUserMessage(content, uuid, shouldBackgroundTasks));
         },
         async waitForProviderTurnCompletion(opts) {
             const timeoutMs = readTimeoutMs(opts);

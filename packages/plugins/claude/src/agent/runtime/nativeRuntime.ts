@@ -606,7 +606,10 @@ async function submitClaudeProviderInput(
     ...(request.input.outputSchema === undefined ? {} : { outputSchema: request.input.outputSchema }),
   };
   if (request.delivery.kind === 'steer') {
-    return await operations.steerProviderTurn(prompt, meta);
+    return await operations.steerProviderTurn(prompt, {
+      ...meta,
+      ...(request.steerTiming ? { steerTiming: request.steerTiming } : {}),
+    });
   }
   operations.beginProviderTurn(request.delivery.turnId);
   return await operations.sendProviderTurnPrompt(prompt, meta);
