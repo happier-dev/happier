@@ -169,6 +169,11 @@ export type DocumentTabStripProps<T extends DocumentTabItem> = Readonly<{
     onDismissTabMenu?: (key: string) => void;
     /** `bar` only: the tablist's own height (30 in the title strip, 28 in a pane's own strip). */
     barTabHeightPx?: number;
+    /**
+     * `bar` only: the strip has room for its open tab alone, this wide. The open tab keeps its name and close there;
+     * the other tabs, pinned marks included, wait in the owner's list of all tabs.
+     */
+    barOpenTabOnlyWidthPx?: number;
     entityDragDrop?: DocumentTabEntityDragDrop;
     /** A tab may carry its entity without advertising this strip as a drop destination. */
     entityDragSource?: DocumentTabEntityDragSource;
@@ -208,6 +213,12 @@ export const DOCUMENT_TAB_BAR_METRICS = Object.freeze({
     groupBreakPx: 4,
 });
 const B = DOCUMENT_TAB_BAR_METRICS;
+/** The least of a tab's name that still tells it from another: about six letters. */
+const BAR_TAB_NAME_MIN_WIDTH_PX = 40;
+/** What a tab spends around its glyph and name: its paddings and the close slot. */
+const BAR_TAB_CHROME_PX = B.tabPaddingStartPx + 2 + B.trailingSlotPx + B.tabPaddingEndPx;
+/** The narrowest open tab that shows its glyph beside a readable name; below it the glyph gives its room to the name. */
+export const DOCUMENT_BAR_GLYPH_TAB_MIN_WIDTH_PX = BAR_TAB_CHROME_PX + B.glyphBoxPx + B.tabGapPx + BAR_TAB_NAME_MIN_WIDTH_PX;
 /**
  * The bar close takes back from its own tab only what the 24 px pointer floor needs past the tab's end
  * padding (WCAG 2.5.8): one pixel at these metrics, never the neighbour's side of the strip gap.
@@ -954,7 +965,12 @@ function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
     unpinned: readonly T[];
 }>) {
     const styles = stylesheet;
-    const { strip, pinned, unpinned } = props;
+    const { strip } = props;
+    const openTabOnlyWidthPx = strip.barOpenTabOnlyWidthPx;
+    const openTabOnly = openTabOnlyWidthPx !== undefined;
+    const shown = (tabs: readonly T[]) => openTabOnly ? tabs.filter(tab => tab.key === strip.activeTabKey) : tabs;
+    const pinned = shown(props.pinned);
+    const unpinned = shown(props.unpinned);
     const { theme } = useUnistyles();
     const { scrollRef, frames, viewport, reveal, readViewport, registerFrameNode } = useRevealedActiveTab(strip.activeTabKey);
     const fades = useScrollEdgeFades({ enabledEdges: { left: true, right: true }, overflowThreshold: 2, edgeThreshold: 2 });
@@ -996,8 +1012,9 @@ function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
         const row = props.rowProps(tab, index);
         return { ...row, emphasis: row.active ? strip.activeEmphasis ?? 'focused' : 'unfocused',
             heightPx,
+            nameOnly: openTabOnly && openTabOnlyWidthPx < DOCUMENT_BAR_GLYPH_TAB_MIN_WIDTH_PX,
             dropRing: strip.dropRingTabKey === tab.key,
-            endMark: strip.dropSlot === true && index === strip.tabs.length - 1 } as const;
+            endMark: strip.dropSlot === true && (openTabOnly || index === strip.tabs.length - 1) } as const;
     };
     const onWheel = React.useCallback((event: WheelLikeEvent) => {
         const deltaX = event.deltaX ?? event.nativeEvent?.deltaX ?? 0;
@@ -1027,7 +1044,8 @@ function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
         barChildren.push(
             <View key={tab.key} testID={`document-tab-frame-${toTestIdSafeValue(tab.key)}`}
                 ref={(node) => registerFrameNode(tab.key, node)}
-                style={[styles.barFrame, tab.key === strip.activeTabKey ? styles.barFrameOpen : null]}
+                style={[styles.barFrame, tab.key === strip.activeTabKey ? styles.barFrameOpen : null,
+                    openTabOnly ? { minWidth: 0, width: openTabOnlyWidthPx } : null]}
                 onLayout={(event) => {
                     const { x, width } = event.nativeEvent.layout;
                     frames.current.set(tab.key, { x, width });
@@ -1057,7 +1075,7 @@ function DocumentBar<T extends DocumentTabItem>(props: Readonly<{
                         horizontal
                         style={[styles.barScroll, { height: heightPx + 2 * BAR_SCROLL_BLEED_PX }]}
                         contentContainerStyle={[styles.barContent, {
-                            minWidth: unpinned.length * (B.tabMinWidthPx + B.stripGapPx) + B.stripGapPx,
+                            minWidth: openTabOnly ? 0 : unpinned.length * (B.tabMinWidthPx + B.stripGapPx) + B.stripGapPx,
                         }]}
                         showsHorizontalScrollIndicator={false}
                         scrollEventThrottle={32}
@@ -1238,6 +1256,8 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
     emphasis: 'focused' | 'unfocused';
     heightPx: number;
     rail?: boolean;
+    /** Too narrow for a glyph beside the name: the name alone. */
+    nameOnly?: boolean;
     dropRing: boolean;
     endMark: boolean;
     onLayout?: (event: LayoutChangeEvent) => void;
@@ -1341,7 +1361,7 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
                 tabIndex={props.active ? 0 : -1}
             >
                 {tabHitArea.frame}
-                <View style={styles.barGlyph}>
+                {props.nameOnly && !pinned ? null : <View style={styles.barGlyph}>
                     {presentation?.isLoading ? (
                         <ActivitySpinner
                             size={M.tabGlyphPx - 3}
@@ -1360,7 +1380,7 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
                             <DocumentTabStatusMark status={status} compact testID={props.statusTestID} />
                         </View>
                     ) : null}
-                </View>
+                </View>}
                 {pinned ? null : (
                     <TitleText
                         style={[
