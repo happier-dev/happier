@@ -60,7 +60,7 @@ import {
 import { getMachineSocketRoom } from '../../socketRooms';
 import { buildMachineRpcAvailabilityRoom } from './rpcMethodRoom';
 import * as logging from '@/utils/logging/log';
-import { callSocketRpc } from '@happier-dev/sync-client';
+import { callSocketRpc, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { createHash } from 'node:crypto';
 import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { TransactionAcquisitionUnavailableError } from '@/storage/transactionErrors';
@@ -3280,12 +3280,14 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             return acknowledge.mock.calls[0]?.[0];
         } };
 
-        await expect(callSocketRpc({ socket: clientSocket, target: { kind: 'machine', id: 'machine-1' },
+        const failure = await callSocketRpc({ socket: clientSocket, target: { kind: 'machine', id: 'machine-1' },
             method: RPC_METHODS.SCM_WORK_EVIDENCE_READ, authorization: { kind: 'scm.workEvidence', sessionIds: ['sess_1'] },
             params: {}, content: { mode: 'plain' },
-        })).rejects.toMatchObject({ message: 'database_connection_unavailable', rpcErrorCode: 'database_connection_unavailable',
+        }).catch((error: unknown) => error);
+        expect(failure).toMatchObject({ message: 'database_connection_unavailable', rpcErrorCode: 'database_connection_unavailable',
             effectAttempted: false, failureCause: { phase: 'rpc.admission', errorCode: 'database_connection_unavailable', httpStatus: 503 },
         });
+        expect(readRpcRequestDisposition(failure)).toBe('notSent');
     });
 
     it.each([false, true])("redacts relay exception messages and preserves producer causes (forwarded=%s)", async forwarded => {
