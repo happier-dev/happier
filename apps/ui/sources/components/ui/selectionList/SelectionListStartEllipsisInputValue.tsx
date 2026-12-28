@@ -2,13 +2,7 @@ import * as React from 'react';
 import { Platform, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { Text } from '@/components/ui/text/Text';
-import {
-    WEB_START_ELLIPSIS_CONTAINER_TEXT_STYLE,
-    WEB_START_ELLIPSIS_CONTENT_TEXT_STYLE,
-} from '@/components/ui/text/webStartEllipsisTextStyles';
-
-const IS_WEB = Platform.OS === 'web';
+import { StartEllipsisText } from '@/components/ui/text/StartEllipsisText';
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -26,7 +20,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         fontSize: Platform.select({ ios: 16, default: 15 }),
         lineHeight: Platform.select({ ios: 20, default: 22 }),
         color: theme.colors.input.text,
-        ...(IS_WEB ? WEB_START_ELLIPSIS_CONTAINER_TEXT_STYLE : {}),
     },
 }));
 
@@ -49,16 +42,9 @@ export function SelectionListStartEllipsisInputValue(
             accessibilityElementsHidden={true}
             importantForAccessibility="no"
         >
-            <Text
-                testID={props.testID}
-                style={[styles.text, props.textStyle]}
-                numberOfLines={1}
-                ellipsizeMode="head"
-            >
-                {IS_WEB ? (
-                    <Text style={WEB_START_ELLIPSIS_CONTENT_TEXT_STYLE}>{props.value}</Text>
-                ) : props.value}
-            </Text>
+            <StartEllipsisText testID={props.testID} style={[styles.text, props.textStyle]}>
+                {props.value}
+            </StartEllipsisText>
         </View>
     );
 }

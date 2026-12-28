@@ -1,7 +1,7 @@
 import { AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { normalizePluginAccountStorageJsonValueV1 } from '@happier-dev/protocol/plugins/data/accountKvValueV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { watch, type FSWatcher } from 'node:fs';
+import { mkdirSync, renameSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, readdir, rename, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -425,6 +425,56 @@ describe('settled machine-local folder file-arrival observer', () => {
             const fourth = await atomicSave('two');
             expect(new Set([first, second, third, fourth]).size).toBe(4);
             expect((await adapter.observe(args)).observations).toHaveLength(0);
+        } finally {
+            subscription.dispose();
+        }
+    });
+
+    it.runIf(process.platform === 'linux')('follows a replaced directory after a native wake and reports the missed arrival', async () => {
+        const root = await makeTempWatchDir();
+        const inbox = join(root, 'inbox');
+        const archived = join(root, 'archived');
+        mkdirSync(inbox);
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(inbox, 20);
+        const adapter = createFolderArrivalEventSourceAdapter();
+        const args = { context, definition, definitions: [definition], source: adapter.decode(definition)!, isCurrent: async () => true };
+        const wake = vi.fn(async () => {});
+        const subscription = adapter.subscribeWake!(wake);
+        try {
+            const baseline = await adapter.observe(args);
+            expect(baseline.observations).toEqual([]);
+            await adapter.save({ ...args, checkpoint: baseline.checkpoint! });
+
+            await writeFile(join(inbox, 'control.txt'), 'control');
+            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
+            const control = await adapter.observe(args);
+            expect(control.observations).toMatchObject([{ payload: { relativePath: 'control.txt' } }]);
+            await adapter.save({ ...args, checkpoint: control.checkpoint! });
+            wake.mockClear();
+
+            // Finish replacing the directory before yielding to the move notification.
+            renameSync(inbox, archived);
+            mkdirSync(inbox);
+            writeFileSync(join(inbox, 'first.txt'), 'missed');
+            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
+            const gap = await adapter.observe(args);
+            expect(gap.status).toEqual({ state: 'attention', code: 'observation_gap' });
+            expect(gap.observations).toEqual([]);
+            expect(gap.nextEligibleAt).toBeNull();
+            expect(Object.keys(gap.checkpoint!.value.files)).toEqual(['first.txt']);
+            await adapter.save({ ...args, checkpoint: gap.checkpoint! });
+            wake.mockClear();
+
+            await writeFile(join(archived, 'marker.txt'), 'old directory');
+            await writeFile(join(inbox, 'second.txt'), 'new arrival');
+            await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
+            const arrival = await adapter.observe(args);
+            expect(arrival.status).toBeUndefined();
+            expect(arrival.observations).toMatchObject([{ payload: { relativePath: 'second.txt' } }]);
+            expect(arrival.nextEligibleAt).toBeNull();
+            await adapter.save({ ...args, checkpoint: arrival.checkpoint! });
+            expect(await adapter.observe(args)).toMatchObject({ observations: [], nextEligibleAt: null });
         } finally {
             subscription.dispose();
         }

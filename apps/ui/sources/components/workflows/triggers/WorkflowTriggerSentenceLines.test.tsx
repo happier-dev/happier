@@ -278,6 +278,56 @@ describe('the sentence When clause as labelled rows (phone builder sheet)', () =
   });
 });
 
+it('lets the Folder Watch machine prerequisite wrap in the Source field', async () => {
+  const screen = await renderScreen(
+    <WorkflowTriggerBlock testID="folder" title="Folder Watch"
+      when={{ kind: 'pluginEvent', value: null, eventRef: FOLDER_FILE_ARRIVED_EVENT_REF_V1 }}
+      enabled incomplete startOptions={[]} onSelectStart={() => {}} onChangeWhen={() => {}} onRemove={() => {}}
+      machineId={null} serverId={null} />,
+  );
+  try {
+    const field = screen.findHostByTestId('folder-configure-event')!;
+    const instruction = field.findAll(node => typeof node.type === 'string'
+      && node.props.children === t('automations.form.trigger.eventCatalogNeedsMachine'));
+    expect(instruction).toHaveLength(1);
+    expect(instruction[0]!.props.numberOfLines).toBeUndefined();
+  } finally { await screen.unmount(); }
+});
+
+it('keeps the end of configured Folder Watch paths visible in their Source fields', async () => {
+  const parent = '/srv/processing/a-very-long-shared-folder-prefix-and-processing-location';
+  const paths = [`${parent}/inbound`, `${parent}/outbound`];
+  const screen = await renderScreen(
+    <>
+      {paths.map(path => (
+        <WorkflowTriggerBlock key={path} testID={path} title="Folder Watch" when={{
+          kind: 'pluginEvent',
+          value: {
+            eventRef: FOLDER_FILE_ARRIVED_EVENT_REF_V1,
+            sourceInstanceId: path, sourceContractVersion: 1, sourceConfig: { directoryPath: path },
+            displayLabel: path, filter: null, maximumObservationAgeMs: null,
+            observationTransport: {
+              kind: 'checkpointedPull',
+              watcherMaterializationRef: {
+                pluginId: FOLDER_FILE_ARRIVED_EVENT_REF_V1.pluginId, machineId: 'studio', materializationId: 'watcher',
+              },
+            },
+          },
+        }} enabled incomplete={false} startOptions={[]} onSelectStart={() => {}}
+          onChangeWhen={() => {}} onRemove={() => {}} machineId="studio" serverId={null} />
+      ))}
+    </>,
+  );
+  try {
+    for (const path of paths) {
+      const field = screen.findHostByTestId(`${path}-configure-event`)!;
+      expect(field.props.accessibilityLabel).toContain(path);
+      expect(field.findAll(node => typeof node.type === 'string'
+        && node.props.numberOfLines === 1 && node.props.ellipsizeMode === 'head')).toHaveLength(1);
+    }
+  } finally { await screen.unmount(); }
+});
+
 describe('an Event trigger set up in flow (Steps card)', () => {
   it.each([
     { name: 'a regular Event', eventRef: { pluginId: 'acme.deploy', localId: 'released' }, folderSetup: false },

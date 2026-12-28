@@ -7,6 +7,7 @@ import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginR
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
 import { readMachineServicesEventRoleId } from '@happier-dev/plugins-machine-services/health-results';
+import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { MachineWatchOffNotice } from '@/components/machines/security/MachineWatchOffNotice';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { useInstalledPluginBrandPresentation } from '@/components/plugins/shared/installedPluginBrandPresentation';
@@ -26,6 +27,7 @@ import { flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG } from '@/components/
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useMachineDisplayNamesById, useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { Text } from '@/components/ui/text/Text';
+import { StartEllipsisText } from '@/components/ui/text/StartEllipsisText';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -335,11 +337,17 @@ export function PluginEventAutomationComposerContent(props: Props) {
         || selectedWatcherCurrent !== true
         || !props.model.filterValid
         || !props.model.maximumObservationAgeMsValid;
+    const configuredSourceLabel = props.model.sourceStatus === 'configured' && !sourceCurrentnessUnavailable
+        ? props.model.sourceDisplayLabel : null;
     const sourceDisplayText = props.model.sourceStatus === 'configured' && !sourceCurrentnessUnavailable
-        ? props.model.sourceDisplayLabel ?? t('automations.form.trigger.sourceConfigured')
+        ? configuredSourceLabel ?? t('automations.form.trigger.sourceConfigured')
         : props.model.sourceStatus === 'settingUp'
             ? t(props.model.homeApp?.approval ? 'connect.waitingForApproval' : 'common.loading')
             : props.folderSetup ? t('session.composerBanners.promptLink.chooseFolder') : t('automations.form.trigger.configureSource');
+    const sourceDisplayIsPath = configuredSourceLabel !== null && selectedEvent !== null
+        && isFolderFileArrivedEventRefV1(selectedEvent.event.identity);
+    const sourceDisplayStyle = [resolveHappierFieldBoxLabel({ value: sourceDisplayText,
+        placeholder: sourceDisplayText, colors: fieldColors }).style, styles.fieldValueText];
     const sourceUnavailable = props.model.eventCatalogStatus !== 'loading'
         && (props.model.sourceStatus === 'unavailable' || sourceCurrentnessUnavailable);
     const sourceFailureDetails = sourceUnavailable && props.model.sourceFailure ? (
@@ -624,10 +632,9 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                     >
                                         <HappierFieldBoxTrigger colors={fieldColors} span="row"
                                             trailing={<Icon name={props.folderSetup ? 'folder-open' : 'gear'} size={14} color={theme.colors.text.secondary} />}>
-                                            <Text numberOfLines={1} style={[resolveHappierFieldBoxLabel({ value: sourceDisplayText,
-                                                placeholder: sourceDisplayText, colors: fieldColors }).style, styles.fieldValueText]}>
-                                                {sourceDisplayText}
-                                            </Text>
+                                            {sourceDisplayIsPath
+                                                ? <StartEllipsisText style={sourceDisplayStyle}>{sourceDisplayText}</StartEllipsisText>
+                                                : <Text numberOfLines={1} style={sourceDisplayStyle}>{sourceDisplayText}</Text>}
                                         </HappierFieldBoxTrigger>
                                     </HappierPressable>
                                     {sourceUnavailableCopy ? (

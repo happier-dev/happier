@@ -220,6 +220,7 @@ export function WorkflowTriggerSentenceLines(
                     : line.outcome ?? (line.detailIsSourceName && line.detail !== null ? line.detail
                       : lowerTriggerSentenceStart(line.detail ?? t('workflows.page.inspector.options')))
                 }
+                labelIsPath={!line.incomplete && line.outcome == null && line.detailIsSourceName}
                 placeholder={line.incomplete}
                 struck={!line.enabled}
                 title={line.startTitle}
@@ -333,6 +334,7 @@ function WorkflowSentenceRowsChip(
     label: string;
     title: string;
     sentence?: string;
+    labelIsPath?: boolean;
     glyph: IconName;
     placeholder: boolean;
     struck: boolean;
@@ -354,6 +356,7 @@ function WorkflowSentenceRowsChip(
         anchorRef={anchorRef}
         kind={props.placeholder ? 'placeholder' : 'option'}
         label={props.label}
+        labelIsPath={props.labelIsPath}
         title={props.title}
         struck={props.struck}
         open={props.open}

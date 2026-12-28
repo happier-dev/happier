@@ -198,11 +198,16 @@ async function readFolderFileInfo(directoryPath: string, name: string): Promise<
     return info.isFile() ? info : null;
 }
 
+function readFileSystemIdentity(info: BigIntStats): string | undefined {
+    return info.ino === 0n ? undefined : `${info.dev}:${info.ino}`;
+}
+
 function snapshotFile(info: BigIntStats): FileSnapshot {
+    const fileIdentity = readFileSystemIdentity(info);
     return {
         sizeBytes: Number(info.size),
         mtimeMs: Number(info.mtimeNs / 1_000_000n),
-        ...(info.ino === 0n ? {} : { fileIdentity: `${info.dev}:${info.ino}` }),
+        ...(fileIdentity === undefined ? {} : { fileIdentity }),
     };
 }
 
@@ -266,6 +271,7 @@ export function createFolderArrivalEventSourceAdapter(
         directoryPath: string;
         settleMs: number;
         watcher: FSWatcher | null;
+        directoryIdentity?: string;
         watcherError: string | null;
         observationGap: boolean;
         /** Retry the observation and its matching baseline together until the checkpoint is saved. */
@@ -358,24 +364,13 @@ export function createFolderArrivalEventSourceAdapter(
         }
     }
 
-    function ensureNativeWatcher(stateKey: string, sourceInstanceId: string, source: FolderArrivalSourceConfigV1): {
+    async function ensureNativeWatcher(stateKey: string, sourceInstanceId: string, source: FolderArrivalSourceConfigV1): Promise<{
         state: LiveWatchState;
         newlyAttached: boolean;
         watcherDegraded: boolean;
-    } {
-        const existing = liveWatchers.get(stateKey);
-        if (existing && existing.basis === stateKey) {
-            if (existing.watcher !== null && existing.watcherError === null) {
-                return { state: existing, newlyAttached: false, watcherDegraded: false };
-            }
-            const hadError = existing.watcherError !== null;
-            existing.watcherError = null;
-            const attached = attachWatcher(sourceInstanceId, existing);
-            return { state: existing, newlyAttached: attached, watcherDegraded: hadError || !attached };
-        }
-        if (existing) disposeWatchState(existing);
-
-        const state: LiveWatchState = {
+    }> {
+        const directory = await stat(source.directoryPath, { bigint: true }).catch(() => null);
+        const state: LiveWatchState = liveWatchers.get(stateKey) ?? {
             basis: stateKey,
             directoryPath: source.directoryPath,
             settleMs: effectiveSettleMs(source),
@@ -386,9 +381,27 @@ export function createFolderArrivalEventSourceAdapter(
             settleTimers: new Map(),
             settledQueue: new Map(),
         };
-        const attached = attachWatcher(sourceInstanceId, state);
         liveWatchers.set(stateKey, state);
-        return { state, newlyAttached: attached, watcherDegraded: !attached };
+        if (!directory?.isDirectory()) {
+            disposeWatchState(state);
+            state.watcherError = 'watcher_error';
+            return { state, newlyAttached: false, watcherDegraded: true };
+        }
+
+        // A native watcher can stay attached to the old inode after the configured path is replaced.
+        const directoryIdentity = readFileSystemIdentity(directory);
+        const replaced = state.directoryIdentity !== undefined && directoryIdentity !== undefined
+            && state.directoryIdentity !== directoryIdentity;
+        if (state.watcher !== null && state.watcherError === null && !replaced) {
+            return { state, newlyAttached: false, watcherDegraded: false };
+        }
+
+        const hadError = state.watcherError !== null;
+        if (state.watcher !== null) disposeWatchState(state);
+        state.watcherError = null;
+        const attached = attachWatcher(sourceInstanceId, state);
+        state.directoryIdentity = directoryIdentity;
+        return { state, newlyAttached: attached, watcherDegraded: hadError || !attached };
     }
 
     function decodeDefinition(definition: PluginCheckpointedEventSourceDefinitionV1): FolderArrivalSourceConfigV1 | null {
@@ -464,7 +477,7 @@ export function createFolderArrivalEventSourceAdapter(
             }
             const stored = isStoredCheckpoint(retained) ? retained : null;
 
-            const { state, newlyAttached, watcherDegraded } = ensureNativeWatcher(basis, definition.sourceInstanceId, source);
+            const { state, newlyAttached, watcherDegraded } = await ensureNativeWatcher(basis, definition.sourceInstanceId, source);
             const observedAt = now();
 
             if (state.watcher === null) {
@@ -516,8 +529,6 @@ export function createFolderArrivalEventSourceAdapter(
             try {
                 if (reconcile) {
                     nextFiles = new Map(Object.entries(await scanDirectorySnapshot(source.directoryPath)));
-                } else if (!(await stat(source.directoryPath)).isDirectory()) {
-                    throw new Error('Watched path is no longer a directory');
                 }
             } catch {
                 disposeWatchState(state);

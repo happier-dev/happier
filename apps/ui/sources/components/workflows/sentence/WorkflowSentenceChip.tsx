@@ -10,6 +10,7 @@ import {
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
+import { StartEllipsisText } from '@/components/ui/text/StartEllipsisText';
 import { Typography } from '@/constants/Typography';
 import { renderWorkflowCardFieldRow } from '@/components/workflows/editor/workflowCardFieldRow';
 
@@ -29,6 +30,8 @@ export type WorkflowSentenceChipKind =
 export type WorkflowSentenceChipProps = Readonly<{
   kind: WorkflowSentenceChipKind;
   label: string;
+  /** Keep the end of a path visible when the chip is narrow. */
+  labelIsPath?: boolean;
   /** The field the chip changes, for its accessible name ("Machine: MacBook Pro"). */
   title?: string;
   icon?: IconName;
@@ -170,9 +173,9 @@ export const WorkflowSentenceChip = React.memo(function WorkflowSentenceChip(
         ]}
       >
         {glyph}
-        <Text numberOfLines={props.wraps ? undefined : 1} style={labelStyle}>
-          {props.label}
-        </Text>
+        {props.labelIsPath
+          ? <StartEllipsisText style={labelStyle}>{props.label}</StartEllipsisText>
+          : <Text numberOfLines={props.wraps ? undefined : 1} style={labelStyle}>{props.label}</Text>}
         {props.kind === 'verb' || props.caret === true ? (
           <Icon
             name="caret-down"

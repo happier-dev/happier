@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { AutomationActionOutcomeV1Schema } from '@happier-dev/protocol/automations/automationActionIdentityV1';
 import { automationSubjectKeyV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
+import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   joinHappierFacts,
@@ -30,6 +31,7 @@ import {
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
+import { StartEllipsisText } from '@/components/ui/text/StartEllipsisText';
 import { Typography } from '@/constants/Typography';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import {
@@ -240,6 +242,8 @@ export function WorkflowTriggerBlock(
   const setupNeedsMachine = when?.kind === 'pluginEvent' && when.value === null && props.eventEdit === undefined
     && props.initialEventEditSeed === undefined && !props.initialEventSeed?.monitoringMachineId && !eventMachineId;
   const editingEvent = eventStep.editing && !setupNeedsMachine;
+  const eventRef = when?.kind === 'pluginEvent' ? when.value?.eventRef ?? when.eventRef : undefined;
+  const folderEvent = eventRef !== undefined && isFolderFileArrivedEventRefV1(eventRef);
   const [namedSubject, setNamedSubject] = React.useState<Readonly<{ key: string; label: string }> | null>(null);
   const title = when?.kind === 'action' && isDeployFinishedTrigger(when)
     ? formatTriggerSummary(when, { subjectTitle: subject => namedSubject?.key === automationSubjectKeyV1(subject) ? namedSubject.label : undefined })
@@ -316,6 +320,7 @@ export function WorkflowTriggerBlock(
               value={setupNeedsMachine ? t('automations.form.trigger.eventCatalogNeedsMachine')
                 : props.eventSourceIssue ? t('workflows.triggers.activity.history.sourceUnavailable')
                   : entry.detail ?? t(props.folderSetup ? 'session.composerBanners.promptLink.chooseFolder' : 'workflows.triggers.card.setUp')}
+              valueIsPath={folderEvent && !setupNeedsMachine && !props.eventSourceIssue && entry.detail !== undefined}
               onPress={setupNeedsMachine ? undefined : entry.onPress}
             />
           </View>
@@ -768,12 +773,14 @@ export function FieldButton(
     testID: string;
     label: string;
     value: string;
+    valueIsPath?: boolean;
     onPress?: () => void;
     fill?: boolean;
   }>,
 ) {
   const { theme } = useUnistyles();
   const colors = resolveFieldBoxColors(theme);
+  const valueStyle = [resolveHappierFieldBoxLabel({ value: props.value, placeholder: props.value, colors }).style, styles.fieldButtonValue];
   return (
     <HappierPressable
       testID={props.testID}
@@ -785,10 +792,9 @@ export function FieldButton(
     >
       <HappierFieldBoxTrigger colors={colors} span={props.fill ? 'row' : 'content'}
         trailing={<Icon name="gear" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />}>
-        <Text numberOfLines={1} style={[resolveHappierFieldBoxLabel({ value: props.value, placeholder: props.value, colors }).style,
-          styles.fieldButtonValue]}>
-          {props.value}
-        </Text>
+        {props.valueIsPath
+          ? <StartEllipsisText style={valueStyle}>{props.value}</StartEllipsisText>
+          : <Text numberOfLines={props.onPress ? 1 : undefined} style={valueStyle}>{props.value}</Text>}
       </HappierFieldBoxTrigger>
     </HappierPressable>
   );

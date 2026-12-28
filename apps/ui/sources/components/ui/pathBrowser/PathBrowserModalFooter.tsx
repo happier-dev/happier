@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
-import { Text } from '@/components/ui/text/Text';
+import { StartEllipsisText } from '@/components/ui/text/StartEllipsisText';
 import { Typography } from '@/constants/Typography';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -56,14 +56,12 @@ export function PathBrowserModalFooter(props: Readonly<{ label: string | null; c
         return (
             <View testID="path-browser-footer-stacked" style={styles.footerStacked}>
                 {props.label ? (
-                    <Text
+                    <StartEllipsisText
                         testID="path-browser-footer-path"
-                        numberOfLines={1}
-                        ellipsizeMode="middle"
                         style={styles.selectionTextStacked}
                     >
                         {props.label}
-                    </Text>
+                    </StartEllipsisText>
                 ) : null}
                 <View testID="path-browser-footer-actions" style={styles.actionsStacked}>
                     {props.children}
@@ -73,14 +71,12 @@ export function PathBrowserModalFooter(props: Readonly<{ label: string | null; c
     }
     return (
         <View testID="path-browser-footer-inline" style={styles.footer}>
-            <Text
+            <StartEllipsisText
                 testID="path-browser-footer-path"
-                numberOfLines={1}
-                ellipsizeMode="middle"
                 style={styles.selectionText}
             >
                 {props.label ?? ''}
-            </Text>
+            </StartEllipsisText>
             <View testID="path-browser-footer-actions" style={styles.actions}>
                 {props.children}
             </View>
