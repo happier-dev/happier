@@ -33,6 +33,7 @@ import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit/render/rende
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import type { SessionSelectionPageReader } from '@/components/sessions/selection/readSessionSelectionPage';
 import type { CurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { PluginUiContributionOriginV1 } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -2056,6 +2057,32 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     expect(await receive({ ...request, context: { surface: 'agent', authority: 'account_automation' } }, { signal, afterResponse }))
       .toMatchObject({ execution: { ok: true, result: { kind: 'unavailable', reason: 'origin_unavailable' } } });
     expect(afterResponse).toHaveBeenCalledOnce();
+
+    const { Modal } = await import('@/modal');
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('session-picker');
+    releases.push(() => { alert.mockRestore(); show.mockRestore(); });
+    const present = afterResponse.mock.calls[0]![0];
+    navigation.push.mockClear();
+    await present();
+    expect(alert).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
+    expect(navigation.push).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pathname: '/new' }));
+
+    const session = createSessionFixture({ id: 'tab-session', serverId, active: true });
+    storage.getState().applySessions([session]);
+    navigation.push.mockClear();
+    const choosing = present();
+    await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
+    const picker = show.mock.calls[0]![0].props as Readonly<{
+      readPage: SessionSelectionPageReader; onResolve(selection: null): void;
+    }>;
+    expect(picker.readPage.serverId).toBe(serverId);
+    expect((await picker.readPage.read(null, signal)).rows.map(row => row.address.sessionId)).toEqual(['tab-session']);
+    picker.onResolve(null);
+    await choosing;
+    expect(alert).not.toHaveBeenCalled();
+    expect(navigation.push).not.toHaveBeenCalled();
   });
   it('routes CLI Find to its mounted surface and preserves no-surface and no-client results', async () => {
     const { createFileViewerFindModel } = await import('@/components/workspaces/files/details/useFileViewerFind');
