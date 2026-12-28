@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 
 import type { PluginContributionRef, PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
 import * as social from '@happier-dev/plugins-social/manifest';
 import { scheduledPosts, SOCIAL_WEEKLY_LEARNING } from '@happier-dev/plugins-social/scheduled-posts';
+import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { executeSocialScheduledPostActionV1 } from '@happier-dev/protocol/growth/socialScheduledPostClientV1';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
@@ -95,7 +96,7 @@ it('reports readable Team publications on Cloud and Machine before and after the
                             });
                         }
                         if (action === 'artifact.create') {
-                            const artifact = getActionSpec(action).inputSchema.parse(raw);
+                            const artifact = ArtifactActionInputSchemasV1[action].parse(raw);
                             if (typeof artifact !== 'object' || artifact === null || !('body' in artifact) || typeof artifact.body !== 'string') throw new Error('Expected a Markdown artifact');
                             markdown = artifact.body;
                             return { artifactId: randomUUID() };
