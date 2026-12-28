@@ -504,12 +504,13 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   // frame's width, so every width asks again: a box that only moved, or one laid out before the width was known, sends
   // no further layout event of its own (D11).
   const sourceKey = isHappierWidgetFrameSourceDescriptor(props.source) ? props.source.text : props.source;
-  const [fitWrapped, setFitWrapped] = useState<Readonly<{ source: unknown; widthPx: number }> | null>(null);
-  const fitBelow = fit && fitWrapped !== null && fitWrapped.source === sourceKey && (widthPx ?? 0) <= fitWrapped.widthPx;
+  const fitTitle = typeof props.title === 'string' ? props.title : null;
+  const [fitWrapped, setFitWrapped] = useState<Readonly<{ source: unknown; title: string | null; widthPx: number }> | null>(null);
+  const fitBelow = fit && fitWrapped !== null && fitWrapped.source === sourceKey && fitWrapped.title === fitTitle && (widthPx ?? 0) <= fitWrapped.widthPx;
   // Wrapped, the caption starts below the title's line. Beside the title, the shared baseline sets it a pixel or two lower.
   const onFitSourceLayout = (event: HappierLayoutChangeEvent) => {
     const { y, height } = event.nativeEvent.layout;
-    if (y > height / 2 && widthPx !== null) setFitWrapped({ source: sourceKey, widthPx });
+    if (y > height / 2 && widthPx !== null) setFitWrapped({ source: sourceKey, title: fitTitle, widthPx });
   };
   // Under a preview band the caption also leaves the card's ⋯ to the title's line and runs to the card's edge.
   const sourceWrappedBelow = (below && !item && !row) || fitBelow || (previewItem && !isEmptySlot(props.accessory));
