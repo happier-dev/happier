@@ -42,7 +42,7 @@ import {
   GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
   readGithubTriageKindId,
 } from './contribution.js';
-import { classifyGithubTransportFailure, GITHUB_MISSING_LOCATOR_FAILURE } from './errors.js';
+import { classifyGithubTransportFailure, GITHUB_MISSING_LOCATOR_FAILURE, GITHUB_ROUTE_BODY_MISMATCH_FAILURE } from './errors.js';
 import {
   readGithubPullRequest,
   runGithubTriageGet,
@@ -415,6 +415,10 @@ async function authorizeGithubReviewWorkspace(
     },
   );
   context.signal.throwIfAborted();
+  if (reread.observation.kind === 'unresolved'
+    && reread.observation.failure.code !== GITHUB_ROUTE_BODY_MISMATCH_FAILURE.code) {
+    return { kind: 'unavailable', reason: 'account', failure: toTriageFailure(reread.observation.failure) };
+  }
   if (
     reread.observation.kind !== 'present'
     || reread.facts === null

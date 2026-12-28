@@ -1324,6 +1324,32 @@ describe('GitHub Triage source operations', () => {
     expect(materializer.execute).not.toHaveBeenCalled();
   });
 
+  it('retains the retry deadline when GitHub throttles workspace preparation', async () => {
+    const startedAtMs = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAtMs);
+    let status: 'throttled' | 'readable' | 'moved' = 'throttled';
+    const stub = createStubGithubTransport({ respond: request => {
+      if (!new URL(request.url).pathname.endsWith('/pulls/1284')) return undefined;
+      if (status === 'throttled') return { status: 429, headers: { 'retry-after': '60' }, body: { message: 'Too many requests' } };
+      return { status: 200, body: status === 'moved' ? { ...GITHUB_FORK_PULL_REQUEST_RESPONSE, number: 999 }
+        : GITHUB_FORK_PULL_REQUEST_RESPONSE };
+    } });
+    const materializer = withReviewWorkspaceMaterializer(stub.context);
+    const prepare = async () => TriagePrepareReviewWorkspaceResultV1Schema.parse(await prepareGithubTriageReviewWorkspace(
+      prepareWorkspaceInput({}), materializer.context, { now: Date.now },
+    ));
+    try {
+      expect(await prepare()).toMatchObject({ kind: 'unavailable', reason: 'account',
+        failure: { class: 'rateLimit', code: 'github_rate_limited', retryNotBeforeMs: startedAtMs + 60_000 } });
+      expect(materializer.execute).not.toHaveBeenCalled();
+      clock.mockReturnValue(startedAtMs + 60_001);
+      status = 'readable';
+      expect(await prepare()).toMatchObject({ kind: 'prepared' });
+      status = 'moved';
+      expect(await prepare()).toEqual({ kind: 'refused', reason: 'pullRequestMoved' });
+    } finally { clock.mockRestore(); }
+  });
+
   it('reauthorizes a GitHub fork source tip before materializing only at the selected workspace root', async () => {
     const stub = createStubGithubTransport({
       respond: (request): StubHttpResponse | undefined => {
