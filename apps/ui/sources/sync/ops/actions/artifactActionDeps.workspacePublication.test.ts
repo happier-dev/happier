@@ -238,6 +238,28 @@ it('publishes a confined HTML folder with its assets as one HTML Artifact bundle
     expect(bundle.files['assets/app.css']!.mime).toBe('text/css');
 });
 
+it.each([
+    { entrypoint: 'index.html', path: 'site ', reads: ['site /index.html'] },
+    { entrypoint: undefined, path: 'notes.md ', reads: ['notes.md '] },
+])('reads $path under its own name, not the neighbour that differs by a space', async ({ entrypoint, path, reads }) => {
+    fixture = await createPlainArtifactHomeFixture('https://workspace-publication-spelling.test');
+    account = await captureLazyActionAccountContext(fixture.home.id);
+    getStorage().setState({ sessions: {}, machineListByServerId: { [fixture.home.id]: [createMachineFixture({ id: 'source-machine' })] } });
+    const page = [{ name: 'index.html', type: 'file' as const }];
+    const downloaded: string[] = [];
+    const execute = createUiArtifactAction(account, { workspaceList: siteTree({ site: page, 'site ': page }), workspaceDownload: async request => {
+        downloaded.push(request.request.path);
+        const bytes = new TextEncoder().encode('<main>Tides</main>');
+        await request.destination.writeBytes(bytes);
+        return { ok: true, name: request.request.path.split('/').at(-1)!, sizeBytes: bytes.length };
+    } });
+    await execute({ actionId: 'artifact.publish_from_file',
+        input: { path, ...(entrypoint ? { entrypoint } : {}), title: 'Tide chart', workspace: { machineId: 'source-machine', rootPath: '/repo' } },
+        context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: fixture.home.id, runtimeAccountId: account.accountId } });
+    expect(downloaded).toEqual(reads);
+});
+
 it.each(['link', 'truncated', 'missing-entrypoint'] as const)('refuses a folder with a %s before publishing anything', async refusal => {
     fixture = await createPlainArtifactHomeFixture(`https://workspace-publication-folder-${refusal}.test`);
     account = await captureLazyActionAccountContext(fixture.home.id);

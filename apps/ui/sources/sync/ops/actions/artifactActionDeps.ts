@@ -230,7 +230,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
         if (!target) throw Object.assign(new Error('artifact_source_unavailable'), { code: 'artifact_source_unavailable' });
         const absolutePath = resolveMachineAbsolutePath({ rootPath: target.basePath, agentRootPath: target.agentBasePath,
             requestPath: path, pathKind: 'workspace_entry' });
-        const relativePath = resolvePathRelativeToRoot({ root: target.basePath, path: absolutePath });
+        const relativePath = resolvePathRelativeToRoot({ root: target.basePath, path: absolutePath, preservePathSpelling: true });
         if (relativePath === null || !isSafeWorkspaceRelativePath(relativePath))
             throw Object.assign(new Error('artifact_source_forbidden'), { code: 'artifact_source_forbidden' });
         if (entrypoint !== undefined && !isArtifactHtmlBundleEntrypointV1(entrypoint)) throw forbidden();
