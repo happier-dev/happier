@@ -241,7 +241,7 @@ function DeploymentPreparationSheet(props: DeploymentPreparationContext & Readon
     const confirm = useEventCallback(async (sessionDraft?: SessionServerStartSpawnDraftV1) => {
         if (!chosen || !source || !repository || busy) return;
         const chosenMachineId = chosen.machineId;
-        setBusy(true); setRefused(null); setPartial(null);
+        setBusy(true); setRefused(null);
         try {
             const status = await machineScmStatusSnapshot(chosenMachineId, { cwd: chosen.rootPath }, lifetime.scope);
             if (!status.success) { const code = status.errorCode ?? 'unavailable'; setRefused({ ok: false, errorCode: code, error: code }); return; }

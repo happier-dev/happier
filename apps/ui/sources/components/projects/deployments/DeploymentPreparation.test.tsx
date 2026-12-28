@@ -38,6 +38,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { DeploymentEnvironmentAgentActions } = await import('./DeploymentEnvironmentAgentActions');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { ModalProvider } = await import('@/modal');
@@ -465,6 +466,71 @@ describe('deployment preparation entry', () => {
       await waitReady(screen);
     } finally { account.dispose(); }
   });
+  it.each([false, true])('returns to preparation after a failed status read (switch checkout: %s)', async switchCheckout => {
+    const { serverId, account, workspaceRefs } = await fixture();
+    const [checkout] = workspaceRefs;
+    const secondCheckout = { ...checkout!, id: 'other-checkout', rootPath: '/other-app', label: 'Other checkout' };
+    if (switchCheckout) homes.answer(serverId, 'POST /v1/account/project-rows/list', {
+      body: createPlainProjectAccountRowListFixture({ workspaceRefs: [...workspaceRefs, secondCheckout] }),
+    });
+    const { DeploymentPreparationEntry } = await import('./DeploymentPreparation');
+    const sessionRef = { serverId, sessionId: 'prepare-session' };
+    const nextSessionRef = { serverId, sessionId: 'other-session' };
+    const inputs: ReturnType<typeof DeploymentPrepareInputV1Schema.parse>[] = [];
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: 'workspace-machine',
+      actionId: 'deployments.prepare', tokenEpoch: 0, execute(raw) {
+        const input = DeploymentPrepareInputV1Schema.parse(raw);
+        inputs.push(input);
+        return inputs.length === 1
+          ? { kind: 'partial', sessionRef, reason: 'child_failed', childOperationRefs: [] }
+          : { kind: 'handedOff', sessionRef: input.sessionRef ?? nextSessionRef };
+      } });
+    const screen = await renderAccountScreen(<ModalProvider><DeploymentPreparationEntry
+      lifetime={account.accountLifetime} projectSourceId="project" mode="import" /></ModalProvider>);
+    const chooseCheckout = async (id: string) => {
+      const selector = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'project-deployments.prepare.workspace');
+      await waitForHomeGovernance(() => expect(selector()).toBeDefined());
+      await act(async () => { selector()!.props.onSelect(id); });
+    };
+    try {
+      await screen.pressByTestIdAsync('project-deployments.import.open');
+      await act(async () => {
+        screen.changeTextByTestId('project-deployments.import.tool', 'Coolify');
+        screen.changeTextByTestId('project-deployments.import.paths', 'compose.yaml');
+      });
+      if (switchCheckout) await chooseCheckout('checkout');
+      await selectSessionRecipe(screen);
+      await waitReady(screen);
+      await screen.pressByTestIdAsync('project-deployments.prepare.confirm');
+      await waitForTestEvent(screen.subscribe, () => {
+        expect(screen.findByTestId('project-deployments.prepare.session')).not.toBeNull();
+      });
+
+      const readyStatus = scm.reply;
+      scm.reply = ScmStatusSnapshotResponseSchema.parse({ success: false });
+      await screen.pressByTestIdAsync('project-deployments.prepare.confirm');
+      await waitForTestEvent(screen.subscribe, () => {
+        expect(screen.findByTestId('project-deployments.prepare.refused')).not.toBeNull();
+      });
+      expect(inputs).toHaveLength(1);
+      const couldOpenSessionAfterFailure = screen.findByTestId('project-deployments.prepare.session') !== null;
+
+      scm.reply = readyStatus;
+      if (switchCheckout) await chooseCheckout('other-checkout');
+      if (screen.findAllByType(SessionAuthoringControls).length || switchCheckout) await selectSessionRecipe(screen);
+      await waitReady(screen);
+      await screen.pressByTestIdAsync('project-deployments.prepare.confirm');
+      await waitForTestEvent(screen.subscribe, () => {
+        expect(router.spies.push).toHaveBeenCalledTimes(1);
+      });
+      expect(inputs.filter(input => input.sessionDraft)).toHaveLength(switchCheckout ? 2 : 1);
+      expect(inputs[1]?.sessionRef).toEqual(switchCheckout ? undefined : sessionRef);
+      expect(inputs[1]?.workspace).toMatchObject({ kind: 'workspace-ref', id: switchCheckout ? 'other-checkout' : 'checkout' });
+      if (!switchCheckout) expect(couldOpenSessionAfterFailure).toBe(true);
+      expect(router.spies.push).toHaveBeenCalledWith(buildScopedSessionRouteHref(switchCheckout ? nextSessionRef : sessionRef));
+    } finally { await screen.unmount(); account.dispose(); }
+  });
+
   it.each(['handedOff', 'partial'] as const)('imports from Project before an Environment exists and resumes its %s Session', async kind => {
     const { serverId, account } = await fixture();
     const sessionRef = { serverId, sessionId: 'prepare-session' };

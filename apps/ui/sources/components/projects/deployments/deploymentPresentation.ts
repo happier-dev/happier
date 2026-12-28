@@ -341,20 +341,26 @@ export function deploymentVolumeConfirmationText(volume: Readonly<{ name: string
 }
 
 /**
- * What a removal did to each volume, by name: the signed proofs say what is gone or kept; a volume no proof mentions
+ * What a removal did to each volume: the Machine's proofs say what is gone or kept; a volume no proof mentions
  * reads by the disposition the person chose.
  */
-export function deploymentRemovalVolumes(teardown: DeploymentTeardownContentV1 | undefined): Readonly<{
-  deleted: readonly string[]; kept: readonly string[];
-}> {
+export function deploymentRemovalVolumes(
+  teardown: DeploymentTeardownContentV1,
+  machineName: (machineId: string) => string,
+): Readonly<{ deleted: readonly string[]; kept: readonly string[] }> {
   const deleted: string[] = [];
   const kept: string[] = [];
-  for (const resource of teardown?.resources ?? []) {
+  for (const resource of teardown.resources) {
     if (resource.kind !== 'data') continue;
-    const proved = teardown!.proofs.flatMap(proof => proof.resources)
+    const proved = teardown.proofs
+      .filter(proof => resource.machineId === undefined || proof.machineId === resource.machineId)
+      .flatMap(proof => proof.resources)
       .filter(entry => entry.resourceId === resource.id).map(entry => entry.disposition);
     const gone = proved.includes('absent') || (proved.length === 0 && resource.disposition === 'remove');
-    (gone ? deleted : kept).push(deploymentVolumeDisplayName(resource.id));
+    const name = deploymentVolumeDisplayName(resource.id);
+    (gone ? deleted : kept).push(teardown.machines.length > 1 && resource.machineId
+      ? name + ' · ' + machineName(resource.machineId)
+      : name);
   }
   return { deleted, kept };
 }

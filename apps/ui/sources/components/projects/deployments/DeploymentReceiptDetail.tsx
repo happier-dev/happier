@@ -1236,7 +1236,7 @@ function RemovalOutcome(props: Readonly<{
   teardown: DeploymentTeardownContentV1;
   machineName: (machineId: string) => string;
 }>) {
-  const { deleted, kept } = deploymentRemovalVolumes(props.teardown);
+  const { deleted, kept } = deploymentRemovalVolumes(props.teardown, props.machineName);
   const machines = [...new Set(props.teardown.machines.map(member => props.machineName(member.machineId)))].join(', ');
   return (
     <ItemGroup testID="project-deployments.receipt.outcome.removed">
