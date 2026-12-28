@@ -3162,7 +3162,8 @@ describe('Share setup from the Scripts header (plan A U3, lab L6 share)', () => 
     { canManage: false, items: ['useSharedLink'] },
   ])('offers Share setup from the header only when this person manages the checkout Source (canManage $canManage)', async ({ canManage, items }) => {
     isolateManifestDrafts();
-    let source = { id: 'src-own', name: 'acme/web', revision: 4, audience: [], createdByAccountId: 'account-1',
+    let source = { id: 'src-own', name: 'acme/web', revision: 4, createdByAccountId: 'account-1',
+      audience: [] as { principal: { kind: 'team'; teamId: string }; level: 'view' }[],
       owner: { kind: 'account' as const, accountId: 'account-1' } };
     const sourceRequests: Array<{ method: string; path: string; body: unknown }> = [];
     shared.projectSources = (method, path, body) => {
@@ -3201,10 +3202,18 @@ describe('Share setup from the Scripts header (plan A U3, lab L6 share)', () => 
     expect(scriptRows.find(node => node.props.testID === 'project-setup-share.row:scripts:personal')?.props.selected).toBe(true);
     expect(scriptRows.find(node => node.props.testID === 'project-setup-share.row:scripts:repository')?.props.selected).toBe(false);
     expect(sheet.findByTestId('project-setup-share.repository')).not.toBeNull();
+    const { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const audience = () => sheet.findAllByType(Item).find(node => node.props.testID === 'project-setup-share.audience.row')?.props.detail;
+    expect(audience()).toBe('projects.sources.onlyMe');
+    // Somebody shares the Source with a Team while the sheet is open: the setup now goes to that Team too.
+    source = { ...source, revision: 5, audience: [{ principal: { kind: 'team', teamId: 'release' }, level: 'view' }] };
+    await act(async () => { publishHomeAccountChange(workspace.serverId, [PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1]); });
+    await vi.waitFor(() => expect(audience()).toBe('projects.sources.audienceCount'));
     await act(async () => { await sheet.pressByTestIdAsync('project-setup-share.share'); });
     await vi.waitFor(() => expect(onClose).toHaveBeenCalled(), { timeout: 5000 });
     expect(sourceRequests.find(request => request.method === 'PATCH')?.body).toMatchObject({
-      sourceId: 'src-own', expectedRevision: 4,
+      sourceId: 'src-own', expectedRevision: 5,
       patch: { attachment: { kind: 'attach', attachment: { purpose: 'setup' } } },
     });
   });

@@ -877,7 +877,6 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
           checkouts={checkouts}
           canEdit={canEdit && !state.conflict}
           setupLink={state.setupLink}
-          audience={audienceSummary}
           onOpenSourceSharing={() => showProjectSourceShareSheet({ controller, name: current.name })}
           onDetach={detachSetup}
         />

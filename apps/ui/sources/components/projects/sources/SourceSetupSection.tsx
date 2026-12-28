@@ -46,7 +46,6 @@ export const SourceSetupSection = React.memo(function SourceSetupSection(
     canEdit: boolean;
     /** The link the Home renders for this Source's setup; null when this Home cannot render one. */
     setupLink: string | null;
-    audience: string;
     onOpenSourceSharing: () => void;
     onDetach: (attachment: SetupAttachment) => void;
   }>,
@@ -60,14 +59,13 @@ export const SourceSetupSection = React.memo(function SourceSetupSection(
   const shareFrom = React.useMemo(() => props.checkouts.map(workspaceAddressFromRefV2).find(
     (address): address is Extract<WorkspaceAddressV2, { machineId: string }> => !('kind' in address),
   ) ?? null, [props.checkouts]);
-  const { source, audience, onOpenSourceSharing, setupLink } = props;
+  const { source, onOpenSourceSharing, setupLink } = props;
   const share = React.useCallback(() => {
     if (!binding || !shareFrom) return;
     openProjectSetupShare({
       workspace: shareFrom,
       binding,
       source: { id: source.id, name: source.name, revision: source.revision, owner: source.owner, audience: source.audience },
-      audience,
       onOpenSourceSharing,
     });
   }, [
@@ -78,7 +76,6 @@ export const SourceSetupSection = React.memo(function SourceSetupSection(
     source.revision,
     source.owner,
     source.audience,
-    audience,
     onOpenSourceSharing,
   ]);
   const copy = React.useCallback(() => {
