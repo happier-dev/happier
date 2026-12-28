@@ -36,6 +36,7 @@ export const CAPABILITY_MATRIX_DECLARATIONS_V1 = Object.freeze({
     events: available(),
     executionRunProfiles: available(),
     roles: available(),
+    crews: available(),
     workflows: preview(),
     inputTypes: available(),
     atmospherePictures: preview(),

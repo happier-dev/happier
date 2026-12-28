@@ -1,6 +1,6 @@
 import type { LocalInferenceService } from './localInference.js';
 export type { LocalInferenceModel, LocalInferenceProgress, LocalInferenceRequest, LocalInferenceResult, LocalInferenceService, LocalInferenceStatus } from './localInference.js';
-import type { DatabaseTargetsListResultV1, DatabaseWorktreeTargetV1 } from '../database/index.js';
+import type { DatabaseTargetsListResultV1, DatabaseWorktreeTargetV1 } from '../database/projections.js';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { PluginMediaSourceSearchInputV1, PluginMediaSourceSearchResultV1,
     PluginMediaSourceAcquireInputV1, PluginMediaSourceAcquireResultV1 } from '@happier-dev/protocol/plugins/contributions/media-source';

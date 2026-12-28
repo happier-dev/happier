@@ -2,7 +2,7 @@
 import type { DeploymentTelemetryAssignmentsV1, DeploymentTelemetryCapabilitiesV1, DeploymentTelemetryFunnelV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type {
     DatabaseAccessSummaryV1, DatabaseManagedDeploymentTargetV1, DatabaseOperationClassV1, DatabaseOperationInputV1, DatabaseTargetsListInputV1, DatabaseTargetsListResultV1,
-} from '../database/index.js';
+} from '../database/projections.js';
 import type { DatabaseReadAccessAttachInputV1, DatabaseReadAccessCreateInputV1, DatabaseReadAccessSetupResultV1 } from '../database/readAccess.js';
 import type { DeploymentDatabaseEndpointV1, DeploymentDatabaseResolutionV1 } from '../deploymentTargets.js';
 import type { AutomationDatabaseFindingSubjectV1 } from '../events/databaseSubjects.js';

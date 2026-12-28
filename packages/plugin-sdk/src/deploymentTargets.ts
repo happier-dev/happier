@@ -5,7 +5,7 @@ import type { DatabaseEngineConnectionV1, DatabaseEnginesServiceV1 } from './dat
 import type {
     DatabaseDescriptorV1, DatabaseManagedDeploymentTargetV1, DatabaseOperationClassV1,
     DatabaseTargetsListResultV1,
-} from './database/index.js';
+} from './database/projections.js';
 import { isPluginError, PluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from './errors.js';
 import { DeploymentTargetCredentialPrincipalV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { PluginJsonSchema } from './identity.js';
