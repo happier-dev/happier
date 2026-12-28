@@ -2889,15 +2889,21 @@ describe('Studio visible controls', () => {
 
   it('a Fill dial drag in the Inspector previews on the canvas layer live with no write, and writes once on release', async () => {
     const work = createPricingWork();
-    const layerId = layerIdByName(work, frameId, 'Team card');
-    const layer = work.frames[frameId]!.layerTree.nodes[layerId]!;
-    if (layer.kind !== 'element') throw new Error('Expected element');
-    layer.styles = { ...layer.styles, 'background-image': 'linear-gradient(90deg, #000000 0%, #ffffff 100%)' };
+    const layerId = 'card"selected';
+    const siblingId = 'card';
+    work.frames[frameId]!.layerTree = importDesignHtml(
+      '<div data-node-id="card&quot;selected" style="background-image:linear-gradient(90deg, #000000 0%, #ffffff 100%)"></div>'
+      + '<div data-node-id="card" style="background-image:linear-gradient(90deg, #000000 0%, #ffffff 100%)"></div>',
+      { repo: { issue: (_offset, message) => { throw new Error(message); }, frameStyles: () => {} } },
+    );
+    expect(work.frames[frameId]!.layerTree.roots).toEqual([layerId, siblingId]);
     const editor = await mount({ work, chrome: 'studio', canEdit: true, initialSelection: { frameId, layerId } });
     try {
-      const drawn = () => [...editor.container.querySelectorAll<HTMLElement>('[data-dce-placement]')]
-        .map(host => host.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${layerId}"]`)).filter(Boolean) as HTMLElement[];
-      expect(drawn().length).toBeGreaterThan(0);
+      const drawn = (id: string) => [...editor.container.querySelectorAll<HTMLElement>('[data-dce-placement]')]
+        .flatMap(host => [...(host.shadowRoot?.querySelectorAll<HTMLElement>('[data-sc-layer]') ?? [])])
+        .filter(node => node.getAttribute('data-sc-layer') === id);
+      expect(drawn(layerId).length).toBeGreaterThan(0);
+      expect(drawn(siblingId)).toHaveLength(drawn(layerId).length);
       const row = editor.container.querySelector<HTMLButtonElement>('button.dce-fillrow')!;
       expect(row.textContent).toContain('Linear · 90°');
       await act(async () => row.click());
@@ -2910,14 +2916,15 @@ describe('Studio visible controls', () => {
       };
       const committed = editor.commits.mock.calls.length;
       await act(async () => { fire('pointerdown', dial, 40, 20); fire('pointermove', window, 20, 40); });
-      for (const node of drawn()) {
+      for (const node of drawn(layerId)) {
         expect(node.style.getPropertyValue('background-image')).toMatch(/^linear-gradient\(180deg,/u);
         expect(node.style.getPropertyPriority('background-image')).toBe('important');
       }
+      for (const node of drawn(siblingId)) expect(node.style.getPropertyValue('background-image')).toMatch(/^linear-gradient\(90deg,/u);
       expect(editor.onEdit).not.toHaveBeenCalled();
       expect(editor.commits.mock.calls.length).toBe(committed);
       await act(async () => fire('pointerup', window, 20, 40));
-      for (const node of drawn()) expect(node.style.getPropertyPriority('background-image')).toBe('');
+      for (const node of drawn(layerId)) expect(node.style.getPropertyPriority('background-image')).toBe('');
       expect(editor.onEdit).toHaveBeenCalledExactlyOnceWith(frameId, [
         { op: 'set_styles', nodeId: layerId, styles: { 'background-image': 'linear-gradient(180deg, #000000 0%, #ffffff 100%)' } },
       ]);
@@ -3241,7 +3248,9 @@ describe('Studio visible controls', () => {
     const work = createPricingWork();
     const frame = work.frames[frameId]!;
     const layerId = layerIdByName(work, frameId, 'Team card');
-    const graded = editDesignWorkLayers(work, frameId, addDesignGrading(frame.layerTree, layerId, DESIGN_NEUTRAL_LEVELS)!, 2).work;
+    let id = 0;
+    const graded = editDesignWorkLayers(work, frameId,
+      addDesignGrading(frame.layerTree, layerId, DESIGN_NEUTRAL_LEVELS, () => `level"${++id}`)!, 2).work;
     const studio = await live({ work: graded, initialSelection: { frameId, layerId } });
     try {
       const black = studio.element.querySelector<HTMLInputElement>('[aria-label="Black point"]')!;

@@ -586,6 +586,11 @@ function useStudioRailsFit(leftPx: (windowWidth: number) => number, rightPx: num
   );
 }
 
+function findPreviewLayer(host: HTMLElement, layerId: string) {
+  const escaped = layerId.replace(/["\\\u0000-\u001f\u007f]/gu, char => `\\${char.charCodeAt(0).toString(16)} `);
+  return host.shadowRoot?.querySelector<HTMLElement | SVGElement>(`[data-sc-layer="${escaped}"]`);
+}
+
 /** The box around a mark, in the canvas units it was drawn in. */
 function strokeBounds({ points }: DesignMarkupStroke) {
   const xs = points.map(([x]) => x);
@@ -961,7 +966,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   // An Inspector drag's in-gesture styles for one layer, painted in place on each drawn copy of it (every viewport of
   // its frame) through the gesture owner's layer preview, so the canvas follows with no React commit and no write;
   // `null` puts the authored styles back before the one write.
-  const layerPreview = useRef<Array<Readonly<{ node: HTMLElement; original: DesignLayerPreviewOriginals }>>>([]);
+  const layerPreview = useRef<Array<Readonly<{ node: HTMLElement | SVGElement; original: DesignLayerPreviewOriginals }>>>([]);
   const previewLayer = useCallback((frameId: string, layerId: string, styles: Readonly<Record<string, string>> | null) => {
     for (const { node, original } of layerPreview.current) restoreDesignLayerPreview(node, original);
     layerPreview.current = [];
@@ -969,7 +974,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     for (const host of editorScope.current?.querySelectorAll<HTMLElement>('[data-dce-placement]') ?? []) {
       const key = host.dataset.dcePlacement ?? '';
       if (key.slice(0, key.lastIndexOf(':')) !== frameId) continue;
-      const node = host.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${layerId}"]`);
+      const node = findPreviewLayer(host, layerId);
       if (!node) continue;
       const original: DesignLayerPreviewOriginals = new Map();
       paintDesignLayerPreview(node, styles, original);
@@ -988,7 +993,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       const key = host.dataset.dcePlacement ?? '';
       if (key.slice(0, key.lastIndexOf(':')) !== frameId) continue;
       for (const operation of operations ?? []) {
-        const node = operation.op === 'set_attributes' ? host.shadowRoot?.querySelector(`[data-sc-layer="${operation.nodeId}"]`) : null;
+        const node = operation.op === 'set_attributes' ? findPreviewLayer(host, operation.nodeId) : null;
         if (!node || operation.op !== 'set_attributes') continue;
         for (const [name, value] of Object.entries(operation.attributes)) {
           const before = node.getAttribute(name);
