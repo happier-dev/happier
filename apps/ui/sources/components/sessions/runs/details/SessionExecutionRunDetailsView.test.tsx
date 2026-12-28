@@ -1734,6 +1734,64 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.getTextContent()).toContain('req-quota-fixture');
         expect(screen.findByTestId('session-run-details-turn-failure')).not.toBeNull();
     });
+    it.each([
+        { presentation: 'panel', marker: true },
+        { presentation: 'screen', marker: false },
+    ] as const)('offers key replacement in the current Run notice on the $presentation', async ({ presentation, marker }) => {
+        recyclerBoundary.measured = true;
+        const { ProviderConnectionIdSchema } = await import('@happier-dev/protocol/providers/ids');
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', occurredAt: 3,
+            code: 'provider_endpoint_unauthorized', source: 'auth_error', failureCause: {
+                phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
+            } } as const;
+        const model = { agentTargetKey: 'agent:codex', providerConnectionId: ProviderConnectionIdSchema.parse('pc_run'), modelId: 'gpt-test' };
+        runState = liveRun({ intent: 'agent', resolvedSelection: { source: 'explicit', modelSelection: model },
+            inputTurns: { occurrenceId: 'occurrence', last: { turnId: 'refused', inputIds: ['input'], state: 'failed',
+                error: { code: issue.code, runtimeIssueV1: issue } } } });
+        const store = getStorage().getState();
+        const session = store.sessions.s1!;
+        store.applySessions([{ ...session, updatedAt: session.updatedAt + 1, metadata: { ...session.metadata!,
+            providerBindingV1: { v: 1, connectionId: 'pc_parent', contributionKey: null, connectionRevision: 1,
+                protocol: 'openai-chat', materialization: 'spawnEnv', compatibilityFingerprint: 'compatibility',
+                bindingSecurityFingerprint: 'binding', displaySnapshot: { providerName: 'Gateway', connectionName: 'Parent',
+                    connectionRole: 'default', connectionDisplayNameMode: 'automatic' } },
+        } }]);
+        if (marker) publishMarker();
+        store.applyMessages('s1', [{
+            id: 'key-refused', localId: null, createdAt: 3, seq: 3, role: 'agent', isSidechain: true, sidechainId: 'toolu_1',
+            content: [{ type: 'text', text: 'Provider rejected the key', uuid: 'key-refusal', parentUUID: marker ? 'run-marker' : null }],
+            meta: { source: 'runtime', runtimeIssueV1: issue },
+        }]);
+        store.applyMessagesLoaded('s1');
+
+        const { router } = await import('expo-router');
+        vi.mocked(router.push).mockClear();
+        await mount({ presentation }); await loaded();
+        const buttons = () => screen.findAllHostsByTestId('provider-key-recovery');
+        const notice = () => screen.findHostByTestId('transcript-event-runtime-issue');
+        await vi.waitFor(() => expect(notice()).not.toBeNull());
+        expect(buttons()).toHaveLength(1);
+        const { TranscriptFailureNotice } = await import('@/components/sessions/transcript/events/TranscriptEventRow');
+        expect(screen.findAllByType(TranscriptFailureNotice).some(row =>
+            row.findAll(node => node.props.testID === 'provider-key-recovery').length > 0)).toBe(true);
+        await screen.pressByTestIdAsync('provider-key-recovery');
+        expect(router.push).toHaveBeenCalledWith(expect.stringContaining('/(app)/settings/providers/pc_run?'));
+        await screen.unmount();
+        await mount({ presentation }); await loaded();
+        await vi.waitFor(() => expect(notice()).not.toBeNull());
+        expect(buttons()).toHaveLength(1);
+
+        runState = liveRun({ intent: 'agent', resolvedSelection: { source: 'explicit', modelSelection: model },
+            inputTurns: { occurrenceId: 'occurrence', last: { turnId: 'recovered', inputIds: ['retry'], state: 'completed' } } });
+        await refresh();
+        expect(buttons()).toHaveLength(0);
+        expect(notice()).not.toBeNull();
+        await screen.unmount();
+        await mount({ presentation }); await loaded();
+        await vi.waitFor(() => expect(notice()).not.toBeNull());
+        expect(buttons()).toHaveLength(0);
+    });
+
     it('opens the refused connection from a kept background Run', async () => {
         const { ProviderConnectionIdSchema } = await import('@happier-dev/protocol/providers/ids');
         runState = createRun({ status: 'failed', finishedAtMs: 2, error: {
@@ -1751,6 +1809,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         const text = screen.getTextContent();
         expect(text).toContain(t('settingsProviders.errors.unauthorizedTitle'));
         expect(text).toContain(t('settingsProviders.errors.unauthorizedDescription'));
+        expect(screen.findAllHostsByTestId('provider-key-recovery')).toHaveLength(1);
         await screen.pressByTestIdAsync('provider-key-recovery');
         expect(router.push).toHaveBeenCalledWith(expect.stringContaining('/(app)/settings/providers/pc_work?'));
     });

@@ -138,7 +138,9 @@ import { useSessionRealtimeTranscriptConsumer } from '@/hooks/session/useSession
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
-import { ProviderKeyRecovery } from '@/components/sessions/presentation/ProviderKeyRecovery';
+import { ProviderKeyRecovery, RunProviderKeyRecoveryContext } from '@/components/sessions/presentation/ProviderKeyRecovery';
+import { readRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
+import { VisibleSessionStartFailureContext } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { providerConnectionRouteTargetForAddress } from '@/components/settings/providers/collection/providerCollectionModel';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { formatSessionFailureLine, presentExecutionRunFailure, readExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -1154,6 +1156,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     );
     const showsConversation = props.sessionId !== null && Boolean(session) && transcriptToolId !== null && !structuredCard
         && !renderMarker && (!failedBeforeReply || runTranscriptMessages.length > 0 || isRunSidechainHydrating);
+    const showsMarkerConversation = props.sessionId !== null && Boolean(session) && !structuredCard && renderMarker;
     const accountRecovery = turnFailure?.recovery ? <RoundButton
         testID="session-run-details-turn-failure-action" size="small" display="default" title={turnFailure.recovery}
         style={{ alignSelf: 'flex-start' }}
@@ -1165,8 +1168,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const ownerCanRecoverKey = props.sessionId === null ? actionScopeIsCurrent()
         : session !== null && isSessionAccessOwner(session.access, session.accessLevel);
     const runModel = modelRun?.resolvedSelection?.modelSelection;
-    const keyRecovery = turnFailure?.providerKeyError && ownerCanRecoverKey && runModel ? <ProviderKeyRecovery
-        error={turnFailure.providerKeyError} connectionId={readSessionModelRefProviderConnectionId(runModel)}
+    const runConnectionId = runModel ? readSessionModelRefProviderConnectionId(runModel) : null;
+    const keyRecovery = turnFailure?.providerKeyError && ownerCanRecoverKey && runConnectionId ? <ProviderKeyRecovery
+        error={turnFailure.providerKeyError} connectionId={runConnectionId}
         serverId={runActivityServerId ?? null}
         machine={providerConnectionRouteTargetForAddress({
             serverId: runActivityServerId ?? null, machineId: runActivityMachineId ?? session?.metadata?.machineId ?? null,
@@ -1176,6 +1180,21 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             router.push(href as never);
         }}
     /> : null;
+    const visibleStartFailure = React.useContext(VisibleSessionStartFailureContext);
+    const recoveryMessages = showsMarkerConversation && transcriptMessage?.kind === 'tool-call' ? transcriptMessage.children
+        : showsConversation ? runTranscriptMessages : [];
+    // The marker and sidechain branches project the same agent rows. Match the Run's current issue
+    // to its committed notice; an older notice with the same error code is still history.
+    const recoveryMessage = keyRecovery && turnIssue
+        && !(visibleStartFailure?.code === turnIssue.code && visibleStartFailure.occurredAt === turnIssue.occurredAt)
+        ? findLast(recoveryMessages, message => {
+            if (message.kind !== 'agent-text' || message.isThinking) return false;
+            const issue = readRuntimeIssueMessageMeta(message.meta);
+            return issue?.code === turnIssue.code && issue.occurredAt === turnIssue.occurredAt;
+        })
+        : undefined;
+    const inlineKeyRecovery = recoveryMessage ? { messageId: recoveryMessage.id, action: keyRecovery } : null;
+    const headerKeyRecovery = inlineKeyRecovery ? null : keyRecovery;
     const sessionRecovery = showInTranscript ? {
         title: t('runPage.menu.showInTranscript'), onPress: showInTranscript,
     } : props.presentation === 'screen' && leadSessionId !== null ? {
@@ -1201,7 +1220,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         && structuredMeta?.kind !== EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary
         ? <RunWorkNotifications source={followSource} serverId={explicitServerId} sheet /> : null;
     // On a phone the conversation gets the room: with the keyboard up, a choice standing above it left no line to read.
-    const showsMarkerConversation = props.sessionId !== null && Boolean(session) && !structuredCard && renderMarker;
     const notifyScrolls = deviceType === 'phone' && (showsConversation || showsMarkerConversation);
     const conversationFoot = state.status !== 'loaded' ? null : (
         <View style={{ paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12, gap: theme.space.s10 }}>
@@ -1384,7 +1402,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         <TranscriptFailureNotice
                             text={[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
                             issue={turnIssue ?? null}
-                            recovery={keyRecovery ?? accountRecovery ?? (sessionRecovery ? <RoundButton
+                            recovery={headerKeyRecovery ?? accountRecovery ?? (sessionRecovery ? <RoundButton
                                 testID="session-run-details-turn-failure-action" size="small" display="secondary"
                                 style={{ alignSelf: 'flex-start' }} title={sessionRecovery.title} onPress={sessionRecovery.onPress}
                             /> : null)}
@@ -1401,7 +1419,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         lines={turnFailure.modelDetails}
                     /> : null}
                 </> : null}
-                {failedBeforeReply ? null : keyRecovery ?? accountRecovery}
+                {failedBeforeReply ? null : headerKeyRecovery ?? accountRecovery}
                 {showPreMarkerState ? (
                     <View
                         testID="session-run-details-pre-marker-state"
@@ -1565,6 +1583,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 exact-target pending rows; this view decides only whether the Run's own interaction
                 projection permits a composer. */}
             <SuggestedReplySubmitContext.Provider value={canSubmitSuggestedReply && pendingOutboxScope ? submitSuggestedReply : null}>
+            <RunProviderKeyRecoveryContext.Provider value={inlineKeyRecovery}>
             {showsMarkerConversation && props.sessionId !== null && session && transcriptMessage ? (
                 <SessionMessageDetailsView
                     sessionId={props.sessionId}
@@ -1610,6 +1629,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     canPreviewMedia={interaction.canPreviewMedia === true}
                 />
             ) : null}
+            </RunProviderKeyRecoveryContext.Provider>
             </SuggestedReplySubmitContext.Provider>
             </View>
         </ConversationDetailsFrame>

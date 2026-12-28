@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { buildUsageLimitIssueFingerprint, readUsageLimitIssueFailureIdentity } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import { readSessionComposerPresentationTargetAtAddress, requestRegisteredSessionComposerFocus } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
@@ -22,40 +23,52 @@ import { isTemporaryThrottleIssue } from '@/components/sessions/usageLimitRecove
 import { VisibleUsageLimitFailureContext } from '@/components/sessions/usageLimitRecovery/VisibleUsageLimitFailureContext';
 
 /** An accepted turn is history. Recovery creates a new input through the transcript's normal submit owner. */
-export function TurnFailureRecovery(props: Readonly<{ issue: SessionRuntimeIssueV1; address: SessionAddress | null }>) {
+export function TurnFailureRecovery({ issue, address, currentTurnAction, offerResend = true }: Readonly<{
+    issue: SessionRuntimeIssueV1;
+    address: SessionAddress | null;
+    currentTurnAction?: React.ReactNode;
+    offerResend?: boolean;
+}>) {
     const visibleUsageLimitFailure = React.useContext(VisibleUsageLimitFailureContext);
     const recoveryIsOnCard = visibleUsageLimitFailure !== null
-        && (isUsageLimitedRuntimeIssue(props.issue) || isTemporaryThrottleIssue(props.issue))
-        && readUsageLimitIssueFailureIdentity(buildUsageLimitIssueFingerprint(props.issue)) === visibleUsageLimitFailure;
-    if (recoveryIsOnCard) return null;
-    return <TurnFailureRecoveryActions {...props} />;
+        && (isUsageLimitedRuntimeIssue(issue) || isTemporaryThrottleIssue(issue))
+        && readUsageLimitIssueFailureIdentity(buildUsageLimitIssueFingerprint(issue)) === visibleUsageLimitFailure;
+    const turns = useSessionTranscriptSource().useSessionTurns?.();
+    const failed = turns?.find(candidate => candidate.status === 'failed'
+        && candidate.lastRuntimeIssue?.occurredAt === issue.occurredAt
+        && candidate.lastRuntimeIssue.code === issue.code);
+    if (!failed || !address || recoveryIsOnCard) return null;
+    // A later turn went on from here, including when a limit reset by itself.
+    const newest = !turns?.some(turn => turn.startedAt > failed.startedAt);
+    return <>
+        {newest ? currentTurnAction : null}
+        {offerResend ? <TurnFailureRecoveryActions issue={issue} address={address} failed={failed} newest={newest} /> : null}
+    </>;
 }
 
-function TurnFailureRecoveryActions({ issue, address }: React.ComponentProps<typeof TurnFailureRecovery>) {
+function TurnFailureRecoveryActions({ issue, address, failed, newest }: Readonly<{
+    issue: SessionRuntimeIssueV1;
+    address: SessionAddress;
+    failed: SessionTurnV1;
+    newest: boolean;
+}>) {
     const source = useSessionTranscriptSource();
     const interaction = source.useInteraction();
-    const turns = source.useSessionTurns?.();
     const messages = source.useMessagesById({ textUpdates: false });
     const picker = useSessionModelPickerEntry(address);
     // The Home took no turn for these words, so they still wait as the message its refusal blocked.
     const agentsLimit = isAgentsAtOnceLimitIssue(issue);
-    const pending = useSessionPendingMessages(agentsLimit ? address?.sessionId ?? '' : '').messages;
+    const pending = useSessionPendingMessages(agentsLimit ? address.sessionId : '').messages;
     const waiting = agentsLimit ? pending.find(message => message.pendingRecovery?.canSendAsNew === true
         && isAgentsAtOnceLimitIssue(message.pendingDeliveryRuntimeIssue)) : undefined;
-    const scope = useSessionMessageViewerScope(address?.sessionId ?? '', address?.serverId);
+    const scope = useSessionMessageViewerScope(address.sessionId, address.serverId);
     // The refusal counts the owner's agents, which only the owner sees and stops.
-    const guest = useSessionSelector(address?.sessionId ?? '', address?.serverId, session => session?.owner !== undefined);
+    const guest = useSessionSelector(address.sessionId, address.serverId, session => session?.owner !== undefined);
     // A later queued input can already be in history. Only the failed turn's own anchors select its input.
-    const { failed, input } = React.useMemo(() => {
-        const failed = turns?.find(candidate => candidate.status === 'failed'
-            && candidate.lastRuntimeIssue?.occurredAt === issue.occurredAt
-            && candidate.lastRuntimeIssue.code === issue.code);
-        const seq = failed?.transcriptAnchors?.startUserMessageSeq ?? failed?.transcriptAnchors?.userMessageSeqs?.[0];
-        return { failed, input: seq === undefined ? null : Object.values(messages).find(message => message.kind === 'user-text' && message.seq === seq) ?? null };
-    }, [turns, messages, issue]);
-    if (!interaction.canSendMessages || !failed || !address) return null;
-    // The last word of the conversation: a later turn went on from here, also by itself after a limit's reset.
-    const newest = !turns?.some(turn => turn.startedAt > failed.startedAt);
+    const seq = failed.transcriptAnchors?.startUserMessageSeq ?? failed.transcriptAnchors?.userMessageSeqs?.[0];
+    const input = React.useMemo(() => seq === undefined ? null
+        : Object.values(messages).find(message => message.kind === 'user-text' && message.seq === seq) ?? null, [seq, messages]);
+    if (!interaction.canSendMessages) return null;
     if (waiting) return !newest || guest ? null : <View style={styles.actions}>
         <RoundButton testID="transcript-turn-failure-stop-another" size="small" display="default" title={t('planLimit.stopAgent')} action={async () => {
             const { showAgentsLimitSheet } = await import('@/components/plans/limits/AgentsLimitSheet');

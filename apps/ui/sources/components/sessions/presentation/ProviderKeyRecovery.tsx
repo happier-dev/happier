@@ -7,6 +7,12 @@ import { presentProviderRecoveryAction } from '@/providers/connection/errorPrese
 import { dispatchProviderRecoveryAction } from '@/providers/connection/recovery';
 import { t } from '@/text';
 
+/** A Run supplies its recovery placement to its transcript. Undefined means a Session transcript. */
+export const RunProviderKeyRecoveryContext = React.createContext<Readonly<{
+    messageId: string;
+    action: React.ReactNode;
+}> | null | undefined>(undefined);
+
 export function ProviderKeyRecovery({ error, connectionId, machine, serverId, navigate }: Readonly<{
     error: ProviderErrorV1;
     connectionId: ProviderErrorV1['connectionId'] | null;

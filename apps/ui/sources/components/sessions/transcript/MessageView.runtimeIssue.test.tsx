@@ -493,7 +493,7 @@ describe('MessageView runtime failure rows', () => {
         expect(screen.getTextContent()).toContain(reason);
     });
 
-    it('opens the refused connection for the Session owner and hides the action from a participant', async () => {
+    it('opens the refused connection for the Session owner and keeps it off historical notices and participant views', async () => {
         const { MessageView } = await import('./MessageView');
         const { createSessionAccessFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { storage } = await import('@/sync/domains/state/storage');
@@ -503,6 +503,9 @@ describe('MessageView runtime failure rows', () => {
             } } as const;
         const messages = projectPersistedRows([{ id: 'key-failure', data: { type: 'message', message: 'Provider failed' },
             meta: { source: 'runtime', runtimeIssueV1: issue } }]);
+        const failed = { turnId: 'refused', status: 'failed', startedAt: 1_000, updatedAt: 2_000,
+            lastRuntimeIssue: issue } satisfies SessionTurnV1;
+        const completed = { turnId: 'recovered', status: 'completed', startedAt: 3_000, updatedAt: 4_000 } satisfies SessionTurnV1;
         const owner = createSessionFixture({ id: 'key-session', serverId: 'home-a', access: createSessionAccessFixture() });
         const session = { ...owner, metadata: { ...owner.metadata!, providerBindingV1: {
             v: 1 as const, connectionId: 'pc_work', contributionKey: null, connectionRevision: 1,
@@ -514,12 +517,16 @@ describe('MessageView runtime failure rows', () => {
         storage.getState().applySessions([session]);
         const navigate = vi.fn();
         const source = { ...createTestSessionTranscriptSource({ sessionId: session.id, serverId: session.serverId, messages, navigate }),
-            kind: 'app' as const };
+            kind: 'app' as const, useSessionTurns: () => [failed] };
         const row = <MessageView message={messages[0]!} metadata={null} sessionId={session.id} serverId={session.serverId} />;
         const screen = await renderScreen(row, source);
         expect(screen.getTextContent()).toContain('settingsProviders.errors.unauthorizedTitle');
         await screen.pressByTestIdAsync('provider-key-recovery');
         expect(navigate).toHaveBeenCalledWith('/(app)/settings/providers/pc_work?serverId=home-a');
+        const reopened = await renderScreen(row, { ...source, useSessionTurns: () => [failed, completed] });
+        expect(reopened.getTextContent()).toContain('settingsProviders.errors.unauthorizedTitle');
+        expect(reopened.findByTestId('provider-key-recovery')).toBeNull();
+        await reopened.unmount();
         await screen.update(<VisibleSessionStartFailureContext.Provider value={issue}>
             {row}
         </VisibleSessionStartFailureContext.Provider>);
