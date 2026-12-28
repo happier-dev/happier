@@ -21,6 +21,7 @@ import { isDeploymentCandidatePublicationHttpPurposeInTx, isDeploymentWorkspaceL
 import { managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { isAccountEncryptionCurrentnessHttpRead } from './accountEncryptionCurrentnessHttpRead';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, AccountSignInForOtherComputerInputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 
 function readArtifactId(path: string): string | null {
     const match = /^\/v1\/artifacts\/([^/?#]+)$/u.exec(path);
@@ -54,6 +55,11 @@ export async function readDeploymentChildHttpPurposeInTx(tx: Tx, routing: Deploy
 ): Promise<boolean | Readonly<{ artifactContentReference: DeploymentArtifactContentReferenceV1 }>
     | Readonly<{ metadataRead: Readonly<{ environmentId: string; deploymentId?: string; contentCustody: true; liveReferences?: true }> }>> {
     const method = proof.method.toUpperCase();
+    if (proof.path === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1) {
+        const input = AccountSignInForOtherComputerInputSchema.safeParse(proof.body);
+        return method === 'POST' && admittedChild !== undefined && !proof.nativeIncumbentSource
+            && input.success && input.data.machineId === routing.machineId;
+    }
     const readScope = getActionSpec(routing.actionId).deploymentReadScope;
     const matchesDeclaredRead = (actionId: Parameters<typeof getActionSpec>[0], input: unknown): boolean => {
         const { serverTransport, inputSchema } = getActionSpec(actionId);

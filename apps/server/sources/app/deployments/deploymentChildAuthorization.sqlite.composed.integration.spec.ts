@@ -293,6 +293,7 @@ import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protoco
 import { readProjectDeploymentDefaultsInTx } from '@/app/projects/projectDeploymentDefaultsService';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity, xWingPublicKeyFromSeed } from '@/testkit/machineSecretGrantKeys.testkit';
 import { makeOtherComputerSignIn } from '@/testkit/otherComputerSignIn.testkit';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, AccountSignInForOtherComputerOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
@@ -15446,6 +15447,51 @@ describe('deployment children retain their controller Action authority', () => {
         }, { authentication: 'real' });
     });
 
+    it('makes a sign-in only for an active deployment step on the named computer', async () => {
+        const f = await fixture('team', 'account', { contentMode: 'e2ee', separateMemberCustodian: true, separateControllerCustodian: true });
+        const path = ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1;
+        const authenticationEvidence = [{ kind: 'home_method', methodId: 'test-sign-in' }] as const;
+        const signIn = (accountId: string) => auth.createToken(accountId, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user', authenticationEvidence });
+        const child = f.rpc();
+
+        await withAuthenticatedTestApp(registerAccountSignInRoutes, async app => {
+            const controllerToken = await makeOtherComputerSignIn(app, await signIn(f.account.id), f.controller.id);
+            const otherAccountToken = await makeOtherComputerSignIn(app, await signIn(f.controller.accountId), f.controller.id);
+            const otherMachineToken = await makeOtherComputerSignIn(app, await signIn(f.account.id), f.builder.id);
+            const request = (machineId: string, token: string | null = controllerToken, includeAdmission = true) => {
+                const body = { machineId };
+                const headers = includeAdmission ? createExternalActionAuthorizedRequestHeaders({
+                    authorization: f.authorization, effectActionId: f.job.actionId, target: f.authorization.binding.target,
+                    installationId: f.controller.installationId, privateKey: f.controller.keys.secretKey,
+                    deploymentChildExecution: child, method: 'POST', path, body,
+                }) : {};
+                return app.inject({ method: 'POST', url: path, payload: body,
+                    headers: { ...headers, ...(token ? { authorization: `Bearer ${token}` } : {}) } });
+            };
+
+            const made = await request(f.member.id);
+            expect(made.statusCode).toBe(200);
+            const signInToken = AccountSignInForOtherComputerOutputSchema.parse(made.json()).token;
+            const verified = await auth.verifyToken(signInToken);
+            expect(verified?.userId).toBe(f.account.id);
+            expect(verified?.otherComputer?.machineId).toBe(f.member.id);
+            expect(verified?.authority).toBe('account_automation');
+            expect(verified?.authenticationEvidence).toEqual(authenticationEvidence);
+            expect((await request(f.builder.id)).statusCode).toBe(403);
+            expect((await request(f.member.id, otherAccountToken)).statusCode).toBe(403);
+            expect((await request(f.member.id, otherMachineToken)).statusCode).toBe(403);
+            expect((await request(f.member.id, null)).statusCode).toBe(401);
+            const bare = await request(f.member.id, controllerToken, false);
+            expect(bare.statusCode).toBe(403);
+            expect(bare.json()).toEqual({ error: 'present_user_required' });
+            for (const state of ['cancelled', 'succeeded'] as const) {
+                await db.deployment.update({ where: { id: f.receipt.id }, data: { state } });
+                expect((await request(f.member.id)).statusCode, state).toBe(403);
+            }
+        }, { authentication: 'real' });
+    });
+
     // Neither the steering computer nor the requester's sign-in holds an Account key: the live case of a chosen Team member.
     it('runs every deployment step of an encrypted Team member who brought no Account keys on the computers of somebody else', async () => {
         const f = await fixture('team', 'account', { contentMode: 'e2ee', separateMemberCustodian: true, separateBuilderCustodian: true, separateControllerCustodian: true });
@@ -15563,6 +15609,9 @@ describe('deployment children retain their controller Action authority', () => {
                     (packet: unknown, ack: (result: unknown) => void) => triggerSocketHandler(sender, SOCKET_RPC_EVENTS.CALL, packet, ack)));
                 // One admitted request, sealed for the other person's computer that steers it and signs each of its steps.
                 const steer = async (from: typeof f.member) => {
+                    // Each steering computer carries the sign-in issued for that computer.
+                    const steeringCredentials = from === f.controller ? credentials
+                        : { token: await makeOtherComputerSignIn(app, await signIn(f.account.id), from.id), encryption: null };
                     const target = { kind: 'machine' as const, machineId: from.id };
                     const root = { serverIdentityId: serverId, accountId: f.account.id, requestId: crypto.randomUUID(), target,
                         authentication: { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch }, actionId: 'deployments.deploy' as const };
@@ -15578,14 +15627,14 @@ describe('deployment children retain their controller Action authority', () => {
                         acceptedControllerMachineId: from.id, acceptedControllerInstallationId: from.installationId } });
                     const requester = await admitRequesterAccountActionContext({ authorization: sealExternalActionOwnInstallationInvocationV1({
                         authorization: minted, invocationSecret: transport.material.machineKey, randomBytes: nacl.randomBytes,
-                        ...installationRecipientFixture(from.keys, from.installationId) }), credentials,
+                        ...installationRecipientFixture(from.keys, from.installationId) }), credentials: steeringCredentials,
                         serverId, serverIdentityId: serverId, serverHttpBaseUrl: origin, isCurrent: async () => true });
                     if (!requester) throw new Error('Expected the admitted Team requester');
                     requesters.push(requester);
                     const context = { externalActionExecutionAuthorization: requester.authorization, externalActionTarget: target, originalActionEnvelope };
                     return (request: DeploymentChildRpcV1) => {
                         installed = from;
-                        return callExactMachineRpc({ credentials, machineId: request.machineId, serverUrl: origin, method, request,
+                        return callExactMachineRpc({ credentials: steeringCredentials, machineId: request.machineId, serverUrl: origin, method, request,
                             externalAction: { context, effectActionId: request.actionId, installationId: from.installationId, privateKey: from.keys.secretKey } });
                     };
                 };

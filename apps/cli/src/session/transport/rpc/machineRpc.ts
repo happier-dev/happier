@@ -21,6 +21,7 @@ import {
 } from '@/api/machine/machineDataEncryptionKey';
 import { appendStoredEncryptionMaterial, type StoredCredentials } from '@/persistence';
 import { requestOtherComputerSignIn } from '@/api/accountSignInForOtherComputer';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import { isRpcMethodNotAvailableError, readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
@@ -993,7 +994,15 @@ export async function callExactMachineRpc(call: Readonly<{
             const recipient = await loadMachineRowRecipientV1(machineTarget);
             if (!recipient) throw new MachineRpcTargetNotCurrentError(machineId, 'installation_key_unavailable');
             const custodian = machineTarget.access?.custodian;
-            const sealed = await seal({ authorization: transportAuthorization,
+            const childPacket = deploymentSetupExecution;
+            const root = transportAuthorization;
+            const sealed = await seal({ authorization: root,
+              ...(childPacket && deploymentChild && externalAction && isOriginalRequesterSource(externalAction)
+                ? { signOtherComputerSignIn: body => createExternalActionAuthorizedRequestHeaders({
+                    authorization: root, effectActionId: deploymentChild.actionId, target: childPacket.externalActionExecution.target,
+                    installationId: externalAction.installationId, privateKey: externalAction.privateKey,
+                    deploymentChildExecution: childPacket, method: 'POST', path: ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, body,
+                  }) } : {}),
               ...(custodian ? { destinationCustodianAccountId: custodian.accountId } : {}),
               ...(externalAction?.invocation ? { invocation: externalAction.invocation } : {}),
               purpose: { kind: 'machine_rpc', method: params.method, params: request,

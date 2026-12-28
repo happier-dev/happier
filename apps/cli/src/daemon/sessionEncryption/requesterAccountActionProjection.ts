@@ -923,7 +923,8 @@ async function projectAdmittedAccountCustody(
             machineId: recipient?.machineId ?? binding.machineId,
             ownMachine: ownProjectPair || (readRequesterAccountContextTargetOwnerAccountIdV1(request.authorization, purpose)
               ?? request.destinationCustodianAccountId) === stamp.accountId,
-            serverHttpBaseUrl: bootstrap.serverHttpBaseUrl, signal: input.signal });
+            serverHttpBaseUrl: bootstrap.serverHttpBaseUrl, signal: input.signal,
+            signOtherComputerSignIn: request.signOtherComputerSignIn });
           const sealed = sealExternalActionRequesterAccountContextV1({ ...request, credentials,
             ...(projectSource ? { workspaceSyncRows: linkRows, forwardedWorkspaceSyncOpenProof: input.workspaceSyncOpenProof } : {
               ...(input.invocation ? { invocation: input.invocation } : {}),

@@ -372,6 +372,7 @@ import { readDeploymentChildAdmissionInTx, readDeploymentChildMachineReadInTx, i
     type DeploymentChildAdmission, type DeploymentChildMachineRead } from '@/app/deployments/deploymentChildAuthorization';
 import { projectAcceptedDeploymentDomainSecretLaunchAdmissionInTx } from '@/app/deployments/deploymentDomainService';
 import { readDeploymentChildHttpPurposeInTx, readDeploymentChildPeerGrantTarget } from './deploymentChildHttpPurpose';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { isExternalActionManagedResourceAction, readExternalActionManagedAcquireResourceInTx, resolveManagedActionMachineAdmissionInTx, resolveSessionPresetActionMachineAdmissionInTx } from './externalActionManagedAdmission';
 import { resolveManagedNativeCredentialActionMachineAdmissionInTx, type ExternalActionManagedAdmissionContext } from './externalActionManagedNativeAdmission';
 import type { Machine, Prisma } from '@prisma/client';
@@ -2851,11 +2852,13 @@ async function verifyCommon(
                 signer = { machineId: domainAdmission.controller.machineId, installationId: domainAdmission.controller.installationId,
                     custodianAccountId: verified.binding.custodianAccountId };
             } else {
-                // Before sealing the child, its already-authorized controller opens
-                // only the exact recipient codec. This is not receiver/byte authority.
+                // To seal the child, the controller can open its recipient codec or request its sign-in.
+                const readsRecipient = proof.method.toUpperCase() === 'GET' && proof.body === undefined
+                    && proof.path === `/v1/machines/${encodeURIComponent(routing.machineId)}`;
+                const makesRecipientSignIn = proof.method.toUpperCase() === 'POST'
+                    && proof.path === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1;
                 if (packet.archiveOrigin || effectActionId.data !== routing.actionId
-                    || proof.method.toUpperCase() !== 'GET' || proof.body !== undefined
-                    || proof.path !== `/v1/machines/${encodeURIComponent(routing.machineId)}`) return refuseChildHttp('receiver_signature');
+                    || !readsRecipient && !makesRecipientSignIn) return refuseChildHttp('receiver_signature');
                 const controller = await db.machine.findFirst({ where: { id: verified.binding.machineId,
                     accountId: verified.binding.custodianAccountId, installationId: verified.binding.installationId }, select: {
                     installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
@@ -6795,6 +6798,15 @@ export async function verifyExternalActionDomainExecutionRequest(
     if (!verified) return null;
     const refuse = (phase: ExternalActionAuthorizationRefusalPhase, failure?: ActionExecuteFailure, reason?: DeploymentChildHttpRefusalReason) =>
         refuseExternalActionExecutionRequest(phase, proof, failure, { rootActionId: verified.binding.actionId, effectActionId: verified.effectActionId }, reason);
+    if (proof.path === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1) {
+        const packet = proof.deploymentChildExecution;
+        const routing = verified.deploymentChildRouting;
+        return packet && !packet.archiveOrigin && routing && verified.effectActionId === routing.actionId
+            && await readDeploymentChildHttpPurposeInTx(db, routing, {
+                ...proof, nativeIncumbentSource: packet.nativeIncumbentSource,
+            }, verified.deploymentChildAdmission) === true
+            ? verified : refuse('deployment_child_http', undefined, 'child_purpose');
+    }
     const snapshotBatch = readSessionSnapshotBatchHttpDemand(proof);
     if (proof.path === '/v2/sessions/read-batch' && !snapshotBatch) return refuse('verification_purpose');
     // All reachable roots spend the same resolved private phase, including

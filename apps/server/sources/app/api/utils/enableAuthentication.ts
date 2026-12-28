@@ -15,6 +15,7 @@ import { ACCOUNT_DIRECTORY_ERROR_CODES_V1 } from '@happier-dev/protocol/auth/acc
 import { TEAM_LEGACY_CREDENTIAL_REFUSAL_DETAILS_V1 } from '@happier-dev/protocol/teams';
 import { parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { APPROVED_ASK_REPLAY_VERIFY_HEADER_V1, EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -354,8 +355,11 @@ export function enableAuthentication(app: Fastify) {
                 && (requesterVerification.principal.kind === 'restricted_machine' || (restrictedMachineSessionRoute
                     && isMachineCliSignIn({ authTokenKind: requesterVerification.principal.kind,
                         authMachineId: requesterVerification.principal.signIn?.machineId }))) ? requesterVerification.principal : undefined;
+            const makesOtherComputerSignIn = request.routeOptions?.url === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1;
+            const controllerSignIn = makesOtherComputerSignIn && requesterVerification?.status === 'verified'
+                && requesterVerification.principal.otherComputer ? requesterVerification.principal : undefined;
             if (
-                (authHeader !== undefined && !installedPrincipal)
+                (makesOtherComputerSignIn ? !controllerSignIn : authHeader !== undefined && !installedPrincipal)
                 || !executionAuthorization
                 || !machineSignature
                 || !effectActionId
@@ -427,6 +431,12 @@ export function enableAuthentication(app: Fastify) {
                 })
                 : await verifyExternalActionDomainExecutionRequest({ ...proof, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
             if (!verified) return refuseExecution();
+            if (controllerSignIn && (proof.path !== ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1
+                || !verified.deploymentChildAdmission || verified.binding.accountId !== controllerSignIn.accountId
+                || verified.deploymentChildSigner?.machineId !== verified.binding.machineId
+                || verified.deploymentChildSigner?.machineId !== controllerSignIn.otherComputer?.machineId)) {
+                return refuseExecution('verification_purpose');
+            }
             const restrictedAdmission = await admitRestrictedMachineActionRoute(
                 installedPrincipal, verified, request, restrictedMachineSessionRoute,
             );
@@ -458,8 +468,12 @@ export function enableAuthentication(app: Fastify) {
                 stampApiTokenPrincipal(request, verified.principal);
             }
             request.authRestrictedMachine = installedPrincipal?.restrictedMachine;
+            if (controllerSignIn) {
+                request.authOtherComputer = controllerSignIn.otherComputer;
+                request.authTokenAuthenticationEvidence = controllerSignIn.authenticationEvidence;
+            }
             request.authAuthority = narrowCredentialAuthority(verified.effectiveAuthority,
-                installedPrincipal ? "account_automation" : request.headers[AUTHORITY_CEILING_HEADER_V1]);
+                installedPrincipal || controllerSignIn ? "account_automation" : request.headers[AUTHORITY_CEILING_HEADER_V1]);
             if (await isApiTokenRequestOriginDenied(request)) {
                 return sendAuthenticationForbidden(reply, { error: "credential_origin_denied" });
             }

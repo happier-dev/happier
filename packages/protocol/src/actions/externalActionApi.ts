@@ -2568,6 +2568,7 @@ export type ExternalActionRequesterAccountProjectionV1 = Readonly<{
     executorKeyPin?: InstallationKeyPinV1 | null;
     /** Who owns a destination other than the root's own installation, when the Home named them. */
     destinationCustodianAccountId?: string;
+    signOtherComputerSignIn?(body: Readonly<{ machineId: string }>): Readonly<Record<string, string>>;
   }>): Promise<ExternalActionExecutionAuthorizationV1 | null>;
   resolveMachineContentEncryptionContext?(row: MachinePublishedRowV1):
     ExternalActionMachineContentEncryptionContext | Promise<ExternalActionMachineContentEncryptionContext>;
