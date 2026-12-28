@@ -901,8 +901,8 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
 
     const expandPath = React.useCallback((path: string) => {
         if (!collapsedKeys.has(path)) return;
-        toggleCollapsedPreservingWebScroll(path);
-    }, [collapsedKeys, toggleCollapsedPreservingWebScroll]);
+        toggleCollapsed(path);
+    }, [collapsedKeys, toggleCollapsed]);
 
     React.useEffect(() => () => { webScrollRootRef.current = null; }, []);
 

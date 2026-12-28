@@ -1094,6 +1094,27 @@ describe('ChangedFilesReview', () => {
         expect(screen.findAllByType('CodeLinesView' as any)).toHaveLength(2);
     });
 
+    it('keeps the web scroll at a focused folded row after layout', async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 16));
+        const oldWindow = globalThis.window;
+        vi.stubGlobal('window', { ...oldWindow, document: { querySelector: () => null } });
+        flashListScrollableNode.scrollTop = 320;
+        flashListScrollToIndexSpy.mockImplementation(() => { flashListScrollableNode.scrollTop = 1500; });
+        try {
+            await renderChangedFilesReview({
+                allRepositoryChangedFiles: [fileA, fileB, fileC],
+                initialCollapsedPaths: [fileC.fullPath],
+                focusPath: fileC.fullPath,
+            });
+            await act(async () => vi.advanceTimersByTimeAsync(220));
+            expect(flashListScrollToIndexSpy).toHaveBeenCalledWith(expect.objectContaining({ index: 2 }));
+            expect(flashListScrollableNode.scrollTop).toBe(1500);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('restores the web scroll root after collapsing a diff row', async () => {
         vi.useFakeTimers();
         sessionScmDiffFileSpy.mockClear();
