@@ -114,6 +114,20 @@ describe.skipIf(process.platform === 'win32')('Lima Prepare through public Actio
     expect(processCounts).toEqual([['shell', 'list', 'shell', 'list'], ['shell', 'list', 'shell', 'list']]);
   });
 
+  it.each([[4, false], [8, false], [4, true]] as const)('stages a %i MiB CLI archive byte for byte (wrapped: %s)', async (mib, wrapped) => {
+    const bytes = Buffer.alloc(mib * 1024 ** 2, 0xfd);
+    const encoded = bytes.toString('base64');
+    const contentsBase64 = wrapped ? encoded.slice(0, 76) + '\r\n' + encoded.slice(76) + '\n' : encoded;
+    const stageDirectory = join(root, `archive-${mib}-${wrapped}`);
+    const native = boundary({ stageDirectory }), kit = await native.kit();
+    try {
+      expect(await kit.invokeAction('prepare-build', {
+        ...input, input: { ...input.input, cli: { ...input.input.cli, files: [{ path: 'cli.tar.gz', contentsBase64 }] } },
+      }, { surface: 'plugin' })).toMatchObject({ kind: 'ready' });
+      expect(readFileSync(join(stageDirectory, 'cli.tar.gz')).equals(bytes)).toBe(true);
+    } finally { await kit.dispose(); }
+  });
+
   it.each([
     { name: 'traversal', paths: ['../escape'], code: 'LIMA_INVALID_PATH' },
     { name: 'parent creation', paths: ['taken', 'taken/payload'], code: 'lima_preparation_setup_failed' },

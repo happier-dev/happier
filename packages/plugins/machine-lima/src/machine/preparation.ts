@@ -1,7 +1,7 @@
 import { buildMachineProvisionerPreparationInstallScript, quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { Buffer } from 'node:buffer';
 import { posix } from 'node:path';
-import { defineProtocolObject, defineProtocolString, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolObject, defineProtocolString, readPaddedBase64DecodedLength, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas, projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { changeLimaPower, deleteLimaInstance, execLimaGuest, runLimaCommand, type LimaExecutor } from '@happier-dev/plugin-sdk/machine-provisioners/lima';
 import { createLimaProvider, inspectLimaPreparation, limaPreparationMessage, LIMA_PLUGIN_ID, LIMA_PROVISIONER_ID } from './provider.js';
@@ -25,13 +25,12 @@ const reference = <T>(value: T) => ({ contributionRef: { pluginId: LIMA_PLUGIN_I
 const nativeError = (code: string) => Object.assign(new Error(code), { code });
 const stageDirectoryFailureExitCode = 2;
 
-const CANONICAL_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
 const STAGE_BATCH_ARG_LIMIT = 256;
 
 function canonicalizeBase64Payload(value: string): string {
   // Canonical standard base64 uses only [A-Za-z0-9+/=] with no line breaks, so
   // it cannot introduce a here-document terminator and needs no decode/re-encode.
-  return CANONICAL_BASE64_RE.test(value) ? value : Buffer.from(value, 'base64').toString('base64');
+  return readPaddedBase64DecodedLength(value) !== null ? value : Buffer.from(value, 'base64').toString('base64');
 }
 
 function hasFileAncestorConflict(directory: string, parent: string, createdFiles: ReadonlySet<string>): boolean {

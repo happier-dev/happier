@@ -464,6 +464,31 @@ describe('public Lima native leaf', () => {
     expect(statuses).toEqual(['qemu-x86-64', 'qemu-img']);
   });
 
+  it.each(['linux', 'darwin'])('keeps Check available on %s with only the cross-architecture QEMU choice', async hostOS => {
+    const { executor } = processBoundary(() => ({ exitCode: 0, out: 'limactl version 2.1.0', err: '' }),
+      { hostOS, hostArch: 'x86_64', vmTypes: ['qemu'] });
+    const provider = createLimaProvider(executor, 123, async id => id === 'qemu-aarch64' || id === 'qemu-img');
+    expect(await provider.check()).toMatchObject({ available: true, prerequisites: [
+      { requirement: { id: { localId: 'qemu-aarch64' } }, status: 'available' },
+      { requirement: { id: { localId: 'qemu-img' } }, status: 'available' },
+    ] });
+    expect((await provider.options({ ...launch, arch: 'aarch64', vmType: 'qemu' })).base)
+      .toMatchObject({ available: true });
+  });
+
+  it('projects the missing disk-image prerequisite for the selected QEMU guest', async () => {
+    const { executor } = processBoundary(() => ({ exitCode: 0, out: 'limactl version 2.1.0', err: '' }),
+      { hostOS: 'darwin', hostArch: 'aarch64', vmTypes: ['vz', 'qemu'] });
+    const provider = createLimaProvider(executor, 123, async id => id === 'qemu-x86-64');
+    expect(await provider.check()).toMatchObject({ available: true });
+    expect((await provider.options({ ...launch, arch: 'x86_64', vmType: 'qemu' })).base).toMatchObject({
+      available: false, unavailableReason: { code: 'qemu_unavailable' }, prerequisites: [
+        { requirement: { id: { localId: 'qemu-x86-64' } }, status: 'available' },
+        { requirement: { id: { localId: 'qemu-img' } }, status: 'unavailable' },
+      ],
+    });
+  });
+
   it('names the reviewed image by its system and source, never by its whole location', async () => {
     const { executor } = processBoundary(() => ({ exitCode: 0, out: 'limactl version 2.1.0', err: '' }));
     const query = { ...launch, image: 'https://cloud-images.ubuntu.com/releases/noble/release-20260926/ubuntu-24.04-server-cloudimg-amd64.img?x=1' };
