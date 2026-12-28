@@ -63,7 +63,8 @@ export function resolveSupportedLanguageFromTag(languageTag: string): SupportedL
 export function resolveLanguageFromDeviceLocales(): SupportedLanguage {
     if (cachedDeviceLanguage) return cachedDeviceLanguage;
     for (const locale of getDeviceLocales()) {
-        const resolved = normalizeDeviceLanguageCode(locale.languageCode ?? null, locale.languageScriptCode ?? null);
+        const resolved = (locale.languageTag ? resolveSupportedLanguageFromTag(locale.languageTag) : null)
+            ?? normalizeDeviceLanguageCode(locale.languageCode, locale.languageScriptCode);
         if (resolved) {
             cachedDeviceLanguage = resolved;
             return resolved;

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { DeviceLocale } from './deviceLocales';
 
 const mocks = vi.hoisted(() => ({
-    getDeviceLocales: vi.fn(() => [{ languageCode: 'en', languageScriptCode: null, languageTag: 'en-US' }]),
+    getDeviceLocales: vi.fn<() => readonly DeviceLocale[]>(() => [{ languageCode: 'en', languageScriptCode: null, languageTag: 'en-US' }]),
 }));
 
 vi.mock('./deviceLocales', () => ({
@@ -56,9 +57,16 @@ describe('text/i18n device locale resolution', () => {
         expect(mocks.getDeviceLocales).toHaveBeenCalledTimes(1);
     });
 
-    it('paints a cold non-default device locale only after the existing boot readiness owner', async () => {
+    it.each([
+        { tag: 'es', code: 'es', script: null, expected: 'es' },
+        { tag: 'zh-TW', code: 'zh', script: null, expected: 'zh-Hant' },
+        { tag: 'zh-HK', code: 'zh', script: null, expected: 'zh-Hant' },
+        { tag: 'zh-MO', code: 'zh', script: null, expected: 'zh-Hant' },
+        { tag: 'zh-Hans-HK', code: 'zh', script: 'Hans', expected: 'zh-Hans' },
+        { tag: 'zh-@', code: 'zh', script: 'Hant', expected: 'zh-Hant' },
+    ] as const)('paints the $expected translation at cold boot on a $tag device', async ({ tag, code, script, expected }) => {
         vi.resetModules();
-        mocks.getDeviceLocales.mockReturnValue([{ languageCode: 'es', languageScriptCode: null, languageTag: 'es' }]);
+        mocks.getDeviceLocales.mockReturnValue([{ languageCode: code, languageScriptCode: script, languageTag: tag }]);
         try {
             const text = await import('./i18n');
             const { runAppBootSequence } = await import('@/boot/runAppBootSequence');
@@ -73,7 +81,7 @@ describe('text/i18n device locale resolution', () => {
                 restoreSync: null,
                 onReady: () => { firstPaint = { language: text.getPreferredLanguage(), copy: text.t('tabs.inbox') }; },
             });
-            expect(firstPaint).toEqual({ language: 'es', copy: text.getTranslationValue('tabs.inbox', 'es') });
+            expect(firstPaint).toEqual({ language: expected, copy: text.getTranslationValue('tabs.inbox', expected) });
             expect(firstPaint?.copy).not.toBe('Inbox');
             expect(text.t('agentInput.connectedServiceLabel.gemini')).toBe('Google Gemini');
         } finally {
