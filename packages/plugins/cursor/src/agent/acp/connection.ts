@@ -46,6 +46,7 @@ export const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
       }
       switch (turn.stopReason) {
         case 'end_turn':
+          if (turn.isExecutionRun || turn.hasCompletedTool) return null;
           return {
             code: 'cursor_empty_provider_response',
             severity: 'error',

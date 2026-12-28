@@ -54,6 +54,7 @@ it.each([
       expect(await conversation.outcome()).toEqual({ status: 'cancelled', reason: '' });
       await conversation.send('Second message');
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 5_000 });
+      await vendor.say('The second answer.');
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
     } finally {

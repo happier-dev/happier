@@ -2648,7 +2648,7 @@ describe('createPublicAcpSession', () => {
         try {
           if (scope === 'finite') {
             for (const [input, expected] of [
-              ['text', 'run-complete'], ['empty', 'cursor_empty_provider_response'], ['limited', 'acp_turn_failed'],
+              ['text', 'run-complete'], ['empty', 'acp_empty_provider_response'], ['limited', 'acp_turn_failed'],
               ['billing', 'cursor_payment_method_required'],
             ] as const) {
               const run = await openFiniteConversationFixture({
@@ -2682,7 +2682,8 @@ describe('createPublicAcpSession', () => {
                 sessionFork: { conversation: 'supported', protocol: 'acp' },
               });
               for (const [input, expected] of [
-                ['text', 'turn-complete'], ['empty', 'cursor_empty_provider_response'], ['tools', 'cursor_empty_provider_response'],
+                ['text', 'turn-complete'], ['empty', session ? 'cursor_empty_provider_response' : 'acp_empty_provider_response'],
+                ['tools', 'turn-complete'],
                 ['limited', 'acp_turn_failed'], ['cancelled', 'turn-cancelled'], ['refused', 'acp_turn_refused'],
                 ['billing', 'cursor_payment_method_required'], ['billing-followed-by-text', 'turn-complete'],
               ] as const) {

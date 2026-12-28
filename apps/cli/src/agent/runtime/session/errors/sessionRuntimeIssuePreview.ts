@@ -110,6 +110,9 @@ export function presentSessionRuntimeIssueSourcePreview(
   if (source === 'agent_session_error' || source === 'agent_status_error') {
     const terminalPreview = failureCause?.phase === 'turn' && readAcpTerminalPreview(failureCause.providerErrorCode);
     if (terminalPreview) return terminalPreview;
+    if (failureCause?.phase === 'turn' && failureCause.providerErrorCode === 'claude_empty_provider_response') {
+      return 'Claude finished without returning an answer.';
+    }
     if (failureCause?.failureReason === 'plan') {
       return 'Check whether your provider plan has ended or a payment is overdue.';
     }

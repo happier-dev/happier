@@ -450,6 +450,7 @@ function readFailureDiagnosticCode(code: string): string {
         case 'claude_error_during_execution':
         case 'claude_error_max_turns':
         case 'claude_sdk_result_error':
+        case 'claude_empty_provider_response':
         case 'claude_sdk_no_result':
         case 'claude_sdk_stream_error':
         case 'claude_agent_sdk_resume_identity_mismatch':
@@ -853,10 +854,9 @@ function mapResultTranscriptEvent(params: Readonly<{
     sessionId: string;
     sequence: number;
     turnId: string | null;
-    emptyAnswerNotice: boolean;
 }>): ProviderEventMessage | null {
     const text = params.message.structured_output === undefined
-        ? readString(params.message.result) ?? (params.emptyAnswerNotice ? 'Claude finished without returning an answer.' : null)
+        ? readString(params.message.result)
         : JSON.stringify(params.message.structured_output);
     if (!text) return null;
     return ClaudeProviderEventSchema.parse({
@@ -2057,7 +2057,7 @@ export function createClaudeAgentSdkTurnOperations(
         }
     }
 
-    function publishResultEvidence(turn: ResultTurn, publishTranscript = true, emptyAnswerNotice = false): void {
+    function publishResultEvidence(turn: ResultTurn, publishTranscript = true): void {
         const observedAtMs = Date.now();
         publishResultUsage(turn, observedAtMs);
         if (publishTranscript && !(turn.outputLimitReached && turn.message.is_error === true)
@@ -2068,34 +2068,9 @@ export function createClaudeAgentSdkTurnOperations(
                 sessionId: readString(params.happierSessionId) ?? providerSessionId ?? 'claude-agent-sdk',
                 sequence: turn.messageSequence,
                 turnId: activeCompletion === turn.completion && !cancelledQueries.has(turn.turnQuery) ? turn.turnId : null,
-                emptyAnswerNotice,
             });
             if (resultTranscriptEvent) publishRuntimeEvent(resultTranscriptEvent);
         }
-    }
-
-    function completeSuccessfulTurn(
-        turn: ResultTurn,
-        publishTerminal: (event: ClaudeProviderEvent) => void,
-        turnHasPerson: boolean,
-    ): void {
-        // A Run hands its last text on as the result, so a sentence of ours must not stand there.
-        const emptyAnswerNotice = turnHasPerson && !params.executionRunId && turn.message.result === ''
-            && turn.message.stop_reason === 'end_turn' && turn.message.terminal_reason === 'completed';
-        publishResultEvidence(turn, true, emptyAnswerNotice);
-        if (activeQuery === turn.turnQuery) activeQuery = null;
-        releaseActiveTurn(turn.completion);
-        publishSteerAvailability();
-        publishTerminal(ClaudeProviderEventSchema.parse({
-            sessionId: readRuntimeEventSessionId(),
-            emittedAtMs: Date.now(),
-            kind: 'turn-complete',
-            turnId: turn.turnId ?? 'claude-agent-sdk-turn',
-            ...(turn.outputLimitReached ? { outputLimitReached: true } : {}),
-            summary: { agentId: 'claude', result: turn.message.result ?? null },
-        }));
-        reconcileProviderTaskRuntimeActivityForCurrentQuery('foreground-result');
-        turn.completion.resolve();
     }
 
     function completeProviderBackgroundObservation(turnQuery: ClaudeSdkQuery): void {
@@ -3014,7 +2989,38 @@ export function createClaudeAgentSdkTurnOperations(
                         && completedMessageCandidate.sessionId === readClaudeProviderIdentityValue(message.session_id)
                         ? ClaudeSdkUuidSchema.safeParse(completedMessageCandidate.uuid).data
                         : undefined;
-                    completeSuccessfulTurn(resultTurn, event => publishTerminal(event, assistantMessageId), turnHasPerson);
+                    const hadPermissionDenial = Array.isArray(message.permission_denials) && message.permission_denials.length > 0;
+                    const emptyAnswer = turnHasPerson && !publishedTranscriptText && toolCallsById.size === 0
+                        && message.structured_output === undefined && message.result === ''
+                        && message.stop_reason === 'end_turn' && message.terminal_reason === 'completed'
+                        && !hadPermissionDenial && !outputLimitReached;
+                    publishResultEvidence(resultTurn);
+                    if (activeQuery === turnQuery) activeQuery = null;
+                    releaseActiveTurn(completion);
+                    publishSteerAvailability();
+                    if (emptyAnswer) {
+                        const error = new Error('Claude finished without returning an answer.');
+                        publishProviderFailureTerminal({
+                            code: 'claude_empty_provider_response',
+                            source: 'agent_session_error',
+                            preview: error.message,
+                            failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error',
+                                providerErrorCode: 'claude_empty_provider_response' },
+                        });
+                        lastTurnCompletionFailure = error;
+                        completion.reject(error);
+                    } else {
+                        publishTerminal(ClaudeProviderEventSchema.parse({
+                            sessionId: readRuntimeEventSessionId(),
+                            emittedAtMs: Date.now(),
+                            kind: 'turn-complete',
+                            turnId: resultTurn.turnId ?? 'claude-agent-sdk-turn',
+                            ...(outputLimitReached ? { outputLimitReached: true } : {}),
+                            summary: { agentId: 'claude', result: message.result ?? null },
+                        }), assistantMessageId);
+                        completion.resolve();
+                    }
+                    reconcileProviderTaskRuntimeActivityForCurrentQuery('foreground-result');
                     foregroundCompleted = true;
                     if (hasBackgroundTasks) backgroundQueries.add(turnQuery);
                     if (hasBackgroundTasks || waitingTurn?.query === turnQuery || (isRetained && shouldContinueForBackgroundTasks)) continue;

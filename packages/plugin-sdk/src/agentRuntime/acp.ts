@@ -448,6 +448,10 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       stopReason?: string;
       /** At least one chunk in the final segment carried a native message identifier. */
       hasNativeMessageId?: boolean;
+      /** The host attributed a successful native tool result to this turn. */
+      hasCompletedTool?: boolean;
+      /** The host is running this turn on an Execution Run and owns its empty-answer decision. */
+      isExecutionRun?: boolean;
     }>): PluginDiagnosticData | null;
     /** Recognize one native error chunk that the host consumes as a failure when it is the entire final assistant segment of an end_turn answer. */
     projectOutputFailureNotice?(text: string): PluginDiagnosticData | null;

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry.testkit';
+import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 
 import { withCustomAcpEngine } from './acp';
 import { createRunParentSession, openSession, startRun } from './host';
@@ -8,7 +9,7 @@ import { createRunParentSession, openSession, startRun } from './host';
 describe.each([
   ['Session', openSession],
   ['detached kept Run', startRun],
-  ['one-time Run', (engine: Parameters<typeof startRun>[0], text: string) => startRun(engine, text, { bounded: true })],
+  ['one-time Run', (engine: Parameters<typeof startRun>[0], text: string) => startRun(engine, text, { bounded: true, workflowRunId: 'workflow-acp-stop-reason' })],
 ] as const)('ACP stop reasons in a %s', (surface, start) => {
   it('explains a provider refusal', () => withCustomAcpEngine(async engine => {
     const conversation = await start(engine, 'First message');
@@ -20,22 +21,37 @@ describe.each([
     } finally { await conversation.dispose(); }
   }));
 
-  it('explains an empty end_turn while keeping the turn completed', () => withCustomAcpEngine(async engine => {
+  it('settles a silent end_turn according to its surface', () => withCustomAcpEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await engine.vendor.replay!([{ id: '$prompt', result: { stopReason: 'end_turn' } }]);
-      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-      const notice = 'finished without returning an answer';
-      if (surface === 'Session') await vi.waitFor(() => expect(conversation.shown()).toContain(notice), { timeout: 15_000 });
-      // A Run's text is its result; whoever reads it must not take our sentence for the Agent's answer.
-      else expect(conversation.shown()).not.toContain(notice);
+      if ('readRun' in conversation) {
+        expect(await conversation.outcome()).toEqual({ status: 'failed', reason: 'The agent finished without returning an answer.' });
+        if (surface === 'one-time Run') await conversation.waitForRunTerminal();
+        const run = conversation.readRun()!;
+        const input = run.inputTurns!.last!;
+        expect(input).toMatchObject({ state: 'failed', error: { code: 'acp_empty_provider_response' } });
+        expect(input.result).toBeUndefined();
+        if (surface === 'one-time Run') {
+          const observation = await observeWorkflowDetachedExecutionRunInput({
+            runId: run.runId, localInputId: input.inputIds[0]!, get: conversation.readRunResponse,
+          });
+          expect(observation).toMatchObject({
+            kind: 'failed', code: 'acp_empty_provider_response', message: 'The agent finished without returning an answer.',
+          });
+          expect(observation).not.toHaveProperty('result');
+        }
+      } else {
+        expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+        await vi.waitFor(() => expect(conversation.shown()).toContain('The agent finished without returning an answer.'), { timeout: 15_000 });
+      }
       expect(engine.vendor.prompts).toHaveLength(1);
     } finally { await conversation.dispose(); }
   }));
 });
 
-it('completes silent turns without an answer in a Session-owned kept ACP Run', () => withCustomAcpEngine(async engine => {
+it('fails a Session-owned kept ACP Run when its next turn is silent', () => withCustomAcpEngine(async engine => {
   const conversation = await startRun(engine, 'First message', { attached: createRunParentSession(engine) });
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
@@ -47,16 +63,11 @@ it('completes silent turns without an answer in a Session-owned kept ACP Run', (
     await conversation.send('Finish silently');
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
     await engine.vendor.finishTurn();
-    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-    expect(conversation.readRun()).toMatchObject({ status: 'running', inputTurns: { last: { state: 'completed' } } });
-    expect(conversation.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: '' });
-
-    await conversation.send('Answer again');
-    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(3), { timeout: 15_000 });
-    await engine.vendor.say('The next answer');
-    await engine.vendor.finishTurn();
-    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-    expect(conversation.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: 'The next answer' });
+    expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: 'The agent finished without returning an answer.' });
+    expect(conversation.readRun()).toMatchObject({ status: 'failed', inputTurns: {
+      last: { state: 'failed', error: { code: 'acp_empty_provider_response' } },
+    } });
+    expect(conversation.readRun()?.inputTurns?.last?.result).toBeUndefined();
   } finally { await conversation.dispose(); }
 }));
 

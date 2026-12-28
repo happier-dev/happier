@@ -19,10 +19,13 @@ const brokenJson = '{ "deliverables": ["' + 'unfinished JSON '.repeat(600);
 
 describe('the reason a bounded Copilot Run failed', () => {
   it.each([
-    { title: 'redacts and shows a provider refusal', reply: `${refusal} ${secret}`, reason: `${refusal} ${TRANSCRIPT_SECRET_REDACTED}` },
-    { title: 'uses the unreadable-output message for long broken JSON', reply: brokenJson, reason: unreadable },
-    { title: 'uses the unreadable-output message for an empty answer', reply: '', reason: unreadable },
-  ])('$title', async ({ reply, reason }) => {
+    { title: 'redacts and shows a provider refusal', reply: `${refusal} ${secret}`, reason: `${refusal} ${TRANSCRIPT_SECRET_REDACTED}`,
+      code: 'invalid_output', promptCount: 2 },
+    { title: 'uses the unreadable-output message for long broken JSON', reply: brokenJson, reason: unreadable,
+      code: 'invalid_output', promptCount: 2 },
+    { title: 'shows the native failure for an empty answer', reply: '', reason: 'The agent finished without returning an answer.',
+      code: 'acp_empty_provider_response', promptCount: 1 },
+  ])('$title', async ({ reply, reason, code, promptCount }) => {
     // The local peer emits only the recorded answer and its successful ACP stop reason.
     await withRecordedCopilotEngine(() => [
       ...(reply ? [{ update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } }] : []),
@@ -38,11 +41,11 @@ describe('the reason a bounded Copilot Run failed', () => {
         });
         try {
           await run.waitForRunTerminal();
-          expect(engine.vendor.prompts).toHaveLength(2);
+          expect(engine.vendor.prompts).toHaveLength(promptCount);
 
           const response = await run.readAppRun();
           if (!('run' in response)) throw new Error(JSON.stringify(response));
-          expect(response.run).toMatchObject({ status: 'failed', error: { code: 'invalid_output' } });
+          expect(response.run).toMatchObject({ status: 'failed', error: { code } });
           expect.soft(presentExecutionRunFailure(response.run.error)?.message).toBe(reason);
           expect.soft(presentExecutionRunFailureSummary(response.run.error)?.summary).toBe(reason);
           const marker = run.readRunTranscriptSources().rows.flatMap(row =>

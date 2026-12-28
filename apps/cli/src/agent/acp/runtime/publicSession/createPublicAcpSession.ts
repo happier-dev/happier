@@ -288,6 +288,8 @@ type ProjectedBackendMessage = AgentMessage & Readonly<{
   sessionUpdateProjection?: ReturnType<typeof projectAcpSessionUpdate>;
 }>;
 type SteerPermissionInput = Readonly<Pick<AgentSessionSendRequest, 'causalPermissionAuthority' | 'verifiedPresentOwner'>>;
+const ACP_EMPTY_ANSWER_PREVIEW = 'The agent finished without returning an answer.';
+
 type ActiveTurn = {
   turnId: string;
   /** Absent for a turn adopted from a crashed runner: its input was admitted there. */
@@ -308,6 +310,7 @@ type ActiveTurn = {
   /** The whole turn's assistant output, across steers and tool calls, for the output-diagnostic projector. */
   assistantTurnText: string;
   hasVisibleOutput?: true;
+  hasCompletedTool?: true;
   /** Tools whose result this turn already published; a later update of one still belongs to this turn. */
   settledToolCallIds: Set<string>;
   /** Continuations sent for a transient failure of this turn (`resolveRecoverableTurnFailureRetryDecision` budget). */
@@ -1150,12 +1153,24 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     if (outcome?.kind === 'completed' && outcome.stopReason === 'end_turn' && turn.outputFailureNotice) {
       return outcome.diagnostic ?? turn.outputFailureNotice.diagnostic;
     }
-    return outcome?.kind === 'completed' || outcome?.kind === 'refused' || !outcome
-      ? outcome?.diagnostic ?? projectAcpOutputDiagnostic(sessionUpdates, turn.assistantSegment.text, {
-        providerSessionId, turnText: turn.assistantTurnText,
-        ...turn.assistantSegment.hasNativeMessageId && { hasNativeMessageId: true },
-        ...(outcome?.stopReason ? { stopReason: outcome.stopReason } : {}),
-      }) : null;
+    if (outcome && outcome.kind !== 'completed' && outcome.kind !== 'refused') return null;
+    const failure = outcome?.diagnostic ?? projectAcpOutputDiagnostic(sessionUpdates, turn.assistantSegment.text, {
+      providerSessionId, turnText: turn.assistantTurnText,
+      ...turn.assistantSegment.hasNativeMessageId && { hasNativeMessageId: true },
+      ...turn.hasCompletedTool && { hasCompletedTool: true },
+      ...(isRunInteraction ? { isExecutionRun: true } : {}),
+      ...(outcome?.stopReason ? { stopReason: outcome.stopReason } : {}),
+    });
+    if (failure) return failure;
+    if (isRunInteraction && outcome?.stopReason === 'end_turn' && !turn.hasVisibleOutput) {
+      const code = 'acp_empty_provider_response';
+      return { ...diagnostic(code, ACP_EMPTY_ANSWER_PREVIEW),
+        details: { stopReason: outcome.stopReason, failureCause: {
+          phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: code,
+          providerErrorMessage: ACP_EMPTY_ANSWER_PREVIEW,
+        } } };
+    }
+    return null;
   };
   /**
    * Continue, once, a turn the Agent answered with a failure it marks `turnFailureContinuation`
@@ -1300,6 +1315,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           if (turn && turn.turnId === origin?.turnId) turn.settledToolCallIds.add(message.callLocalId);
         }
       }
+      if (turn?.turnId === turnId && message.isError === false) turn.hasCompletedTool = true;
       const toolName = origin?.toolName ?? message.toolName ?? '';
       const subagentSidechainId = origin?.sidechainId ?? resolveSubagentSidechainId(turnId, message.callId, toolName, undefined);
       if (subagentSidechainId) {
@@ -1757,7 +1773,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           // A Run hands its last text on as the result, so a sentence of ours must not stand there.
           if (showEmptyAnswerNotice && stopReason === 'end_turn' && !current.hasVisibleOutput) {
             publish({ kind: 'transcript-message-committed', role: 'assistant', turnId: turn.turnId,
-              messageId: `${turn.turnId}:acp-empty-answer`, text: 'The agent finished without returning an answer.' });
+              messageId: `${turn.turnId}:acp-empty-answer`, text: ACP_EMPTY_ANSWER_PREVIEW });
           }
           if (current.providerCheckpoint !== null && !current.providerCheckpointAmbiguous) {
             publish({

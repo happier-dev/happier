@@ -242,10 +242,19 @@ Ordinary prose, quoted errors and code examples remain assistant content. This
 executable development-source contract requires matching SDK, host and plugin
 source; older hosts do not consume the optional codec.
 
-The same ACP output projector supplies the normalized stop reason and the whole
-turn's assistant text to Cursor. An `end_turn` with no assistant text fails the
-Session or Run with `cursor_empty_provider_response`. A length stop with no
-assistant text keeps its length-stop failure reason.
+The shared ACP host classifies an explicit `end_turn` in a Run with no
+visible output as `acp_empty_provider_response`. A successful native tool
+produces visible activity and keeps the Run input successful. Run consumers get
+the diagnostic reason separately from the result. A generic ACP Session still
+completes a silent turn and shows the existing empty-answer notice. Cursor's
+Session projector preserves its `cursor_empty_provider_response` failure when
+there is neither assistant text nor a successful native tool. It uses the host's
+Run classification for empty endings. Length stops keep their own failure reason.
+
+Claude's SDK turn owner identifies the native empty model result from an explicit
+completed `end_turn` with no answer or tool activity. Native local commands
+such as `/clear` finish with a null stop reason, so their empty result completes
+normally.
 
 Native configuration refusals retain their typed diagnostic through Role policy
 preparation. The host's runtime-issue classifier supplies the same sanitized

@@ -534,14 +534,16 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
       await playToolThenNoLastWord(agent, engine.vendor);
       const outcome = await conversation.outcome();
-      if (agent === 'Cursor') expect(outcome).toMatchObject({ status: 'failed' });
-      else expect(outcome).toEqual(COMPLETED);
-      if (surface === 'one-time Run' && (agent === 'OpenCode' || agent === 'Pi') && 'waitForRunTerminal' in conversation) {
+      expect(outcome).toEqual(COMPLETED);
+      if (agent === 'Claude' || agent === 'Cursor') {
+        expect(observeAppRows(conversation).live().filter(row => row.kind === 'assistant' && row.text.trim())).toEqual([]);
+      }
+      if (surface === 'one-time Run' && ['OpenCode', 'Pi', 'Claude', 'Cursor'].includes(agent) && 'waitForRunTerminal' in conversation) {
         await conversation.waitForRunTerminal();
         const run = conversation.readRun();
         expect(run?.status).toBe('succeeded');
         expect(run?.inputTurns?.last?.result).toEqual({ kind: 'text', value: '' });
-        expect(observeAppRows(conversation).live().filter(row => row.kind === 'assistant')).toEqual([]);
+        expect(observeAppRows(conversation).live().filter(row => row.kind === 'assistant' && row.text.trim())).toEqual([]);
       }
     } finally {
       await conversation.dispose();
@@ -601,7 +603,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     };
 
     const finishWithFixtureAnswer = async (vendor: SimulatedEngine['vendor']) => {
-      if (agent === 'OpenCode' || agent === 'Pi') await vendor.say('The requested work is complete.');
+      if (vendor.acp || agent === 'OpenCode' || agent === 'Pi') await vendor.say('The requested work is complete.');
       await vendor.finishTurn();
     };
 
@@ -742,7 +744,7 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       expect(pending.includes(JSON.stringify(newText).slice(1, -1))).toBe(true);
       await conversation.answer('approved');
       expect(await answer).toBe('allowed');
-      await vendor.finishTurn();
+      await finishWithFixtureAnswer(vendor);
       expect(await conversation.outcome()).toEqual(COMPLETED);
     }, ({ vendor }) => vendor.askForFileEdit ? false : 'the vendor does not use the ACP file-diff frame');
 
