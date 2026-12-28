@@ -1132,6 +1132,13 @@ function createGithubPlugin(): GithubPlugin {
             }],
           }],
         },
+        accountStatusConsent: {
+          notice: {
+            key: 'connectedServices.accountStatusConsent.githubCopilotNotice',
+            fallback: 'Uses your GitHub account in Copilot CLI to read Copilot usage limits.',
+          },
+          learnMoreUrl: 'https://docs.github.com/en/copilot',
+        },
         capabilities: ['scmHostingToken'],
       },
       runtime: githubConnectedAccountRuntime,

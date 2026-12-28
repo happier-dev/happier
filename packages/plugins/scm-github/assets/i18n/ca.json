@@ -1,4 +1,5 @@
 {
+  "connectedServices.accountStatusConsent.githubCopilotNotice": "Fa servir el teu compte de GitHub a la CLI de Copilot per llegir els límits d’ús de Copilot.",
   "forgeCi.jobs.more": "Carrega més tasques",
   "forgeCi.artifacts.more": "Carrega més artefactes",
   "forgeCi.annotations.more": "Carrega més anotacions",

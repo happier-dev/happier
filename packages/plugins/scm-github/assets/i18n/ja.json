@@ -1,4 +1,5 @@
 {
+  "connectedServices.accountStatusConsent.githubCopilotNotice": "Copilot の使用量の上限を確認するため、Copilot CLI で GitHub アカウントを使用します。",
   "forgeCi.jobs.more": "ジョブをさらに読み込む",
   "forgeCi.artifacts.more": "アーティファクトをさらに読み込む",
   "forgeCi.annotations.more": "注釈をさらに読み込む",

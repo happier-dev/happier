@@ -1,4 +1,5 @@
 {
+  "connectedServices.accountStatusConsent.githubCopilotNotice": "在 Copilot CLI 中使用您的 GitHub 帳戶來讀取 Copilot 用量上限。",
   "forgeCi.jobs.more": "載入更多作業",
   "forgeCi.artifacts.more": "載入更多成品",
   "forgeCi.annotations.more": "載入更多註解",

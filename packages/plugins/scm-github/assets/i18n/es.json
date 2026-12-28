@@ -1,4 +1,5 @@
 {
+  "connectedServices.accountStatusConsent.githubCopilotNotice": "Usa tu cuenta de GitHub en la CLI de Copilot para consultar los límites de uso de Copilot.",
   "forgeCi.jobs.more": "Cargar más trabajos",
   "forgeCi.artifacts.more": "Cargar más artefactos",
   "forgeCi.annotations.more": "Cargar más anotaciones",

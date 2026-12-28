@@ -1,4 +1,5 @@
 {
+  "connectedServices.accountStatusConsent.githubCopilotNotice": "Использует ваш аккаунт GitHub в Copilot CLI для получения лимитов использования Copilot.",
   "forgeCi.jobs.more": "Загрузить ещё задания",
   "forgeCi.artifacts.more": "Загрузить ещё артефакты",
   "forgeCi.annotations.more": "Загрузить ещё аннотации",
