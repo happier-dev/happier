@@ -269,7 +269,7 @@ describe('inactive Session in the admitted frame realm', () => {
                     <AppPaneProvider>{children}</AppPaneProvider>
                 </SessionViewerSourceAccountScopeProvider>
             </InjectedAuthProvider>;
-            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1' } }}
+            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1', serverId: endpointUrl } }}
                 pathname="/session/s1" focused visible navigation={navigation}>
                 <SessionView id="s1" routeServerId="https://session-pane.test" presentation={{ kind: 'embedded', composer: 'auto', attachments: false, navigation: 'none' }} />
             </DestinationInstanceHost>, { wrapper: Wrapper });
@@ -411,7 +411,7 @@ describe('inactive Session in the admitted frame realm', () => {
             await sync.fetchPendingMessages('s1', undefined, undefined, { accountLifetime: lifetime });
             const rowsWhileHomeIsEmpty = storage.getState().sessionPending.s1?.messages;
             queue.push(waiting);
-            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1' } }}
+            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1', serverId: endpointUrl } }}
                 pathname="/session/s1" focused visible navigation={{ push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn() }}>
                 <SessionView id="s1" routeServerId={endpointUrl} presentation={{ kind: 'embedded', composer: 'auto', attachments: false, navigation: 'none' }} />
             </DestinationInstanceHost>, { wrapper: ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>
@@ -461,7 +461,7 @@ describe('inactive Session in the admitted frame realm', () => {
             const binding = resolveAdmittedEmbedServerCredentialAccountScope(endpointUrl);
             if (binding.kind !== 'bound' || !binding.lifetime) throw new Error('Frame admission has no current lifetime');
             const lifetime = binding.lifetime;
-            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1' } }}
+            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1', serverId: endpointUrl } }}
                 pathname="/session/s1" focused visible navigation={{ push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn() }}>
                 <SessionView id="s1" routeServerId={endpointUrl} presentation={{ kind: 'embedded', composer: 'auto', attachments: false, navigation: 'none' }} />
             </DestinationInstanceHost>, { wrapper: ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>
@@ -511,7 +511,7 @@ describe('inactive Session in the admitted frame realm', () => {
             const binding = resolveAdmittedEmbedServerCredentialAccountScope(endpointUrl);
             if (binding.kind !== 'bound' || !binding.lifetime) throw new Error('Frame admission has no current lifetime');
             const lifetime = binding.lifetime;
-            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1' } }}
+            screen = await renderScreen(<DestinationInstanceHost tabId="frame-session" ref={{ kind: 'session', params: { id: 's1', serverId: endpointUrl } }}
                 pathname="/session/s1" focused visible navigation={{ push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn() }}>
                 <SessionView id="s1" routeServerId={endpointUrl} presentation={{ kind: 'embedded', composer: 'auto', attachments: false, navigation: 'none' }} />
             </DestinationInstanceHost>, { wrapper: ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={credentials}>
