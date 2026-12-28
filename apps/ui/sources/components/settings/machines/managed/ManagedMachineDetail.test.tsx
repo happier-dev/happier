@@ -1306,7 +1306,7 @@ describe('managed Machine detail', () => {
         });
         if (active) {
             const { consequence } = screen.findByType(ManagedMachinePolicySection).props.keep;
-            const effect = keepsWorkspace ? 'workspace files stay on Studio' : 'it and its disk are deleted';
+            const effect = keepsWorkspace ? 'Files in volumes or folders on Studio stay there. Files stored only in the container are lost.' : 'it and its disk are deleted';
             expect(consequence!({ kind: 'unused', afterMs: 3_600_000, effect: 'delete' })).toContain(effect);
             expect(consequence!({ kind: 'deadline', at: 1_800_000_000_000, effect: 'delete' })).toContain(effect);
             await screen.unmount();
@@ -1314,7 +1314,7 @@ describe('managed Machine detail', () => {
         }
         if (alreadyDeleted) {
             expect(screen.getTextContent(screen.findByTestId('managed-machine.ended-record')!)).toContain(keepsWorkspace
-                ? 'workspace files stay on Studio' : t('managedPower.endedRecord'));
+                ? 'Files in volumes or folders on Studio stay there. Files stored only in the container are lost.' : t('managedPower.endedRecord'));
         }
         const press = (testID: string) => screen.tree.findAll(node => node.props?.testID === testID && typeof node.props.onPress === 'function')[0];
         if (notFound) {
@@ -1336,7 +1336,7 @@ describe('managed Machine detail', () => {
             await flushHookEffects({ cycles: 10 });
             // Nothing is deleted at the provider and nothing works there any more: the review says what Delete still ends.
             expect(screen.getTextContent(screen.findByTestId('managed-machine.delete-decision.footnote')!)).toContain(keepsWorkspace
-                ? 'workspace files stay on Studio' : t('managedMachines.dependencies.helpEnded'));
+                ? 'Files in volumes or folders on Studio stay there. Files stored only in the container are lost.' : t('managedMachines.dependencies.helpEnded'));
             expect(screen.getTextContent()).not.toContain(t('managedMachines.dependencies.help', { name: machine.launch.name }));
             expect(screen.findByTestId('managed-machine.delete-work-warning')).toBeNull();
             await act(async () => press('managed-machine.delete-confirm')!.props.onPress());
@@ -5844,6 +5844,8 @@ describe('managed Machine detail', () => {
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.rebuild-effect.host:0').length,
             JSON.stringify(screen.tree.findAll(node => node.props?.testID === 'managed-machine.control-error').map(node => node.props.diagnosticCode))).toBeGreaterThan(0);
         expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.rebuild-effect.child:1').length).toBeGreaterThan(0);
+        expect(screen.getTextContent(screen.findByTestId('managed-machine.rebuild-decision.footnote')!))
+            .toContain('Files stored only in the container are lost.');
         const confirm = screen.tree.findAll(node => node.props?.testID === 'managed-machine.rebuild-confirm' && typeof node.props.onPress === 'function')[0];
         await act(async () => confirm!.props.onPress());
         await waitForHomeGovernance(async () => {

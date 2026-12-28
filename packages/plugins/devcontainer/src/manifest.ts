@@ -282,7 +282,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         catch (error) { return { kind: 'unknown' as const, code: code(error) }; }
       } },
     destroy: { ...defaults, title: { key: 'plugins.devcontainer.actions.destroy', fallback: 'Delete exact Devcontainer installation' }, dangerLevel: 'destructive',
-      confirmation: { title: { key: 'plugins.devcontainer.text.deleteDevcontainer', fallback: 'Delete Devcontainer' }, body: { key: 'plugins.devcontainer.text.deletesThisContainerPreservingBindMountedSources', fallback: 'Deletes this container, preserving bind-mounted sources and named volumes.' }, confirmLabel: { key: 'bundledPlugins.shared.delete', fallback: 'Delete' } },
+      confirmation: { title: { key: 'plugins.devcontainer.text.deleteDevcontainer', fallback: 'Delete Devcontainer' }, body: { key: 'plugins.devcontainer.text.deletesThisContainerPreservingBindMountedSources', fallback: 'Deletes this container. Files in volumes or folders on the computer stay there. Files stored only in the container are lost.' }, confirmLabel: { key: 'bundledPlugins.shared.delete', fallback: 'Delete' } },
       inputSchema: DEVCONTAINER_RECONCILIATION_SCHEMAS.destroyInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
         const operation = 'resource' in input ? input.resource : input.nativeOperation;
@@ -298,7 +298,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         catch (error) { return { kind: 'unknown' as const, code: code(error) }; }
       } },
     rebuild: { ...defaults, title: { key: 'plugins.devcontainer.actions.rebuild', fallback: 'Rebuild exact Devcontainer installation' }, dangerLevel: 'destructive',
-      confirmation: { title: { key: 'plugins.devcontainer.text.rebuildDevcontainer', fallback: 'Rebuild Devcontainer' }, body: { key: 'plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed', fallback: 'Replaces this container and runs the reviewed host and child setup hooks.' }, confirmLabel: { key: 'plugins.devcontainer.text.rebuild', fallback: 'Rebuild' } },
+      confirmation: { title: { key: 'plugins.devcontainer.text.rebuildDevcontainer', fallback: 'Rebuild Devcontainer' }, body: { key: 'plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed', fallback: 'Replaces this container and runs the reviewed host and child setup hooks. Files in volumes or folders on the computer stay there. Files stored only in the container are lost.' }, confirmLabel: { key: 'plugins.devcontainer.text.rebuild', fallback: 'Rebuild' } },
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.rebuildInput, resultSchema: DEVCONTAINER_ROLE_SCHEMAS.rebuildResult,
       async run(input, context) { return (await provider(context, input.resource)).rebuild(input.resource, input.reviewedEffectDigest, input.guestHome); } },
     reconcile: { ...defaults, title: { key: 'plugins.devcontainer.actions.reconcile', fallback: 'Observe Devcontainer replacement' }, dangerLevel: 'safe',

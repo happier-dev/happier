@@ -945,8 +945,9 @@ stays on the child. Independent child storage is a separate workspace. Changed
 native identity, missing roots or an unavailable bind controller stop preparation
 before copying or launching; Happier does not silently create another mirror.
 
-Stop retains source and volumes. Rebuild replaces the container without deleting
-bind sources or external volumes and requires fresh enrollment. Session history
+Stop retains source and volumes. Delete and Rebuild remove the container. Files
+in volumes or folders on the host computer stay there. Files stored only in the
+container are lost. Rebuild requires fresh enrollment. Session history
 and drafts remain. Rebuild does not move running sessions, and you can continue
 an existing session on the replacement. An uncertain native result needs
 inspection of that same managed resource before retrying.
