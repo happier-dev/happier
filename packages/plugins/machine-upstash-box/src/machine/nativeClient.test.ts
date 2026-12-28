@@ -1,5 +1,8 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
+import { PLUGIN } from '../manifest.js';
 import { createUpstashBoxNativeClient } from './nativeClient.js';
+import { RECONCILIATION } from './schemas.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,6 +38,22 @@ function vendor() {
   };
   return { home, calls, request, dto, loseCreate() { lost = true; }, deferDelete() { deleting = true; }, deleted() { present = false; }, fail() { unavailable = true; }, cleanup() { rmSync(home, { recursive: true, force: true }); } };
 }
+
+function createAcquisitionKit(fetcher: typeof fetch) {
+  const services = {
+    connectedAccounts: { async materialize() {
+      return { kind: 'httpHeaders', headers: { 'x-box-api-key': 'fixture-token' } };
+    } },
+    http: { async request({ url, method, headers, body }, options) {
+      const response = await fetcher(url, { method, headers, signal: options?.signal,
+        body: body === undefined ? undefined : new TextDecoder().decode(body) });
+      return { status: response.status, finalUrl: url, headers: Object.fromEntries(response.headers),
+        body: new Uint8Array(await response.arrayBuffer()) };
+    } },
+  } satisfies PluginTestServicesFixture;
+  return createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services });
+}
+
 describe('Upstash Box HTTP qualification', () => {
   it('creates UUID-named resources within the vendor label length contract', async () => {
     const managedId = 'd01a3c52-a353-4ed8-9859-b8a2efc4bdcd';
@@ -144,15 +163,44 @@ describe('Upstash Box HTTP qualification', () => {
       expect(v.calls.filter(c=>c.method==='DELETE')).toHaveLength(1);
     } finally { v.cleanup(); }
   });
-  it('recovers interrupted create by its captured name and no replacement allocation', async () => {
-    const v = vendor();
+  it('rejects a definite Upstash Box create refusal', async () => {
+    const request: typeof fetch = async (input, init) => {
+      expect(new URL(String(input)).pathname).toBe('/v2/box');
+      expect(init?.method).toBe('POST');
+      return new Response(null, { status: 403 });
+    };
+    const kit = await createAcquisitionKit(request);
     try {
-      v.loseCreate();const client=createUpstashBoxNativeClient(v.request);const result=await client.acquire(launch,'managed');
-      expect(result.kind).toBe('pending');if(result.kind!=='pending')throw new Error('No retained acquisition');
-      expect(await client.recover(result.nativeOperationRef.value)).toMatchObject({kind:'bound',resource:{value:resource}});
+      expect(await kit.invokeAction('acquire', { launch, managedId: 'managed' }, { surface: 'plugin' }))
+        .toMatchObject({ kind: 'rejected' });
+    } finally { await kit.dispose(); }
+  });
+  it.each(['lost response', 429])('recovers interrupted create by its captured name and no replacement allocation (%s)', async failure => {
+    const v = vendor();
+    if (failure === 'lost response') v.loseCreate();
+    let rateLimitRead = true;
+    const request: typeof fetch = async (input, init) => {
+      const response = await v.request(input, init);
+      if (init?.method === 'POST' && new URL(String(input)).pathname === '/v2/box') {
+        return new Response(null, { status: 429 });
+      }
+      if (rateLimitRead) {
+        rateLimitRead = false;
+        return new Response(null, { status: 429 });
+      }
+      return response;
+    };
+    const kit = await createAcquisitionKit(request);
+    try {
+      const result = RECONCILIATION.result.parse(
+        await kit.invokeAction('acquire', { launch, managedId: 'managed' }, { surface: 'plugin' }));
+      expect(result.kind).toBe('pending');
+      if (result.kind !== 'pending') throw new Error('No retained acquisition');
+      expect(await kit.invokeAction('reconcile', { nativeOperation: result.nativeOperationRef.value }, { surface: 'plugin' })).toEqual(result);
+      expect(await kit.invokeAction('reconcile', { nativeOperation: result.nativeOperationRef.value }, { surface: 'plugin' })).toMatchObject({kind:'bound',resource:{value:resource}});
       expect(v.calls.filter(c=>c.method==='POST'&&c.path==='/v2/box')).toHaveLength(1);
       expect(v.calls[0]?.body).toMatchObject({keep_alive:false,labels:['happier-managed']});
-    } finally { v.cleanup(); }
+    } finally { await kit.dispose(); v.cleanup(); }
   });
   it('settles vendor failures unavailable, redacts details and never converts uncertainty to absence', async()=>{
     const v=vendor();try {v.fail();const client=createUpstashBoxNativeClient(v.request);

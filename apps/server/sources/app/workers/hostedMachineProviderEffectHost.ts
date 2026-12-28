@@ -490,16 +490,21 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
 async function acquireHostedSandbox(input: SandboxProvisionInput, { context, provisioner, invoke }: OpenedProvisioner,
     choices: SandboxProvisionInput['choices'] | ManagedMachinePresetPreparationExecutionV1['launch']['choices'], allowContinuation: boolean, execution?: ManagedMachinePresetPreparationExecutionV1) {
     const server = input.guest?.server;
-    const report = async (value: unknown, previous?: AcquireResultV1) => {
+    const report = async (value: unknown, recovery?: { previous?: AcquireResultV1 }) => {
         const result = AcquireResultV1Schema.parse(value);
-        if (!sameStrictJsonValue(result, previous)) await input.reportResult(result, ...(execution ? [execution] : []));
+        if (recovery && result.kind === 'rejected' && result.code !== 'managed_not_found') {
+            // Only the provider's exact not-found settles a submitted create. Any other refused read keeps its handle, if one was reported.
+            if (recovery.previous) return recovery.previous;
+            throw new PluginError({ code: result.code });
+        }
+        if (!sameStrictJsonValue(result, recovery?.previous)) await input.reportResult(result, ...(execution ? [execution] : []));
         return result;
     };
     const recoverByCorrelation = async (previous: AcquireResultV1 | undefined) => {
         if (!provisioner.reconciliation?.action || !input.requestId) throw new PluginError({ code: 'provider_unavailable' });
         return await report(await invoke(provisioner.reconciliation.action, { correlation: {
             managedId: input.managedId, requestId: input.requestId, launch: choices,
-        } }), previous);
+        } }), { previous });
     };
     const acquireAction = provisioner.actions?.acquire;
     if (!acquireAction) throw new PluginError({ code: 'provider_unavailable' });
@@ -520,7 +525,7 @@ async function acquireHostedSandbox(input: SandboxProvisionInput, { context, pro
             if (!provisioner.reconciliation?.action) throw new PluginError({ code: 'provider_unavailable' });
             await context.services.machineProvisioners.waitForNativeObservation();
             result = await report(await invoke(provisioner.reconciliation.action,
-                { nativeOperation: result.nativeOperationRef.value }), result);
+                { nativeOperation: result.nativeOperationRef.value }), { previous: result });
         }
     }
     if (result.kind === 'rejected') throw new ManagedMachineNativeRefusal(result.code);

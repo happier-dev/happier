@@ -92,20 +92,23 @@ export function createRailwayPreparationClient(request: typeof fetch, signal?: A
     const definition = RailwayPreparationInputSchema.parse(input.input);
     let operation: Operation = { operationId: text.parse(input.operationId), environmentId: definition.launch.choices.environmentId };
     try {
-      let acquisition = await native.acquire(definition.launch.choices, operation.operationId, allocated => {
+      let startupFailure: string | undefined;
+      const onAllocated = (allocated: RailwayResource, failure?: string) => {
         operation = { ...operation, sandboxId: allocated.sandboxId };
-      });
+        startupFailure = failure;
+      };
+      let acquisition = await native.acquire(definition.launch.choices, operation.operationId, onAllocated);
       while (acquisition.kind === 'pending') {
         const retained = acquisition.nativeOperationRef.value;
         if (retained.kind !== 'acquire' || !retained.sandboxId) return unknown(operation, 'railway_preparation_create_unconfirmed');
         operation = { ...operation, sandboxId: retained.sandboxId };
         await waitForNativeObservation();
-        acquisition = await native.recover(retained);
+        acquisition = await native.recover(retained, onAllocated);
       }
       if (acquisition.kind === 'rejected') return operation.sandboxId ? unknown(operation, acquisition.code) : { kind: 'refused', code: acquisition.code };
       if (acquisition.kind !== 'bound') return unknown(operation, operation.sandboxId && acquisition.kind === 'unknown' ? acquisition.recovery.reason : 'railway_preparation_create_unconfirmed');
+      if (startupFailure) return unknown(operation, startupFailure);
       const guest = acquisition.resource.value;
-      operation = { ...operation, sandboxId: guest.sandboxId };
       // preparationGuest advertises Linux/x64. Verify the allocated native guest
       // before transferring or running that target's credential-free payload.
       const platform = (await exec(guest, ['sh', '-c', 'uname -s; uname -m'], 'railway_preparation_guest_unconfirmed')).trimEnd();

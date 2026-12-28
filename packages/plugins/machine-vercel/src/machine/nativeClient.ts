@@ -217,7 +217,7 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       ...(created.nativeCause ? { nativeCause: created.nativeCause } : {}) };
     if (created.kind === 'absent') return { kind: 'rejected', code: 'provider_unavailable',
       ...(created.nativeCause ? { nativeCause: created.nativeCause } : {}) };
-    if (created.kind === 'refused' && isMachineProvisionerCreateRefusal(created.httpStatus, [409])) return { kind: 'rejected',
+    if (created.kind === 'refused' && isMachineProvisionerCreateRefusal(created.httpStatus, [409, 429])) return { kind: 'rejected',
       code: created.code === 'vercel_http_400' || created.code === 'vercel_http_422' ? 'invalid_request' : 'provider_unavailable',
       ...(created.nativeCause ? { nativeCause: created.nativeCause } : {}) };
     const decoded = decodeNative(created, operation.data);

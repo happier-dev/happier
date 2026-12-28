@@ -286,6 +286,18 @@ describe('Modal public machine provisioner roles', () => {
     expect(client.images.fromRegistry).not.toHaveBeenCalled();
   });
 
+  it('binds the exact created sandbox when its first read is rate limited', async () => {
+    const { roles, client, sandbox } = boundary();
+    vi.mocked(sandbox.poll).mockRejectedValueOnce(Object.assign(new Error('rate limited'), {
+      '@@nice-grpc:ClientError': true, code: 8,
+    }));
+    expect(await roles.acquire({ launch, managedId: 'managed-retained' }))
+      .toMatchObject({ kind: 'bound', resource: { value: resource } });
+    expect(await roles.inspect({ resource })).toMatchObject({ availability: 'present', power: 'running' });
+    expect(client.sandboxes.fromId).toHaveBeenCalledWith(resource.sandboxId);
+    expect(client.sandboxes.create).toHaveBeenCalledOnce();
+  });
+
   it('recovers a dropped native allocation by the retained App and managed tag without another purchase', async () => {
     const { roles, client, sandbox } = boundary();
     vi.mocked(client.sandboxes.list).mockImplementation(async function* () { yield sandbox; });

@@ -56,7 +56,7 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
       if (native.status === 'active') seedGuest(native.id, native.access_token, native.routing_hint);
       return { kind: 'bound', resource: { ...reference({ sandboxId: native.id, name: native.name, managedId }), origin: 'created' as const } };
     } catch (error) { return projectMachineProvisionerActionFailure(error, () => {
-      if (error instanceof NativeError && isMachineProvisionerCreateRefusal(error.status, [409])) return { kind: 'rejected', code: error.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable' };
+      if (error instanceof NativeError && isMachineProvisionerCreateRefusal(error.status, [409, 429])) return { kind: 'rejected', code: error.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable' };
       // An interrupted POST may already have allocated paid resources. Recover by metadata, never repurchase.
       return pending(operation);
     }); }

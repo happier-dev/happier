@@ -118,12 +118,15 @@ describe('Railway preparation through public Actions', () => {
     } finally { await kit.dispose(); vendor.cleanup(); }
   });
 
-  it('retains a validated paid guest identity even when create reports FAILED instead of running', async () => {
-    const vendor = railwayVendor(); vendor.setStatus('FAILED');
-    const kit = await kitFor(vendor.request);
+  it.each(['create', 'read'])('retains the paid guest identity and stops preparation when %s reports FAILED', async (step) => {
+    const vendor = railwayVendor();
+    vendor.setStatus(step === 'create' ? 'FAILED' : 'CREATING');
+    const kit = await kitFor(vendor.request, async () => { vendor.setStatus('FAILED'); });
     try {
       const result = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', buildInput(vendor), { surface: 'plugin' }));
       expect(result).toMatchObject({ kind: 'unknown', code: 'railway_sandbox_failed', nativeOperationRef: { value: { sandboxId: 'sandbox-one' } } });
+      expect(vendor.calls.filter(call => call.query.includes('sandboxCreate('))).toHaveLength(1);
+      expect(vendor.calls.some(call => call.query.includes('sandboxExec('))).toBe(false);
       if (result.kind !== 'unknown') throw new Error('Missing validated guest identity');
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: result.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(vendor.present).toBe(false);

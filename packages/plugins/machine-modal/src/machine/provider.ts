@@ -69,10 +69,10 @@ export function createModalNativeProvider(client: ModalNativeClient) {
   async function acquiredSandbox(appId: string, sandbox: ModalSandboxHandle): Promise<Readonly<{ ok: true; resource: ModalResourceV1 }> | Failure> {
     const resource = { appId, sandboxId: sandbox.sandboxId };
     const observed = await observe(resource, sandbox);
-    return observed.state === 'running' ? { ok: true, resource }
-      : { ok: false, code: 'modal_acquisition_unknown',
-        ...(observed.state === 'unknown' && observed.nativeCause ? { nativeCause: observed.nativeCause }
-          : observed.state === 'ended' || observed.state === 'absent' ? { nativeCause: { localCause: 'native_lease_ended' } as const } : {}) };
+    // A failed readiness read cannot erase an identity returned by create or tag recovery.
+    return observed.state === 'ended'
+      ? { ok: false, code: 'modal_acquisition_unknown', nativeCause: { localCause: 'native_lease_ended' } }
+      : { ok: true, resource };
   }
 
   async function liveSandbox(resource: ModalResourceV1): Promise<ModalSandboxHandle | Failure> {

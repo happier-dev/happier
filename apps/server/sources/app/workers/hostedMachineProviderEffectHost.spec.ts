@@ -313,7 +313,7 @@ describe('managed provider effect host', () => {
         expect(materialize).toHaveBeenCalledOnce();
     });
 
-    it.each(['bound', 'cancelled'] as const)('lets the native operation settle as %s at the former cutoff', async outcome => {
+    it.each(['bound', 'bound after a rejected read', 'gone', 'cancelled'] as const)('lets the native operation settle as %s at the former cutoff', async outcome => {
         vi.useFakeTimers();
         try {
             const controller = new AbortController();
@@ -322,6 +322,7 @@ describe('managed provider effect host', () => {
             const bound = { kind: 'bound', resource: nativeRef({ sandboxId: 'late' }) };
             const reports = vi.fn(reportResult);
             let observations = 0;
+            const acquire = vi.fn(async () => pending);
             const provision = runManagedMachineProviderSandboxProvision({ ...policy, signal: controller.signal,
                 bindMaterializer: () => policy.materialize, choices: {}, managedId: 'managed-late', reportResult: reports,
                 fetch: vi.fn<typeof globalThis.fetch>(), plugin: {
@@ -330,10 +331,14 @@ describe('managed provider effect host', () => {
                         bootstrapTransport: { kind: 'native', exec: 'exec' },
                     }] } },
                     activateAccount(api) {
-                        api.actions.register('acquire', async () => pending);
+                        api.actions.register('acquire', acquire);
                         api.actions.register('reconcile', async () => {
                             observations++;
                             if (observations === 20 && outcome === 'cancelled') controller.abort();
+                            if (observations === 1 && outcome === 'bound after a rejected read') {
+                                return { kind: 'rejected', code: 'provider_unavailable' };
+                            }
+                            if (observations === 2 && outcome === 'gone') return { kind: 'rejected', code: 'managed_not_found' };
                             return observations === 21 ? bound : pending;
                         });
                         api.actions.register('exec', async () => guestAnswer(guestFacts(key)));
@@ -342,7 +347,11 @@ describe('managed provider effect host', () => {
             });
             const settled = Promise.allSettled([provision]);
             await vi.runAllTimersAsync();
-            if (outcome === 'cancelled') {
+            expect(acquire).toHaveBeenCalledOnce();
+            if (outcome === 'gone') {
+                expect(await settled).toMatchObject([{ status: 'rejected', reason: { code: 'managed_not_found' } }]);
+                expect(observations).toBe(2);
+            } else if (outcome === 'cancelled') {
                 expect(await settled).toMatchObject([{ status: 'rejected', reason: { code: 'cancelled' } }]);
                 expect(observations).toBe(20);
                 expect(reports.mock.calls).toEqual([[pending]]);
