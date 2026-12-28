@@ -1809,6 +1809,45 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
+    it('saves and reopens a keyed custom connection on the addressed Home', async () => {
+        await account.publishMachines(foreignServerId, [createMachineFixture({
+            ...machine, id: 'machine-b', activeAt: Date.now(),
+        })]);
+        await account.selectMachine(foreignServerId, 'machine-b');
+        const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
+        const template = buildCustomProviderTemplate({
+            ...createCustomProviderDraft('openai-responses'), name: 'Gateway', baseUrl: 'https://gateway.example/v1',
+        });
+        const bindings = { account: { apiKey: 'happier:shared-secret:v1:foreign-provider-key' } };
+        const foreign = installProviderConnectionsCatalogHttpBoundary({
+            home: account.home, serverId: foreignServerId,
+            catalog: ProviderConnectionsCatalogV1Schema.parse({
+                ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+                connections: [{
+                    v: 1, id: connectionId, role: 'named', displayName: 'Gateway', displayNameMode: 'custom',
+                    revision: 1, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template },
+                }],
+                secretBindingsByConnectionId: { [connectionId]: bindings },
+            }),
+        });
+        const { ProviderCustomConnectionEditScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={connectionId} />);
+        const url = (view: RenderedScreen) => findComposite(view, 'settings-provider-authoring-base-url', 'onChangeText');
+        await waitForHomeGovernance(() => expect(url(screen)?.props.value).toBe('https://gateway.example/v1'));
+        expect(screen.findByTestId('settings-provider-authoring-api-key.choose')).toBeNull();
+        await React.act(async () => url(screen)!.props.onChangeText('https://updated.example/v1'));
+        expect(findComposite(screen, 'settings-provider-authoring-save', 'onPress')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(foreign.writes).toBe(1));
+        expect(foreign.catalog.secretBindingsByConnectionId[connectionId]).toEqual(bindings);
+        expect(stored.writes).toBe(0);
+        await screen.unmount();
+        const reopened = await renderScreen(<ProviderCustomConnectionEditScreen connectionId={connectionId} />);
+        await waitForHomeGovernance(() => expect(url(reopened)?.props.value).toBe('https://updated.example/v1'));
+        expect(reopened.findAllByType(Item).find(row =>
+            row.props.title === 'settingsProviders.authoring.requiresApiKey')?.props.rightElement.props.value).toBe(true);
+    });
+
     it('progressively reveals all advanced protocol endpoints without a modal', async () => {
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);

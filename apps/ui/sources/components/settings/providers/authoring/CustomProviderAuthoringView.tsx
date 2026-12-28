@@ -89,7 +89,7 @@ export function CustomProviderAuthoringView(props: Readonly<{
     const { draft } = model;
     const hosted = React.useContext(AddDialogHostContext);
     const { theme } = useUnistyles();
-    const saveBlocked = draft.requiresApiKey && !model.savedSecretSelectionEnabled;
+    const saveBlocked = !model.editing && draft.requiresApiKey && !model.savedSecretSelectionEnabled;
     // A failed test shows once, with its recovery, in the problem section below the header.
     const probeResult = model.probeError || model.editing
         ? null
