@@ -16,7 +16,18 @@ import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protoc
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { setServerReachabilityNetworkAllowed } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { resetServerReachabilitySupervisors, setServerReachabilityNetworkAllowed } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+
+let certificateHome: string | null = null;
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({ homeClientCertificateNative: {
+    async prepareBinding(origin: string) {
+        return origin === certificateHome ? { status: 'ready', bindingId: 'approved' } : { status: 'unbound' };
+    },
+    async startEndpoint() { return { handle: 'protected-home', port: 49_164, capability: 'local-only' }; },
+    async stopEndpoint() {},
+    async isEndpointListening() { return true; },
+} }));
 
 // Compile the real Sync graph outside individual case IO budgets, with its
 // canonical SDK transport boundary installed before importing the singleton.
@@ -91,6 +102,7 @@ async function publishOrdinaryEncryptedSessionRows(params: Readonly<{
 }
 
 afterEach(async () => {
+    certificateHome = null;
     setServerReachabilityNetworkAllowed(true);
     standardCleanup();
     await homes?.dispose();
@@ -1220,7 +1232,22 @@ it.each([false, true])('starts each demanded acquisition as loading and retries 
     await waitForHomeGovernance(() => expect(hook.getCurrent().sessionOptionsStatus).toBe('error'));
     failing = false;
     statuses.length = 0;
+    const home = homes;
+    const origin = home.homes.a!.serverUrl;
+    certificateHome = origin;
+    const certificatePings: string[] = [];
+    setRuntimeFetch((input, init) => {
+        const url = new URL(String(input));
+        if (url.origin === 'http://127.0.0.1:49164'
+            && new Headers(init?.headers).get('x-happier-home-client-certificate-admission') === 'local-only') {
+            if (url.pathname === '/v1/auth/ping') certificatePings.push(url.pathname);
+            return home.fetch(new URL(url.pathname + url.search, origin), init);
+        }
+        if (url.origin === origin) return Promise.resolve(new Response(null, { status: 503 }));
+        return home.fetch(input, init);
+    });
     setServerReachabilityNetworkAllowed(false);
+    await resetServerReachabilitySupervisors();
     const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
     publishAppliedActiveServerSnapshot({ serverId, serverUrl: homes.homes.a!.serverUrl, generation: 0 });
     storage.getState().setEndpointConnectivity({ status: 'offline', reason: null, attempt: 0, nextRetryAt: null,
@@ -1247,6 +1274,7 @@ it.each([false, true])('starts each demanded acquisition as loading and retries 
     // Progressive options can already be usable while the retried inventory
     // continues. Completion is its own contract, not implied by the first option.
     await waitForHomeGovernance(() => expect(hook.getCurrent().sessionOptionsStatus).toBe('ready'));
+    expect(certificatePings).toContain('/v1/auth/ping');
     expect(hook.getCurrent().existingSessions.map(option => option.sessionId)).toEqual([recovered.id]);
     await hook.unmount();
 });

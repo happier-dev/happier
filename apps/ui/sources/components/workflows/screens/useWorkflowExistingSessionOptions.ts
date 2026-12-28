@@ -383,7 +383,8 @@ export function useWorkflowExistingSessionOptions(params: Readonly<{
                 const transport = await resolveServerScopedTransport({ profile, credentials });
                 try {
                     await waitForServerReachable({ serverUrl: transport.canonicalServerUrl, token: credentials.token,
-                        runtimeOrigin: transport.runtimeOrigin, homeCarrier: transport.homeCarrier ?? null, signal: controller.signal });
+                        runtimeOrigin: transport.runtimeOrigin, homeCarrier: transport.homeCarrier ?? null,
+                        certificateEndpoint: transport.certificateEndpoint, signal: controller.signal });
                 } finally {
                     await releaseCompletedServerRequest(transport);
                 }
