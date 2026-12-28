@@ -80,9 +80,13 @@ async function decideBrowserReview(input: unknown): Promise<VoiceBrowserActionRe
     : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
 }
 
+export function isVoiceApprovalLookup(actionId: ActionId): boolean {
+  return actionId === APPROVAL_REQUEST_LIST_ACTION_ID_V1 || actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1;
+}
+
 /** A form Voice wants to send waits like any other request, so a read of the open requests finds it too. */
 export async function includeBrowserReview(actionId: ActionId, input: unknown, result: ActionExecuteResult & VoiceApprovalAsk): Promise<ActionExecuteResult & VoiceApprovalAsk> {
-  if (actionId !== APPROVAL_REQUEST_LIST_ACTION_ID_V1 && actionId !== APPROVAL_REQUEST_GET_ACTION_ID_V1) return result;
+  if (!isVoiceApprovalLookup(actionId)) return result;
   const feature = await getRegisteredVoiceVisualFeature();
   const open = feature?.available ? feature.browserWork.readRequest() : null;
   if (!open) return result;
@@ -179,7 +183,7 @@ export async function executeSpokenAction(
         }
       }
     }
-    if (decisionTurn && !(decisionTurn.unasked && isVoiceActionApprovalPending(result.ok ? result.result : null))) {
+    if (decisionTurn && !isVoiceApprovalLookup(actionId) && !(decisionTurn.unasked && isVoiceActionApprovalPending(result.ok ? result.result : null))) {
       recordVoiceSpokenDecisionRequestsFromResult(decisionTurn.ledger, actionId, result);
     }
     return result;

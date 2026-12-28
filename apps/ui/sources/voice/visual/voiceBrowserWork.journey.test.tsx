@@ -247,6 +247,7 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         answer: (artifactId: string, decision: 'approve' | 'reject' = 'approve') => call('approval.request.decide', { artifactId, decision }),
         /** The person hears the question to its end. */
         readOut: () => ledger.markReadoutFinished(),
+        mayApprove: (artifactId: string) => ledger.canDecide(`approval:${artifactId}`, 'person', turn),
         /** The person hears the question begin and talks over it. */
         startsReading: () => ledger.markReadoutBegun(ledger.snapshotPendingReadout()),
         personSpeaks,
@@ -1068,6 +1069,33 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         // Nothing waits any more.
         expect(await draft.tool('approval_request_list', { status: 'open' })).toMatchObject({ output: { ok: true, items: [] } });
         expect(await draft.tool('approval_request_get', { artifactId })).toMatchObject({ errorCode: 'approval_not_found' });
+    });
+
+    it('requires an individual lookup when the open list contains both an Account request and a Browser review', async () => {
+        const { createApprovalChecksSceneFixture } = await import('@/dev/testkit/fixtures/approvalAutomaticChecksFixtures');
+        const { createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { buildApprovalRequestArtifactHeaderV1 } = await import('@happier-dev/protocol/approvals/approvalArtifactHeaderV1');
+        const { approval } = createApprovalChecksSceneFixture('aoverride', { ...draft.scope, nowMs: Date.now() });
+        const artifactId = 'account-approval';
+        home.artifacts(draft.serverId).replaceStoredRow(createPlainArtifactHttpFixture({
+            id: artifactId, header: buildApprovalRequestArtifactHeaderV1(approval), title: approval.summary ?? '',
+            body: JSON.stringify(approval), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true,
+        }, draft.scope.accountId));
+        allowSpokenApproval(true);
+        const form = await draft.askToSend();
+        await draft.personSpeaks();
+
+        expect(await draft.tool('approval_request_list', { status: 'open' })).toMatchObject({
+            output: { ok: true, items: [{ artifactId: form.artifactId }, { artifactId }] },
+        });
+        draft.readOut();
+        await draft.personSpeaks();
+        expect(draft.mayApprove(artifactId)).toBe(false);
+
+        expect(await draft.tool('approval_request_get', { artifactId })).toMatchObject({ output: { ok: true, artifactId } });
+        draft.readOut();
+        await draft.personSpeaks();
+        expect(draft.mayApprove(artifactId)).toBe(true);
     });
 
     it('sends the form only on a yes after its question was heard to the end', async () => {

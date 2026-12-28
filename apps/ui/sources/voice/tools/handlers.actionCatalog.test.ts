@@ -1242,7 +1242,15 @@ describe('Voice Action reference catalog', () => {
         expect(version).toBe(1);
       } finally { mountedAccount.dispose(); }
     }
-    if (decisionPath === 'voice') decisionLedger.markReadoutBegun();
+    if (decisionPath === 'voice') {
+      const readout = decisionLedger.snapshotPendingReadout();
+      decisionLedger.markReadoutBegun(readout);
+      const during = decisionLedger.beginPersonTurn();
+      const cutIn = JSON.parse(await handlers.approval_request_decide!({ artifactId: ask.id, decision: 'approve' },
+        { turnOrigin: 'person', personTurnSeq: during }));
+      expect(cutIn).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+      decisionLedger.markReadoutFinished(readout);
+    }
     const replyTurn = decisionPath === 'voice' ? decisionLedger.beginPersonTurn() : undefined;
     const decided = decisionPath === 'voice'
       ? JSON.parse(await handlers.approval_request_decide!({ artifactId: ask.id, decision: 'approve' }, { turnOrigin: 'person', personTurnSeq: replyTurn }))
@@ -1539,7 +1547,7 @@ describe('Voice Action reference catalog', () => {
       expect(sameTurn.execution, JSON.stringify(sameTurn)).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
 
       // Spoken read-out finishes on the shared local conversation ledger, then person says yes in turn 2.
-      localConv.ledger.markReadoutBegun(localConv.ledger.snapshotPendingReadout());
+      localConv.ledger.markReadoutFinished(localConv.ledger.snapshotPendingReadout());
       const turn2 = localConv.ledger.beginPersonTurn();
       handle.toolTurnContext!.current = { turnOrigin: 'person', personTurnSeq: turn2 };
       const approved = await receive({

@@ -63,7 +63,7 @@ import { describeVoiceCurrentUi, type VoiceCurrentUiToolPort } from './currentUi
 import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
-import { announceVoiceApprovalTap, announceVoiceReplyAwaited, executeSpokenAction, includeBrowserReview, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
+import { announceVoiceApprovalTap, announceVoiceReplyAwaited, executeSpokenAction, includeBrowserReview, isVoiceApprovalLookup, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
 import { voiceHooks } from '@/voice/context/voiceHooks';
 import { createVoiceSpokenDecisionLedger, isVoiceActionApprovalPending, readLocalVoiceSpokenDecisionLedger, recordVoiceSpokenDecisionRequestsFromResult, resolveVoiceSpokenDecisionRequestKey, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { placeMemoryHits } from './actionImpl/placeMemoryHits';
@@ -832,6 +832,7 @@ export function createVoiceToolHandlers(
       }
     }
     res = await includeBrowserReview(actionId, actionInput, res);
+    if (isVoiceApprovalLookup(actionId)) recordVoiceSpokenDecisionRequestsFromResult(resolveDecisionLedger(), actionId, res);
     if (!res.ok && actionId === 'session.spawn_new' && res.errorCode === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) {
       const error = classifyVoiceMachineError(Object.assign(new Error(res.errorCode), { code: res.errorCode }));
       if (!ctx?.signal?.aborted) deps.onSetupRequired?.(error);
@@ -1006,18 +1007,18 @@ export function createVoiceToolHandlers(
           ? 'deny'
           : null;
     const derivedAnswers =
-      answers.length === 0 && directDecision
+      answers.length === 0 && directDecision && !disposition
         ? resolveAskUserQuestionDecisionAnswers(requestRecord, directDecision)
-        : null;
+        : undefined;
     const answersPayload = answers.length > 0 ? answers : derivedAnswers;
     const decisionPayload = decision;
-    if (!disposition && answers.length === 0 && !decision && (!derivedAnswers || derivedAnswers.length === 0)) {
+    if (!disposition && answers.length === 0 && !decision) {
       return jsonError('invalid_parameters', 'invalid_parameters', { sessionId });
     }
 
-    // The question the person heard was replaced: their answer isn't for the new one, which is read out now.
-    if (context?.turnOrigin === 'person' && !disposition && answers.length > 0
-      && ledger.heardOnlyAnother(`user_action:${sessionId}:${requestId}`, `user_action:${sessionId}:`)) {
+    // Read the choices when a yes is ambiguous or the question has been replaced.
+    if ((derivedAnswers === null && directDecision === 'allow') || (context?.turnOrigin === 'person' && !disposition && answers.length > 0
+      && ledger.heardOnlyAnother(`user_action:${sessionId}:${requestId}`, `user_action:${sessionId}:`))) {
       const question = readQuestion(sessionId, requestRecord);
       return jsonError('spoken_decision_required', 'spoken_decision_required', { sessionId, requestId,
         details: { nextStep: question ? `${notAnswered} ${question.nextStep}` : notAnswered } });

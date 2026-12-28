@@ -2920,11 +2920,26 @@ describe('VoiceConversationController', () => {
     expect(await answerAfter('r-cut-off', { interrupted: true })).toBe(false);
     expect(await answerAfter('r-whole', {})).toBe(true);
 
+    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
+      ok: true,
+      result: { artifactId: 'listed-atlas', request: { status: 'open', summary: 'Start the Atlas session.' } },
+    });
+    await emitAndFlush({ type: 'response_created', responseId: 'r-written' });
+    await emitAndFlush({ type: 'transcript', event: {
+      v: 1, type: 'voice.transcript.final', epoch: 1, sequence: 1, revision: 1,
+      eventId: 'e-written', itemId: 'assistant-written', role: 'assistant', provenance: 'live', text: 'Start Atlas?',
+    } });
+    await emitAndFlush({ type: 'response_finished', responseId: 'r-written', textOnly: true });
+    await emitAndFlush({ type: 'input_transcript_finished' });
+    expect(ledger.canDecide('approval:listed-atlas', 'person', ledger.currentPersonTurnSeq())).toBe(true);
+
     await controller.stop();
   });
 
   // This service names no replies, and its mode turns to listening as soon as the person is the louder one.
   it.each([
+    { name: 'looked up and heard without an assistant transcript', lookup: true, signs: ['speaking', 'listening', 'yes'], counts: true },
+    { name: 'looked up and cut off without an assistant transcript', lookup: true, signs: ['speaking', 'listening', 'interruption', 'yes'], counts: false },
     { name: 'heard to its end', signs: ['speaking', 'listening', 'yes'], counts: true },
     { name: 'cut off, the mode first', signs: ['speaking', 'listening', 'interruption', 'yes'], counts: false },
     { name: 'cut off, the interruption first', signs: ['speaking', 'interruption', 'listening', 'yes'], counts: false },
@@ -2935,10 +2950,10 @@ describe('VoiceConversationController', () => {
     { name: 'answered, and Voice speaks again', signs: ['speaking', 'listening', 'yes', 'speaking'], counts: true },
     { name: 'cut off, then asked again', signs: ['speaking', 'listening', 'interruption', 'yes', 'speaking', 'listening', 'yes'], counts: true },
     { name: 'cut off, then asked again after a tool', signs: ['speaking', 'interruption', 'listening', 'tool', 'speaking', 'listening', 'yes'], counts: true },
-  ])('reads a final question from the mode of the service: $name', async ({ signs, counts }) => {
+  ])('reads a final question from the mode of the service: $name', async ({ signs, counts, lookup }) => {
     const { createElevenLabsProtocolAdapter } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/protocol');
     const { createElevenLabsEventMapper } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/eventMapper');
-    const { recordActiveVoiceSpokenRequestObserved } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { recordActiveVoiceSpokenRequestObserved, recordVoiceSpokenDecisionRequestsFromResult } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
     const eventMapper = createElevenLabsEventMapper();
     eventMapper.beginConversation();
     const service = createElevenLabsProtocolAdapter({ eventMapper }).adapter;
@@ -2956,7 +2971,14 @@ describe('VoiceConversationController', () => {
       },
     });
     await controller.start({ controlSessionId: 'mode-only' });
-    recordActiveVoiceSpokenRequestObserved('approval:final', { requiresCompletion: true });
+    if (lookup) {
+      recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.get', {
+        ok: true,
+        result: { artifactId: 'final', request: { status: 'open', summary: 'Start the Atlas session.' } },
+      });
+    } else {
+      recordActiveVoiceSpokenRequestObserved('approval:final', { requiresCompletion: true });
+    }
     let eventId = 0;
     for (const sign of signs) {
       eventId += 1;

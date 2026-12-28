@@ -1192,7 +1192,7 @@ describe('a call before the person speaks', () => {
         });
     });
 
-    it.each(['same', 'replaced', 'unattended'])('reads a new question once and accepts only its spoken answer (%s)', async scenario => {
+    it.each(['same', 'replaced', 'unattended', 'negative first', 'ambiguous', 'two yes choices', 'plain refusal', 'Non-blocking', 'No-op change'])('reads a new question once and accepts only its spoken answer (%s)', async scenario => {
         const session = prepareSession(null);
         storage.getState().applySessions([session]);
         const { sync } = await import('@/sync/syncEngine');
@@ -1203,7 +1203,19 @@ describe('a call before the person speaks', () => {
         sessionRpc.mockImplementation(method => method === answerMethod ? { ok: true } : undefined);
         await withCall(async call => {
             useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId: environment.accountConnection.home.id, sessionId: session.id });
-            const appeared = { 'open-folder': { ...requests['open-folder'], createdAt: Date.now() + 1 } };
+            const plainRefusal = ['plain refusal', 'Non-blocking', 'No-op change'].includes(scenario);
+            const options = scenario === 'negative first' ? ['Do not open the folder', 'Yes, open the folder']
+                : scenario === 'ambiguous' ? ['Open the folder', 'Show its name']
+                : scenario === 'two yes choices' ? ['Yes, always allow', 'Allow once', 'No']
+                : scenario === 'Non-blocking' ? ['Non-blocking', 'Blocking']
+                : scenario === 'No-op change' ? ['No-op change', 'Full rewrite']
+                : plainRefusal ? ['Red', 'Blue', 'Green'] : ['Yes', 'No'];
+            const questions = scenario === 'ambiguous'
+                ? [{ question, options: [{ label: 'Yes' }, { label: 'No' }] },
+                    { question: 'How should I present the folder?', options: options.map(label => ({ label })) }]
+                : [{ question, options: options.map(label => ({ label })) }];
+            const appeared = { 'open-folder': { ...requests['open-folder'], createdAt: Date.now() + 1,
+                arguments: { questions } } };
             const pushQuestion = async (version: number, open: Record<string, (typeof requests)['open-folder']> = appeared) => {
                 const createdAt = Date.now();
                 environment.sessionHttp.updateAgentState(session.id, { requests: open }, version);
@@ -1226,6 +1238,38 @@ describe('a call before the person speaks', () => {
             await pushQuestion(3);
             expect(call.spokenTexts()).toEqual([expect.stringContaining(question)]);
             expect(call.replyRequests()).toBe(1);
+
+            if (plainRefusal || ['negative first', 'ambiguous', 'two yes choices'].includes(scenario)) {
+                const replies = call.replyRequests();
+                const replyId = call.personSays(plainRefusal ? 'Reject that' : 'Yes');
+                const toolCallId = `${replyId}_answer`;
+                await vi.waitFor(() => expect(call.replyRequests()).toBe(replies + 1));
+                call.beginReply(replyId);
+                call.endReply(replyId, [{ type: 'function_call', call_id: toolCallId, name: 'answerUserActionRequest',
+                    arguments: JSON.stringify({ sessionId: session.id, requestId: 'open-folder', decision: plainRefusal ? 'reject' : 'approve' }) }]);
+                const output = () => call.sent().find(event => event.item?.call_id === toolCallId)?.item.output;
+                await vi.waitFor(() => expect(output() !== undefined || call.forcedWords().length > 0).toBe(true));
+                if (call.forcedWords().length > 0) await call.playForcedWords();
+                await vi.waitFor(() => expect(output()).toBeDefined());
+                const result = JSON.parse(output());
+                const sends = () => sessionRpc.mock.calls.filter(([method]) => method === answerMethod);
+                if (scenario === 'negative first') {
+                    expect(result).toMatchObject({ ok: true });
+                    expect(sends()).toEqual([[answerMethod, expect.objectContaining({
+                        id: 'open-folder', answers: { [question]: ['Yes, open the folder'] },
+                    })]]);
+                } else if (plainRefusal) {
+                    expect(result).toMatchObject({ ok: true });
+                    expect(sends()).toEqual([[answerMethod, expect.objectContaining({ id: 'open-folder', approved: false })]]);
+                    expect(sends()[0]?.[1]).not.toHaveProperty('answers');
+                } else {
+                    expect(result).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+                    expect(JSON.stringify(result)).toContain(scenario === 'ambiguous' ? 'How should I present the folder?' : question);
+                    for (const option of options) expect(JSON.stringify(result)).toContain(option);
+                    expect(sends()).toEqual([]);
+                }
+                return;
+            }
 
             if (scenario !== 'same') {
                 const next = 'Should I delete the blue folder?';

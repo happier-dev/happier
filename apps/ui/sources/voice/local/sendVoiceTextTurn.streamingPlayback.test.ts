@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit';
 import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
 import { serveAccountHomes, installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -768,6 +768,53 @@ describe('sendVoiceTextTurn playback cancellation', () => {
       expect(ledger.canDecide('permission:sess-stream:perm-between-turns', 'person', turn3)).toBe(false);
     } finally {
       unregisterConversationLedger();
+    }
+  });
+
+  it.each([
+    ['French', 'Voulez-vous démarrer Atlas ?', false],
+    ['paraphrase', 'Start Atlas, do you approve?', false],
+    ['cut off', 'Start the Atlas session.', true],
+  ] as const)('uses the completed playback of a lookup question (%s)', async (_name, text, interrupted) => {
+    await establishProductionBinding();
+    const { beginLocalVoiceSpokenDecisionLedger, recordVoiceSpokenDecisionRequestsFromResult } =
+      await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { ledger, dispose } = beginLocalVoiceSpokenDecisionLedger();
+    onTestFinished(dispose);
+    const playbackController = makePlaybackController();
+    const settings = buildAccountSettings();
+    const lookupTurn = ledger.beginPersonTurn();
+    recordVoiceSpokenDecisionRequestsFromResult(ledger, 'approval.request.list', {
+      ok: true,
+      result: { items: [
+        { artifactId: 'atlas', status: 'open', actionId: 'session.spawn_new', summary: 'Start the Atlas session.' },
+        { artifactId: 'birch', status: 'executed', actionId: 'session.spawn_new', summary: 'Start the Birch session.' },
+      ] },
+    });
+    streamDeltas.current = [text];
+    const release = speechBoundary.holdNextPlayback('device');
+    const reply = sendVoiceTextTurn({
+      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, settings, userText: 'Read my open request', playbackController, voiceAgentSessions,
+      speechTurnSeq: lookupTurn,
+    });
+    await release.started;
+    const during = ledger.beginPersonTurn();
+    expect(ledger.canDecide('approval:atlas', 'person', during)).toBe(false);
+    if (interrupted) playbackController.interrupt();
+    release();
+    await reply;
+
+    expect(ledger.canDecide('approval:atlas', 'person', during)).toBe(false);
+    const after = ledger.beginPersonTurn();
+    expect(ledger.canDecide('approval:atlas', 'person', after)).toBe(!interrupted);
+    expect(ledger.canDecide('approval:birch', 'person', after)).toBe(false);
+    if (interrupted) {
+      streamDeltas.current = ['It is noon.'];
+      await sendVoiceTextTurn({
+        sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, settings, userText: 'What time is it?', playbackController, voiceAgentSessions,
+      });
+      const later = ledger.beginPersonTurn();
+      expect(ledger.canDecide('approval:atlas', 'person', later)).toBe(false);
     }
   });
 
