@@ -12,7 +12,7 @@ type TapTrackingState = Readonly<{
 }>;
 
 function readTouchPoint(event: GestureResponderEvent): Readonly<{ x: number; y: number }> | null {
-    const { pageX, pageY } = event.nativeEvent;
+    const { pageX, pageY } = event.nativeEvent.changedTouches?.[0] ?? event.nativeEvent;
     if (!Number.isFinite(pageX) || !Number.isFinite(pageY)) {
         return null;
     }

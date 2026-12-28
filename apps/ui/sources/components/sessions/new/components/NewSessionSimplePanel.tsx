@@ -22,7 +22,6 @@ import { useFloatingComposerEntrance } from './useFloatingComposerEntrance';
 import { useNewSessionFloatingComposer } from '@/components/sessions/new/navigation/useNewSessionFloatingComposer';
 import { NewSessionComposerCloseButton } from '@/components/sessions/new/components/NewSessionComposerCloseButton';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
-import { blurActiveElementOnWeb } from '@/utils/platform/deferOnWeb';
 import { AgentInput } from '@/components/sessions/agentInput';
 import type { OrganizationPolicyLock } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import type { AgentInputExtraActionPresentation } from '@/components/sessions/agentInput/agentInputContracts';
@@ -248,10 +247,6 @@ export function NewSessionSimplePanel(props: NewSessionSimplePanelProps): React.
     const [isDismissing, setIsDismissing] = React.useState(false);
 
     // A tap on the empty region above a non-floating composer lowers the keyboard alone.
-    const handleDismissKeyboard = React.useCallback(() => {
-        blurActiveElementOnWeb();
-        dismissKeyboard();
-    }, []);
 
     // Dismissal is deliberately NOT `dismissKeyboard()` + a fade. Dismissing the keyboard here
     // retracts it over its own ~250ms, and the keyboard seat drags the whole composer — including
@@ -453,7 +448,7 @@ export function NewSessionSimplePanel(props: NewSessionSimplePanelProps): React.
                     <Pressable
                         accessible={false}
                         style={{ flex: 1, width: '100%', minHeight: minimumTopGap }}
-                        onPress={isFloatingComposer && !props.isCreating ? handleDismissScreen : handleDismissKeyboard}
+                        onPress={isFloatingComposer && !props.isCreating ? handleDismissScreen : dismissKeyboard}
                     />
                 ) : null}
                 {shouldBottomAnchor ? props.intro : null}
