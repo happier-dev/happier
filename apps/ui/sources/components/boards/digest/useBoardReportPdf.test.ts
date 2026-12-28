@@ -137,7 +137,7 @@ describe('useBoardReportPdf', () => {
             const { download, waitingFor } = useBoardReportPdf();
             return React.createElement(BoardSettingsButton, {
                 board, homes: { activeServerId: null, mountedServerIds: [], isHomeMounted: () => false },
-                pickedCards: [], canvasAvailable: true, dispatch: async () => ({ status: 'applied', boards: { v: 1, boards: [] } }),
+                pickedCards: [], canvasAvailable: true, dispatch: async () => ({ status: 'applied' as const, boards: { v: 1 as const, boards: [] } }),
                 onRemoveItem: () => {}, onDeleted: () => {}, open: true, onOpenChange: close, onAddByHand: () => {},
                 pdfWaitingFor: waitingFor,
                 onDownloadPdf: () => download({ name: board.name, boardId: board.id, wait: true,
