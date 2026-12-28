@@ -2755,9 +2755,11 @@ function Invoke-InstallerPayloadPromotionWithTimeout {
     [Parameter(Mandatory = $true)] [string] $PayloadRoot,
     [Parameter(Mandatory = $true)] [string] $Version,
     [Parameter(Mandatory = $true)] [string] $ChannelValue,
-    [Parameter(Mandatory = $true)] [string] $InstallHomeDir
+    [Parameter(Mandatory = $true)] [string] $InstallHomeDir,
+    [switch] $VersionExplicit
   )
 
+  $versionIntentFlag = if ($VersionExplicit) { "--version-explicit" } else { "" }
   $timeoutMs = Resolve-InstallerPayloadPromotionTimeoutMs
   $runToken = [System.Guid]::NewGuid().ToString("N")
   $runnerBinaryPath = Join-Path $InstallerTempDir "happier-payload-promotion-$runToken.exe"
@@ -2783,7 +2785,7 @@ try {
   # The copied Node runtime loads the original payload's graph. Older compiled
   # CLIs ignore this variable and keep their existing argument contract.
   `$env:HAPPIER_CLI_PACKAGE_ROOT = '$(& $escapeSingleQuotedLiteral $PayloadRoot)'
-  & '$(& $escapeSingleQuotedLiteral $runnerBinaryPath)' self __install-payload --component happier-cli --payload-root '$(& $escapeSingleQuotedLiteral $PayloadRoot)' --version '$(& $escapeSingleQuotedLiteral $Version)' --channel '$(& $escapeSingleQuotedLiteral $ChannelValue)'
+  & '$(& $escapeSingleQuotedLiteral $runnerBinaryPath)' self __install-payload --component happier-cli --payload-root '$(& $escapeSingleQuotedLiteral $PayloadRoot)' --version '$(& $escapeSingleQuotedLiteral $Version)' --channel '$(& $escapeSingleQuotedLiteral $ChannelValue)' $versionIntentFlag
   `$exitCode = `$LASTEXITCODE
   if (`$null -eq `$exitCode) {
     `$exitCode = 1
@@ -3053,6 +3055,7 @@ try {
   New-Item -ItemType Directory -Path $extractDir | Out-Null
   $tarPath = Resolve-TarExecutablePath
   & $tarPath -xzf $archivePath -C $extractDir
+  $versionExplicit = -not [string]::IsNullOrWhiteSpace($Version)
   $version = $resolvedVersion
   $payloadRoot = Join-Path $extractDir "happier-v$version-windows-x64"
   if (-not (Test-Path $payloadRoot)) {
@@ -3067,7 +3070,7 @@ try {
   $target = Join-Path $BinDir "$((Resolve-CliShimName)).exe"
 
   Invoke-InstallerPreInstallLockHygiene -InstallHomeDir $InstallDir
-  $promotionResult = Invoke-InstallerPayloadPromotionWithTimeout -BinaryPath $binary -PayloadRoot $payloadRoot -Version $version -ChannelValue $Channel -InstallHomeDir $InstallDir
+  $promotionResult = Invoke-InstallerPayloadPromotionWithTimeout -BinaryPath $binary -PayloadRoot $payloadRoot -Version $version -ChannelValue $Channel -InstallHomeDir $InstallDir -VersionExplicit:$versionExplicit
   if ($promotionResult.ExitCode -ne 0) {
     $promotionOutput = if ($promotionResult.Output) { $promotionResult.Output.Trim() } else { "" }
     if ($promotionResult.TimedOut) {
@@ -3099,6 +3102,9 @@ try {
       }
       throw "Payload promotion failed."
     }
+  }
+  elseif ($promotionResult.Output) {
+    Write-Host ($promotionResult.Output.Trim())
   }
   # Explicit terminal installation takes responsibility even when the payload
   # predates Desktop ownership tracking and used the legacy direct-copy fallback.
@@ -3133,13 +3139,14 @@ try {
   $displayShimDir = Split-Path -Parent $displayShimPath
   $displayShimBasename = [System.IO.Path]::GetFileNameWithoutExtension($displayShimPath)
   $displayBinaryPath = $invoker
+  $versionResult = Invoke-NativeCommandCapturingOutput { & $invoker --version }
+  $displayVersion = if ($versionResult.ExitCode -eq 0 -and $versionResult.Output) { $versionResult.Output.Trim() } else { $version }
   Write-Host ""
   Write-Host "Happier CLI installed:"
   Write-Host "  binary: $displayBinaryPath"
   Write-Host "  shim:   $displayShimPath"
-  Write-Host "  version: $version"
+  Write-Host "  version: $displayVersion"
   Write-Host ""
-  $null = Invoke-NativeCommandCapturingOutput { & $invoker --version }
 
   $backgroundServiceInventory = @{
     Supported = $false

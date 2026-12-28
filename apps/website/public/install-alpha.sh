@@ -3021,6 +3021,7 @@ ensure_linux_libatomic "${PAYLOAD_BINARY_PATH}"
 mkdir -p "${INSTALL_DIR}/bin" "${BIN_DIR}"
 TARGET_BIN="${INSTALL_DIR}/bin/${EXE_NAME}"
 DISPLAY_BINARY_PATH="${TARGET_BIN}"
+DISPLAY_VERSION="${VERSION}"
 DISPLAY_SHIM_PATH="${BIN_DIR}/${EXE_NAME}"
 INSTALL_SHIM_PATH="${TARGET_BIN}"
 CLI_USED_LEGACY_FALLBACK="0"
@@ -3036,13 +3037,17 @@ if [[ "${PRODUCT}" == "cli" ]]; then
   }
   DISPLAY_BINARY_PATH="${INSTALL_DIR}/${CLI_MANAGED_ROOT}/current/${EXE_NAME}"
   DISPLAY_SHIM_PATH="${BIN_DIR}/${CLI_SHIM_NAME}"
+  CLI_VERSION_INTENT_FLAG=""
+  if [[ -n "${INSTALL_VERSION}" ]]; then
+    CLI_VERSION_INTENT_FLAG="--version-explicit"
+  fi
   PROMOTION_OUTPUT=""
   if ! PROMOTION_OUTPUT="$(
     HAPPIER_HOME_DIR="${INSTALL_DIR}" "${PAYLOAD_BINARY_PATH}" self __install-payload \
       --component happier-cli \
       --payload-root "${PAYLOAD_ROOT}" \
       --version "${VERSION}" \
-      --channel "${CHANNEL}" \
+      --channel "${CHANNEL}" ${CLI_VERSION_INTENT_FLAG:+"$CLI_VERSION_INTENT_FLAG"} \
       2>&1
   )"; then
     if printf '%s' "${PROMOTION_OUTPUT}" | grep -Eq 'Unknown self subcommand: __install-payload'; then
@@ -3063,7 +3068,11 @@ if [[ "${PRODUCT}" == "cli" ]]; then
     fi
     mv -f "${STAGED_BIN}" "${TARGET_BIN}"
     chmod +x "${TARGET_BIN}"
+  elif [[ -n "${PROMOTION_OUTPUT}" ]]; then
+    printf '%s\n' "${PROMOTION_OUTPUT}"
   fi
+  installed_version="$("${DISPLAY_BINARY_PATH}" --version 2>/dev/null || true)"
+  DISPLAY_VERSION="${installed_version:-${VERSION}}"
   # An explicit terminal install takes responsibility for this channel, including older payloads
   # whose internal installer predates Desktop creation tracking.
   rm -f "${INSTALL_DIR}/${CLI_MANAGED_ROOT}.desktop-ownership.json"
@@ -3243,12 +3252,12 @@ echo
 echo "${INSTALL_NAME} installed:"
 echo "  binary: ${DISPLAY_BINARY_PATH}"
 echo "  shim:   ${DISPLAY_SHIM_PATH}"
-echo "  version: ${VERSION}"
+echo "  version: ${DISPLAY_VERSION}"
 echo
 if [[ "${NONINTERACTIVE}" != "1" ]]; then
   if [[ "${PRODUCT}" == "server" ]]; then
     "${DISPLAY_BINARY_PATH}" --help >/dev/null 2>&1 || true
-  else
+  elif [[ "${PRODUCT}" != "cli" ]]; then
     "${DISPLAY_BINARY_PATH}" --version >/dev/null 2>&1 || true
   fi
 fi

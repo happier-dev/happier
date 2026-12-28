@@ -65,9 +65,9 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     await rm(homeDir, { recursive: true, force: true });
   });
 
-  async function installInitial(versionId: string): Promise<void> {
+  async function installInitial(versionId: string, executableVersion = versionId): Promise<void> {
     await installVersionedPayload({
-      componentId: 'happier-cli', versionId, processEnv: env, payloadRoot: await createPayload(homeDir, versionId),
+      componentId: 'happier-cli', versionId, processEnv: env, payloadRoot: await createPayload(homeDir, executableVersion),
     });
   }
 
@@ -104,6 +104,63 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
     expect(await readInstalledVersionMarkers(layout)).toEqual({ currentVersionId: stableTargetVersion, previousVersionId: '1.0.0' });
     expect(resolveDefaultManagedReleaseChannelStatePath({ processEnv: env })).toBe(join(installHome, 'default-cli-release-channel.json'));
     expect(existsSync(privateHome)).toBe(false);
+  });
+
+  it('updates a locally supplied CLI whose executable reports an older version', async () => {
+    await installInitial('local-fixture', '1.0.0');
+
+    const result = await runManagedCliUpdate({
+      channel: 'stable',
+      processEnv: env,
+      preparePayload: prepareFrom(stableTargetVersion),
+      readVersion: readFixtureVersion,
+      restartServiceDaemon: null,
+    });
+
+    expect(result).toMatchObject({ outcome: 'succeeded', targetVersion: stableTargetVersion, changed: true });
+  });
+
+  it.each(['null', 'throw'])('updates when the installed executable version probe returns %s', async (failure) => {
+    await installInitial('local-fixture', '1.0.0');
+
+    const result = await runManagedCliUpdate({
+      channel: 'stable',
+      processEnv: env,
+      preparePayload: prepareFrom(stableTargetVersion),
+      readVersion: async (command) => {
+        const version = await readFixtureVersion(command);
+        if (version !== '1.0.0') return version;
+        if (failure === 'throw') throw new Error('The installed CLI could not start');
+        return null;
+      },
+      restartServiceDaemon: null,
+    });
+
+    expect(result).toMatchObject({ outcome: 'succeeded', targetVersion: stableTargetVersion, changed: true });
+    const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: env });
+    expect((await readInstalledVersionMarkers(layout)).currentVersionId).toBe(stableTargetVersion);
+  });
+
+  it.each([false, true])('handles an older release in the installed ring (explicit: %s)', async (explicit) => {
+    await installInitial('3.0.0');
+    const warnings: string[] = [];
+    const result = await runManagedCliUpdate({
+      channel: 'stable',
+      processEnv: env,
+      ...(explicit ? { targetVersion: stableTargetVersion } : {}),
+      preparePayload: prepareFrom(stableTargetVersion),
+      readVersion: readFixtureVersion,
+      restartServiceDaemon: null,
+      onWarning: (message) => warnings.push(message),
+    });
+
+    const version = explicit ? stableTargetVersion : '3.0.0';
+    expect(result).toMatchObject({ outcome: 'succeeded', targetVersion: version, changed: explicit });
+    const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: env });
+    expect((await readInstalledVersionMarkers(layout)).currentVersionId).toBe(version);
+    expect(warnings.join(' ')).toContain(explicit
+      ? 'Installing older Happier CLI 2.0.0 over installed 3.0.0'
+      : 'Keeping installed Happier CLI 3.0.0 because 2.0.0 is older');
   });
 
   it('activates nothing when the staged executable does not report the target version', async () => {

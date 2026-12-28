@@ -11,6 +11,7 @@ import {
   FIRST_PARTY_COMPONENT_IDS,
   ManagedCliUpdateError,
   assertManagedGuestCliVersion,
+  describeCliPayloadDowngrade,
   installVersionedPayload,
   prepareFirstPartyComponentPayloadFromGitHubRelease,
   resolveFirstPartyComponentRelease,
@@ -18,11 +19,14 @@ import {
   resolveManagedCliToolNameForRing,
   resolveInstalledFirstPartyComponentPaths,
   runManagedCliUpdate,
+  readInstalledVersionMarkersSync,
+  resolveFirstPartyInstallLayout,
+  selectInstalledCliReleaseChannel,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { FirstPartyComponentId } from '@happier-dev/cli-common/firstPartyRuntime';
 import { cmd, createStepPrinter, fail } from '@happier-dev/cli-common/output';
 import {
-  compareVersions,
+  doesVersionMatchReleaseRing,
   readCachedCliUpdateState,
   readNpmDistTagVersion,
   recordCliUpdateCheck,
@@ -394,18 +398,24 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
     throw new Error('--version is required');
   }
 
-  if (argv.includes('--managed-guest')) {
-    if (componentId !== 'happier-cli') {
-      throw new Error('--managed-guest requires --component happier-cli');
-    }
-    const installedPaths = resolveInstalledFirstPartyComponentPaths({ componentId, channel, processEnv: process.env });
-    const binaryPath = installedPaths.resolvedBinaryPath ?? installedPaths.binaryPath;
+  const managedGuest = argv.includes('--managed-guest');
+  if (managedGuest && componentId !== 'happier-cli') {
+    throw new Error('--managed-guest requires --component happier-cli');
+  }
+  if (componentId === 'happier-cli') {
+    const installTarget = { componentId, channel, processEnv: process.env };
     let installedVersion: string | undefined;
     try {
+      const installedPaths = resolveInstalledFirstPartyComponentPaths(installTarget);
+      const binaryPath = installedPaths.resolvedBinaryPath ?? installedPaths.binaryPath;
       // lstat also sees dangling binaries/current pointers: they are unreadable installs, not absence.
       const installed = lstatSync(binaryPath, { throwIfNoEntry: false })
         ?? lstatSync(installedPaths.currentPath, { throwIfNoEntry: false });
-      if (installed) {
+      if (installed && !managedGuest) {
+        const { currentVersionId } = readInstalledVersionMarkersSync(resolveFirstPartyInstallLayout(installTarget));
+        if (currentVersionId && doesVersionMatchReleaseRing(currentVersionId, channel)) installedVersion = currentVersionId;
+      }
+      if (installed && !installedVersion) {
         const [{ resolveCliVersionFromBinary }, { resolvePayloadOwnerStopTimeoutMs }] = await Promise.all([
           import('@/daemon/service/resolveCliVersionFromBinary'),
           import('@/cli/runtime/update/quiesceInstalledCliWindowsPayloadOwners'),
@@ -415,14 +425,32 @@ async function cmdInternalInstallPayload(argv: string[], rawArgv: readonly strin
           platform: process.platform,
           timeoutMs: resolvePayloadOwnerStopTimeoutMs(process.env),
         }) ?? undefined;
-        if (!installedVersion) throw new Error('The installed CLI did not report a version.');
+        if (managedGuest && !installedVersion) throw new Error('The installed CLI did not report a version.');
       }
     } catch (error) {
-      const { SystemTaskExecutionError } = await import('@happier-dev/cli-common/systemTasks');
-      throw new SystemTaskExecutionError('guest_cli_version_unavailable',
-        'The installed guest CLI version could not be read; installation was not changed.', { cause: error });
+      // An ordinary installation can repair an executable whose version could not be read.
+      if (managedGuest) {
+        const { SystemTaskExecutionError } = await import('@happier-dev/cli-common/systemTasks');
+        throw new SystemTaskExecutionError('guest_cli_version_unavailable',
+          'The installed guest CLI version could not be read; installation was not changed.', { cause: error });
+      }
     }
-    assertManagedGuestCliVersion({ candidateVersion: packageJson.version, installedVersion });
+    if (managedGuest) {
+      assertManagedGuestCliVersion({ candidateVersion: packageJson.version, installedVersion });
+    } else {
+      const downgrade = describeCliPayloadDowngrade({
+        installedVersion: installedVersion ?? null,
+        candidateVersion: doesVersionMatchReleaseRing(versionId, channel) ? versionId : packageJson.version,
+        explicitlyRequested: argv.includes('--version-explicit'),
+      });
+      if (downgrade) {
+        if (downgrade.keepInstalled && channel !== 'alpha') {
+          await selectInstalledCliReleaseChannel({ releaseChannel: channel, processEnv: process.env });
+        }
+        console.log(downgrade.message);
+        if (downgrade.keepInstalled) return;
+      }
+    }
   }
 
   // The Windows quiesce stops every service daemon of the payload; each one observed running before

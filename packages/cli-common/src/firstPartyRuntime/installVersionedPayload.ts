@@ -25,8 +25,22 @@ import {
   restoreShimActivationState,
 } from './restoreInstalledPayloadState.js';
 import { joinPathForPathShape } from '../path/pathShape.js';
+import { compareVersions } from '../update/compareVersions.js';
 import { resolveFirstPartyActivationLockTarget, resolveFirstPartyInstallLayout, resolveFirstPartyVersionInstallPath, type FirstPartyInstallLayout } from './installLayout.js';
 import { withFirstPartyActivationLock, withFirstPartyPayloadMutationLock } from './withFirstPartyPayloadMutationLock.js';
+
+/** The caller supplies the installed version for the ring it is about to activate. */
+export function describeCliPayloadDowngrade(input: Readonly<{
+  installedVersion: string | null;
+  candidateVersion: string;
+  explicitlyRequested: boolean;
+}>): Readonly<{ keepInstalled: boolean; message: string }> | null {
+  const { installedVersion, candidateVersion, explicitlyRequested } = input;
+  if (!installedVersion || compareVersions(candidateVersion, installedVersion) >= 0) return null;
+  return explicitlyRequested
+    ? { keepInstalled: false, message: `Installing older Happier CLI ${candidateVersion} over installed ${installedVersion}.` }
+    : { keepInstalled: true, message: `Keeping installed Happier CLI ${installedVersion} because ${candidateVersion} is older.` };
+}
 
 function readErrorCode(error: unknown): string | null {
   if (typeof error !== 'object' || error === null || !('code' in error)) {
