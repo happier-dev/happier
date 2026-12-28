@@ -656,7 +656,7 @@ async function mountAssigneeDraft(options: Readonly<{ internal: boolean;
   return { fixture, saved };
 }
 
-it('picks a Happier task’s assignees from the host people directory, read only once the picker opens', async () => {
+it('keeps the last Happier task owner picked from the host people directory', async () => {
   const requests: HostPeopleDirectoryRequest[] = [];
   const { fixture, saved } = await mountAssigneeDraft({ internal: true, directory: (request) => {
     requests.push(request);
@@ -668,9 +668,10 @@ it('picks a Happier task’s assignees from the host people directory, read only
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
   expect(requests.at(-1)).toEqual({ scope: { serverId: 'fixture-home', accountId: 'viewer-account' }, enabled: true });
   expect(document.querySelector('[placeholder="Separate names with commas"]'), 'a person is picked, never typed').toBeNull();
-  await act(async () => { await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'Grace Hopper \u00b7 @grace' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Grace Hopper \u00b7 @grace' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Lee \u00b7 You' })); });
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
-  expect(saved.map(write => write.fields)).toEqual([{ title: 'Pair on the release', assigneeIds: ['grace-account'] }]);
+  expect(saved.map(write => write.fields)).toEqual([{ title: 'Pair on the release', assigneeIds: ['viewer-account'] }]);
 });
 
 // Present the nested Parent choices from PropertyList through the same menu callback used by the app host.
@@ -781,13 +782,13 @@ it('keeps an assignee from a continued people page when the picker is reopened',
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
   await typeAssigneeQuery('engineering');
   await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Load more' })); });
-  await act(async () => { await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'Grace Hopper \u00b7 @grace' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Grace Hopper \u00b7 @grace' })); });
   const picker = { name: 'Assignees, Grace Hopper' };
   const grace = { name: 'Grace Hopper \u00b7 @grace' };
   await act(async () => { await fixture.press(await fixture.getByRole('button', picker)); });
-  await expect(fixture.queryByRole('menuitemcheckbox', grace)).resolves.toBeUndefined();
+  await expect(fixture.queryByRole('menuitemradio', grace)).resolves.toBeUndefined();
   await act(async () => { await fixture.press(await fixture.getByRole('button', picker)); });
-  await expect(fixture.getByRole('menuitemcheckbox', { ...grace, state: { checked: true } })).resolves.toBeDefined();
+  await expect(fixture.getByRole('menuitemradio', { ...grace, state: { checked: true } })).resolves.toBeDefined();
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
   expect(saved.map(write => write.fields)).toEqual([{ title: 'Pair on the release', assigneeIds: ['grace-account'] }]);
 });
@@ -802,9 +803,9 @@ it('keeps a picked assignee named when the draft searches for someone else', asy
       : [{ accountId: 'bob-account', name: 'Bob Jones' }],
   }) });
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
-  await act(async () => { await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'Bob Jones' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Bob Jones' })); });
   await typeAssigneeQuery('ann');
-  await expect(fixture.getByRole('menuitemcheckbox', { name: 'Ann Lee' })).resolves.toBeDefined();
+  await expect(fixture.getByRole('menuitemradio', { name: 'Ann Lee' })).resolves.toBeDefined();
   await expect(fixture.queryByRole('button', { name: 'Assignees, Bob Jones' })).resolves.toBeDefined();
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
   expect(saved.map(write => write.fields)).toEqual([{ title: 'Pair on the release', assigneeIds: ['bob-account'] }]);
@@ -1108,6 +1109,22 @@ it('keeps a tabbed story\'s properties on its action row while the detail still 
   expect(verbs !== null && properties()[0]!.contains(verbs)).toBe(true);
 });
 
+it('replaces a Happier task owner in one edit and clears the replacement', async () => {
+  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
+    fields: ['assigneeIds'], values: { assigneeIds: ['grace-account'] }, version: 1,
+    peopleDirectory: () => ({ status: 'ready', retry: () => undefined, people: [
+      { accountId: 'grace-account', name: 'Grace' }, { accountId: 'lee-account', name: 'Lee' },
+    ] }),
+  });
+  const press = async (role: 'button' | 'menuitemradio' | 'menuitem', name: string) =>
+    act(async () => { await fixture.press(await fixture.getByRole(role, { name })); });
+  await press('button', 'Assignees, Grace');
+  await press('menuitemradio', 'Lee');
+  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['lee-account'] }]);
+  await press('menuitem', 'Nobody');
+  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['lee-account'] }, { assigneeIds: [] }]);
+});
+
 it('picks assignees from the source directory once the source declares one, committing the chosen set', async () => {
   const { fixture, saved } = await mountEditor({ fields: ['assigneeIds'], values: { assigneeIds: ['ada'] },
     snapshotCapabilities: { editFields: ['assigneeIds'], fieldChoices: true },
@@ -1164,10 +1181,10 @@ it('keeps names of multiple existing assignees visible while a new search loads'
   expect(requests.at(-1)).toMatchObject({ enabled: true });
   await act(async () => { await fixture.press(unopened); });
   await typeAssigneeQuery('ann');
-  await expect(fixture.queryByRole('menuitemcheckbox', { name: 'Ann Lee' })).resolves.toBeUndefined();
+  await expect(fixture.queryByRole('menuitemradio', { name: 'Ann Lee' })).resolves.toBeUndefined();
   await expect(fixture.queryByRole('button', { name: 'Assignees, Bob Jones, Grace Hopper' })).resolves.toBeDefined();
   await act(async () => { finishSearch(true); });
-  await expect(fixture.getByRole('menuitemcheckbox', { name: 'Ann Lee' })).resolves.toBeDefined();
+  await expect(fixture.getByRole('menuitemradio', { name: 'Ann Lee' })).resolves.toBeDefined();
   await expect(fixture.getByRole('button', { name: 'Assignees, Bob Jones, Grace Hopper' })).resolves.toBeDefined();
 });
 

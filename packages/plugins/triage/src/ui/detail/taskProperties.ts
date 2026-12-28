@@ -23,7 +23,7 @@ import {
 } from '../../projection/listWindow.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import type { HostTaskShareRef } from '@happier-dev/plugin-ui/hostApi';
-import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import type { TriagePluralCountV1 } from '../pluralCount.js';
 import { formatTriageDateTime } from '../triageIntlCache.js';
 
@@ -254,6 +254,21 @@ export function projectTriageTaskPropertiesV1(
       const shown = current.flatMap(id => { const name = nameOf(id); return name === null ? [] : [name]; });
       const directory = input.fieldChoices?.assigneeIds;
       const people = directory ?? input.assigneeDirectory?.choices ?? NO_CHOICES;
+      const source = input.source ?? input.self?.source;
+      const singleOwner = source !== undefined && sameTriageSourceIdentity(source, INTERNAL_TASK_SOURCE_V1);
+      const picker = {
+        searchable: true,
+        // A person the directory no longer lists can still be removed from this task.
+        choices: cachedChoiceList(people, current.map(id => `${id}\u0001${nameOf(id) ?? ''}`).join('\u0000'),
+          () => {
+            const indexed = choiceIndex(people);
+            return [...people, ...current.filter(id => !indexed.has(id))
+              .map(id => ({ id, label: nameOf(id) ?? text('plugins.triage.tasks.assignees.unnamed', 'Someone') }))]
+              .map(choice => ({ ...choice, person: choice.label }));
+          }),
+        ...(directory !== undefined ? {} : { directory: input.assigneeDirectory?.state ?? { status: 'unavailable' as const,
+          unavailableLabel: text('plugins.triage.tasks.assignees.unlisted', 'This source\u2019s people can\u2019t be listed here') } }),
+      };
       items.push({
         id: field,
         label: label(field),
@@ -263,21 +278,9 @@ export function projectTriageTaskPropertiesV1(
         icon: 'assigned',
         ...(shown.length === 1 && input.assigneeFace !== undefined ? { valueLeading: input.assigneeFace(shown[0]!) } : {}),
         ...busy,
-        editor: {
-          kind: 'choices',
-          searchable: true,
-          value: current,
-          // A person the directory no longer lists (or that is not read yet) can still be removed from this task. One
-          // list per unchanged people and assignees, so the pill keeps its identity across renders (round-9 P2 #2).
-          choices: cachedChoiceList(people, current.map(id => `${id}\u0001${nameOf(id) ?? ''}`).join('\u0000'),
-            () => {
-              const indexed = choiceIndex(people);
-              return [...people, ...current.filter(id => !indexed.has(id))
-                .map(id => ({ id, label: nameOf(id) ?? text('plugins.triage.tasks.assignees.unnamed', 'Someone') }))]
-                .map(choice => ({ ...choice, person: choice.label }));
-            }),
-          ...(directory !== undefined ? {} : { directory: input.assigneeDirectory?.state ?? { status: 'unavailable',
-            unavailableLabel: text('plugins.triage.tasks.assignees.unlisted', 'This source\u2019s people can\u2019t be listed here') } }),
+        editor: singleOwner ? { ...picker, kind: 'choice', value: current[0] ?? null,
+          ...fieldCommit(input, (next: string | null) => ({ assigneeIds: next === null ? [] : [next] })),
+        } : { ...picker, kind: 'choices', value: current,
           ...fieldCommit(input, (next: readonly string[]) => ({ assigneeIds: [...next] })),
         },
       });
