@@ -7,16 +7,25 @@ import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/
 import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { ConnectedAccountCatalogRowReadResponseV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import {
+    SESSION_AGENT_TRANSITION_ACTION_INPUT_SCHEMAS,
+    SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS,
+} from '@happier-dev/protocol/actions/sessionAgentTransitionActionFamily';
+import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installAgentInputCommonModuleMocks } from '../agentInput/agentInputTestHelpers';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { applyConnectedAccountCatalogSnapshot } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createProviderModelProjectionFixture, createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 
 installDisconnectedServerSocketBoundary();
@@ -32,9 +41,9 @@ const { invoke } = vi.hoisted(() => ({ invoke: vi.fn<(_request: unknown) => Prom
     ok: true, result: { availableModels: [{ id: 'probed-model', name: 'Probed model' }], supportsFreeform: false },
 })) }));
 
-// Machine capability, Provider projection and continuation-inspection transports.
+// Machine capability and Provider projection transports.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
-    machineRpcWithServerScope: async (params: { method: string; payload: { agentTargetKey?: string; selections?: readonly unknown[] } }) => {
+    machineRpcWithServerScope: async (params: { method: string; payload: { agentTargetKey?: string } }) => {
         if (params.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1,
             projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: { codex: {
                 id: 'codex', identity: { pluginId: 'happier.agent.codex', localId: 'codex' }, isBuiltIn: true, title: 'Codex',
@@ -45,8 +54,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
         if (params.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) return createProviderModelProjectionFixture({
             agentTargetKey: params.payload.agentTargetKey, groups: [],
         });
-        if (!params.payload.selections) throw new Error(`Unexpected machine RPC: ${params.method}`);
-        return { v: 1, inspections: params.payload.selections.map(() => ({ type: 'available', protocolVersion: 1, sameSessionTransition: true })) };
+        throw new Error(`Unexpected machine RPC: ${params.method}`);
     },
 }));
 vi.mock('@/components/ui/accessibility/announceAccessibilityMessage', () => ({ announceAccessibilityMessage: () => {} }));
@@ -93,10 +101,32 @@ describe('continuation target account discovery', () => {
         await prepareSessionDraftPersistenceStorage();
         const bridge = await loadSyncSingletonForTests();
         const previous = storage.getState();
-        const http = createHomeHubArtifactHttpBoundary('continuation-defaults');
+        const accountId = 'continuation-defaults';
+        const serverUrl = 'https://continuation-defaults.test';
+        const serverIdentityId = 'srv_continuation_defaults';
+        const machineId = 'machine-1';
+        const http = createHomeHubArtifactHttpBoundary(accountId);
+        const features = createRootLayoutFeaturesResponse({
+            features: { sessions: { enabled: true, agentSwitching: { enabled: true } } },
+        });
+        const actionId = SESSION_CONTINUATION_INSPECT_ACTION_ID_V1;
+        const action = await createExternalActionAccountHttpBoundary({
+            serverUrl, serverIdentityId, accountId, machineId, actionId, tokenEpoch: 0,
+            execute(input) {
+                const request = SESSION_AGENT_TRANSITION_ACTION_INPUT_SCHEMAS[actionId].parse(input);
+                if (!('selections' in request)) throw new Error('Expected a continuation inspection batch');
+                return SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS[actionId].parse({
+                    status: 'batch',
+                    inspections: request.selections.map(() => ({
+                        status: 'answered',
+                        inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true },
+                    })),
+                });
+            },
+        });
         const sessionId = 'c123456789012345678901234';
         const session = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId,
-            metadata: { machineId: 'machine-1', path: '/repo', host: 'tester.local', flavor: 'claude' } });
+            metadata: { machineId, path: '/repo', host: 'tester.local', flavor: 'claude' } });
         const value = {
                 v: 1 as const, bindings: [{
                     purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: profileId === 'cloud-only' ? 'cloud' : 'primary' },
@@ -107,17 +137,21 @@ describe('continuation target account discovery', () => {
                 }],
         };
         const purposeRow: ConnectedAccountCatalogRowReadResponseV1 = { status: 'present', revision: 3, content: { t: 'plain', v: { key: 'purposes', value } } };
-        const connection = await restoreServerAccountForTest({ serverUrl: 'https://continuation-defaults.test', accountId: 'continuation-defaults',
+        const connection = await restoreServerAccountForTest({
+            serverUrl, serverIdentityId, accountId,
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
             request: createSessionReadBatchFetchBoundary(async (input, init) => {
-                const path = new URL(String(input)).pathname;
+                const url = new URL(String(input));
+                const { pathname: path } = url;
+                if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
                 if (path === `/v2/sessions/${sessionId}`) return Response.json({ session });
                 if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
                     if (profileId === 'unavailable') return Response.json({ error: 'unavailable' }, { status: 503 });
                     return Response.json(purposeRow);
                 }
-                return http.request(input, init);
+                return await action.handle(url, init) ?? http.request(input, init);
             }) });
-        const accountScope = { serverId: connection.home.id, accountId: 'continuation-defaults' };
+        const accountScope = { serverId: resolveServerProfileScopeIdForIdentifier(connection.home.id), accountId };
         storage.setState({ profileScope: accountScope, profile: AccountProfileSchema.parse({ id: accountScope.accountId }) });
         applyConnectedAccountCatalogSnapshot(accountScope, 'purposes', profileId === 'unavailable'
             ? { status: 'unavailable', reason: 'account-mode-mismatch' }
@@ -141,8 +175,8 @@ describe('continuation target account discovery', () => {
             }),
             featureDecision: { state: 'enabled' },
             source: { currentBackendTargetKey: 'agent:happier.agent.claude/claude', storageKind: 'persisted', canEditSession: true, machinePresence: 'online', namesNoMachine: false, hasConversationToCarry: true },
-            machine: { machineId: 'machine-1', serverId: connection.home.id, connectionGeneration: 1, daemonGeneration: 1 },
-            detail: { capabilityServerId: connection.home.id, machineId: 'machine-1', cwd: '/repo' },
+            machine: { machineId, serverId: accountScope.serverId, connectionGeneration: 1, daemonGeneration: 1 },
+            detail: { capabilityServerId: accountScope.serverId, machineId, cwd: '/repo' },
         });
             useSessionDraftPickerPresentation(controls, accountScope, sessionId);
             return controls;
@@ -157,7 +191,7 @@ describe('continuation target account discovery', () => {
             expect(invoke.mock.calls).toEqual([]);
             return;
         }
-        await vi.waitFor(() => expect(readOption()).toMatchObject({ disabled: false }));
+        await vi.waitFor(() => expect(readOption(), readOption()?.subtitle).toMatchObject({ disabled: false }));
         const expectedProfileId = profileId === 'explicit' ? 'personal' : profileId;
         if (profileId === 'explicit') {
             await act(async () => { await readOption()?.onSelectImmediate?.(); });
