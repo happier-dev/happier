@@ -188,7 +188,7 @@ function memberDaemon(backing: string, signal = new AbortController().signal, op
     verifyMachineAdmissionCurrent: async () => true,
     machineAdmission: { actorAccountId: requester.accountId, custodianAccountId: 'custodian', machineId: requester.machineId,
       installationId: requester.installationId, role: options?.role ?? 'use', encryptionMode: 'plain' } };
-  boundary.launch = async (input, output) => {
+  boundary.launch = async (input, output, signal) => {
     const frame = await readAgentLaunchFrame(input);
     expect(frame).toMatchObject({ executable: memberCli, args: ['workspace-effect'], nativeIdentity: { username: identity.username, agentUid: 2401 } });
     if ('action' in frame) throw new Error('Expected a native launch');
@@ -197,7 +197,7 @@ function memberDaemon(backing: string, signal = new AbortController().signal, op
     const previousEnvironment = process.env;
     if (options?.projectChildEnvironment) process.env = { ...previousEnvironment, ...frame.environment, HOME: identity.home };
     try {
-      await runWorkspaceEffectWorker([], { input, output, signal: context.signal, currentDirectory: () => workspaceRoot });
+      await runWorkspaceEffectWorker([], { input, output, signal, currentDirectory: () => workspaceRoot });
     } finally { process.env = previousEnvironment; }
   };
   return { context, agentIsolation, nativeOperationRuntime, workspaceRoot, home: identity.home, identity,
@@ -729,7 +729,7 @@ it.skipIf(process.platform !== 'linux')('moves a guest\'s conversation to and fr
     const daemon = { agentIsolation, resolveHostHomeServerIdentityId: member.resolveHostHomeServerIdentityId, nativeOperationRuntime: {
       prepareNativeOperation: (input: Parameters<typeof prepareRequesterNativeOperation>[0]) => prepareRequesterNativeOperation(input, {
         machine: agentIsolation, homeServerIdentityId: 'home', machineId: 'machine', installationId: 'installation' }) } };
-    boundary.launch = async (input, output) => {
+    boundary.launch = async (input, output, signal) => {
       const frame = await readAgentLaunchFrame(input);
       if ('action' in frame) throw new Error('Expected a native launch');
       expect(frame.nativeIdentity).toBeUndefined();
@@ -737,7 +737,7 @@ it.skipIf(process.platform !== 'linux')('moves a guest\'s conversation to and fr
       const previousEnvironment = process.env;
       process.env = { ...previousEnvironment, ...frame.environment, HOME: home };
       try {
-        await runWorkspaceEffectWorker([], { input, output, signal: member.context.signal, currentDirectory: () => home });
+        await runWorkspaceEffectWorker([], { input, output, signal, currentDirectory: () => home });
       } finally { process.env = previousEnvironment; }
     };
     const ownerTranscript = join(home, '.claude/projects/owner/private.jsonl');
