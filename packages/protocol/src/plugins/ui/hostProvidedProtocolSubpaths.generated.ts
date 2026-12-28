@@ -123,6 +123,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/actionApprovalPolicy',
     '@happier-dev/protocol/actions/actionApprovalPreference',
     '@happier-dev/protocol/actions/actionApprovalPresentation',
+    '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1',
     '@happier-dev/protocol/actions/actionApprovalSurface',
     '@happier-dev/protocol/actions/actionApprovalValueReferences',
     '@happier-dev/protocol/actions/actionAudiencePolicy',

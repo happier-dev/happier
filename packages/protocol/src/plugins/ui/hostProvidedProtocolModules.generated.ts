@@ -125,6 +125,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/actionApprovalPolicy': () => import('../../actions/actionApprovalPolicy.js'),
     '@happier-dev/protocol/actions/actionApprovalPreference': () => import('../../actions/actionApprovalPreference.js'),
     '@happier-dev/protocol/actions/actionApprovalPresentation': () => import('../../actions/actionApprovalPresentation.js'),
+    '@happier-dev/protocol/actions/actionApprovalRequestCreatedResultV1': () => import('../../actions/actionApprovalRequestCreatedResultV1.js'),
     '@happier-dev/protocol/actions/actionApprovalSurface': () => import('../../actions/actionApprovalSurface.js'),
     '@happier-dev/protocol/actions/actionApprovalValueReferences': () => import('../../actions/actionApprovalValueReferences.js'),
     '@happier-dev/protocol/actions/actionAudiencePolicy': () => import('../../actions/actionAudiencePolicy.js'),
