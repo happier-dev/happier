@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
 
 import { configuration, reloadConfiguration } from '@/configuration';
+import { formatPublishedDaemonHomeRoute } from '@/daemon/homeRouteStatus';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import {
   acquireDaemonLock,
@@ -70,6 +71,10 @@ it.each([
           .rejects.toThrow('exit:0');
         expect(output.json()).toMatchObject({ daemon: { running: true, healthy: false, homeRoute },
           auth: { authenticated: false, credentialState: 'unknown', machineRegistrationState: 'server-confirmed' } });
+        if ('certificateReason' in homeRoute) {
+          expect(await formatPublishedDaemonHomeRoute(homeRoute))
+            .toMatch(/happier server set[^\n]*then restart the service/u);
+        }
       } finally {
         clearDaemonStateForLockOwner(lock, state);
         await releaseDaemonLock(lock);

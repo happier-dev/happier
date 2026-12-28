@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { getCACertificates, setDefaultCACertificates, type TLSSocket } from 'node:tls';
 import type { SpawnOptions } from 'child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ServerSetEnvelopeSchema } from '@happier-dev/protocol';
@@ -63,6 +63,10 @@ async function withCertificateHome(run: (home: Readonly<{
   saved: string;
   announced: string;
   profileId: string;
+  output: ReturnType<typeof captureConsoleLogAndMuteStdout>;
+  requests: ReadonlyArray<Readonly<{ route: string; path: string | undefined; certificate: string }>>;
+  failSavedGateway(failure: 'reset' | 'terminal refusal'): void;
+  interruptSavedCertificate(failure: 'missing' | 'refused'): Promise<() => Promise<void>>;
   replaceCertificate(): Promise<void>;
   closeSavedGateway(): Promise<void>;
   removeCertificate(): Promise<void>;
@@ -88,6 +92,9 @@ async function withCertificateHome(run: (home: Readonly<{
     const originalFingerprint = new X509Certificate(originalCert).fingerprint256;
     const replacementFingerprint = new X509Certificate(replacementCert).fingerprint256;
     let announced: string;
+    let refuseSavedCertificate = false;
+    let savedGatewayFailure: 'reset' | 'terminal refusal' | undefined;
+    const requests: Array<{ route: string; path: string | undefined; certificate: string }> = [];
     const gateways = (['announced', 'saved'] as const).map(route => createHttpsServer({
       key, cert, ca: [originalCA, replacementCA], requestCert: true, rejectUnauthorized: false,
     }, (request, response) => {
@@ -95,7 +102,20 @@ async function withCertificateHome(run: (home: Readonly<{
       const fingerprint = socket.authorized ? socket.getPeerCertificate().fingerprint256 : undefined;
       const certificate = fingerprint === originalFingerprint ? 'original'
         : fingerprint === replacementFingerprint ? 'replacement' : 'none';
+      requests.push({ route, path: request.url, certificate });
       response.setHeader('content-type', 'application/json');
+      if (route === 'saved' && savedGatewayFailure === 'reset') {
+        request.socket.destroy();
+        return;
+      }
+      if (route === 'saved' && savedGatewayFailure === 'terminal refusal') {
+        response.writeHead(403).end(JSON.stringify({ error: 'forbidden' }));
+        return;
+      }
+      if (route === 'saved' && refuseSavedCertificate) {
+        response.writeHead(400).end();
+        return;
+      }
       if (requireBothCertificates && certificate !== (route === 'announced' ? 'original' : 'replacement')) {
         response.writeHead(400).end();
         return;
@@ -143,7 +163,17 @@ async function withCertificateHome(run: (home: Readonly<{
       expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_add' });
       const { id: profileId } = await getServerProfile('Certificate Home');
       reloadConfiguration();
-      await run({ saved, announced, profileId, siblingCertificate: {
+      await run({ saved, announced, profileId, output, requests,
+        failSavedGateway(failure) { savedGatewayFailure = failure; },
+        async interruptSavedCertificate(failure) {
+        if (failure === 'refused') {
+          refuseSavedCertificate = true;
+          return async () => { refuseSavedCertificate = false; };
+        }
+        const missingPath = savedFiles.leafCertificatePath + '.missing';
+        await rename(savedFiles.leafCertificatePath, missingPath);
+        return async () => { await rename(missingPath, savedFiles.leafCertificatePath); };
+      }, siblingCertificate: {
         origin: saved, certificatePath: replacement.leafCertificatePath, keyPath: replacement.privateKeyPath,
       }, async removeCertificate() {
         output.logs.length = 0;
@@ -258,6 +288,121 @@ describe('certificate Home saved at a second HTTPS address', () => {
     }, { requireBothCertificates: true });
   });
 
+  it.each(['missing', 'refused'] as const)(
+    'retries the saved daemon address when its client certificate is %s',
+    async failure => {
+      await withCertificateHome(async ({ saved, announced, profileId, requests, interruptSavedCertificate, closeSavedGateway }) => {
+        const token = 'fixture-daemon-sign-in';
+        await writeCredentialsTokenOnlyForServerId(profileId, { token });
+        await adoptServerProfileHomeConnectionDescriptor({
+          expectedProfileId: profileId, observation: 'exact',
+          descriptor: { v: 1, revision: 1, homeServerIdentityId: certificateHomeIdentity, canonicalServerUrl: announced,
+            endpoints: [{ kind: 'https', url: announced }] },
+        });
+        reloadConfiguration();
+        const start = async () => await prepareDaemonHomeIrohTransport({
+          runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token,
+        });
+        const transport = await start();
+        try {
+          expect(resolveServerHttpBaseUrl()).toBe(saved);
+          const repair = await interruptSavedCertificate(failure);
+          try {
+            const before = requests.length;
+            const expectedFailure = failure === 'missing'
+              ? { code: 'client_certificate_unavailable', reason: 'missing', retryable: true }
+              : { code: 'home_readiness_refused', reason: 'gateway_refusal', status: 400, retryable: true };
+            for (let attempt = 0; attempt < 2; attempt++) {
+              await expect(transport.reacquire()).resolves.toMatchObject({
+                status: 'server_unreachable', failure: expectedFailure,
+              });
+              expect(resolveServerHttpBaseUrl()).toBe(saved);
+            }
+            expect(requests.slice(before).map(request => request.route)).toEqual(failure === 'missing' ? [] : ['saved', 'saved']);
+          } finally {
+            await repair();
+          }
+          await expect(transport.reacquire()).resolves.toEqual({ status: 'ready' });
+          expect(resolveServerHttpBaseUrl()).toBe(saved);
+
+          if (failure === 'refused') {
+            await closeSavedGateway();
+            await expect(transport.reacquire()).resolves.toEqual({ status: 'ready' });
+            expect(resolveServerHttpBaseUrl()).toBe(announced);
+          }
+        } finally {
+          await transport.release();
+        }
+
+        if (failure === 'missing') {
+          const repair = await interruptSavedCertificate(failure);
+          try {
+            reloadConfiguration();
+            const restarted = await start();
+            try {
+              expect(resolveServerHttpBaseUrl()).toBe(announced);
+            } finally {
+              await restarted.release();
+            }
+          } finally {
+            await repair();
+          }
+        }
+      }, { requireBothCertificates: true });
+    },
+  );
+
+  it.each(['reset', 'terminal refusal'] as const)(
+    'reconnects through the announced address after the saved gateway returns a %s',
+    async failure => {
+      await withCertificateHome(async ({ saved, announced, profileId, requests, failSavedGateway }) => {
+        const token = 'fixture-daemon-sign-in';
+        await writeCredentialsTokenOnlyForServerId(profileId, { token });
+        await adoptServerProfileHomeConnectionDescriptor({
+          expectedProfileId: profileId, observation: 'exact',
+          descriptor: { v: 1, revision: 1, homeServerIdentityId: certificateHomeIdentity, canonicalServerUrl: announced,
+            endpoints: [{ kind: 'https', url: announced }] },
+        });
+        reloadConfiguration();
+        const transport = await prepareDaemonHomeIrohTransport({ runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token });
+        try {
+          expect(resolveServerHttpBaseUrl()).toBe(saved);
+          const before = requests.length;
+          failSavedGateway(failure);
+          await expect(transport.reacquire()).resolves.toEqual({ status: 'ready' });
+          expect(resolveServerHttpBaseUrl()).toBe(announced);
+          expect(requests.slice(before).filter(request => request.path?.startsWith('/v1/features')).map(request => request.route))
+            .toEqual(['saved', 'announced']);
+        } finally {
+          await transport.release();
+        }
+      }, { requireBothCertificates: true });
+    },
+  );
+
+  it('tests the saved sign-in address with its own certificate and reports the tested URL', async () => {
+    await withCertificateHome(async ({ saved, announced, profileId, output, requests }) => {
+      await adoptServerProfileHomeConnectionDescriptor({
+        expectedProfileId: profileId, observation: 'exact',
+        descriptor: { v: 1, revision: 1, homeServerIdentityId: certificateHomeIdentity, canonicalServerUrl: announced,
+          endpoints: [{ kind: 'https', url: announced }] },
+      });
+      reloadConfiguration();
+      output.logs.length = 0;
+      const before = requests.length;
+      await handleServerCommand(['test', profileId, '--json']);
+      expect(JSON.parse(output.logs.join('\n'))).toMatchObject({
+        ok: true, kind: 'server_test', data: { ok: true, url: saved + '/health' },
+      });
+      expect(requests.slice(before)).toEqual([{ route: 'saved', path: '/health', certificate: 'replacement' }]);
+
+      output.logs.length = 0;
+      await handleServerCommand(['test', profileId]);
+      expect(output.logs[0]).toContain(saved);
+      expect(output.logs.join('\n')).not.toContain(announced);
+    }, { requireBothCertificates: true });
+  });
+
   it('uses the saved canonical certificate when the environment names that address', async () => {
     await withCertificateHome(async ({ saved, announced, profileId }) => {
       const token = 'fixture-daemon-sign-in';
@@ -320,7 +465,7 @@ describe('Home endpoint publication → server set → daemon launch', () => {
     resetHomeConnectionDescriptorRevisionOwnerForTests();
   });
 
-  it('connects from a newly saved profile when the fixed sign-in address is closed and Reach moved', async () => {
+  it.each(['https', 'http'] as const)('tests announced HTTPS when the fixed %s address is closed and Reach moved', async scheme => {
     await withTempDir('happier-cli-home-reach-move-', async homeDir => {
       const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
         'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY']);
@@ -344,7 +489,7 @@ describe('Home endpoint publication → server set → daemon launch', () => {
         const address = endpoint.address();
         if (!address || typeof address === 'string') throw new Error('HTTPS Reach fixture did not bind');
         const reachUrl = `https://127.0.0.1:${address.port}`;
-        const fixedUrl = `https://127.0.0.1:${await reserveEphemeralPort()}`;
+        const fixedUrl = `${scheme}://127.0.0.1:${await reserveEphemeralPort()}`;
         env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
           HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
           NO_PROXY: '127.0.0.1' });
@@ -374,7 +519,8 @@ describe('Home endpoint publication → server set → daemon launch', () => {
         // A later CLI process reads the saved profile without any one-command overrides.
         reloadConfiguration();
         expect(configuration.serverUrl).toBe(fixedUrl);
-        await handleServerCommand(['test', '--json']);
+        const args = scheme === 'http' ? ['test', configuration.activeServerId, '--json'] : ['test', '--json'];
+        await handleServerCommand(args);
         expect(JSON.parse(output.logs.join('\n'))).toMatchObject({
           ok: true, kind: 'server_test', data: { ok: true, url: `${reachUrl}/health`, version: '1.2.3' },
         });

@@ -17,7 +17,7 @@ import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/o
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { readServerIdentityRecord } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/layout';
 import { configuration } from '@/configuration';
-import { matchesServerProfileAddress } from '@/configuration/serverSelection';
+import { matchesServerProfileAddress, resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { resolveActiveHomeHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { HomeClientCertificateUnavailableError, parseHomeClientCertificateFiles, prepareHomeClientCertificateFiles, readHomeHttpsOrigin, type HomeClientCertificateFiles } from './homeClientCertificateFiles';
 import { isSameHomeEndpoint, isSameHomeRoute } from './homeConnectionRoute';
@@ -1231,6 +1231,33 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
   return withProfileUsage(updatedProfile, shouldUse ? now : undefined);
 }
 
+function resolveSavedServerProfileCertificateUrl(
+  entry: NonNullable<Settings['servers']>[string],
+  profile: ServerProfile,
+): string {
+  const saved = resolveObservedServerProfileUrls(entry, undefined);
+  const origin = profile.clientCertificate?.origin;
+  if (origin) {
+    // Files belong to the literal TLS origin they were configured for.
+    const current = [saved.localServerUrl, entry.serverUrl, profile.serverUrl]
+      .find(url => url && readHomeHttpsOrigin(url) === origin);
+    if (current) return resolveServerProfileApiUrl({ serverUrl: current });
+  }
+  return resolveServerProfileApiUrl(saved);
+}
+
+export async function readSavedServerProfileCertificateTarget(identifier: string): Promise<Readonly<{
+  serverUrl: string;
+  clientCertificate: HomeClientCertificateFiles | undefined;
+}>> {
+  const { entry, profile } = await readServerProfileEntry(identifier);
+  const savedUrl = resolveSavedServerProfileCertificateUrl(entry, profile);
+  return {
+    serverUrl: readHomeHttpsOrigin(savedUrl) ? savedUrl : resolveServerProfileApiUrl(profile),
+    clientCertificate: profile.clientCertificate,
+  };
+}
+
 export async function setServerProfileClientCertificate(opts: Readonly<{
   serverId: string;
   credential: Readonly<{ certificatePath: string; keyPath: string }> | null;
@@ -1239,19 +1266,7 @@ export async function setServerProfileClientCertificate(opts: Readonly<{
   await opts.assertCurrent?.();
   const { entry, profile } = await readServerProfileEntry(opts.serverId);
   let homeUnavailable = false;
-  const { resolveServerProfileApiUrl } = await import('@/configuration/serverSelection');
-  const resolveCertificateUrl = (row: typeof entry, projected: ServerProfile): string => {
-    const saved = resolveObservedServerProfileUrls(row, undefined);
-    const origin = projected.clientCertificate?.origin;
-    if (origin) {
-      // Files belong to the literal TLS origin they were configured for.
-      const current = [saved.localServerUrl, row.serverUrl, projected.serverUrl]
-        .find(url => url && readHomeHttpsOrigin(url) === origin);
-      if (current) return resolveServerProfileApiUrl({ serverUrl: current });
-    }
-    return resolveServerProfileApiUrl(saved);
-  };
-  const targetUrl = resolveCertificateUrl(entry, profile);
+  const targetUrl = resolveSavedServerProfileCertificateUrl(entry, profile);
   const files = opts.credential ? prepareHomeClientCertificateFiles(
     targetUrl, opts.credential.certificatePath, opts.credential.keyPath,
   ) : undefined;
@@ -1281,7 +1296,7 @@ export async function setServerProfileClientCertificate(opts: Readonly<{
     if (!raw) throw Object.assign(new Error('The saved profile is no longer available.'), { code: 'invalid_arguments' });
     const saved = requireProfileProjection(raw, profile.id);
     if (files && (
-      resolveCertificateUrl(raw, saved) !== targetUrl
+      resolveSavedServerProfileCertificateUrl(raw, saved) !== targetUrl
       || saved.homeConnectionDescriptor?.homeServerIdentityId !== profile.homeConnectionDescriptor?.homeServerIdentityId
     )) throw new HomeClientCertificateUnavailableError('invalid_configuration');
     if (isDeepStrictEqual(saved.clientCertificate, files)) return current;

@@ -33,11 +33,16 @@ export function formatHomeCertificateFailureReason(reason: HomeClientCertificate
 }
 
 /** The reason with the way to repair it. Some reasons already name theirs: a dropped connection says nothing against the files. */
-export function describeHomeCertificateFailure(reason: HomeClientCertificateFailureReason, serverId: string): string {
+export function describeHomeCertificateFailure(
+  reason: HomeClientCertificateFailureReason,
+  serverId: string,
+  options?: Readonly<{ restartServiceAfterChoosingFiles: boolean }>,
+): string {
   const message = formatHomeCertificateFailureReason(reason);
   if (reason === 'managed_identity_unavailable' || reason === 'handshake_closed') return message;
   return `${message} Replace the certificate and key files, or choose others with `
-    + `\`happier server set --server-id ${serverId} --client-certificate <pem> --client-key <pem>\`.`;
+    + `\`happier server set --server-id ${serverId} --client-certificate <pem> --client-key <pem>\``
+    + (options?.restartServiceAfterChoosingFiles ? ' and then restart the service.' : '.');
 }
 
 export const HOME_GATEWAY_REFUSAL_REASON = 'gateway_refusal';

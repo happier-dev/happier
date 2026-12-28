@@ -57,7 +57,9 @@ export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRout
     }
     if ('proxyReason' in observation) return 'Protected Home proxy configuration is invalid';
     const { configuration } = await import('@/configuration');
-    return describeHomeCertificateFailure(observation.certificateReason, configuration.activeServerId);
+    return describeHomeCertificateFailure(observation.certificateReason, configuration.activeServerId, {
+      restartServiceAfterChoosingFiles: true,
+    });
   }
   if (observation.carrier === 'standard') return 'Standard';
   return observation.certificateReason === 'missing' ? 'Iroh (HTTPS client certificate missing)' : 'Iroh';

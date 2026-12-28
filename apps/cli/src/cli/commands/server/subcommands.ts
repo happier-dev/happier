@@ -11,6 +11,7 @@ import {
   getActiveServerProfile,
   getServerProfile,
   listServerProfiles,
+  readSavedServerProfileCertificateTarget,
   removeServerProfile,
   setServerProfileEndpointsById,
   setServerProfileClientCertificate,
@@ -552,10 +553,13 @@ async function cmdRemove(args: string[]): Promise<void> {
 async function cmdTest(args: string[], selection?: EphemeralResolvedServerSelection): Promise<void> {
   const json = wantsJson(args);
   const nonFlagArgs = args.filter((a) => !String(a).startsWith('-'));
-  const identifier = String(nonFlagArgs[0] ?? '').trim() || selection?.homeTarget.profileId;
-  const profile = identifier ? await getServerProfile(identifier) : selection ?? await getActiveServerProfile();
-  const url = parseApplicationUrl(resolveServerProfileApiUrl(profile, 'homeTarget' in profile ? profile.homeTarget : undefined));
-  const trial = await prepareHomeCertificateTrial(url, 'clientCertificate' in profile ? profile.clientCertificate : undefined, { savedFiles: true });
+  const identifier = String(nonFlagArgs[0] ?? '').trim();
+  const selectedProfileId = selection?.homeTarget.profileId;
+  const saved = identifier ? await readSavedServerProfileCertificateTarget(identifier) : undefined;
+  const target = saved ?? (selectedProfileId ? await getServerProfile(selectedProfileId) : selection ?? await getActiveServerProfile());
+  const url = parseApplicationUrl(saved?.serverUrl
+    ?? resolveServerProfileApiUrl(target, 'homeTarget' in target ? target.homeTarget : undefined));
+  const trial = await prepareHomeCertificateTrial(url, 'clientCertificate' in target ? target.clientCertificate : undefined, { savedFiles: true });
   const result = await probeServerVersion(url, trial?.fetch).finally(() =>
     trial?.close().catch(() => logger.warn('Failed to release the Home connection trial.')),
   );
@@ -571,13 +575,13 @@ async function cmdTest(args: string[], selection?: EphemeralResolvedServerSelect
     return;
   }
   if (!result.ok) {
-    console.error(fail(`Relay test failed: ${profile.serverUrl}`));
+    console.error(fail(`Relay test failed: ${url}`));
     console.error(chalk.gray(`  url: ${result.url}`));
     if (result.status) console.error(chalk.gray(`  status: ${result.status}`));
     console.error(chalk.gray(`  error: ${result.error}`));
     process.exit(1);
   }
-  console.log(ok(`Relay reachable: ${profile.serverUrl}`));
+  console.log(ok(`Relay reachable: ${url}`));
   console.log(definitionList([
     { label: 'URL', value: result.url },
     ...(result.version ? [{ label: 'Version', value: result.version }] : []),
