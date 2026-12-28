@@ -48,6 +48,19 @@ describe('applyClaudeResultContextWindow', () => {
     expect(fixture.events).toEqual([]);
   });
 
+  it('restores the reported window when the session returns to an earlier model', () => {
+    const fixture = createFixture();
+    const reply = (modelId: string) => applyClaudeEffectiveModelUpdate({ ...fixture.shared, modelId, source: 'sdk' });
+    reply('claude-next-1');
+    applyClaudeResultContextWindow({ ...fixture.shared, modelUsage: { 'claude-next-1': { contextWindow: 500_000 } } });
+
+    reply('claude-next-2');
+    expect(fixture.savedWindow('claude-next-2')).toBeUndefined();
+    reply('claude-next-1');
+
+    expect(fixture.savedWindow('claude-next-1')).toBe(500_000);
+  });
+
   it('saves nothing when the result does not name the main model', () => {
     const fixture = createFixture();
     applyClaudeEffectiveModelUpdate({ ...fixture.shared, modelId: 'claude-opus-4-6', source: 'sdk' });

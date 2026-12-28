@@ -16,6 +16,8 @@ type ClaudeEffectiveModelUpdateClient = Readonly<{
 }>;
 
 type EffectiveModelState = {
+  /** Last window Claude reported per exact model id, so returning to a model does not lose it. */
+  reportedWindowByModelId: Map<string, number>;
   lastSeenModelId: string | null;
   lastMetadataRequestKey: string | null;
   lastEmittedTransitionKey: string | null;
@@ -27,6 +29,7 @@ function stateFor(client: object): EffectiveModelState {
   const existing = stateByClient.get(client);
   if (existing) return existing;
   const created: EffectiveModelState = {
+    reportedWindowByModelId: new Map(),
     lastSeenModelId: null,
     lastMetadataRequestKey: null,
     lastEmittedTransitionKey: null,
@@ -132,7 +135,9 @@ export function applyClaudeEffectiveModelUpdate(params: Readonly<{
   if (!modelId) return;
 
   const displayName = readString(params.displayName);
-  const contextWindowTokens = readPositiveTokens(params.contextWindowTokens);
+  const reportedWindow = readPositiveTokens(params.contextWindowTokens);
+  if (reportedWindow !== null) state.reportedWindowByModelId.set(modelId, reportedWindow);
+  const contextWindowTokens = reportedWindow ?? state.reportedWindowByModelId.get(modelId) ?? null;
   const reasoningEffort = readString(params.reasoningEffort);
   const metadataSnapshot = readMetadataSnapshot(params.client);
   const previousModelId = readActiveClaudeModelId(metadataSnapshot) ?? state.lastSeenModelId;
