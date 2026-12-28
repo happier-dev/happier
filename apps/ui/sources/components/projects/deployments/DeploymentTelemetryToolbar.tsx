@@ -11,7 +11,7 @@ export function DeploymentTelemetryToolbar(props: Readonly<{
     <View style={styles.bar}>
       {props.tabs}
       <View style={styles.barEnd}>
-        {props.status}
+        {props.status ? <View style={styles.status}>{props.status}</View> : null}
         {props.controls}
       </View>
     </View>
@@ -28,4 +28,6 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'flex-end',
     gap: theme.space.s8,
   },
+  // The status takes its words' width and gives way at the bar's: a sentence wraps there, it never leaves the page.
+  status: { flexShrink: 1, minWidth: 0 },
 }));
