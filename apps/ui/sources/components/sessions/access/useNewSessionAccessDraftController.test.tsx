@@ -443,6 +443,28 @@ describe('useNewSessionAccessDraftController', () => {
         expect(latest!.placementPending).toBe(true);
     });
 
+    it.each([
+        ['team-default', 'team-private'], ['team-private', 'team-default'],
+    ])('gives the newly chosen Team only what its own policy says (%s, then %s)', async (first, second) => {
+        let latest: Controller | null = null;
+        let draft: SessionInitialAccessDraftV1 | null = null;
+        let primaryTeamId: string | null = null;
+        await renderScreen(<Probe initial={null} availability="available" onReady={(controller, access, teamId) => {
+            latest = controller;
+            draft = access;
+            primaryTeamId = teamId;
+        }} />);
+        for (const teamId of [first, second]) {
+            await act(async () => { latest!.actions.setContext(teamId); });
+            if (latest!.model.context?.confirmation) await act(async () => { latest!.actions.confirmContext(); });
+            expect(primaryTeamId).toBe(teamId);
+        }
+        // Only the Team whose Sessions start shared has a row. Nobody chose one for the private Team.
+        expect(draft).toEqual({ grants: [{
+            subject: { kind: 'team', teamId: 'team-default' }, accessLevel: 'edit', canApprovePermissions: false,
+        }] });
+    });
+
     it('labels the absence of a primary Team without implying retained recipients are removed', async () => {
         const initial: SessionInitialAccessDraftV1 = { grants: [{
             subject: { kind: 'account', accountId: 'account-recipient' },

@@ -130,7 +130,12 @@ export function useNewSessionAccessDraftController(input: Readonly<{
     const setQuery = query.write;
     const [revision, setRevision] = React.useState(0);
     const [explainedReason, setExplainedReason] = React.useState<Readonly<{ code: string; message: string }> | null>(null);
-    const [creationOutcome, setCreationDecision] = React.useState<TeamCreationObservation | undefined>(undefined);
+    const [creationDecisionRetryRevision, setCreationDecisionRetryRevision] = React.useState(0);
+    // An answer belongs to the Team it was read for. For another one nothing has been read yet.
+    const creationRequestKey = availability === 'available' && primaryTeamId !== null
+        ? JSON.stringify([scope.serverId, scope.accountId, primaryTeamId, creationDecisionRetryRevision]) : null;
+    const [creationRead, setCreationRead] = React.useState<Readonly<{ key: string; outcome: TeamCreationObservation }> | null>(null);
+    const creationOutcome = creationRead !== null && creationRead.key === creationRequestKey ? creationRead.outcome : undefined;
     // The Home's typed sign-in refusal belongs to its Team choice.
     const creationReadError = creationOutcome === null ? unavailableTeam()
         : creationOutcome && 'message' in creationOutcome ? creationOutcome : null;
@@ -219,23 +224,22 @@ export function useNewSessionAccessDraftController(input: Readonly<{
         value?: TeamCreationObservation;
         pending?: Promise<TeamCreationObservation>;
     }> | null>(null);
-    const [creationDecisionRetryRevision, setCreationDecisionRetryRevision] = React.useState(0);
     React.useEffect(() => {
-        if (!editable || primaryTeamId === null) {
+        const requestKey = creationRequestKey;
+        if (requestKey === null || primaryTeamId === null) {
             creationDecisionRevision.current += 1;
             creationDecisionCache.current = null;
-            setCreationDecision(undefined);
+            setCreationRead(null);
             return;
         }
-        const requestKey = JSON.stringify([scope.serverId, scope.accountId, primaryTeamId, creationDecisionRetryRevision]);
         const cached = creationDecisionCache.current;
         if (cached?.key === requestKey && cached.value !== undefined) {
-            setCreationDecision(cached.value);
+            setCreationRead({ key: requestKey, outcome: cached.value });
             return;
         }
         const revision = ++creationDecisionRevision.current;
         let active = true;
-        setCreationDecision(undefined);
+        setCreationRead(null);
         const pending = cached?.key === requestKey && cached.pending
             ? cached.pending
             : resolveSessionAccessCreationDecision({
@@ -255,10 +259,10 @@ export function useNewSessionAccessDraftController(input: Readonly<{
             creationDecisionCache.current = { key: requestKey, pending };
         }
         void pending.then((decision) => {
-            if (active && creationDecisionRevision.current === revision) setCreationDecision(decision);
+            if (active && creationDecisionRevision.current === revision) setCreationRead({ key: requestKey, outcome: decision });
         });
         return () => { active = false; };
-    }, [availability, editable, primaryTeamId, creationDecisionRetryRevision, scope.accountId, scope.serverId]);
+    }, [availability, creationRequestKey, primaryTeamId, scope.accountId, scope.serverId]);
     const resolveRevision = React.useRef(0);
     React.useEffect(() => {
         setResolvedPrincipals((current) => current.scopeKey === scopeKey ? current : { scopeKey, values: {} });
