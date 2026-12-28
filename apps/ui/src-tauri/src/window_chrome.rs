@@ -31,6 +31,9 @@ pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 const DESKTOP_WINDOW_STATE_EVENT: &str = "desktopWindow://state";
 
 #[cfg(desktop)]
+const DESKTOP_WINDOW_CHROME_POLICY_EVENT: &str = "desktopWindow://chromePolicy";
+
+#[cfg(desktop)]
 const DESKTOP_GLASS_STATE_EVENT: &str = "desktopGlass://state";
 
 #[cfg(desktop)]
@@ -1621,14 +1624,26 @@ pub async fn desktop_set_native_title_bar(
     // Applying decorations may synchronously deliver resize events, whose state
     // projection reads the preferences too. Never hold that lock across the OS call.
     apply_desktop_window_chrome_runtime_policy(&window, policy)?;
-    for (label, other) in window.app_handle().webview_windows() {
-        if label != window.label() && (label == MAIN_WINDOW_LABEL || crate::app_window::uses_full_chrome(window.app_handle(), &label)) {
-            apply_desktop_window_chrome_runtime_policy(&other, policy)?;
+    let peers: Vec<_> = window.app_handle().webview_windows().into_iter()
+        .filter(|(label, _)| {
+            label != window.label()
+                && (label == MAIN_WINDOW_LABEL || crate::app_window::uses_full_chrome(window.app_handle(), label))
+        })
+        .collect();
+    for (_, peer) in &peers {
+        apply_desktop_window_chrome_runtime_policy(peer, policy)?;
+    }
+    let applied = {
+        let mut preferences = state.0.lock().map_err(|error| error.to_string())?;
+        preferences.save_applied(use_native_title_bar);
+        window_chrome_policy_payload(MAIN_WINDOW_LABEL, &preferences)
+    };
+    for (label, _) in peers {
+        if let Err(error) = window.emit_to(label.as_str(), DESKTOP_WINDOW_CHROME_POLICY_EVENT, &applied) {
+            log::warn!("could not publish applied window chrome to {label}: {error}");
         }
     }
-    let mut preferences = state.0.lock().map_err(|error| error.to_string())?;
-    preferences.save_applied(use_native_title_bar);
-    Ok(window_chrome_policy_payload(MAIN_WINDOW_LABEL, &preferences))
+    Ok(applied)
 }
 
 #[cfg(desktop)]
