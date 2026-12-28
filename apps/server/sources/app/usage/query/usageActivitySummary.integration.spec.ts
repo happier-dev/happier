@@ -9,6 +9,7 @@ import { inReadSnapshot } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { recordLegacyUsageReport, recordUsageEvent, deleteNativeUsageHistory } from '../usageWriteService';
 import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
+import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './readUsageAnalyticsBatch';
@@ -175,7 +176,7 @@ describe('compact Usage activity delivery', () => {
         expectSameWire(expanded.serialized, expected.serialized);
     });
 
-    it('preserves totals after event retention after Session SET NULL', async () => {
+    it('preserves retained coverage and totals when a Session is deleted', async () => {
         const { account, sessions } = await seed();
         const query = compactQuery();
         await read(account.id, query);
@@ -187,7 +188,12 @@ describe('compact Usage activity delivery', () => {
         const retained = await createUsageEventRetentionRule().run({ policy: { ...policy, enabled: true,
             domains: { ...policy.domains, usageEvents: { mode: 'delete_older_than', days: 1 } } },
             batchSize: 10, maxDeletesPerRulePerRun: 10, dryRun: false, now: new Date(startMs + 4 * day) });
-        expect(retained.deleted).toBe(1);
+        expect(retained.deleted).toBe(0);
+        const remaining = await db.usageEvent.findMany({
+            where: { accountId: account.id, sessionId: sessions[0]!.id },
+            select: { scope: true },
+        });
+        expect(remaining).toEqual([{ scope: usageRetentionBoundaryScope }]);
         expect(total(await read(account.id, query))).toBe(7);
         await db.session.delete({ where: { id: sessions[1]!.id } });
         expect(await db.usageEvent.count({ where: { accountId: account.id, sessionId: null } })).toBe(1);
@@ -195,7 +201,8 @@ describe('compact Usage activity delivery', () => {
         expect(total(detached)).toBe(7);
         const result = detached.delivery.results[0];
         if (!result || !('value' in result)) throw new Error('Expected detached Usage result');
-        expect(result.value.sessionIds).toEqual([]);
+        expect(result.value.sessionIds).toEqual([sessions[0]!.id]);
+        expect(result.value.coverage?.reasons).toContain('incomplete_history');
         await db.usageEvent.deleteMany({ where: { accountId: account.id } });
         await db.session.deleteMany({ where: { accountId: account.id } });
         await db.account.delete({ where: { id: account.id } });

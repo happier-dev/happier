@@ -115,9 +115,11 @@ describe("usageQueryService scoped aggregation", () => {
                 nativeSessionLink, externalKey: `fixture-event-${index}` });
             return { ...event, subject };
         });
+        const newLinkedUsage = [{ sessionId, observedAt: base.observedAt, turnId: undefined }];
         const receipts = [];
         if (ingest === 'batch') {
-            expect(await recordNativeUsageEventBatch(accountId, events, () => false, events.length)).toEqual({ acknowledgedCount: events.length });
+            expect(await recordNativeUsageEventBatch(accountId, events, () => false, events.length))
+                .toEqual({ acknowledgedCount: events.length, newLinkedUsage });
         } else {
             for (const event of events) receipts.push(await recordUsageEvent(accountId, event));
         }
@@ -132,7 +134,9 @@ describe("usageQueryService scoped aggregation", () => {
             { externalKey: 'fixture-event-2', sessionId: null },
         ]);
         if (ingest === 'single') {
-            expect(receipts).toEqual(rows.map(({ id, createdAt }) => ({ ok: true, event: { id, createdAt } })));
+            expect(receipts).toEqual(rows.map(({ id, createdAt, sessionId: linkedSessionId }) => ({
+                ok: true, event: { id, createdAt }, ...(linkedSessionId === sessionId ? { newLinkedUsage } : {}),
+            })));
         }
         expect(await db.usageEvent.count({
             where: { OR: [{ accountId: foreign.accountId }, { sessionId: foreign.sessionId }] },
