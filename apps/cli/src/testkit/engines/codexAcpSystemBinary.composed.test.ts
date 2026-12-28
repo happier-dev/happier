@@ -7,7 +7,7 @@ it('starts a Session with only the system Codex ACP executable available', () =>
   withSystemCodexAcpEngine(async engine => {
     const session = await openSession(engine, 'Answer from the system install.');
     try {
-      await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text)).toContain('Answer from the system install.'));
+      await vi.waitFor(() => expect(engine.vendor.prompts[0]?.text).toContain('Answer from the system install.'));
       await engine.vendor.say('The system install answered.');
       await engine.vendor.finishTurn();
       expect(await session.outcome()).toMatchObject({ status: 'completed' });
