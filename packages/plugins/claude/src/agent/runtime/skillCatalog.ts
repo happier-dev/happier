@@ -46,7 +46,7 @@ async function attachSourcePaths(items: readonly SkillCatalogItemV1[], request: 
     if (request.skills) roots.push({ path: request.skills.skillsRoot, prefix: 'happier:', source: 'plugin' });
     const home = env.HOME ?? env.USERPROFILE;
     if (home) for (const root of await resolveClaudeNativePluginSkillRoots({ homeDirectory: home, directory: request.cwd }, env)) {
-      if (root.status !== 'ok') throw new Error('Claude plugin skill sources are unavailable');
+      if (root.status !== 'ok') continue;
       roots.push({ path: root.path, prefix: `${root.pluginName}:`, source: 'plugin', single: root.layout === 'skill', confinementRoot: root.confinementRoot });
     }
     const matchesByRoot = await Promise.all(roots.map(async (root) => {

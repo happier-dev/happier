@@ -671,10 +671,15 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
 
   it.each([
     { end: 'Stop', terminal: { kind: 'turn-complete' } },
-    { end: 'StopFailure', terminal: { kind: 'turn-failed' } },
+    { end: 'StopFailure', providerModel: undefined,
+      terminal: { kind: 'turn-failed', issue: { code: 'provider_endpoint_auth_required' } } },
+    { end: 'StopFailure', providerModel: { id: 'configured-model', name: 'Configured model' },
+      terminal: { kind: 'turn-failed', issue: { code: 'claude_authentication_failed' } } },
     { end: 'an interruption', terminal: { kind: 'turn-cancelled' } },
     { end: 'the terminal closing', terminal: { kind: 'turn-cancelled' } },
-  ] as const)('reports a turn typed in the local terminal as running until $end', async ({ end, terminal }) => {
+  ] as const)('settles a locally typed turn on $end with $terminal.issue.code', async (scenario) => {
+    const { end, terminal } = scenario;
+    const providerModel = 'providerModel' in scenario ? scenario.providerModel : undefined;
     const sessionHooks = createSessionHooksFixture();
     const follows: TranscriptFileFollowInputV1[] = [];
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
@@ -691,6 +696,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     const operations = createClaudeAgentSdkTurnOperations({
       nativeOperationsOnly: true, ctx, directory: '/tmp/claude-project', launchEnv: {},
       permissionMode: 'default', happierSessionId: 'local-turn-session',
+      ...(providerModel ? { providerModel, initialModelId: providerModel.id } : {}),
       enableSessionResumability: true, enableSessionWorkState: true,
     });
     const turns: Array<Readonly<Record<string, unknown>>> = [];
@@ -724,7 +730,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       if (end === 'an interruption') await interruption(new Date(Date.now() + 1_000).toISOString());
       else if (end === 'the terminal closing') {
         await operations.observeTerminalExecution({ kind: 'provider_stopped', plan, exitCode: 0, signal: null });
-      } else await hook(end);
+      } else await hook(end, end === 'StopFailure' ? { message: 'API Error: 401 Unauthorized' } : {});
       expect(turns).toHaveLength(2);
       expect(turns[1]).toMatchObject({ ...terminal, turnId: turns[0]?.turnId });
     } finally { await operations.resetOrDisposeRuntime(); }

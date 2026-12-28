@@ -1571,6 +1571,7 @@ export function createClaudeAgentSdkTurnOperations(
         // Resumed terminal processes can publish turns to the same Session.
         nextTurnId: () => `claude-agent-sdk-turn-${randomUUID()}`,
         readSessionId: readRuntimeEventSessionId,
+        readUsesConfiguredProvider: () => currentProviderModel !== undefined,
         publish: publishRuntimeEvent,
     });
 
