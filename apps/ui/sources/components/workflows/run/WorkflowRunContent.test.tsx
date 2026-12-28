@@ -10,6 +10,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 
 import {
   flushHookEffects,
+  installBrowserClipboardBoundary,
   invokeTestInstanceHandler,
   renderScreen,
   standardCleanup,
@@ -6782,6 +6783,34 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     await vi.waitFor(() => expect(screen.findByTestId('workflow-run-report-raw')).not.toBeNull());
     const raw = screen.findByTestId('workflow-run-report-raw');
     expect(JSON.parse(String(raw?.props.children))).toEqual({ headline: 'Ship it', sections: ['Fixes', 'Features'] });
+    await screen.unmount();
+  });
+
+  it.each([true, false])('keeps failure navigation when a finished Run has a Report: %s', async (hasResult) => {
+    const onSelectInvocation = vi.fn();
+    const write = vi.fn(async (_text: string) => {});
+    installBrowserClipboardBoundary(write);
+    const result = hasResult ? { headline: 'Ship it', sections: ['Fixes'] } : undefined;
+    const screen = await finished({
+      invocations: [
+        createWorkflowInvocationIndexFixture({ id: 'inv-notes', sequence: '1', lifecycle: 'completed' }),
+        createWorkflowInvocationIndexFixture({ id: 'inv-failed', sequence: '2', lifecycle: 'failed' }),
+      ],
+      firstFailedInvocationId: 'inv-failed',
+      onSelectInvocation,
+      result,
+      resultLabel: hasResult ? 'Ship it' : null,
+    });
+
+    await screen.pressByTestIdAsync('workflow-run-see-failures');
+    expect(onSelectInvocation).toHaveBeenCalledWith('inv-failed');
+    if (hasResult) {
+      expect(screen.findHostByTestId('workflow-run-report')).not.toBeNull();
+      await screen.pressByTestIdAsync('workflow-run-report-copy');
+      expect(write).toHaveBeenCalledWith(JSON.stringify(result, null, 2));
+    } else {
+      expect(screen.findHostByTestId('workflow-run-report')).toBeNull();
+    }
     await screen.unmount();
   });
 

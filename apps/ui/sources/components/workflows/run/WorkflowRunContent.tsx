@@ -930,6 +930,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const invocationStatusContext = React.useMemo(() => ({ runStopPending: stopPending,
         machineReachable: props.machineReachable, machineName: props.machineName ?? props.run.machineId, machineStatus: props.machineStatus }),
     [stopPending, props.machineReachable, props.machineName, props.machineStatus, props.run.machineId]);
+    // A Stop in progress and an unresolved failure lookup both defer the settled outcome.
+    const hasSettledOutcome = isTerminalWorkflowRunState(props.run.state)
+        && !stopPending && props.firstFailedInvocationResolution === 'resolved';
     const terminalOutcome = React.useMemo((): Readonly<{
         kind: 'open_result'; invocationId: string;
     } | {
@@ -937,10 +940,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     } | {
         kind: 'result_absent';
     }> | null => {
-        if (!isTerminalWorkflowRunState(props.run.state)) return null;
-        // A Stop still being carried out is not an outcome yet: no settled-Run actions beside it (DESIGN-17 R2).
-        if (stopPending) return null;
-        if (props.firstFailedInvocationResolution !== 'resolved') return null;
+        if (!hasSettledOutcome) return null;
         if (props.firstFailedInvocationId !== null) {
             return { kind: 'see_failures', invocationId: props.failurePresentation?.invocationId
                 ?? selectWorkflowRunFailureInvocation({ invocations: props.invocations, structure: derivedStructure,
@@ -962,12 +962,13 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         return props.finalOutputInvocationId === undefined || props.finalOutputInvocationId === null
             ? null
             : { kind: 'open_result', invocationId: props.finalOutputInvocationId };
-    }, [derivedStructure, props.definition, props.failurePresentation, props.finalOutputInvocationId, props.firstFailedInvocationId, props.firstFailedInvocationResolution, props.invocations, props.resultLabel, props.run.state, stopPending]);
+    }, [derivedStructure, hasSettledOutcome, props.definition, props.failurePresentation, props.finalOutputInvocationId, props.firstFailedInvocationId, props.invocations, props.resultLabel, props.run.state]);
     // A finished Run's Report reads its authored final output under the outcome (Plan D UD4); a Run whose answer
     // is a Review keeps WorkflowRunReview in that place. It reads only the Run's own result, never a step body.
-    const runReport = React.useMemo(() => (terminalOutcome?.kind === 'open_result' && !finalOutputIsReview
-        ? resolveWorkflowRunReport({ definition: props.definition, result: props.result }) : null),
-    [finalOutputIsReview, props.definition, props.result, terminalOutcome?.kind]);
+    const runReport = React.useMemo(() => (
+        hasSettledOutcome && props.run.state === 'succeeded' && !finalOutputIsReview
+            ? resolveWorkflowRunReport({ definition: props.definition, result: props.result }) : null
+    ), [finalOutputIsReview, hasSettledOutcome, props.definition, props.result, props.run.state]);
     const runReportReference = React.useMemo(() => (runReport !== null && props.definition?.finalOutput
         ? formatWorkflowValueReference(props.definition, props.definition.finalOutput) : null), [props.definition, runReport]);
 
