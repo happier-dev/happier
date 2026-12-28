@@ -61,6 +61,7 @@ export async function openAdmittedHomeCloudPublisher(params: Readonly<{
         publisher: authority,
         agentId: identity.agentId,
         publishProviderSessionId: metadataPublication.publishProviderSessionId,
+        reportPublicationFailure: params.reportCleanupFailure,
         publishTurnProgress: metadataPublication.publishTurnProgressBestEffort,
         reopensRetainedSession: prepared.providerSessionId !== undefined,
         provider: identity.agentId,

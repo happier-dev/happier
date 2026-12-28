@@ -65,6 +65,7 @@ import { startSocket } from '@/app/api/socket';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
 import { createAuthenticatedFakeSocket, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
+import { registerSessionMessageRoutes } from '@/app/api/routes/session/registerSessionMessageRoutes';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
@@ -180,6 +181,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
     let accountId: string;
     const sourceMachineBySession = new Map<string, string>();
     const hostFailures: string[] = [];
+    const reportCloudFailure = vi.fn((error: unknown) => {
+        hostFailures.push(isPluginError(error) ? error.code : error instanceof Error ? error.name : 'unknown');
+    });
     const diagnosticCodes: string[] = [];
     let bearer: Readonly<{ authorization: string }>;
     let fullBearer: Readonly<{ authorization: string }>;
@@ -201,9 +205,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             if (typeof code === 'string') diagnosticCodes.push(code);
         } },
         classifyTurnFailure: classifyRuntimeIssue,
-        reportCleanupFailure(error) {
-            hostFailures.push(isPluginError(error) ? error.code : error instanceof Error ? error.name : 'unknown');
-        },
+        reportCleanupFailure: reportCloudFailure,
     }, replyChanges);
     const installHomeCloud = (host: ReturnType<typeof createHomeCloudPublisherHost>) => {
         homeCloud = host;
@@ -287,6 +289,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         registerAccountUsageRoutes(app);
         registerSavedSecretResourceRoutes(app);
         registerSessionPatchRoute(app);
+        registerSessionMessageRoutes(app);
         await app.ready();
     }, 480_000);
 
@@ -1425,7 +1428,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         } })).toEqual([missing, missing, missing]), { timeout: 10_000 });
     });
 
-    it.each([
+    const cursorRuntimeCases = [
         { name: 'admits a Home start within the token model grant', branch: 'model_start' },
         { name: 'admits a Home message for the Session model within the token grant', branch: 'model_send' },
         { name: 'reopens Cursor as a signed agent', branch: 'reopen' },
@@ -1456,8 +1459,32 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'delivers the accepted first input when the start connection closes', branch: 'start_disconnect' },
         { name: 'replays an interrupted Home start and delivers its first input once', branch: 'start_replay' },
         { name: 'delivers a queued Cloud input across Home replicas', branch: 'replica_send' },
-    ] as const)('$name', async ({ branch }) => {
+    ] as const;
+    const cursorPublicationFailureCases = [
+        { name: 'saves the next Cursor answer after an answer write fails', branch: 'answer_write' },
+        { name: 'saves the next Cursor answer for an encrypted Account after an answer write fails', branch: 'answer_write_encrypted' },
+        { name: 'reports a Cursor turn mutation failure only for the affected turn', branch: 'turn_write' },
+        { name: 'reports a Cursor turn begin failure once', branch: 'turn_begin_write' },
+        { name: 'reports a Cursor conversation id write failure and still saves the answer', branch: 'conversation_id_write' },
+    ] as const;
+    it.each(cursorRuntimeCases)('$name', exerciseCursorRuntime, 300_000);
+    for (const testCase of cursorPublicationFailureCases) {
+        it(testCase.name, () => exerciseCursorRuntime(testCase), 300_000);
+    }
+
+    async function exerciseCursorRuntime({ branch }: (typeof cursorRuntimeCases | typeof cursorPublicationFailureCases)[number]) {
         const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
+        const answerWriteFails = branch === 'answer_write' || branch === 'answer_write_encrypted';
+        const publicationWriteFailure = answerWriteFails ? {
+            target: 'INSERT ON "SessionMessage"', match: `NEW."messageRole" = 'agent'`, sessionId: 'NEW."sessionId"',
+        } : branch === 'turn_begin_write' ? {
+            target: 'INSERT ON "SessionTurn"', match: `NEW."status" = 'in_progress'`, sessionId: 'NEW."sessionId"',
+        } : branch === 'turn_write' ? {
+            target: 'UPDATE OF "status" ON "SessionTurn"', match: `NEW."status" = 'completed'`, sessionId: 'NEW."sessionId"',
+        } : branch === 'conversation_id_write' ? {
+            target: 'UPDATE OF "ownerMetadata" ON "Session"', match: `instr(NEW."ownerMetadata", 'bc-00000000-0000-0000-0000-000000000001') > 0`,
+            sessionId: 'NEW."id"',
+        } : null;
         const takeUpFails = branch === 'take_up_failed';
         const checksModels = branch === 'model_start' || branch === 'model_send';
         const selectedModelId = 'composer-2';
@@ -1465,7 +1492,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const pullRequestUrl = 'https://example.test/repo/pull/42';
         const turnsEncryptionOn = branch === 'encryption_turned_on' ? await createSavedSecretWriteRecipient(57) : null;
         const rotated = turnsEncryptionOn?.rotated
-            ?? (branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' ? await createRotatedE2eeAccount() : null);
+            ?? (branch === 'encrypted' || branch === 'renewed' || branch === 'lost_first_encrypted' || branch === 'answer_write_encrypted' ? await createRotatedE2eeAccount() : null);
         const owner = rotated ? { id: rotated.accountId } : await db.account.create({ data: { encryptionMode: 'plain' } });
         const stamp = new Date();
         if (rotated) await db.account.update({ where: { id: owner.id }, data: {
@@ -1560,7 +1587,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
             }
             if (stream) {
-                if (stream[1] === 'run-2' && !rotated && branch !== 'embed' && branch !== 'replica_send' && !losesFirst) {
+                if (stream[1] === 'run-2' && !publicationWriteFailure && !rotated && branch !== 'embed' && branch !== 'replica_send' && !losesFirst) {
                     return new Response('', { headers: { 'content-type': 'text/event-stream' } });
                 }
                 const canary = branch === 'renewed' && stream[1] === 'run-2' ? rotatedVendorCanary : syntheticVendorCanary;
@@ -1578,7 +1605,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             let targetApp = app;
             const publisherRouter = branch === 'replica_send' ? new EventRouter() : undefined;
             let closePublisherHost: (() => Promise<void>) | undefined;
-            if (publisherRouter || rotated || branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown' || branch === 'embed'
+            if (publisherRouter || (rotated && !publicationWriteFailure) || branch === 'startup' || branch === 'quiet' || branch === 'retire' || branch === 'refusal' || branch === 'unknown' || branch === 'embed'
                 || losesFirst || branch === 'conversation_lost') {
                 const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
                 server.setSerializerCompiler(serializerCompiler);
@@ -1861,6 +1888,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     ] },
                 })).token}`,
             });
+            const beforePublicationFailure = reportCloudFailure.mock.calls.length;
+            if (publicationWriteFailure) {
+                const { target, match, sessionId } = publicationWriteFailure;
+                await db.$executeRawUnsafe(`CREATE TRIGGER reject_cloud_publication BEFORE ${target}
+                    WHEN ${match} AND ${sessionId} IN (SELECT "id" FROM "Session" WHERE "accountId" = '${owner.id}')
+                    BEGIN SELECT RAISE(ABORT, 'fixture cloud publication write failed'); END`);
+                onTestFinished(async () => { await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS reject_cloud_publication'); });
+            }
             const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1,
                 branch === 'saved_default' || branch === 'saved_yolo' || branch === 'empty_default' ? unnamedInput : startInput,
                 branch === 'default' || branch === 'empty_default' ? await program(['default'])
@@ -1956,6 +1991,64 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const ended = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId, stopIntent: 'lifecycle_control' }, startHeaders, targetApp);
                 expect(ended.json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
             };
+            if (publicationWriteFailure) {
+                const failures = () => reportCloudFailure.mock.calls.slice(beforePublicationFailure).map(([error]) => error);
+                const expectedFailure = branch === 'conversation_id_write'
+                    ? expect.objectContaining({ name: 'PrismaClientKnownRequestError', code: 'P2003',
+                        message: expect.stringContaining('prisma.session.updateMany()') })
+                    : answerWriteFails ? expect.objectContaining({
+                        name: 'RuntimeTranscriptRequiredAdmissionError', reason: 'durable_enqueue_failed',
+                        cause: expect.objectContaining({ name: 'PluginError', code: 'internal' }),
+                    }) : expect.objectContaining({ name: 'PluginError', code: 'internal' });
+                await vi.waitFor(() => expect(failures()).toEqual([expectedFailure]), { timeout: 10_000 });
+                await db.$executeRawUnsafe('DROP TRIGGER reject_cloud_publication');
+                if (branch === 'turn_begin_write') {
+                    await endRuntime();
+                    expect(vendorSubmissions).toHaveLength(1);
+                } else if (branch === 'conversation_id_write') {
+                    const { ownerEnvelope } = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: owner.id });
+                    expect(JSON.stringify(ownerEnvelope)).not.toContain(vendorAgentId);
+                    await waitForReply('reply from run-1');
+                    await endRuntime();
+                    expect(vendorSubmissions).toHaveLength(1);
+                } else {
+                    if (answerWriteFails) {
+                        expect(await db.sessionMessage.count({ where: { sessionId, messageRole: 'agent' } })).toBe(0);
+                    } else {
+                        expect(await db.sessionTurn.findFirst({ where: { sessionId, agentTurnId: 'run-1' }, select: { status: true } }))
+                            .toEqual({ status: 'in_progress' });
+                    }
+                    const originalPublisher = (await readSession()).publisherGeneration;
+                    const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' }, startHeaders, targetApp);
+                    expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    await waitForReply('reply from run-2');
+                    expect(await readSession()).toMatchObject({ active: true, publisherGeneration: originalPublisher });
+                    await vi.waitFor(async () => {
+                        expect(await db.sessionTurn.findFirst({ where: { sessionId, agentTurnId: 'run-2' }, select: { status: true } }))
+                            .toEqual({ status: 'completed' });
+                    });
+                    await endRuntime();
+                    expect(failures()).toEqual([expectedFailure]);
+                    const reopened = await invoke(SESSION_OPEN_ACTION_ID_V1, { sessionId, intent: 'resume' }, startHeaders, targetApp);
+                    expect(reopened.json(), reopened.body).toMatchObject({ execution: { ok: true } });
+                    const transcript = await app.inject({
+                        method: 'GET', url: `/v1/sessions/${sessionId}/messages?role=agent`,
+                        headers: { ...startHeaders, ...currentAccountStoredContentCompatibilityHeaders },
+                    });
+                    expect(transcript.statusCode, transcript.body).toBe(200);
+                    const replies = transcript.json().messages.map((message: unknown) => JSON.stringify(message));
+                    expect(replies).toEqual(answerWriteFails
+                        ? [expect.stringContaining('reply from run-2')]
+                        : [expect.stringContaining('reply from run-2'), expect.stringContaining('reply from run-1')]);
+                    expect(vendorSubmissions).toEqual([
+                        { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt' } }) },
+                        { path: agentPath + '/runs', input: expect.objectContaining({ prompt: { text: 'follow-up prompt' } }) },
+                    ]);
+                    await endRuntime();
+                }
+                expect(failures()).toEqual([expectedFailure]);
+                return;
+            }
             if (takesUp) {
                 const runPath = agentPath + '/runs/run-1';
                 const readTurns = () => db.sessionTurn.findMany({ where: { sessionId }, orderBy: { startedAt: 'asc' },
@@ -2711,7 +2804,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             vi.unstubAllGlobals();
             vi.unstubAllEnvs();
         }
-    }, 300_000);
+    }
 
     it('passes the admitted Hosted Analytics query to Home over Action HTTP and MCP while refusing direct PAT access', async () => {
         const { actionId, input } = analyticsCase;

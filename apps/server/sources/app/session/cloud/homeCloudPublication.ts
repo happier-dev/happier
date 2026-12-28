@@ -25,6 +25,7 @@ export function createHomeCloudPublication(params: Readonly<{
     agentId: BundledAgentId;
     provider: TranscriptProvider;
     publishProviderSessionId(providerSessionId: string): Promise<void>;
+    reportPublicationFailure(error: unknown): void;
     publishTurnProgress(progress: SessionTurnProgressV1 | null): Promise<void>;
     reopensRetainedSession: boolean;
     signal: AbortSignal;
@@ -53,8 +54,12 @@ export function createHomeCloudPublication(params: Readonly<{
         }),
         bind(runtime: HomeCloudRuntime) {
             let transcriptTail = Promise.resolve();
-            let turnFailure: Readonly<{ error: unknown }> | undefined;
+            let publicationFailure: Readonly<{ error: unknown }> | undefined;
             let unannouncedTurnId: string | undefined;
+            const recordPublicationFailure = (error: unknown) => {
+                if (publicationFailure) params.reportPublicationFailure(error);
+                else publicationFailure = { error };
+            };
             const turnPort = createHomeCloudTurnPort(publisher, params.readAdmittedRequester);
             const turnBegins = createSessionTurnBeginPublication();
             const lifecycle = createSessionTurnLifecycle({
@@ -66,7 +71,7 @@ export function createHomeCloudPublication(params: Readonly<{
                             if (mutation.action === 'begin') turnBegins.record(mutation.turnId, publication);
                             return await publication;
                         } catch (error) {
-                            turnFailure ??= { error };
+                            recordPublicationFailure(error);
                             throw error;
                         }
                     },
@@ -82,16 +87,12 @@ export function createHomeCloudPublication(params: Readonly<{
             });
             const unsubscribe = runtime.subscribeRuntimeEvents(event => {
                 if (signal.aborted || event.sessionId !== publisher.sessionId) return;
-                if (event.kind === 'provider-session-id') {
-                    transcriptTail = transcriptTail.then(async () => {
-                        await params.publishProviderSessionId(event.providerSessionId);
-                    });
-                } else {
-                    transcriptTail = project({ session, provider, event, priorProjection: transcriptTail,
+                const write = event.kind === 'provider-session-id'
+                    ? transcriptTail.then(() => params.publishProviderSessionId(event.providerSessionId))
+                    : project({ session, provider, event, priorProjection: transcriptTail,
                         admission: { signal, requireDelivery: true } }).then(() => undefined);
-                }
-                // The enclosing admitted effect joins this ordered publication before leaving credential scope.
-                void transcriptTail.catch(() => undefined);
+                // Keep later writes ordered while the enclosing effect owns reporting this failure.
+                transcriptTail = write.catch(recordPublicationFailure);
                 lifecycle.observeRuntimeEvent(event);
                 if (event.kind === 'turn-start') unannouncedTurnId = undefined;
                 if (event.kind === 'turn-complete') unannouncedTurnId = event.turnId;
@@ -114,7 +115,9 @@ export function createHomeCloudPublication(params: Readonly<{
                 },
                 async drain() {
                     await Promise.all([transcriptTail, lifecycle.drainAcceptedLifecycle()]);
-                    if (turnFailure) throw turnFailure.error;
+                    const failure = publicationFailure;
+                    publicationFailure = undefined;
+                    if (failure) throw failure.error;
                 },
                 dispose() {
                     unsubscribe();

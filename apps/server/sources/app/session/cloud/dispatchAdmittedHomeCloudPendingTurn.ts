@@ -105,7 +105,11 @@ export async function dispatchAdmittedHomeCloudPendingTurn(params: Readonly<{
             const projectionFailure = projection[0]?.status === 'rejected' ? { error: projection[0].reason } : undefined;
             const failure = turnFailure ?? settlementFailure ?? projectionFailure;
             if (turnFailure && settlementFailure) reportPublicationFailure(settlementFailure.error);
-            if ((turnFailure || settlementFailure) && projectionFailure) reportPublicationFailure(projectionFailure.error);
+            // A rejected Turn begin can reach both Pending settlement and the publication drain.
+            if ((turnFailure || settlementFailure) && projectionFailure
+                && (!settlementFailure || !Object.is(settlementFailure.error, projectionFailure.error))) {
+                reportPublicationFailure(projectionFailure.error);
+            }
             if (failure) throw failure.error;
         } finally {
             unsubscribe();
