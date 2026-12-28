@@ -224,7 +224,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
                 if (path === '/v2/sessions/sess_1/read-state' && readStateReply) return readStateReply();
                 if (path === '/v1/sessions/sess_1' && method === 'DELETE' && deleteReply) return deleteReply();
                 if (path === '/v2/sessions/sess_1' && method === 'GET' && deleteReply) return Response.json({
-                    session: createPlainSessionCurrentProjectionRecordFixture({ id: 'sess_1', active: true,
+                    session: createPlainSessionCurrentProjectionRecordFixture({ id: 'sess_1', active: storage.getState().sessions.sess_1!.active,
                         metadata: storage.getState().sessions.sess_1!.metadata! }),
                 });
                 if (path === '/v2/session-organization/appearances/sess_1' && method === 'PUT' && setAppearanceReply) {
@@ -640,6 +640,52 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         await act(async () => { folderModal.props.onCancel(); });
         await movingFolder;
         await screen.unmount();
+    });
+
+    it.each(['list', 'detail'] as const)('deletes from the %s and exits only the Session detail', async (surface) => {
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { SessionListActionCommands } = await import('@/components/sessions/shell/selection/SessionListActionCommands');
+        const { createSessionActionTarget } = await import('./sessionActionContext');
+        const home = homes.homes.projection!;
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!;
+        const session = { ...storage.getState().sessions.sess_1!, active: false, metadata: { path: '/workspace', host: 'projection.local' } };
+        storage.setState({ sessions: { [session.id]: session } });
+        const deleteRequest = vi.fn(() => Response.json({ success: true }));
+        deleteReply = deleteRequest;
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
+        vi.mocked(router.back).mockClear();
+        vi.mocked(router.replace).mockClear();
+        let runtime: UniversalSearchRuntime | null = null;
+        function Publication() { runtime = useUniversalSearchRuntime(); return null; }
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    <CommandPaletteProvider><CurrentUiContextActionHost /><Publication />
+                        {surface === 'list' ? <SessionListActionCommands
+                            targets={[createSessionActionTarget({ session, serverId: home.id })]}
+                            commandPalettePresentation={{ presented: false }} setCommandPalettePresented={() => {}} />
+                            : <SessionHeaderActionMenu sessionId={session.id} session={session} />}
+                    </CommandPaletteProvider>
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        try {
+            const command = await vi.waitFor(() => {
+                const found = runtime!.buildCommands().find(candidate => candidate.id === `session.action:${SESSION_ACTION_DELETE_ID}`);
+                expect(found).toBeDefined();
+                return found!;
+            });
+            await act(async () => { await command.action(); });
+            expect(confirm).toHaveBeenCalledOnce();
+            await vi.waitFor(() => expect(deleteRequest).toHaveBeenCalledOnce());
+            await flushHookEffects();
+            expect(modalAlert).not.toHaveBeenCalled();
+            expect(vi.mocked(router.back).mock.calls.length + vi.mocked(router.replace).mock.calls.length)
+                .toBe(surface === 'detail' ? 1 : 0);
+        } finally {
+            confirm.mockRestore();
+            await screen.unmount();
+        }
     });
 
     it('keeps a typed Home refusal behind Technical details in the real header action catch', async () => {

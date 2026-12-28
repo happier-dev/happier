@@ -788,7 +788,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       const result = await executeSessionAction({
         actionId: SESSION_ACTION_DELETE_ID, target: sessionActionTarget, context: { confirmed: true },
       });
-      if (result !== false) navigateAfterDelete();
+      if (result !== false && !props.commandsOnly) navigateAfterDelete();
     } catch (error) {
       handleActionError(error);
     }
