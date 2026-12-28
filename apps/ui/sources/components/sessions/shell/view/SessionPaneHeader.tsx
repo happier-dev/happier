@@ -101,6 +101,7 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
     const { theme } = useUnistyles();
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const identityMode = useSetting('sessionHeaderIdentityDisplay');
+    const wearAnchorRef = React.useRef<View | null>(null);
     const isConnected = props.isConnected ?? true;
     const promptTarget = props.rename?.presentation === 'prompt' ? props.rename : null;
     const editing = useSessionTitleEditor(props.rename ?? null, props.title);
@@ -206,11 +207,14 @@ const SessionPaneHeaderBand = React.memo(function SessionPaneHeaderBand(props: S
     );
     return (
         // The covered main column withdraws its header from focus and assistive technology with the body.
-        <PaneMainBody {...{ dataSet: themeSurfaceDataSet('chat-header', 'root', 'default') }}
+        <PaneMainBody ref={wearAnchorRef} {...{ dataSet: themeSurfaceDataSet('chat-header', 'root', 'default') }}
             style={[styles.container, themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'chat-header', part: 'root' } : undefined)]}>
             {pullable ? (
                 <SessionHeaderPullHost onOpen={props.onPullAllTabs!} hintTop={0} testID="session-header-band">{header}</SessionHeaderPullHost>
             ) : header}
+            {(identityMode === 'agentLogo' || identityMode === 'none') && props.botFace && props.editBotFace
+                ? <SessionBotFaceMark {...props.editBotFace} facts={props.botFace} size={HEADER_BAND_IDENTITY_MARK_PX} wearAnchorRef={wearAnchorRef} />
+                : null}
         </PaneMainBody>
     );
 });

@@ -85,6 +85,24 @@ vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
 }));
 
 vi.mock('@expo/vector-icons', async () => createExpoVectorIconsMock());
+vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
+vi.mock('@/components/ui/popover', async (importOriginal) => (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import('@/components/sessions/bots/face/BotFaceRasterView.web'));
+
+const saveBotFace = vi.hoisted(() => vi.fn(async (_input: unknown) => ({ ok: true as const, result: {} })));
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    return {
+        ...actual,
+        createFrontDoorActionExecute: (...options: Parameters<typeof actual.createFrontDoorActionExecute>) => {
+            const execute = actual.createFrontDoorActionExecute(...options);
+            return Object.assign(
+                (...args: Parameters<typeof execute>) => args[0] === 'session.bot.face.set' ? saveBotFace(args[1]) : execute(...args),
+                execute,
+            );
+        },
+    };
+});
 
 vi.mock('@/components/ui/avatar/Avatar', () => ({
     Avatar: (props: any) => React.createElement('Avatar', props),
@@ -110,6 +128,7 @@ describe('SessionPaneHeader', () => {
     afterEach(async () => {
         await standardCleanup();
         resetTranscriptCommonModuleMockState();
+        saveBotFace.mockClear();
         storage.setState(storage.getInitialState(), true);
         platformState.os = 'ios';
         safeAreaState.insets.top = 0;
@@ -120,7 +139,7 @@ describe('SessionPaneHeader', () => {
     // nothing rather than quietly falling back to the avatar, which would override a choice already made.
     async function renderWithIdentity(
         mode: 'avatar' | 'agentLogo' | 'none',
-        props: Pick<React.ComponentProps<typeof SessionPaneHeader>, 'avatarId' | 'agentIdentity'> = {
+        props: Omit<React.ComponentProps<typeof SessionPaneHeader>, 'title'> = {
             avatarId: 'avatar-1',
             agentIdentity: React.createElement('AgentIdentityFixture', { testID: 'fixture-agent-identity' }),
         },
@@ -164,6 +183,36 @@ describe('SessionPaneHeader', () => {
         screen = await renderWithIdentity('agentLogo', { avatarId: 'avatar-1' });
         expect(screen.root.findAllByType('Avatar' as never)).toHaveLength(0);
         expect(screen.findAllByTestId('session-header-avatar')).toHaveLength(0);
+    });
+
+    it.each(['avatar', 'agentLogo', 'none'] as const)('opens one face chooser from Wear with the %s identity', async (mode) => {
+        const { requestBotFaceWear } = await import('@/components/sessions/bots/botFaceWearIntent');
+        const sessionId = `wear-${mode}`;
+        const face = { style: 'pixel' as const, seed: sessionId };
+        const pet = { kind: 'builtIn' as const, petId: 'milo' };
+        const screen = await renderWithIdentity(mode, {
+            botFace: { seed: sessionId, face },
+            editBotFace: { sessionId, serverId: 'server-a' },
+            agentIdentity: React.createElement('AgentIdentityFixture', { testID: 'fixture-agent-identity' }),
+        });
+        expect(screen.findHostByTestId('bot-face-picker')).toBeNull();
+        await act(async () => { requestBotFaceWear(sessionId, pet); });
+
+        const picker = screen.findHostByTestId('bot-face-picker');
+        expect(picker).not.toBeNull();
+        expect(screen.root.findAllByType(picker!.type).filter(node => node.props.testID === 'bot-face-picker')).toHaveLength(1);
+        expect(saveBotFace).toHaveBeenCalledExactlyOnceWith({ sessionId, face: { ...face, pet } });
+        expect(Boolean(screen.findHostByTestId('bot-face-mark'))).toBe(mode === 'avatar');
+        expect(Boolean(screen.findByTestId('fixture-agent-identity'))).toBe(mode === 'agentLogo');
+        expect(storage.getState().settings.sessionHeaderIdentityDisplay).toBe(mode);
+    });
+
+    it('does not open a face chooser from Wear for a read-only header', async () => {
+        const { requestBotFaceWear } = await import('@/components/sessions/bots/botFaceWearIntent');
+        const screen = await renderWithIdentity('none', { botFace: { seed: 'wear-read-only', face: null } });
+        await act(async () => { requestBotFaceWear('wear-read-only', { kind: 'builtIn', petId: 'milo' }); });
+        expect(screen.findHostByTestId('bot-face-picker')).toBeNull();
+        expect(saveBotFace).not.toHaveBeenCalled();
     });
 
     it('puts the role chip on the facts line, compact while the band runs short', async () => {
