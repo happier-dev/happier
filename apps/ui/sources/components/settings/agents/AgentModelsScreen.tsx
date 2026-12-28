@@ -19,6 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useAgentModelsProjection } from './useAgentModelsProjection';
 import { useProviderModelLoadAction } from '@/providers/hooks/useProviderModelLoadAction';
@@ -41,6 +42,7 @@ import {
 import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
 import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
 import { useAgentAdministrationCatalog, type AgentAdministrationCatalog } from './collection/useAgentAdministrationCatalog';
+import { areAgentAccountSettingsAvailable } from './AgentContributedSettingsSection';
 import { presentMachineAdministrationTargetState } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -270,13 +272,9 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
             });
             if (accountLifetime.isCurrent()) setOperationError(null);
         } catch (caught) {
-            if (!accountLifetime.isCurrent()) return;
-            const error = providerErrorFromRpcFailure(caught);
-            showError(error, error.code === 'provider_rpc_mutation_outcome_unknown'
-                ? { reviewCurrentState }
-                : providerRetryRecoveryForError(error, () => setDefault(ref)));
+            if (accountLifetime.isCurrent()) presentSettingWriteFailure(caught, 'providers.defaults.set');
         }
-    }, [accountLifetime, props.agentTargetKey, reviewCurrentState, serverId, setProviderDefaultModelSelection, settingsAccess.writable, showError]);
+    }, [accountLifetime, props.agentTargetKey, serverId, setProviderDefaultModelSelection, settingsAccess.writable]);
     // One sheet per source, in picker order; hidden models stay in their source, switched off.
     const grouping = React.useMemo((): ProviderModelManagerSourceGrouping => ({
         nativeTitle: agentTitle ?? t('settingsAgents.detailPage.modelsNativeFallbackTitle'),
@@ -475,6 +473,10 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
         </ItemList>
     );
 
+    if (!enabled || !areAgentAccountSettingsAvailable(administrationTargetSelection)) {
+        return statePage(<Item mode="info" title={t('settingsProviders.unavailable')} subtitle={t('settingsProviders.unavailableDescription')} subtitleLines={0} />);
+    }
+
     if (!settingsAccess.readable) {
         // No snapshot yet (or still loading) is not a failure: say loading until the catalog owner settles.
         if (providerCatalog === null || providerCatalog.status === 'loading') {
@@ -490,9 +492,6 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
         );
     }
 
-    if (!enabled) {
-        return statePage(<Item mode="info" title={t('settingsProviders.unavailable')} subtitle={t('settingsProviders.unavailableDescription')} subtitleLines={0} />);
-    }
     if (projection.loading && !projection.data) {
         return statePage(<Item mode="info" loading title={t('common.loading')} />);
     }

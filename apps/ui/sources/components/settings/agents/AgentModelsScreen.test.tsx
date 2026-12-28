@@ -213,7 +213,7 @@ describe('AgentModelsScreen provider settings safety', () => {
     );
   });
 
-    it('uses the canonical Administration exact target instead of the active-server fallback', async () => {
+    it('uses the selected Home’s Machine and explains when its Account catalog is unavailable', async () => {
         const selectedServerId = await account.addHome({ name: 'Selected Agent Home', serverUrl: 'https://agent-models-selected.test',
             accountId: 'account-a', serverIdentityId: 'srv_agent_models_selected', active: false });
         await account.publishMachines(selectedServerId, [{ ...providerHarness.state.machines[0]!, id: 'machine-selected' }]);
@@ -239,6 +239,7 @@ describe('AgentModelsScreen provider settings safety', () => {
         const { areServerProfileIdentifiersEquivalent } = await import('@/sync/domains/server/serverProfiles');
         expect(areServerProfileIdentifiersEquivalent(projectionRequest!.serverId, selectedServerId)).toBe(true);
         expect(areServerProfileIdentifiersEquivalent(projectionRequest!.serverId, serverId)).toBe(false);
+        expect(screen.getTextContent()).toContain('Providers are not available');
     });
   it('refuses unresolved selected-Home data instead of revealing the active Account catalog', async () => {
     const foreignServerId = await account.addHome({ name: 'Unresolved Agent Home',
@@ -396,8 +397,13 @@ describe('AgentModelsScreen provider settings safety', () => {
       ),
     ).toHaveLength(readsBefore);
   });
-  it.each(['none', 'online', 'offline'] as const)(
-    'keeps Account models, visibility and favorite/default markers available with an %s machine selection', async (machineState) => {
+  it.each([
+    { machineState: 'none', response: 'confirmed' },
+    { machineState: 'online', response: 'confirmed' },
+    { machineState: 'offline', response: 'confirmed' },
+    { machineState: 'none', response: 'lost' },
+  ] as const)(
+    'keeps Account models visible with Machine $machineState and a $response default save response', async ({ machineState, response }) => {
     // An online Machine's observed Models resolve through the spawn form's field options, which read the
     // execution-run backend capability once; nothing else reaches the Machine.
     const observedMachineModelReads = machineState === 'online'
@@ -481,6 +487,10 @@ describe('AgentModelsScreen provider settings safety', () => {
       storage.getState().settings.currentFavoriteModelSelectionsV1,
     ).toHaveLength(1);
     let settingsVersion = 1;
+    const writes = () => account.home.requestsFor('/v2/account/settings').filter(request => request.method === 'POST');
+    const before = writes().length;
+    const { Modal } = await import('@/modal');
+    const alert = response === 'lost' ? vi.spyOn(Modal, 'alert').mockImplementation(() => undefined) : null;
     account.home.answer(serverId, 'POST /v2/account/settings', {
       select: (input) => {
         const mutation = AccountSettingsV2UpdateRequestSchema.parse(input);
@@ -493,7 +503,9 @@ describe('AgentModelsScreen provider settings safety', () => {
             content: mutation.content,
           },
         });
-        return { body: { success: true, version: settingsVersion } };
+        return response === 'lost'
+          ? { dispatchThenFail: true }
+          : { body: { success: true, version: settingsVersion } };
       },
     });
     const { AgentModelsScreen } = await import('./AgentModelsScreen');
@@ -546,6 +558,15 @@ describe('AgentModelsScreen provider settings safety', () => {
         modelId: 'model-b',
       }),
     );
+    expect(writes()).toHaveLength(before + 1);
+    if (alert) {
+      const { t } = await import('@/text');
+      try {
+        expect(alert).toHaveBeenCalledWith(t('common.error'), t('errors.tryAgain'));
+      } finally {
+        alert.mockRestore();
+      }
+    }
     expect(providerHarness.state.requests.filter(request => (
       request.method !== RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION
       && request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
@@ -1161,6 +1182,18 @@ describe('AgentModelsScreen provider settings safety', () => {
     expect(noMachine.findByType(ProviderModelManager).props.readOnly).toBe(false);
     expect(noMachine.findAllByType(PageHeaderMenu).find(node => node.props.testID === 'provider-model-manager.menu')
       ?.props.actions.map((action: PageHeaderMenuAction) => action.id)).toEqual(['hideAll', 'reset']);
+  });
+
+  it('shows Providers unavailable when disabled before a catalog is loaded', async () => {
+    await account.publishFeatures(serverId, createRootLayoutFeaturesResponse({ features: { providers: { enabled: false } } }));
+    const { resetProviderCatalogSnapshotsForTests } = await import('@/sync/store/settings/providerCatalogSnapshot');
+    resetProviderCatalogSnapshotsForTests();
+    const { AgentModelsScreen } = await import('./AgentModelsScreen');
+    const { Item } = await import('@/components/ui/lists/Item');
+    const screen = await renderScreen(<AgentModelsScreen agentTargetKey="agent:happier.agent.codex/codex" runtimeAgentId={null} />);
+    expect(screen.findByTestId('settings.agents.models.header')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Providers are not available');
+    expect(screen.findAllByType(Item).some(row => row.props.loading === true)).toBe(false);
   });
 
   it('waits for the initial Account catalog before showing an unreadable-catalog diagnostic', async () => {

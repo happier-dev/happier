@@ -7,11 +7,9 @@ import { Redirect, useLocalSearchParams, useRouter } from '@/components/appShell
 import { useUnistyles } from 'react-native-unistyles';
 import { useExactModelChoice } from '@/components/sessions/modelPicker/useExactModelChoice';
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
-import { providerErrorFromRpcFailure } from '@/providers/actions/client';
-import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
-import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 
 import { Item } from '@/components/ui/lists/Item';
@@ -417,7 +415,6 @@ export const AgentSessionDefaultsSection = React.memo(function AgentSessionDefau
         enabled: Boolean(providersEnabled && accountSettingsAvailable && providerTargetKey),
     });
     const { setProviderDefaultModelSelection } = useProviderActionClient(accountServerId);
-    const [defaultModelError, setDefaultModelError] = React.useState<Readonly<{ error: ProviderErrorV1; retry: () => Promise<void> }> | null>(null);
     const writeDefaultModel = React.useCallback(async (ref: ProviderBoundModelRef | null): Promise<void> => {
         if (!providerTargetKey || !accountSettingsAvailable) return;
         try {
@@ -426,9 +423,8 @@ export const AgentSessionDefaultsSection = React.memo(function AgentSessionDefau
                 agentTargetKey: providerTargetKey,
                 selection: ref ? { v: 1, ref, updatedAt: Date.now() } : null,
             });
-            setDefaultModelError(null);
         } catch (caught) {
-            setDefaultModelError({ error: providerErrorFromRpcFailure(caught), retry: () => writeDefaultModel(ref) });
+            presentSettingWriteFailure(caught, 'providers.defaults.set');
         }
     }, [accountServerId, accountSettingsAvailable, providerTargetKey, setProviderDefaultModelSelection]);
     const openDefaultModel = defaultModelChoice.open;
@@ -550,9 +546,6 @@ export const AgentSessionDefaultsSection = React.memo(function AgentSessionDefau
                     disabled={!accountSettingsAvailable}
                     onPress={chooseDefaultModel}
                 /></SettingAnchor>
-            ) : null}
-            {defaultModelError ? (
-                <ProviderErrorItems error={defaultModelError.error} retry={defaultModelError.retry} />
             ) : null}
             {idleCompactionRows}
             {props.onOpenModels ? (

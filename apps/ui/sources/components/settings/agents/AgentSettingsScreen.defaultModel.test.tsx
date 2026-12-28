@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -21,7 +21,7 @@ installProviderSettingsRpcBoundary(daemon);
 const account = createProviderSettingsAccountHarness();
 const { AgentSettingsScreen } = await import('./AgentSettingsScreen');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
-const { ModalProvider } = await import('@/modal');
+const { Modal, ModalProvider } = await import('@/modal');
 const { storage } = await import('@/sync/domains/state/storage');
 const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
 const { PreferredModelRowTestHost } = await import('@/components/sessions/modelPicker/preferredModelRowTestHost');
@@ -30,7 +30,8 @@ const { t } = await import('@/text');
 
 afterEach(async () => { standardCleanup(); daemon.reset(); await account.reset(); });
 
-it('selects and persists an Account default without a Machine while the execution picker refuses the same source', async () => {
+it.each(['confirmed', 'response lost', 'approval declined'] as const)('handles an Account default save without a Machine when %s', async outcome => {
+    vi.mocked(Modal.alert).mockClear();
     const agentTargetKey = 'agent:happier.agent.codex/codex';
     const ref = { agentTargetKey, providerConnectionId: 'pc_preference', modelId: 'manual-model' };
     const catalog = ProviderConnectionsCatalogV1Schema.parse({
@@ -41,7 +42,26 @@ it('selects and persists an Account default without a Machine while the executio
         }) }, role: 'named', displayName: 'Personal source', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
         manualModelsByConnectionId: { [ref.providerConnectionId]: [{ id: ref.modelId, name: 'Manual model', addedAt: 1 }] },
     });
-    await account.restore({ accountId: 'preference-owner', catalog, machines: [], waivedActions: ['providers.defaults.set'] });
+    await account.restore({
+        accountId: 'preference-owner', catalog, machines: [],
+        ...(outcome === 'approval declined'
+            ? { settings: { actionsSettingsV1: { v: 1, actions: { 'providers.defaults.set': { approvalRequiredSurfaces: ['ui'] } } } } }
+            : { waivedActions: ['providers.defaults.set'] }),
+    });
+    const settingsPath = '/v2/account/settings';
+    const writes = () => account.home.requestsFor(settingsPath).filter(request => request.method === 'POST');
+    const before = writes().length;
+    if (outcome === 'response lost') {
+        account.home.answer(account.serverId, `POST ${settingsPath}`, {
+            select: input => {
+                const mutation = AccountSettingsV2UpdateRequestSchema.parse(input);
+                account.home.answer(account.serverId, `GET ${settingsPath}`, {
+                    body: { version: mutation.expectedVersion + 1, content: mutation.content },
+                });
+                return { dispatchThenFail: true };
+            },
+        });
+    }
     await account.selectMachine(account.serverId, null, 'agents');
     const page = () => <ModalProvider><AppPaneProvider><AgentSettingsScreen /></AppPaneProvider></ModalProvider>;
     const screen = await renderScreen(page());
@@ -52,7 +72,22 @@ it('selects and persists an Account default without a Machine while the executio
     expect(screen.findByTestId(optionId)?.props.accessibilityState?.disabled).not.toBe(true);
     const groups = screen.findByType(SessionModelPicker).props.providerGroups;
     await screen.pressByTestIdAsync(optionId);
+    if (outcome === 'approval declined') {
+        const decline = 'actions.confirmation-review.decision-reject';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(decline)).not.toBeNull());
+        await screen.pressByTestIdAsync(decline);
+        expect(writes()).toHaveLength(before);
+        expect(Modal.alert).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).not.toContain('Provider needs attention');
+        await screen.unmount();
+        return;
+    }
     await waitForHomeGovernance(() => expect(storage.getState().settings.providerDefaultModelSelectionsByAgentTargetKeyV1[agentTargetKey]?.ref).toEqual(ref));
+
+    expect(writes()).toHaveLength(before + 1);
+    if (outcome === 'response lost') {
+        expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), t('errors.tryAgain'));
+    }
 
     // Read the real settings HTTP leaf after the Action write, rather than reseeding the expected preference.
     const home = account.home.findByServerUrl('https://provider-settings-account.test');
@@ -67,6 +102,8 @@ it('selects and persists an Account default without a Machine while the executio
     const reloaded = await renderScreen(page());
     await waitForHomeGovernance(() => expect(reloaded.getTextContent()).toContain('Manual model'));
     await reloaded.unmount();
+
+    if (outcome === 'response lost') return;
 
     // Another saved model preference uses the same decision owner, including with no Machine.
     const onPreferredModelChange = vi.fn();
