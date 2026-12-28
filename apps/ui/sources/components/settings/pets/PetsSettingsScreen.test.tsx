@@ -967,7 +967,7 @@ describe('PetsSettingsScreen', () => {
         expect(screen.findByTestId('settings-pets-detected-codex-pets-list')).toBeNull();
     });
 
-    it('settles an unreadable preview while two other cold previews render', async () => {
+    it.each(['read', 'decode'] as const)('settles a preview that fails to %s while two other cold previews render', async (failure) => {
         const unreadablePet = {
             ...detectedPet,
             petId: 'unreadable-pet',
@@ -983,8 +983,9 @@ describe('PetsSettingsScreen', () => {
                 return { ok: true, pets: [detectedPet, alternateDetectedPet, unreadablePet] };
             }
             if (method !== PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET) throw new Error(`Unexpected RPC method ${method}`);
-            if (payload?.sourceKey === unreadablePet.sourceKey) throw new Error('Unreadable preview');
-            const pet = payload?.sourceKey === detectedPet.sourceKey ? detectedPet : alternateDetectedPet;
+            const pet = [detectedPet, alternateDetectedPet, unreadablePet].find((candidate) => candidate.sourceKey === payload?.sourceKey);
+            if (!pet) throw new Error('Unexpected preview source');
+            if (pet === unreadablePet && failure === 'read') throw new Error('Unreadable preview');
             return {
                 sourceKey: pet.sourceKey,
                 mediaType: pet.mediaType,
@@ -997,6 +998,12 @@ describe('PetsSettingsScreen', () => {
         const screen = await renderScreen(<PetsSettingsScreen />);
         await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
         await flushHookEffects();
+
+        if (failure === 'decode') {
+            const image = screen.findByTestId('settings-pets-detected-preview-unreadable-pet')?.findByType('Image');
+            expect(image).toBeDefined();
+            await act(async () => image?.props.onError?.({ error: 'Invalid atlas' }));
+        }
 
         for (const pet of [detectedPet, alternateDetectedPet]) {
             const preview = screen.findByTestId(`settings-pets-detected-preview-${pet.petId}`);

@@ -183,13 +183,15 @@ function DaemonPetPreview(props: Readonly<{
         fallbackOnError: false,
         fallbackWhileLoading: false,
     });
+    const [undrawableSource, setUndrawableSource] = React.useState<typeof spritesheet.source>(null);
 
     return (
         <View testID={props.testID} style={styles.preview}>
-            {spritesheet.source ? (
+            {spritesheet.source && spritesheet.source !== undrawableSource ? (
                 <PetSprite
                     frame={previewFrame}
                     spritesheetSource={spritesheet.source}
+                    onSpritesheetError={() => setUndrawableSource(spritesheet.source)}
                     spriteVersionNumber={spritesheet.spriteVersionNumber}
                     scale={props.previewScale}
                 />
