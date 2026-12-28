@@ -64,6 +64,7 @@ const apiError = (message: string, statusCode: number) => ({ name: 'APIError', d
 export type OpenCodeVendor = SimulatedVendor & {
   /** Hold back what the event stream still reports about a stopped turn; it is a connection of its own. */
   holdStopEvents(untilNextAssistant: Promise<void>): void;
+  holdV2CancellationReportRequests(): ReadonlySet<string>;
   abortV1Answer(): void;
   openV2ChildModelRequest(sessionId: string, parentId?: string, interruptible?: boolean): { signal: AbortSignal; receivedInterrupt(): boolean };
   holdNextCommandCatalog(until: () => Promise<void>): void;
@@ -112,7 +113,9 @@ export const withOpenCodeEngine = (
   const steers: string[] = [];
   const conversations = new Map<string, Message[]>();
   const managedExits = new WeakMap<Server, (order: OpenCodeExitOrder) => Promise<void>>();
-  const childModelRequests = new Map<string, { parentId: string; abort: AbortController; interruptible: boolean; receivedInterrupt: boolean }>();
+  const childModelRequests = new Map<string, { parentId: string; abort: AbortController; interruptible: boolean; receivedInterrupt: boolean; settlement?: Promise<void> }>();
+  const heldCancellationReports = new Set<string>();
+  let holdCancellationReports = false;
   const v2Permissions = new Map<string, NonNullable<V2SessionUpdate['permissions']>>();
   const answers = new Map<string, PermissionAnswer>();
   const formReplies = new Map<string, (answer: Record<string, unknown>) => void>();
@@ -253,6 +256,9 @@ export const withOpenCodeEngine = (
     const user = store(server, sessionID, { role: 'user', agent: 'build', model }, body.parts, body.id);
     const inbox = { type: 'user', payload: { text }, delivery: 'steer' };
     if (v2) server.emit('session.inbox.enqueued', { sessionID, inboxID: user.info.id, item: inbox });
+    if (heldCancellationReports.has(sessionID)) {
+      return answer({ data: { id: user.info.id, sessionID, time: user.info.time, ...inbox } });
+    }
     const settled = new Promise<Message>(resolve => {
       if (turn) {
         turn.waiting.push(resolve);
@@ -285,6 +291,7 @@ export const withOpenCodeEngine = (
   };
   const abort = (sessionID?: string) => {
     stops += 1;
+    if (sessionID) heldCancellationReports.delete(sessionID);
     const stopped = !sessionID || turn?.sessionID === sessionID ? turn : null;
     const result = () => answer(v2 ? { interrupted: Boolean(stopped) } : true);
     if (!stopped) return result();
@@ -413,6 +420,35 @@ export const withOpenCodeEngine = (
         if (path === '/api/agent') return answer({ location, data: [{ id: 'build', name: 'Build' }] });
         if (path === '/api/permission/request') return answer({ location, data: Array.from(answers.values(), ({ request }) => request) });
         if (path === '/api/form' || path === '/api/command' || path === '/api/skill') return answer({ location, data: [] });
+        const interruptChild = (childId: string) => {
+          const child = childModelRequests.get(childId);
+          if (!child) return answer({ error: 'Not Found' }, 404);
+          child.receivedInterrupt = true;
+          if (!child.interruptible) return answer({ interrupted: false }, 409);
+          heldCancellationReports.delete(childId);
+          child.abort.abort();
+          const settle = () => {
+            store(server, childId, { role: 'idle', outcome: 'interrupted' }, []);
+            server.emit('session.execution.interrupted', { sessionID: childId, reason: 'user' });
+          };
+          if (holdCancellationReports) {
+            // The interrupt response can arrive before settling sends a report to the parent.
+            // Hold the resulting parent model request unless another interrupt silences its wake.
+            child.settlement = new Promise<void>(resolve => setImmediate(() => {
+              settle();
+              heldCancellationReports.add(child.parentId);
+              resolve();
+            }));
+          } else {
+            settle();
+          }
+          return answer({ interrupted: true });
+        };
+        const waitSession = /^\/api\/experimental\/session\/([^/]+)\/wait$/u.exec(path)?.[1];
+        if (waitSession && method === 'POST' && conversations.has(waitSession)) {
+          await childModelRequests.get(waitSession)?.settlement;
+          return noContent();
+        }
         const [, , resource, sessionID, operation, requestID, suboperation] = path.split('/');
         const instructions = /^\/api\/experimental\/session\/([^/]+)\/instructions\/entries\/happier$/u.exec(path);
         if (instructions && conversations.has(instructions[1]!) && (method === 'PUT' || method === 'DELETE')) return noContent();
@@ -446,14 +482,7 @@ export const withOpenCodeEngine = (
           return message ? answer({ data: v2History(message) }) : answer({ error: 'Not Found' }, 404);
         }
         if (operation === 'interrupt' && method === 'POST') {
-          const child = childModelRequests.get(sessionID);
-          if (!child) return abort(sessionID);
-          child.receivedInterrupt = true;
-          if (!child.interruptible) return answer({ interrupted: false }, 409);
-          child.abort.abort();
-          store(server, sessionID, { role: 'idle', outcome: 'interrupted' }, []);
-          server.emit('session.execution.interrupted', { sessionID, reason: 'user' });
-          return answer({ interrupted: true });
+          return childModelRequests.has(sessionID) ? interruptChild(sessionID) : abort(sessionID);
         }
         if (operation === 'form' && suboperation === 'reply' && method === 'POST' && requestID) {
           const settle = formReplies.get(requestID);
@@ -851,6 +880,7 @@ export const withOpenCodeEngine = (
         await drainEvents(stopped.turn);
       },
       abortV1Answer() { endTurn({ error: V1_ABORT_ERROR }); },
+      holdV2CancellationReportRequests() { holdCancellationReports = true; return heldCancellationReports; },
       openV2ChildModelRequest(sessionId, parentId = readTurn().sessionID, interruptible = true) {
         const { server } = readTurn();
         const abort = new AbortController();

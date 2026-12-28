@@ -3654,17 +3654,21 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       pendingCancellation = cancellation;
       try {
         if (state.providerSessionId) {
-          if (dialect === 'v2') {
-            // Each helper has its own execution, including helpers launched in earlier turns.
-            for (const [sessionId, child] of providerNativeChildSessions) {
-              if (child.status !== 'running') continue;
-              void client.sessionAbort({ sessionId }).catch(() => {
-                params.ctx.logger.warn('[OpenCodeServer] Could not interrupt a native child Session', { sessionId });
-              });
-            }
-          }
           try {
-            await client.sessionAbort({ sessionId: state.providerSessionId });
+            await client.sessionAbort({
+              sessionId: state.providerSessionId,
+              ...(dialect === 'v2' ? {
+                descendants: {
+                  sessions: [...providerNativeChildSessions].flatMap(([sessionId, child]) => {
+                    const parentSessionId = readNonBlankOpaqueIdentifier(child.info.parentID);
+                    return parentSessionId ? [{ sessionId, parentSessionId, running: child.status === 'running' }] : [];
+                  }),
+                  onInterruptFailure: sessionId => {
+                    params.ctx.logger.warn('[OpenCodeServer] Could not interrupt a native child Session', { sessionId });
+                  },
+                },
+              } : {}),
+            });
           } catch (error) {
             if (!(error instanceof OpenCodeServerAbortTimeoutError) || !params.stopManagedProcess) throw error;
             if (state.disposed || !ownsActiveHostTurn(turnId)) {

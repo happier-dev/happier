@@ -185,7 +185,14 @@ export type OpenCodeServerClient = Readonly<{
     variant?: string | null;
     delivery?: 'steer' | 'queue';
   }>): Promise<unknown>;
-  sessionAbort(input: Readonly<{ directory?: string | null; sessionId: string }>): Promise<void>;
+  sessionAbort(input: Readonly<{
+    directory?: string | null;
+    sessionId: string;
+    descendants?: Readonly<{
+      sessions: readonly Readonly<{ sessionId: string; parentSessionId: string; running: boolean }>[];
+      onInterruptFailure(sessionId: string): void;
+    }>;
+  }>): Promise<void>;
   sessionSummarize(input: Readonly<{
     sessionId: string;
     model: OpenCodeServerPromptModel;
@@ -1344,17 +1351,46 @@ export function createOpenCodeServerClient(input: Readonly<{
     },
     async sessionAbort(input) {
       const deadline = AbortSignal.timeout(httpTimeoutMs);
+      const interrupt = (sessionId: string) => requestJson({
+        fetch: params.fetch,
+        method: 'POST',
+        path: isV2 ? `${v2SessionPath(sessionId)}/interrupt` : `/session/${encodeURIComponent(sessionId)}/abort`,
+        ...(isV2 ? {} : { query: directoryQuery(input.directory) }),
+        signal: deadline,
+        expectJson: false,
+      });
       try {
-        await requestJson({
-          fetch: params.fetch,
-          method: 'POST',
-          path: isV2
-            ? `/api/session/${encodeURIComponent(input.sessionId)}/interrupt`
-            : `/session/${encodeURIComponent(input.sessionId)}/abort`,
-          ...(isV2 ? {} : { query: directoryQuery(input.directory) }),
-          signal: deadline,
-          expectJson: false,
-        });
+        const descendants = input.descendants;
+        if (isV2 && descendants?.sessions.length) {
+          const children = new Map<string, { sessionId: string; running: boolean }[]>();
+          for (const child of descendants.sessions) {
+            const siblings = children.get(child.parentSessionId);
+            if (siblings) siblings.push(child);
+            else children.set(child.parentSessionId, [child]);
+          }
+          // Settling an interrupted subagent can wake its parent with a cancellation report.
+          // Wait for that delivery before interrupting the parent, including nested helpers.
+          const stopChild = async (child: { sessionId: string; running: boolean }): Promise<boolean> => {
+            const stopped = await Promise.all((children.get(child.sessionId) ?? []).map(stopChild));
+            if (!child.running && !stopped.some(Boolean)) return false;
+            try {
+              await interrupt(child.sessionId);
+              await requestJson({
+                fetch: params.fetch,
+                method: 'POST',
+                path: `/api/experimental/session/${encodeURIComponent(child.sessionId)}/wait`,
+                signal: deadline,
+                expectJson: false,
+              });
+            } catch (error) {
+              if (deadline.aborted) throw error;
+              descendants.onInterruptFailure(child.sessionId);
+            }
+            return true;
+          };
+          await Promise.all((children.get(input.sessionId) ?? []).map(stopChild));
+        }
+        await interrupt(input.sessionId);
       } catch (error) {
         if (deadline.aborted) throw new OpenCodeServerAbortTimeoutError(error);
         throw error;

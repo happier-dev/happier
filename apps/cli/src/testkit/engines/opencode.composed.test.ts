@@ -658,6 +658,7 @@ it.each(['Session', 'kept Run', 'attached kept Run'] as const)('stops OpenCode V
   const conversation = surface === 'Session' ? await openSession(observed, 'First message')
     : await startRun(observed, 'First message', surface === 'attached kept Run' ? { attached: createRunParentSession(observed) } : {});
   const { vendor } = engine;
+  const heldCancellationReports = vendor.holdV2CancellationReportRequests();
   try {
     await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
     // OpenCode 2.6.7 reports the child Session separately from the parent's subagent tool.
@@ -739,6 +740,7 @@ it.each(['Session', 'kept Run', 'attached kept Run'] as const)('stops OpenCode V
     await vendor.finishTurn();
     expect(await conversation.outcome()).toEqual(COMPLETED);
     expect(conversation.shown()).toContain('Answer after Stop');
+    expect([...heldCancellationReports]).toEqual([]);
   } finally {
     await conversation.dispose();
   }
