@@ -667,12 +667,17 @@ serve() { # checkout-id folder wait size places needs command...
   (cd "$run" && git init -q && git add -N .) >/dev/null 2>&1
   rm -rf "$list"
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
-  # Translating the sources takes most of the time of a test run. What Vitest keeps names the files by their full path, so
-  # each place has a cache of its own: the runs in it have the same folder. It names installed packages by
-  # their path too, so each installation has its own: with the paths of two of them a run loads Vitest twice.
-  export VITEST_FS_MODULE_CACHE_PATH="$base/cache/$place/${installed##*/}"; mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
-  # The same for a Home, a daemon or a Session that a run starts from source: on 28 December 2026 two slow tests with one
-  # of each took 65 and 50 seconds with this, and 221 and 180 without. The loader takes the folder only from a one-shot run.
+  # Translating the sources takes most of the time of a test run, so all runs share what Vitest keeps. Our patch to Vitest
+  # leaves the two folders named here out of it; a checkout from before that patch keeps nothing. Other versions of foreign
+  # packages may translate differently and get a cache of their own.
+  if grep -qs VITEST_FS_MODULE_CACHE_FOLDERS "$run"/patches/vitest@*; then
+    export VITEST_FS_MODULE_CACHE_FOLDERS="[\"$run\",\"$installed\"]"
+    VITEST_FS_MODULE_CACHE_PATH=$base/cache/vitest-$(awk '/^[^ ]/ { skip = /^importers:/ } !skip' "$run/pnpm-lock.yaml" | cksum | tr ' ' -)
+    export VITEST_FS_MODULE_CACHE_PATH; mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
+  else export VITEST_FS_MODULE_CACHE=false; fi
+  # What a Home, a daemon or a Session keeps that a run starts from source names the files by their full path, so each
+  # place has its own: the runs in it have the same folder. On 28 December 2026 two slow tests with one of each took 65 and
+  # 50 seconds with this, and 221 and 180 without. The loader takes the folder only from a one-shot run.
   export HAPPIER_SOURCE_RUNTIME_ONE_SHOT=1 HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR="$base/cache/$place/sources"; mkdir -p "$HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR"
   cd "$run/$folder" || exit 1
   exec 3<&0

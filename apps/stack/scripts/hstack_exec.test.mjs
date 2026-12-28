@@ -1090,29 +1090,38 @@ test('a worker keeps disk free for the runs that have just started there', { ski
   assert.doesNotMatch(run('--worker', '--', 'echo', 'a.test.mjs').stderr, /waiting/);
 });
 
-test('what Vitest translated stays on a worker for the next run in the same place, and a run has few threads', { skip }, async t => {
-  const { base, run, worker, write } = checkout(t);
-  const command = ['sh', '-c', 'cd "$VITEST_FS_MODULE_CACHE_PATH" && ls && echo made >module && echo "$PWD ${VITEST_FS_MODULE_CACHE-on} $RAYON_NUM_THREADS $TOKIO_WORKER_THREADS $MIMALLOC_ALLOW_THP"'];
-  const lines = ({ stdout, stderr }) => { assert.ok(stdout, stderr); return stdout.trim().split('\n'); };
-  const [first, second] = [run('--worker', '--', ...command), run('--worker', '--', ...command)].map(lines);
+test('all runs on a worker share what Vitest translated, and a run has few threads', { skip }, async t => {
+  const { repo, run, worker, write } = checkout(t);
+  const locked = readFileSync(join(repo, 'pnpm-lock.yaml'), 'utf8');
+  const lock = (own, foreign) => write('pnpm-lock.yaml', `${locked.replace('importers:', `$&\n  # ${own}`)}# ${foreign}\n`);
+  lock('.', 1); write('patches/vitest@5.patch', '+process.env.VITEST_FS_MODULE_CACHE_FOLDERS');
+  const command = ['sh', '-c', 'run=$PWD; cd "$VITEST_FS_MODULE_CACHE_PATH" && ls && echo made >module && echo "$PWD" && echo "$VITEST_FS_MODULE_CACHE_FOLDERS" "[\\"$run\\",\\"$(readlink "$run/node_modules/.installed")\\"]" "${VITEST_FS_MODULE_CACHE-on} $RAYON_NUM_THREADS $TOKIO_WORKER_THREADS $MIMALLOC_ALLOW_THP"'];
+  const cache = () => {
+    const { stdout, stderr } = run('--worker', '--', ...command); assert.ok(stdout, stderr);
+    const lines = stdout.trim().split('\n'), [folders, real, ...rest] = lines.pop().split(' ');
+    assert.equal(folders, real); assert.deepEqual(rest, ['on', '8', '4', '0']);
+    return { path: lines.pop(), kept: lines };
+  };
   // The folder in place of _metadata.json stops Vitest from emptying the cache when a test runs a Vitest of its own.
-  assert.deepEqual(first.slice(0, -1), ['_metadata.json']);
-  assert.deepEqual(second.slice(0, -1), ['_metadata.json', 'module']);
-  assert.equal(first.at(-1), second.at(-1));
-  assert.match(first.at(-1), /cache\/large-1\/\S* on 8 4 0$/);
+  const { path, kept } = cache();
+  assert.deepEqual(kept, ['_metadata.json']);
+  assert.deepEqual(cache(), { path, kept: ['_metadata.json', 'module'] });
   // It goes when there is more than a worker keeps.
-  const cached = join(first.at(-1).split(' ')[0], 'module');
+  const cached = join(path, 'module');
   truncateSync(cached, 13e9);
   rmSync(join(worker, '.happier-stack/run/trimmed-cache'), { force: true });
   assert.equal(run('--worker', '--', 'echo', 'ran').stdout, 'ran\n');
   for (let i = 0; existsSync(cached) && i < 50; i++) await sleep(100);
   assert.equal(existsSync(cached), false);
-  // What is kept names installed packages by their path, so another installation starts with nothing: with the paths of two
-  // of them a run loads Vitest twice.
-  assert.deepEqual(lines(run('--worker', '--', ...command)).slice(0, -1), ['_metadata.json']);
-  assert.deepEqual(lines(run('--worker', '--', ...command)).slice(0, -1), ['_metadata.json', 'module']);
-  write('packages/a/package.json', JSON.stringify({ name: '@happier-dev/a', version: '1.0.0', main: 'src/index.js', keywords: ['other'] }));
-  assert.deepEqual(lines(run('--worker', '--', ...command)).slice(0, -1), ['_metadata.json']);
+  cache();
+  // Another installation shares it, one with other versions of foreign packages does not: they may translate differently.
+  write('packages/a/package.json', JSON.stringify({ name: '@happier-dev/a', version: '1.0.0', main: 'src/index.js', keywords: ['other'] })); lock('packages/a', 1);
+  assert.deepEqual(cache(), { path, kept: ['_metadata.json', 'module'] });
+  lock('packages/a', 2);
+  assert.deepEqual(cache().kept, ['_metadata.json']);
+  // A checkout from before our patch would keep the folders of this run in it.
+  write('patches/vitest@5.patch', 'other');
+  assert.equal(run('--worker', '--', 'sh', '-c', 'echo "$VITEST_FS_MODULE_CACHE"').stdout, 'false\n');
 });
 
 test('programs that a run starts from source find on a worker what an earlier run in the same place translated', { skip }, t => {
