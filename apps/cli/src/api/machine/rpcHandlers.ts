@@ -197,7 +197,10 @@ import {
 } from '@/daemon/actionOperations';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readOriginalAccountHandoffRoot } from '@/session/handoff/cliActionDeps';
 import { admitSessionHandoffExistingState, type createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
+import { sessionControlUnavailable } from '@/session/shared/sessionControlFailure';
 import type { StoredCredentials } from '@/persistence';
 import {
   registerExternalActionRpcHandler,
@@ -205,7 +208,7 @@ import {
 } from '@/rpc/handlers/externalAction';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { WORKFLOW_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import type { TerminalPtySessionManager } from '@/terminal/pty/sessions';
@@ -1088,20 +1091,31 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
   const sessionHandoffPreflight = params.deps?.sessionHandoffPreflight;
   const admitExistingSessionState: NonNullable<Parameters<typeof registerMachineSessionHandoffRpcHandlers>[0]['admitExistingSessionState']> | undefined = sessionHandoffPreflight
     ? async (peerMachineId, context, checkRequest) => {
-        const unavailable = () => ({ ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' });
-        if (!checkRequest || peerMachineId !== checkRequest.targetMachineId) return unavailable();
-        const requester = context?.requesterSessionBootstrap;
-        // A signed or foreign requester cannot borrow this installation's Account credentials.
-        if (!requester && (context?.callerInputAuthorization
-          || context?.machineAdmission && context.machineAdmission.actorAccountId !== context.machineAdmission.custodianAccountId)) return unavailable();
-        const credentials = requester?.credentials ?? await sessionHandoffPreflight.readCredentials();
-        if (!credentials || requester && !await requester.isCurrent()) return unavailable();
+        if (!checkRequest || peerMachineId !== checkRequest.targetMachineId) {
+          return sessionControlUnavailable('session.handoff.preflight.target');
+        }
         const actionContext = context ? buildActionExecutorContextForRpc({ ...context,
           actionId: 'session.handoff', defaultSessionId: checkRequest.sessionId }) : undefined;
-        if (context?.callerInputAuthorization && actionContext?.externalActionExecutionAuthorization !== context.callerInputAuthorization) return unavailable();
-        return await admitSessionHandoffExistingState({ credentials, request: checkRequest,
+        if (context?.callerInputAuthorization && actionContext?.externalActionExecutionAuthorization !== context.callerInputAuthorization) {
+          return sessionControlUnavailable('session.handoff.preflight.authorization');
+        }
+        const sessionRequester = context?.requesterSessionBootstrap;
+        const foreign = context?.machineAdmission
+          && context.machineAdmission.actorAccountId !== context.machineAdmission.custodianAccountId;
+        const handoff = !sessionRequester && !foreign ? readOriginalAccountHandoffRoot(actionContext) : undefined;
+        const accountRequester = readRequesterAccountActionTransportContext(handoff?.root);
+        const requester = sessionRequester ?? accountRequester;
+        // Only an unsigned call from the custodian can use the installed sign-in.
+        const credentials = requester?.credentials
+          ?? (!foreign && !context?.callerInputAuthorization ? await sessionHandoffPreflight.readCredentials() : null);
+        if (!credentials || requester && !await requester.isCurrent()) {
+          return { ...sessionControlUnavailable('session.handoff.preflight.source_custody'),
+            error: 'Reconnect the source computer to your Account, then try the move again.' };
+        }
+        const admit = () => admitSessionHandoffExistingState({ credentials, request: checkRequest,
           ...(actionContext ? { context: actionContext } : {}), rpc: sessionHandoffPreflight.callMachine,
           ...(context?.signal ? { signal: context.signal } : {}) });
+        return accountRequester ? await runWithServerHttpBaseUrl(accountRequester.serverHttpBaseUrl, admit) : await admit();
       }
     : undefined;
   registerMachineSessionHandoffRpcHandlers({
