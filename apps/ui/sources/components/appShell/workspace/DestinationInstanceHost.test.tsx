@@ -521,16 +521,20 @@ describe('DestinationInstanceHost', () => {
     });
 
     it('sends each hosted page action through its own tab navigation owner', async () => {
+        const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+        await loadSyncSingletonForTests();
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { serverId } = getActiveServerSnapshot();
         const opened: string[] = [];
-        const screen = await renderScreen(React.createElement(React.Fragment, null,
+        const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials: null },
             React.createElement(DestinationInstanceHost, {
-                tabId: 'tab-a', ref: { kind: 'session', params: { id: 'A' } }, pathname: '/session/A',
+                tabId: 'tab-a', ref: { kind: 'session', params: { id: 'A', serverId } }, pathname: '/session/A',
                 focused: true, visible: true,
                 navigation: { push: () => { opened.push('tab-a'); }, replace: () => {}, back: () => {} },
                 children: React.createElement(NavigationProbe),
             }),
             React.createElement(DestinationInstanceHost, {
-                tabId: 'tab-b', ref: { kind: 'session', params: { id: 'B' } }, pathname: '/session/B',
+                tabId: 'tab-b', ref: { kind: 'session', params: { id: 'B', serverId } }, pathname: '/session/B',
                 focused: false, visible: true,
                 navigation: { push: () => { opened.push('tab-b'); }, replace: () => {}, back: () => {} },
                 children: React.createElement(NavigationProbe),
