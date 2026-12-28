@@ -297,6 +297,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         taskGroups.active.length > 0
         || taskGroups.pending.length > 0
         || taskGroups.blockedPaused.length > 0
+        || taskGroups.unknown.length > 0
         || taskGroups.done.length > 0
     );
     const mainSections: { key: string; node: React.ReactNode }[] = [];

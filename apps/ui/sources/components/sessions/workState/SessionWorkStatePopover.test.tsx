@@ -286,6 +286,34 @@ describe('SessionWorkStatePopover', () => {
         act(() => tree?.unmount());
     });
 
+    it.each([false, true])('shows an unclassified task with completed work present: %s', async (includeComplete) => {
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover
+                open
+                anchorRef={{ current: null }}
+                snapshot={{
+                    v: 1,
+                    backendId: 'opencode',
+                    updatedAt: 10,
+                    items: [
+                        { id: 'todo:unclassified', kind: 'todo', origin: 'vendor', status: 'unknown', title: 'Verify output', updatedAt: 10 },
+                        ...(includeComplete ? [{
+                            id: 'todo:finished', kind: 'todo', origin: 'vendor', status: 'complete', title: 'Read instructions', updatedAt: 9,
+                        } as const] : []),
+                    ],
+                }}
+                editableGoal={false}
+                onRequestClose={vi.fn()}
+            />);
+        });
+
+        const text = collectText(tree?.toJSON());
+        expect(text.split('Verify output')).toHaveLength(2);
+        expect(text.split('Read instructions')).toHaveLength(includeComplete ? 2 : 1);
+        act(() => tree?.unmount());
+    });
+
     it('keeps dirty goal edits when outside close is cancelled', async () => {
         confirm.mockResolvedValueOnce(false);
         const onRequestClose = vi.fn();

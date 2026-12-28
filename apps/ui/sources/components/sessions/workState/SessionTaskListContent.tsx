@@ -46,6 +46,7 @@ export function SessionTaskListContent(props: Readonly<{
             <WorkStateGroup title={t('session.workState.group.active')} items={groups.active} primaryItemId={props.primaryItemId} testID="session-work-state-group-active" />
             <WorkStateGroup title={t('session.workState.group.pending')} items={groups.pending} primaryItemId={props.primaryItemId} testID="session-work-state-group-pending" />
             <WorkStateGroup title={t('session.workState.group.blockedPaused')} items={groups.blockedPaused} primaryItemId={props.primaryItemId} testID="session-work-state-group-blocked-paused" />
+            <WorkStateGroup title={t('common.unknown')} items={groups.unknown} primaryItemId={props.primaryItemId} testID="session-work-state-group-unknown" />
             <WorkStateGroup title={t('session.workState.group.done')} items={groups.done} primaryItemId={props.primaryItemId} testID="session-work-state-group-done" />
         </View>
     );
