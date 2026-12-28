@@ -5012,8 +5012,8 @@ export function useSessionComposerController({
 
     // Explicit Resume and accepted input wake failures share the same recovery projection.
     const presentResumeFailureRecovery = useEventCallback((presentation: ReturnType<typeof resolveResumeFailurePresentation>,
-        silent = false, targetHome = resolvePortableServerIdentityForRoutingId(sessionRouteServerId),
-        agentTitle = currentAgentLabel, invocation?: CurrentUiContextCommandInvocation,
+        silent = false, targetHome: string | null = resolvePortableServerIdentityForRoutingId(sessionRouteServerId),
+        agentTitle: string = currentAgentLabel, invocation?: CurrentUiContextCommandInvocation,
         diagnostic?: Pick<Parameters<typeof alertActionFailure>[0], 'failureCause' | 'requestId'>): boolean => {
         if (presentation.kind === 'directory_missing') {
             setDirectoryRecovery({ scopeKey: sessionAccountScopeKey, busy: false, failure: presentation, targetHome,
