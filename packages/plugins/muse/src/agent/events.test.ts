@@ -68,6 +68,7 @@ describe('Muse event projection', () => {
         else if (source === 'history') await projection.replayHistoryEvent({ method: String(frame.method), params: frame.params });
         else await projection.observe({ method: String(frame.method), params: frame.params });
       }
+      if (source !== 'live') expect(observed.filter(event => event.kind === 'context-compaction')).toEqual([]);
       expect(observed.filter(event => event.kind === 'message-delta' || event.kind === 'transcript-message-committed')).toEqual([]);
       const answer = recording.rows.find(row => row.direction === 'recv' && row.message.method === 'item/completed'
         && readMuseRecord(readMuseRecord(row.message.params).item).kind === 'agentMessage')?.message;
@@ -447,6 +448,29 @@ it('settles a direct Muse child and exposes its native result in the launch side
       { messageId: resultItemId, role: 'assistant', text, sidechainId: subagentId },
     ]);
     expect(statuses).toEqual(['starting', 'running', 'completed', 'completed']);
+  } finally {
+    projection.dispose();
+  }
+});
+
+it('keeps an ordinary row for the result of a child known only through its Workflow', async () => {
+  const observed: AgentSessionRuntimeEvent[] = [];
+  const projection = createMuseEventProjection({ sessionId: 'host' });
+  projection.watch(event => observed.push(AgentSessionRuntimeEventV1Schema.parse(event)));
+  projection.observeSession({ sessionId: 'native' });
+  try {
+    await projection.observe({ method: 'item/updated', params: { sessionId: 'native', item: {
+      itemId: 'workflow-item', kind: 'workflow', workflowRunId: 'run-1', revision: 1, status: 'inProgress',
+      children: [{ childId: 'child-1', status: 'running', label: 'Reader' }],
+    } } });
+    await projection.observe({ method: 'item/completed', params: { sessionId: 'native', item: {
+      itemId: 'result-1', kind: 'subagentResult', subagentId: 'child-1', revision: 1, status: 'completed',
+      resultStatus: 'completed', text: 'Done', fallbackText: 'Subagent result · child-1 · completed',
+    } } });
+    const calls = observed.flatMap(event => event.kind === 'tool-call' ? [event.toolCallId] : []);
+    const results = observed.flatMap(event => event.kind === 'tool-result' ? [event.toolCallId] : []);
+    expect(results).toEqual(['result-1']);
+    expect(calls).toEqual(results);
   } finally {
     projection.dispose();
   }

@@ -425,21 +425,26 @@ export function createMuseEventProjection<SessionId extends string | undefined =
         }
       }
     }
-    if (!initialReplay && compactionItem(item.itemId, state, previous)) return;
+    const settlesPendingCompaction = expectedCompaction?.itemId === item.itemId && item.status !== 'inProgress';
+    if ((!initialReplay || settlesPendingCompaction) && compactionItem(item.itemId, state, previous)) return;
     if (completed && item.kind === 'subagentResult' && typeof item.subagentId === 'string') {
       const child = childItems.get(item.subagentId);
       const terminal = readChildTerminal(item.resultStatus);
-      if (child?.state && terminal) {
+      // A child known only through its Workflow never had a tool row, so its result keeps the ordinary fallback row.
+      if (terminal && (child?.state || !child?.workflowChild)) {
         if (state.committed) return;
         state.committed = true;
-        // Direct children keep their launch item in progress. This separate native
-        // result carries the outcome and child identity, even after the result is drained.
+        // The separate result can arrive on a page without the launch item.
         const text = typeof item.text === 'string' ? item.text : undefined;
-        finishChild(child, terminal, { ...readMuseRecord(child.state.value.result), status: terminal,
-          ...(text === undefined ? {} : { text }) });
+        const output = { status: terminal, ...(text === undefined ? {} : { text }) };
+        if (child?.state) {
+          finishChild(child, terminal, { ...readMuseRecord(child.state.value.result), ...output });
+        } else {
+          publish({ kind: 'tool-result', toolCallId: item.subagentId, output, isError: terminal !== 'completed' });
+        }
         if (text) publish({ kind: 'transcript-message-committed', messageId: item.itemId,
           sidechainId: item.subagentId, role: 'assistant', text });
-        if (!initialReplay) return publishChild(item.subagentId, child);
+        if (!initialReplay && child?.state) return publishChild(item.subagentId, child);
         return;
       }
     }

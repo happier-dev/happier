@@ -100,6 +100,74 @@ it('keeps admitted native compaction pending through acknowledgement until the c
   }
 });
 
+it.each(['inline', 'paged'] as const)('settles a pending Muse compact from %s gap recovery once', async mode => {
+  const capture = await compactRecording();
+  const nativeSession = readMuseRecord(readMuseRecord(readMuseRecord(capture.recording.rows[12]?.message).params).session);
+  const sessionId = nativeSession.sessionId;
+  if (typeof sessionId !== 'string') throw new Error('Expected captured native Session identity');
+  const current = readMuseRecord(readMuseRecord(capture.completed.params).item);
+  const prior = { ...current, itemId: 'earlier-compact' };
+  const recovered = { kind: 'agentMessage', itemId: 'recovered-message', revision: 1, status: 'completed', text: 'Recovered history' };
+  const replyItems = [prior, current, recovered];
+  const rows: JsonValue[] = [...capture.recording.rows.slice(0, 14), ...capture.recording.rows.slice(-2)];
+  const playbackSteps = [{ requestRow: 11, receiveUntilRow: 14 }, { requestRow: 14, receiveUntilRow: 16 }];
+  function reply(method: string, result: JsonValue) {
+    const requestRow = rows.length;
+    const id = `recovery-${requestRow}`;
+    rows.push({ direction: 'send', message: { jsonrpc: '2.0', id, method, params: { sessionId } } },
+      { direction: 'recv', message: { jsonrpc: '2.0', id, result } });
+    playbackSteps.push({ requestRow, receiveUntilRow: rows.length });
+  }
+  reply('session/read', { session: nativeSession, viewCursor: 'recovered',
+    history: mode === 'inline' ? { mode: 'inline', items: replyItems }
+      : { mode: 'none', items: null, snapshot: null, noneReason: 'historyBudget' },
+  });
+  if (mode === 'paged') reply('view/page', { nextCursor: null, events: replyItems.map(item => ({
+    method: 'item/completed', params: { sessionId, item, viewCursor: item.itemId },
+  })) });
+  playbackSteps.push({ requestRow: rows.length, receiveUntilRow: rows.length + 2 });
+  rows.push(...capture.recording.rows.slice(-2));
+
+  const scratch = await mkdtemp(join(tmpdir(), 'happier-muse-compact-recovery-'));
+  const nativeNotificationPath = join(scratch, 'native-notification.json');
+  const fixture = await createAdmittedMuseSessionFixture({ native: { recording: { rows }, playbackSteps, nativeNotificationPath } });
+  const events = createAgentSessionRuntimeHarness();
+  const started = createDeferred<void>();
+  const recoveredMessage = createDeferred<void>();
+  const afterDuplicate = createDeferred<void>();
+  function frame(method: string, params: Record<string, JsonValue>) {
+    return { jsonrpc: '2.0', method, params: { ...params, sessionId } };
+  }
+  async function notify(...frames: JsonValue[]) {
+    await writeFile(`${nativeNotificationPath}.complete`, JSON.stringify(frames));
+    await rename(`${nativeNotificationPath}.complete`, nativeNotificationPath);
+  }
+  try {
+    const session = await fixture.open({ kind: 'create', sessionId: fixture.context.session.id, cwd: process.cwd() });
+    session.watch(event => {
+      events.recordRuntimeEvent(event);
+      if (event.kind === 'context-compaction' && event.phase === 'started') started.resolve();
+      if (event.kind === 'transcript-message-committed' && event.messageId === recovered.itemId) recoveredMessage.resolve();
+      if (event.kind === 'transcript-message-committed' && event.messageId === 'after-duplicate') afterDuplicate.resolve();
+    });
+    expect(await session.compact!({ compactionId: 'first-compact', trigger: 'manual' })).toMatchObject({ status: 'admitted' });
+    await notify(frame('item/started', readMuseRecord(capture.started.params)));
+    await started.promise;
+    await notify(frame('view/gap', { after: 'before-gap', next: 'after-gap' }));
+    await recoveredMessage.promise;
+    expect(await session.compact!({ compactionId: 'second-compact', trigger: 'manual' })).toMatchObject({ status: 'admitted' });
+
+    await notify(frame('item/completed', { item: current }),
+      frame('item/completed', { item: { ...recovered, itemId: 'after-duplicate' } }));
+    await afterDuplicate.promise;
+    expect(events.canonicalEvents().filter(event => event.kind === 'context-compaction')).toMatchObject([
+      { compactionId: 'first-compact', trigger: 'manual', phase: 'started' },
+      { compactionId: 'first-compact', trigger: 'manual', phase: 'completed' },
+    ]);
+    events.expectAllEventsValidated();
+  } finally { events.dispose(); await fixture.dispose(); await rm(scratch, { recursive: true, force: true }); }
+});
+
 it('retains native terminal failure, cancellation and unknown outcomes instead of completing on admission', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'happier-muse-compact-outcomes-'));
   const nativeNotificationPath = join(scratch, 'native-notification.json');
