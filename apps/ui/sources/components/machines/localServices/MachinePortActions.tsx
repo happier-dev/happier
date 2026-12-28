@@ -13,8 +13,10 @@ import { selectLocalServiceLaunchTargets } from '@/sync/domains/local/services/l
 import { useLocalServicePreviewStateController } from '@/sync/domains/local/services/preview/useLocalServicePreviewState';
 import type { LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
 import { buildLocalServiceRows, selectLocalServiceRowForInventoryEntry, type ServiceRow } from '@/sync/domains/local/services/serviceRow';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { t } from '@/text';
 import { requestOpenExternalUrlResult } from '@/utils/url/requestOpenExternalUrl';
 
@@ -22,6 +24,7 @@ import { requestOpenExternalUrlResult } from '@/utils/url/requestOpenExternalUrl
 type PortServices = Readonly<{
   /** `null` until the launcher's first snapshot arrives. */
   rows: readonly ServiceRow[] | null;
+  discoveryFailure: Readonly<{ reason: string; retry?: () => Promise<void> }> | null;
   handlers: LocalServiceEntryActionsWiring['handlers'];
   run: LocalServiceActionRunner['run'];
   publicPreviewEnabled: boolean;
@@ -32,21 +35,26 @@ type PortServices = Readonly<{
   previews: LocalServicePreviewState;
 }>;
 
-const unopenable = (errorCode: string): ActionExecuteResult => ({
+const unopenable = (errorCode: string, details?: ActionExecuteFailure['details']): ActionExecuteFailure => ({
   ok: false,
   errorCode,
   error: errorCode,
+  ...(details === undefined ? {} : { details }),
 });
 
-/**
- * The external-tab end of the Services opener. Registration, mapping and the access route stay the
- * Services owner's (`bindServicesOpenInBrowser`); the URL is the one it admits for this viewer — the
- * preview's access URL — never the service's raw address. No access URL means no route from here.
- */
-const openInExternalTab = (scope: ServerAccountScope | undefined): OpenBrowserViewTarget => async (target, options) => {
-  const url = target.kind === 'externalUrl' ? target.url : options?.currentUrl;
-  if (!url) return unopenable('preview_private_route_unavailable');
-  return requestOpenExternalUrlResult(url, { serverId: scope?.serverId, expectedAccountId: scope?.accountId });
+/** An external tab is a preview viewer and acquires its own HTTPS access. */
+const openInExternalTab = (lifetime: ServerAccountScopeLifetime | null): OpenBrowserViewTarget => async target => {
+  if (!lifetime?.isCurrent()) return unopenable('action_account_scope_changed');
+  const scope = lifetime.scope;
+  const open = (url: string) => requestOpenExternalUrlResult(url, { serverId: scope.serverId, expectedAccountId: scope.accountId });
+  if (target.kind === 'externalUrl') return open(target.url);
+  if (target.kind !== 'localServicePreview') return unopenable('preview_private_route_unavailable');
+  const { acquireServerPreviewAccess } = await import('@/sync/domains/local/services/preview/nativeDirectAccess');
+  if (!lifetime.isCurrent()) return unopenable('action_account_scope_changed');
+  const access = await acquireServerPreviewAccess({ previewId: target.targetId, machineId: target.machineId, scope });
+  if (!lifetime.isCurrent()) return unopenable('action_account_scope_changed');
+  if (!access.ok) return unopenable(access.reasonCode, access.port === undefined ? undefined : { port: access.port });
+  return open(access.url);
 };
 
 type PortActions = Readonly<{
@@ -122,7 +130,7 @@ function PortServicesHost(
   const openInBrowser = React.useMemo(
     () =>
       bindServicesOpenInBrowser({
-        onOpenTarget: openInExternalTab(previewController.accountLifetime?.scope),
+        onOpenTarget: openInExternalTab(previewController.accountLifetime),
         platform: resolveBrowserSurfacePlatform(),
         serverId: props.serverId,
         accountLifetime: previewController.accountLifetime,
@@ -145,9 +153,30 @@ function PortServicesHost(
         : null,
     [inventoryRows, launcherState],
   );
+  const discoveryFailure = React.useMemo((): PortServices['discoveryFailure'] => {
+    switch (localServicesArm) {
+      case 'checking':
+        return null;
+      case 'unknown':
+        return { reason: t('localServices.pane.availabilityUnknownReason'),
+          retry: async () => { await retryServerFeaturesSnapshot({ serverId: props.serverId }); } };
+      case 'server_disabled':
+        return { reason: t('localServices.pane.offReason') };
+      case 'available':
+        return !rows && launcherState?.refreshStatus === 'error'
+          ? { reason: launcherState.refreshError
+              ? resolveReasonCopy({ reasonCode: launcherState.refreshError, kind: 'localServiceLauncher' }).body
+              : t('localServices.inventory.errorTitle'),
+            retry: feeds.refresh }
+          : null;
+      default:
+        return { reason: t('localServices.pane.notOfferedReason') };
+    }
+  }, [feeds.refresh, launcherState?.refreshError, launcherState?.refreshStatus, localServicesArm, props.serverId, rows]);
   const services = React.useMemo(
     (): PortServices => ({
       rows,
+      discoveryFailure,
       handlers: wiring.handlers,
       run: runner.run,
       publicPreviewEnabled,
@@ -157,6 +186,7 @@ function PortServicesHost(
     }),
     [
       capabilityDisabledReasons,
+      discoveryFailure,
       openInBrowser,
       previews,
       publicPreviewEnabled,
@@ -186,7 +216,7 @@ export function useMachinePortEntry(
 ) {
   const actions = useMachinePortActions();
   const services = actions?.services ?? null;
-  const row = enabled && services?.rows
+  const row = enabled && !services?.discoveryFailure && services?.rows
     ? selectLocalServiceRowForInventoryEntry(services.rows, entry)
     : null;
   const offered = row && services

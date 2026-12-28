@@ -292,12 +292,12 @@ function MachineServicePresent(props: Readonly<{
                 testID="machine-service-open"
                 size="small"
                 display="secondary"
-                title={t('machineServices.control.open')}
-                accessibilityLabel={t('machineServices.control.openLabel', { service: serviceName })}
-                leading={<Icon name="arrow-square-out" size={14} color={theme.colors.text.primary} />}
+                title={portOpen.retry ? t('common.retry') : t('machineServices.control.open')}
+                accessibilityLabel={portOpen.retry ? t('common.retry') : t('machineServices.control.openLabel', { service: serviceName })}
+                leading={portOpen.retry ? undefined : <Icon name="arrow-square-out" size={14} color={theme.colors.text.primary} />}
                 loading={portOpen.reading}
-                disabled={portOpen.reading || portOpen.reason !== null}
-                onPress={portOpen.onOpen}
+                disabled={portOpen.reading || (portOpen.reason !== null && !portOpen.retry)}
+                onPress={portOpen.retry ?? portOpen.onOpen}
               />
             ) : null}
             {visible ? <RoundButton
@@ -432,41 +432,37 @@ function MachineServicePresent(props: Readonly<{
  */
 function useServicePortOpen(port: number | null) {
   const entry = useMachinePortEntry({ port: port ?? 0 }, port !== null);
-  const [demanded, setDemanded] = React.useState(false);
-  const [pendingOpen, setPendingOpen] = React.useState(false);
+  const [pendingPort, setPendingPort] = React.useState<number | null>(null);
   const actions = port === null ? null : entry.actions;
   const rowsLoaded = Boolean(entry.services?.rows);
+  const failure = entry.services?.discoveryFailure ?? null;
 
   React.useEffect(() => {
-    setDemanded(false);
-    setPendingOpen(false);
-  }, [port]);
-
-  React.useEffect(() => {
-    if (demanded && actions) actions.demand();
-  }, [actions, demanded]);
-
-  React.useEffect(() => {
-    if (!pendingOpen || !rowsLoaded) return;
-    setPendingOpen(false);
-    if (entry.open) fireAndForget(entry.open(), { tag: 'MachineServices.portOpen' });
-  }, [entry.open, pendingOpen, rowsLoaded]);
+    if (pendingPort === null || (pendingPort === port && !failure && !rowsLoaded)) return;
+    setPendingPort(null);
+    if (pendingPort === port && !failure && entry.open) {
+      fireAndForget(entry.open(), { tag: 'MachineServices.portOpen' });
+    }
+  }, [entry.open, failure, pendingPort, port, rowsLoaded]);
 
   const onOpen = React.useCallback(() => {
-    if (!actions) return;
+    if (!actions || port === null) return;
     if (entry.open) {
       fireAndForget(entry.open(), { tag: 'MachineServices.portOpen' });
       return;
     }
-    setDemanded(true);
-    setPendingOpen(true);
+    setPendingPort(port);
     actions.demand();
-  }, [actions, entry.open]);
+  }, [actions, entry.open, port]);
+  const retryRead = failure?.retry;
+  const retry = React.useCallback(() => {
+    if (retryRead) fireAndForget(retryRead(), { tag: 'MachineServices.portDiscovery' });
+  }, [retryRead]);
 
   if (port === null || !actions) return null;
-  const reading = demanded && !rowsLoaded;
+  if (failure) return { reading: false, onOpen, reason: failure.reason, retry: retryRead ? retry : undefined };
   if (rowsLoaded && !entry.open) return null;
-  return { reading, onOpen, reason: rowsLoaded ? entry.offered?.openUnavailableReason ?? null : null };
+  return { reading: pendingPort === port && !rowsLoaded, onOpen, reason: entry.offered?.openUnavailableReason ?? null };
 }
 
 /** Stop and Start live in ⋯ beside Restart (lab `services/detail`): only the ones the service supports now. */

@@ -27,6 +27,7 @@ import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects
 import { createDeferred, createMachineFixture, flattenTestStyle, flushHookEffects, renderHook, renderScreen, standardCleanup, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import { Modal } from '@/modal';
 import type { ServiceCommandSheetProps } from './command/ServiceCommandSheet';
+import { buildLocalServiceInventoryRow } from '@/dev/testkit/fixtures/localServices';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance, type HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installHostResourceWatchSocket, type SelectResourceWatchFixture } from '@/components/projects/deployments/resourceWatchSocket.testFixture';
@@ -405,7 +406,7 @@ beforeEach(async () => {
         return { continuation: opened.resourceContinuation, encodeResult: result => respond({ ok: true, result }) };
     });
     serverId = await homes.addHome({ name: 'Services rendered', serverUrl: 'https://services-rendered.test',
-        serverIdentityId, accountId, currentAccount: true, active: true });
+        serverIdentityId, accountId, currentAccount: true, active: true, localServicesEnabled: true });
     await sodium.ready;
     const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(23));
     const machine = createHydratedPlainMachineFixture({ id: machineId, accountId, machine: { activeAt: Date.now(),
@@ -1081,22 +1082,78 @@ describe('MachineServicesTab rendered production wiring', () => {
         await vi.waitFor(() => expect(Modal.show).toHaveBeenLastCalledWith(expected));
     });
 
-    it('offers Open on a listening service page through the shared port owner, reading Local services only there', async () => {
-        const row = service('Web', { port: 3000 });
+    it('retries failed Open discovery on an online Machine and launches only on a fresh press', async () => {
+        const port = 3000;
+        const row = service('Web', { port });
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const inventory = { v: 1, machineId, generatedAt: 2_000, refreshState: 'idle',
+            entries: [buildLocalServiceInventoryRow({ id: 'entry-web', machineId, port })], diagnostics: [] };
+        let launcherAvailable = false;
         machineTransport.rpc.mockImplementation(async ({ method }: { method: string }) => {
             if (method === RPC_METHODS.MACHINES_SERVICE_DETAIL) return { kind: 'service', service: row };
+            if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT
+                || method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH) {
+                return { protocolVersion: 1, snapshot: inventory };
+            }
+            if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT) {
+                return launcherAvailable ? { protocolVersion: 1, snapshot: { v: 1, machineId, updatedAt: 2_000, targets: [{
+                    id: 'detected:web', source: 'inventory_entry', sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'entry-web' },
+                    machineId, title: 'localhost:3000', subtitle: 'localhost:3000', confidence: 'high',
+                    state: 'available', actions: ['register_preview'],
+                }] } } : { ok: false, errorCode: 'launch_unavailable' };
+            }
+            if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_SNAPSHOT) {
+                return { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: 2_000,
+                    refreshState: 'idle', resources: [], previews: [], diagnostics: [] } };
+            }
             throw new Error(`Unexpected Machine method: ${method}`);
         });
+        const accessUrl = 'https://web.preview.test/?previewToken=fresh';
+        const resource = { previewId: 'preview-web', machineId, sessionId: 'session-web',
+            owner: { kind: 'session', id: 'session-web' }, target: { scheme: 'http', host: '127.0.0.1', port },
+            initialPath: { pathname: '/', search: '' }, display: { title: 'Web', addressLabel: 'localhost:3000' },
+            originMode: 'host' };
+        const preview = { previewId: resource.previewId, resource, accessUrl, expiresAt: 61_000, diagnostics: [] };
+        const openPreview = vi.fn(() => ({ ok: true as const, result: { protocolVersion: 1, status: 'created', preview,
+            snapshot: { v: 1, machineId, generatedAt: 3_000, refreshState: 'idle', resources: [resource], previews: [preview], diagnostics: [] } } }));
+        answerActionExecution('localServices.preview.openOrCreate', openPreview);
+        homes.answer(serverId, 'POST /v1/local-services/preview/preview-web/access', { select: body => {
+            expect(body).toEqual({ v: 1, kind: 'server_preview' });
+            return { body: { v: 1, kind: 'server_preview', previewId: resource.previewId, machineId,
+                accessUrl, expiresAt: 61_000 } };
+        } });
+
         const localServiceReads = () => machineTransport.rpc.mock.calls.filter(([rpc]) => String(rpc.method).startsWith('daemon.localServices.'));
-        const { screen } = await mount();
-        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-web')).not.toBeNull());
-        expect(localServiceReads()).toHaveLength(0);
-        await screen.pressByTestIdAsync('machine-service-web');
-        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-open')).not.toBeNull());
-        expect(localServiceReads()).toHaveLength(0);
-        await screen.pressByTestIdAsync('machine-service-open');
-        await vi.waitFor(() => expect(localServiceReads().length).toBeGreaterThan(0));
+        const { Linking } = await import('react-native');
+        const openURL = vi.spyOn(Linking, 'openURL');
+        try {
+            const { screen } = await mount();
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-web')).not.toBeNull());
+            expect(localServiceReads()).toHaveLength(0);
+            await screen.pressByTestIdAsync('machine-service-web');
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-open')).not.toBeNull());
+            expect(localServiceReads()).toHaveLength(0);
+
+            await screen.pressByTestIdAsync('machine-service-open');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('localServices.launcher.unavailableReason.launchUnavailable')));
+            expect(screen.getTextContent()).toContain(t('common.retry'));
+            expect(screen.findHostByTestId('machine-service-open')?.props.disabled).toBeFalsy();
+
+            launcherAvailable = true;
+            await screen.pressByTestIdAsync('machine-service-open');
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-open')?.props.accessibilityLabel)
+                .toBe(t('machineServices.control.openLabel', { service: row.name })));
+            expect(openPreview).not.toHaveBeenCalled();
+            expect(homes.requestsFor('/v1/local-services/preview/preview-web/access')).toHaveLength(0);
+            expect(openURL).not.toHaveBeenCalled();
+
+            await screen.pressByTestIdAsync('machine-service-open');
+            await vi.waitFor(() => expect(openPreview).toHaveBeenCalledTimes(1));
+            await vi.waitFor(() => expect(openURL).toHaveBeenCalledExactlyOnceWith(accessUrl));
+            expect(homes.requestsFor('/v1/local-services/preview/preview-web/access')).toHaveLength(1);
+        } finally {
+            openURL.mockRestore();
+        }
     });
 
     it('offers no Open for a service a deploy started: its published port has no private preview', async () => {

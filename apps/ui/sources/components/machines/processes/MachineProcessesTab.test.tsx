@@ -181,6 +181,7 @@ async function mount(
     defaultStopApproval?: boolean;
     portStopApproval?: 'default' | 'ask';
     sharedPort?: number;
+    previewAccess?: true;
     /** Session Resources in the tab's place. */
     sessionPane?: boolean;
     /** A wide page: the tab bar's end draws the tab's accessory beside the body. */
@@ -189,10 +190,11 @@ async function mount(
     page?: boolean;
   }> = {},
 ) {
+  const homeSuffix = Math.random().toString(36).slice(2);
   const serverId = await home.addHome({
     name: 'Processes Home',
-    serverIdentityId: 'srv_processes_tab',
-    serverUrl: `https://processes-tab-${Math.random().toString(36).slice(2)}.test`,
+    serverIdentityId: options.previewAccess ? `srv_processes_port_${homeSuffix}` : 'srv_processes_tab',
+    serverUrl: `https://processes-tab-${homeSuffix}.test`,
     accountId: 'owner',
     currentAccount: true,
     localServicesEnabled: true,
@@ -253,6 +255,17 @@ async function mount(
         },
       });
     }
+  }
+  if (options.previewAccess) {
+    home.answer(serverId, 'POST /v1/local-services/preview/preview-4000/access', { select: body => {
+      expect(body).toEqual({ v: 1, kind: 'server_preview' });
+      return { body: { v: 1, kind: 'server_preview', previewId: 'preview-4000', machineId: 'machine',
+        accessUrl: ACCESS_URL_4000, expiresAt: 61_000 } };
+    } });
+    home.answer(serverId, 'POST /v1/local-services/preview/preview-8080/access', {
+      status: 503,
+      body: { error: 'preview_transport_unavailable', reasonCode: 'preview_private_route_unavailable' },
+    });
   }
   if (options.prefetchVitals) {
     await machineResourceStore.read({
@@ -1806,8 +1819,37 @@ async function openTerminal(screen: Screen) {
 }
 
 describe('MachineProcessesTab port chips', () => {
+  it('lets a failed first launcher read settle and retries the open port menu', async () => {
+    const reply = localServicesReply([]);
+    let launcherAvailable = false;
+    const { screen } = await mount({ previewAccess: true, answer: terminalPortsAnswer(), reply: rpc =>
+      rpc.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT && !launcherAvailable
+        ? { ok: false, errorCode: 'launch_unavailable' } : reply(rpc) });
+    const { Linking } = await import('react-native');
+    const openURL = vi.spyOn(Linking, 'openURL');
+    try {
+      await openTerminal(screen);
+      const menu = await openPortMenu(screen, 'p:term-server', 4000, 'retry-discovery');
+      expect(menu.props.items).toContainEqual(expect.objectContaining({
+        id: 'retry-discovery', title: t('common.retry'), subtitle: t('localServices.launcher.unavailableReason.launchUnavailable'),
+      }));
+      launcherAvailable = true;
+      await act(async () => { menu.props.onSelect('retry-discovery'); });
+      await vi.waitFor(() => expect(portMenu(screen, 'p:term-server', 4000)?.props.items)
+        .toContainEqual(expect.objectContaining({ id: 'open-browser', disabled: false })));
+      expect(portMenu(screen, 'p:term-server', 4000)?.props.open).toBe(true);
+      expect(openURL).not.toHaveBeenCalled();
+      expect(home.requestsFor('/v1/local-services/preview/preview-4000/access')).toHaveLength(0);
+      await act(async () => { portMenu(screen, 'p:term-server', 4000)?.props.onSelect('open-browser'); });
+      await vi.waitFor(() => expect(home.requestsFor('/v1/local-services/preview/preview-4000/access')).toHaveLength(1));
+      await vi.waitFor(() => expect(openURL).toHaveBeenCalledExactlyOnceWith(ACCESS_URL_4000));
+    } finally {
+      openURL.mockRestore();
+    }
+  });
+
   it('refuses the final external tab when the link Action is disabled, then opens the admitted preview when allowed', async () => {
-    const { screen, serverId } = await mount({ answer: terminalPortsAnswer(), reply: localServicesReply([]) });
+    const { screen, serverId } = await mount({ previewAccess: true, answer: terminalPortsAnswer(), reply: localServicesReply([]) });
     const { Linking } = await import('react-native');
     const openURL = vi.spyOn(Linking, 'openURL');
     const { Modal } = await import('@/modal');
@@ -1843,7 +1885,7 @@ describe('MachineProcessesTab port chips', () => {
   });
 
   it('lets a Services-style port consumer open through the same lazy owner without a Processes controller', async () => {
-    const { screen } = await mount({ sharedPort: 4000, reply: localServicesReply([]) });
+    const { screen } = await mount({ previewAccess: true, sharedPort: 4000, reply: localServicesReply([]) });
     const serviceReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method.startsWith('daemon.localServices.'));
     expect(serviceReads()).toHaveLength(0);
     const { Linking } = await import('react-native');
@@ -1858,7 +1900,7 @@ describe('MachineProcessesTab port chips', () => {
   });
 
   it('keeps the shared port consumer on the preview owner refusal when this device has no private route', async () => {
-    const { screen } = await mount({ sharedPort: 8080, reply: localServicesReply([]) });
+    const { screen } = await mount({ previewAccess: true, sharedPort: 8080, reply: localServicesReply([]) });
     const { Linking } = await import('react-native');
     const openURL = vi.spyOn(Linking, 'openURL');
     await act(async () => { screen.pressByTestId('shared-port-demand'); });
@@ -1902,7 +1944,7 @@ describe('MachineProcessesTab port chips', () => {
 
   it('opens what Local services offers for the listener and copies its address through that Action', async () => {
     const executed: Record<string, unknown>[] = [];
-    const { screen } = await mount({ answer: terminalPortsAnswer(), reply: localServicesReply(executed) });
+    const { screen } = await mount({ previewAccess: true, answer: terminalPortsAnswer(), reply: localServicesReply(executed) });
     await openTerminal(screen);
     expect(transport.rpc.mock.calls.some(([rpc]: readonly unknown[]) => typeof rpc === 'object' && rpc !== null
       && 'method' in rpc && typeof rpc.method === 'string' && rpc.method.includes('daemon.localServices.'))).toBe(false);
