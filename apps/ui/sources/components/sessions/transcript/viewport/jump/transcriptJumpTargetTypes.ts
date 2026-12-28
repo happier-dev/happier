@@ -4,7 +4,7 @@ export type TranscriptJumpTargetRole = 'user' | 'assistant' | 'tool' | 'system' 
 export type TranscriptExplicitJumpOperationId = symbol;
 
 export type TranscriptJumpTarget =
-    | { kind: 'seq'; seq: number }
+    | { kind: 'seq'; seq: number; itemId?: string }
     | {
         kind: 'route-message-id';
         routeMessageId: string;

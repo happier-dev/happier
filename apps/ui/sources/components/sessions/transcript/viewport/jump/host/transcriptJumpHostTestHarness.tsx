@@ -187,9 +187,10 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
         nativeMountSettleStable: true, telemetryPlatform: 'ios', webDomObservation: createWebDomScrollObservation(),
         resolveRendererDataTarget(command) {
             if (command.kind !== 'jump-to-seq') return null;
-            const index = resolveJumpIndex.current(command.seq, command.routeMessageId,
-                command.transcriptBlockIndex, command.role);
-            if (index == null) return null;
+            const index = command.itemId === undefined ? resolveJumpIndex.current(command.seq, command.routeMessageId,
+                command.transcriptBlockIndex, command.role) : null;
+            const itemId = command.itemId ?? (index === null ? undefined : rows.current[index]?.id);
+            if (itemId === undefined) return null;
             const projection = resolveTranscriptRenderWindowProjection({
                 items: rows.current, sessionId: currentSessionId.current, listOrientation: 'standard',
                 targetWindowState: sync.getSessionTargetWindowState(currentSessionId.current),
@@ -201,7 +202,7 @@ export function createTranscriptJumpHostTestHarness(options: Readonly<{
                 createWindowGapItem: (gap): ChatTranscriptListItem => ({ ...gap, kind: 'transcript-window-gap' }),
             });
             renderedRows.current = projection.listData;
-            return projection.indexMap.resolveRendererTargetForItemId(rows.current[index]!.id);
+            return projection.indexMap.resolveRendererTargetForItemId(itemId);
         },
         resolveWebScrollMetrics: () => metrics.current
             ? { ...metrics.current, scrollTop: metrics.current.element.scrollTop }

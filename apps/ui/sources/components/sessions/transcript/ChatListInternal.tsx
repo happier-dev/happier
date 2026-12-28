@@ -1115,6 +1115,10 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         if (command.kind === 'restore-anchor') {
             return resolveRestoreAnchorRendererTargetFromLoadedItems(command.target.anchor);
         }
+        if (command.itemId !== undefined) {
+            const target = renderWindowIndexMapRef.current?.resolveRendererTargetForItemId(command.itemId);
+            return target?.kind === 'data' ? target : null;
+        }
         const displayIndex = command.routeMessageId
             ? resolveJumpToSeqIndexForCommandRef.current(
                 command.seq,
@@ -2152,7 +2156,8 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     const { activePlanStepPin } = itemsPipeline;
     const onPressPlanStepPin = React.useCallback((step: TranscriptPlanStepUnitItem) => {
         if (step.seq === null) return;
-        fireAndForget(jumpToTranscriptTarget({ kind: 'seq', seq: step.seq }, {
+        fireAndForget(jumpToTranscriptTarget({ kind: 'seq', seq: step.seq, itemId: step.id }, {
+            landingCue: false,
             align: { kind: 'top-with-item-offset', itemOffsetPx: itemsPipeline.runPitchPx + TRANSCRIPT_TOP_GUTTER_PX },
         }), { tag: 'TranscriptPlanStepPin.jumpToHeader' });
     }, [itemsPipeline.runPitchPx, jumpToTranscriptTarget]);

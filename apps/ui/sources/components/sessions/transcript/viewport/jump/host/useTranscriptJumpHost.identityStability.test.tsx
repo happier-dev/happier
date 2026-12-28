@@ -686,6 +686,46 @@ describe('useTranscriptJumpHost actual owner lifetime and identity', () => {
         }
     });
 
+    it.each([true, false])('jumps to the plan header with top clearance (expanded: %s)', async (expanded) => {
+        const messages = {
+            prompt: { kind: 'user-text', id: 'prompt', localId: null, seq: 1, createdAt: 1, text: 'Start' },
+            member: { kind: 'agent-text', id: 'member', localId: null, seq: 3, createdAt: 3, text: 'Worked' },
+            later: { kind: 'agent-text', id: 'later', localId: null, seq: 5, createdAt: 5, text: 'Finished' },
+        } satisfies Record<string, Message>;
+        const steps = projectTranscriptPlanSteps({
+            v: 1, backendId: 'claude', updatedAt: 1,
+            items: [{ id: 'work', kind: 'todo', origin: 'vendor', status: 'complete',
+                title: 'Work', updatedAt: 1, startedSeq: 2, completedSeq: 4 }],
+        })!;
+        const turns = buildTranscriptTurnsCached({
+            cache: null, messagesById: messages, messageIdsOldestFirst: Object.keys(messages),
+            groupToolCalls: true, toolCallsGroupStrategy: 'by_plan_step', planSteps: steps,
+        }).turns;
+        const rows = buildTranscriptTurnUnits({
+            items: turns.map(turn => ({ kind: 'turn', id: turn.id, turn })),
+            getMessageById: id => messages[id as keyof typeof messages] ?? null,
+            isGroupExpanded: () => false, collapsedPreviewCount: 0,
+            planSteps: { steps, runningTurnId: null, resolveDisclosure: () => ({ expanded, foldable: true }) },
+        });
+        const header = rows.find(item => item.kind === 'transcript-plan-step');
+        expect(header).toMatchObject({ expanded, seq: 3 });
+        if (header?.kind !== 'transcript-plan-step' || header.seq === null) throw new Error('Missing plan step');
+        const harness = createTranscriptJumpHostTestHarness({ messages, rows });
+        const hook = await harness.render();
+        const target = { kind: 'seq' as const, seq: header.seq, itemId: header.id };
+        try {
+            await expect(hook.getCurrent().jumpToTranscriptTarget(target, {
+                align: { kind: 'top-with-item-offset', itemOffsetPx: 32 }, landingCue: false,
+            })).resolves.toMatchObject({ status: 'scrolled' });
+            expect(harness.native.indexWrites).toEqual([
+                expect.objectContaining({ index: rows.indexOf(header), viewOffset: 32 }),
+            ]);
+            expect(initialReads).toEqual([]);
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('attests and scrolls the exact route row instead of a neighbor sharing its seq', async () => {
         const target = { kind: 'route-message-id' as const, routeMessageId: 'local:target', seqHint: 500 };
         const messages: Record<string, Message> = Object.fromEntries(['wrong', 'target'].map(id => [id, {

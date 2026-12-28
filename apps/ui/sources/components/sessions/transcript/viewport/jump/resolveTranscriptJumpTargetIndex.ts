@@ -373,6 +373,14 @@ export function resolveTranscriptJumpTargetIndex(params: Readonly<{
         return { status: 'not-found', reason: 'invalid-target' };
     }
 
+    if (params.target.kind === 'seq' && params.target.itemId !== undefined) {
+        const { itemId } = params.target;
+        const index = params.items.findIndex(item => item.id === itemId);
+        return index === -1
+            ? { status: 'not-found', reason: 'unavailable' }
+            : { status: 'found', index, seq: targetSeq, routeMessageId: null };
+    }
+
     const anchors = collectAnchors(params);
 
     if (params.target.kind === 'route-message-id') {

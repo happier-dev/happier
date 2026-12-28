@@ -1084,6 +1084,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         const targetRequest = resolveTranscriptJumpTargetRequest(target);
         if (!targetRequest) return { status: 'not-found', reason: 'invalid-target' };
         const { normalizedTargetSeq, routeMessageId, transcriptBlockIndex, role } = targetRequest;
+        const itemId = target.kind === 'seq' ? target.itemId : undefined;
         if (!sessionId) return { status: 'not-found', reason: 'unavailable' };
         // Both viewport drivers center ordinary jumps; alignment observation must use the same default.
         const align: TranscriptViewportJumpAlignment = options?.align ?? { kind: 'center' };
@@ -1132,6 +1133,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
                 type: 'jump-to-seq',
                 sessionId,
                 seq: normalizedTargetSeq,
+                itemId,
                 routeMessageId,
                 transcriptBlockIndex,
                 role,
@@ -1215,8 +1217,8 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
                 // other. What a fork does change is that the RENDERED item list concatenates
                 // segments from several sessions — so the window's seq axis is defined by
                 // `resolveTargetWindowItemSeq`, which places only this session's rows on it.
-                canRenderTargetWindow: options?.preferTargetWindow === true && normalizedTargetSeq !== null,
-                forceTargetWindow: options?.preferTargetWindow === true && normalizedTargetSeq !== null,
+                canRenderTargetWindow: itemId === undefined && options?.preferTargetWindow === true && normalizedTargetSeq !== null,
+                forceTargetWindow: itemId === undefined && options?.preferTargetWindow === true && normalizedTargetSeq !== null,
                 isCurrentOperation,
                 isTargetAligned: platformOS === 'web'
                     ? () => isWebTranscriptTargetAligned(target, align)

@@ -81,6 +81,7 @@ export function createTranscriptViewportController(): TranscriptViewportControll
                             reason: 'jump-to-seq',
                             mode: 'jump-to-seq',
                             seq: input.seq,
+                            ...(input.itemId !== undefined ? { itemId: input.itemId } : {}),
                             ...(routeMessageId ? { routeMessageId } : {}),
                             ...(transcriptBlockIndex !== null ? { transcriptBlockIndex } : {}),
                             ...(role ? { role } : {}),
