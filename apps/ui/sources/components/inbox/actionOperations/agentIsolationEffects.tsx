@@ -115,6 +115,16 @@ export function AgentIsolationEffectsGroup(
             : {})}
         />
       ))}
+      {props.plan.retirement?.map((effect) => effect.action === 'none' ? null : (
+        <Item
+          key={effect.stepId}
+          testID={`action-operation-isolation-retirement-${effect.stepId}`}
+          mode="info"
+          title={effect.target}
+          detail={t(effect.action === 'retain' ? 'common.keep' : 'common.remove')}
+          {...(effect.action === 'retain' ? { subtitle: effect.remedy, subtitleLines: 0 } : {})}
+        />
+      ))}
       <TechnicalDetailsDisclosure
         testID="action-operation-isolation-technical-details"
         title={t('approvals.technicalDetails')}

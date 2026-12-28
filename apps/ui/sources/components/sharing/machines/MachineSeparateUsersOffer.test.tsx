@@ -540,7 +540,13 @@ describe('Security tab: how agents run, changed through the same review', () => 
         const preview: MachineAgentIsolationPreviewResultV1 = { kind: 'ready',
             policy: { enabled: true, memberProvisioning: 'linuxUsersV1' }, metadataVersion: 4,
             status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },
-            plan: { roots: [], ancestorAcls: [], sessionsToReplace: 2, requiresAdmin: true, planDigest: 'change-1' } };
+            plan: { roots: [], ancestorAcls: [], sessionsToReplace: 2, requiresAdmin: true, planDigest: 'change-1',
+                ...(target === 'daemon' ? { retirement: [
+          { stepId: 'managed', kind: 'file', target: '/etc/sudoers.d/happier-managed', observation: 'present', action: 'remove' },
+          { stepId: 'edited', kind: 'file', target: '/etc/sudoers.d/happier-edited', observation: 'unknown', action: 'retain',
+            reasonCode: 'native_check_unavailable', remedy: 'Ask an administrator to inspect the edited rule.' },
+          { stepId: 'absent', kind: 'file', target: '/etc/sudoers.d/happier-absent', observation: 'absent', action: 'none' },
+        ] } as const : {}) } };
         // The native Machine transport is the boundary; the Actions, the hook and the step stay real.
         const executor = createReviewedActionExecutor({ presentUserActionConfirmation: async () => true,
             machineAgentIsolationAction: async ({ actionId, input }) => {
@@ -565,6 +571,13 @@ describe('Security tab: how agents run, changed through the same review', () => 
             expect(screen.findAllByTestId('action-operation-isolation-sessions').length).toBeGreaterThan(0);
             expect(screen.findAllByTestId('action-operation-isolation-after').length).toBeGreaterThan(0);
             expect(screen.findAllByTestId('action-operation-isolation-docker').length > 0).toBe(docker > 0);
+            if (target === 'daemon') {
+                const text = screen.getTextContent();
+                expect(text).toContain('/etc/sudoers.d/happier-managed');
+                expect(text).toContain('/etc/sudoers.d/happier-edited');
+                expect(text).toContain('Ask an administrator to inspect the edited rule.');
+                expect(text).not.toContain('/etc/sudoers.d/happier-absent');
+            }
             await screen.pressByTestIdAsync('machine-security-separate-users-confirm');
             await vi.waitFor(() => expect(calls).toHaveLength(2));
             expect(calls[1]).toEqual({ actionId: 'machines.agentIsolation.set',

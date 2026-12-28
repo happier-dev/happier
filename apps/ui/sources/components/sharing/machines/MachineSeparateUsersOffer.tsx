@@ -6,7 +6,6 @@ import {
   MachineAgentIsolationPreviewResultV1Schema,
   MachineAgentIsolationSetResultV1Schema,
   type MachineAgentIsolationPreviewResultV1,
-  type MachineAgentIsolationStatusV1,
 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProjectWorkspaceForgetOutputV1Schema } from '@happier-dev/protocol/projects/projectWorkspaceActionsV1';
@@ -47,13 +46,6 @@ function setupFailureMessage(setup: MachineElevatedNotAppliedResultV1 | undefine
   if (setup?.reasonCode === 'managed_cli_unavailable') return t('machines.sharing.fallback.managedCliRequired');
     if (setup?.reasonCode === 'platform_unsupported') return t('machines.sharing.fallback.prerequisites.unsupported_platform');
   return setup ? resolveActionExecutionErrorMessage({ code: setup.reasonCode, failure: setup.failure }, fallback) : fallback;
-}
-
-function daemonGroupRefreshMessage(status: MachineAgentIsolationStatusV1): string | undefined {
-  const prerequisite = status.kind === 'unavailable' ? status.prerequisite : undefined;
-  if (prerequisite?.reason === 'native_effect_pending' && prerequisite.requiredFact === 'daemon_group_refresh') {
-    return prerequisite.detail;
-  }
 }
 
 type Phase = Readonly<
@@ -196,12 +188,14 @@ export function useSeparateUsersChange(
       const value = settled.data;
       // Each typed result keeps its own recovery: a changed plan is reviewed again, never re-applied blind.
       if ((value.kind === 'accepted' || value.kind === 'unchanged') && value.status.kind === 'unavailable') {
-        const message = daemonGroupRefreshMessage(value.status);
+        const prerequisite = value.status.prerequisite;
+        const canReviewAgain = prerequisite?.reason === 'native_effect_pending' &&
+          prerequisite.requiredFact === 'daemon_group_refresh' && prerequisite.detail;
         setPhase({
           kind: 'settled',
           tone: 'unavailable',
-          message: message ?? describeAgentIsolationUnavailable(value.status),
-          ...(message ? { reviewAgain: true } : {}),
+          message: describeAgentIsolationUnavailable(value.status),
+          ...(canReviewAgain ? { reviewAgain: true } : {}),
         });
       } else if (value.kind === 'accepted')
         setPhase({

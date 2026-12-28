@@ -12,6 +12,7 @@ import type { AgentIsolationReviewDetail } from './actionOperationDetailPresenta
 export type AgentIsolationReviewSubmission =
   /** The set was accepted (or already true); the operation's own progress reports the rest. */
   | Readonly<{ kind: 'applying' }>
+  | Readonly<{ kind: 'accepted_unavailable'; status: Extract<MachineAgentIsolationStatusV1, { kind: 'unavailable' }> }>
   /** The reviewed effects no longer match. Never retried here; the person reviews the current ones. */
   | Readonly<{ kind: 'review_changed' }>
   /** The Account's own setting asked first; the set runs once someone approves it. */
@@ -84,7 +85,9 @@ export async function submitAgentIsolationReview(
   switch (parsed.data.kind) {
     case 'accepted':
     case 'unchanged':
-      return { kind: 'applying' };
+      return parsed.data.status.kind === 'unavailable'
+        ? { kind: 'accepted_unavailable', status: parsed.data.status }
+        : { kind: 'applying' };
     case 'plan_changed':
     case 'conflict':
       return { kind: 'review_changed' };

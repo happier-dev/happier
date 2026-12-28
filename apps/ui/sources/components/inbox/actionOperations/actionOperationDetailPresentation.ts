@@ -426,6 +426,22 @@ const DETAIL_PROJECTORS_BY_ACTION_ID: Readonly<Record<string, DetailProjector>> 
         nextAction: { kind: 'open_run', runId: snapshot.operationId, sessionId: snapshot.scope.sessionId ?? null },
     }),
     [DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1]: projectDeploymentBackupRun,
+    [MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1]: snapshot => {
+        const base = projectPlugin(snapshot);
+        if (snapshot.state !== 'succeeded') return base;
+        const parsed = MachineAgentIsolationSetResultV1Schema.safeParse(unwrapResult(snapshot));
+        if (!parsed.success || (parsed.data.kind !== 'accepted' && parsed.data.kind !== 'unchanged') ||
+            parsed.data.status.kind !== 'unavailable') return base;
+        return {
+            ...base,
+            warning: {
+                code: parsed.data.status.code,
+                message: '',
+                description: describeAgentIsolationUnavailable(parsed.data.status),
+                title: t('inbox.actionOperations.isolationReview.unavailable'),
+            },
+        };
+    },
     [MANAGED_DELETE_ACTION_ID_V1]: snapshot => ({
         ...projectPlugin(snapshot),
         warning: snapshot.state === 'succeeded' ? presentManagedDeleteWarning(unwrapResult(snapshot)) : null,
