@@ -47,6 +47,7 @@ import type { ActivePluginWebhookEndpointV1 } from "./routeStore";
 import {
     normalizeSep3415SubscriptionGrant,
     readDueSep3415WebhookSubscriptions,
+    readSep3415LapsedGrantAccounts,
     readStoredSep3415DeliveryAttention,
     readSep3415SubscriptionExpiryMs,
     readStoredSep3415ReplayCursor,
@@ -343,14 +344,16 @@ function settleSep3415Renewal(params: Readonly<{
         observedReplayCursor: readStoredSep3415ReplayCursor(endpoint.routingPolicy),
         replayCursor: grant.cursor,
         historyGap: Boolean(grant.truncated),
-        ...(warningCode || newAttention ? { healthChangedForAccount: endpoint.accountId } : {}),
+        accountId: endpoint.accountId,
+        healthChanged: Boolean(warningCode || newAttention),
     };
 }
 
 type Sep3415SubscriptionPolicyUpdate = Readonly<{
     id: string;
     expected: Readonly<{ subscriptionId: string; expiresAt: string }>;
-    healthChangedForAccount?: string;
+    accountId: string;
+    healthChanged: boolean;
     metadata: Sep3415StoredSubscriptionMetadataV1;
     /** The position this renewal started from; a delivery accepted meanwhile has moved it on. */
     observedReplayCursor?: string;
@@ -394,7 +397,9 @@ async function updateSep3415SubscriptionPolicies(updates: readonly Sep3415Subscr
             updatedCount += updated;
             if (updated > 0) {
                 for (const entry of chunk) {
-                    if (entry.healthChangedForAccount) healthChanges.add(entry.healthChangedForAccount);
+                    // A grant that ran out before this save already shows as ended.
+                    const lapsed = (readSep3415SubscriptionExpiryMs(entry.expected.expiresAt) ?? Infinity) <= updatedAt.getTime();
+                    if (entry.healthChanged || lapsed) healthChanges.add(entry.accountId);
                 }
             }
         }
@@ -813,6 +818,13 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
     }
 }
 
+/** A grant that runs out changes what its trigger shows without any write, so tell the open pages. */
+export async function publishLapsedSep3415WebhookGrantsV1(from: Date, now: Date): Promise<void> {
+    for (const accountId of await readSep3415LapsedGrantAccounts(from, now)) {
+        await inTx(async tx => await publishAutomationSourceStatusChangeTx(tx, accountId));
+    }
+}
+
 /**
  * Home maintenance sweep pass for finite-TTL SEP-3415 webhook subscriptions (`OQ-MCP-3`).
  * Zero idle work when no `happier.mcp.events` endpoints exist.
@@ -872,7 +884,8 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
                 pendingUpdates.push({
                     id: item.endpoint.id,
                     expected: item.decision,
-                    healthChangedForAccount: item.accountId,
+                    accountId: item.accountId,
+                    healthChanged: true,
                     metadata: {
                         ...item.meta,
                         warningCode: item.decision.warningCode,

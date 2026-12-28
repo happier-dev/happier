@@ -596,7 +596,8 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             try {
                 const grant = await setupShortGrant(fixture, new Date(now + 30_000), { endpointUrl: "https://events.example/mcp" });
                 endpointId = grant.endpointId;
-                await armed(now + 900_000, 2);
+                // Too close to renew again before the hourly pass: only its end is left to announce.
+                await armed(now + 30_000);
                 expect(calls).toEqual([]);
 
                 await restart();
@@ -687,7 +688,12 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 await advance(now + 252_000);
                 await vi.waitFor(async () => expect(await db.automationRun.count({ where: { triggerId: afterRefusal.id } })).toBe(1));
                 expect(calls).toBe(1);
-                await advance(now + 300_001);
+                await armed(now + 300_000);
+                const told = vi.spyOn(eventRouter, "emitUpdate");
+                await advance(now + 300_000);
+                await vi.waitFor(() => expect(told.mock.calls.filter(([update]) => update.userId === fixture.account.id
+                    && update.payload.body.t === "automation-source-status-updated")).toHaveLength(1));
+                told.mockRestore();
                 await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
                     expect(await readWebhookTriggerFromAutomationList(app, fixture)).toHaveProperty("webhookDeliveryAttention", "terminated");
                 });
@@ -697,6 +703,45 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 fetch.mockRestore();
             }
         }, { cronDelay: 240_000 });
+    });
+
+    it("deadline worker still renews a due grant when announcing another ended one fails", async () => {
+        await withShortGrantScheduleWorker(async ({ fixture, advance, now, armed }) => {
+            const ending = await seedOfflineAutomationTriggerFixture();
+            const failed = Promise.withResolvers<void>();
+            const calls: number[] = [];
+            const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+                await failed.promise;
+                calls.push(Date.now());
+                const request = JSON.parse(String(init?.body)) as { id: string };
+                return Response.json({ jsonrpc: "2.0", id: request.id, result: {
+                    resultType: "complete", id: fixture.triggerId, refreshBefore: new Date(Date.now() + 300_000).toISOString(),
+                } });
+            });
+            const transaction = db.$transaction;
+            try {
+                await setupShortGrant(ending, new Date(now + 30_000), { machine: true });
+                const grant = await setupShortGrant(fixture, new Date(now + 90_000), { endpointUrl: "https://events.example/mcp" });
+                await armed(now + 30_000);
+                // The database refuses the first write after the deadline, which announces the ended grant.
+                Reflect.set(db, "$transaction", async () => {
+                    Reflect.set(db, "$transaction", transaction);
+                    failed.resolve();
+                    throw new Error("database busy");
+                });
+                await advance(now + 30_000);
+                await vi.waitFor(async () => {
+                    expect(calls).toHaveLength(1);
+                    expect((await readGrant(grant.endpointId))?.expiresAt).toBe(new Date(calls[0]! + 300_000).toISOString());
+                });
+                await armed(calls[0]! + 240_000);
+            } finally {
+                Reflect.set(db, "$transaction", transaction);
+                failed.resolve();
+                fetch.mockRestore();
+                await db.automation.update({ where: { id: ending.automation.id }, data: { enabled: false } });
+            }
+        });
     });
 
     it("deadline worker forwards Machine-only grants and shows termination for the disconnected computer", async () => {
@@ -2249,7 +2294,11 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                                 result: { resultType: "complete", id: "renewed-grant", refreshBefore: new Date(expiry + lifetimeMs).toISOString() },
                             });
                         });
+                        const told = vi.spyOn(eventRouter, "emitUpdate");
                         await sweep();
+                        expect(told.mock.calls.filter(([update]) => update.userId === fixture.account.id
+                            && update.payload.body.t === "automation-source-status-updated")).toHaveLength(1);
+                        told.mockRestore();
                         vi.setSystemTime(expiry + lifetimeMs - 1);
                         expect(await readTrigger()).not.toHaveProperty("webhookDeliveryAttention");
                         vi.setSystemTime(expiry + lifetimeMs);
@@ -2260,6 +2309,44 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 fetchSpy.mockRestore();
             }
         } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it("tells open pages about a grant that ran out while another provider held the save", async () => {
+        const renewed = await seedOfflineAutomationTriggerFixture();
+        const slow = await seedOfflineAutomationTriggerFixture();
+        const now = Date.now();
+        const expiry = now + 5_000;
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(now);
+        const told = vi.spyOn(eventRouter, "emitUpdate");
+        try {
+            const options = { endpointUrl: "https://events.example/mcp" };
+            const { endpointId } = await setupShortGrant(renewed, new Date(expiry), options);
+            const { endpointId: slowId } = await setupShortGrant(slow, new Date(expiry), options);
+            const answered = Promise.withResolvers<void>();
+            told.mockClear();
+            await sweepSep3415WebhookSubscriptionRenewalsV1({
+                batchSize: 500, now: new Date(),
+                renewSubscription: async input => {
+                    if (input.endpointId === endpointId) {
+                        answered.resolve();
+                        return { subscriptionId: "renewed-grant", expiresAt: new Date(expiry + 300_000).toISOString() };
+                    }
+                    if (input.endpointId === slowId) {
+                        await answered.promise;
+                        await new Promise(resolve => setImmediate(resolve));
+                        vi.setSystemTime(expiry);
+                    }
+                    return { skipped: true };
+                },
+            });
+            expect((await readGrant(endpointId))?.expiresAt).toBe(new Date(expiry + 300_000).toISOString());
+            expect(told.mock.calls.filter(([update]) => update.userId === renewed.account.id
+                && update.payload.body.t === "automation-source-status-updated")).toHaveLength(1);
+        } finally {
+            told.mockRestore();
             vi.useRealTimers();
         }
     });
