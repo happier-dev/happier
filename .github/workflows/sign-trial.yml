@@ -1,0 +1,56 @@
+name: Trial — sign Mac files on Linux
+on:
+  push:
+    branches: ['perf/sign-trial']
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version-file: .node-version }
+      - name: Fetch the published files and the signer
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -euo pipefail
+          mkdir -p in out/orig out/signed
+          for t in cli-dev server-dev; do gh release download $t -R happier-dev/happier -D in -p '*-darwin-arm64.tar.gz' -p '*-darwin-x64.tar.gz'; done
+          curl -fsSL -o r.tgz 'https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz'
+          echo 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  r.tgz' | sha256sum -c
+          mkdir rc && tar -xzf r.tgz -C rc --strip-components=1
+          for a in in/*.tar.gz; do tar -xzf "$a" -C out/signed; done
+          ls -la in out/signed
+      - name: Sign with a throwaway certificate
+        run: |
+          set -euo pipefail
+          rc/rcodesign generate-self-signed-certificate --person-name 'Happier Trial' --team-id TRIAL00001 --country-name CH --p12-file t.p12 --p12-password trial
+          time node trial-sign.mjs out/signed "$PWD/rc/rcodesign" "$PWD/t.p12"
+          tar -cf signed.tar -C out/signed .; mkdir art; mv signed.tar art/; cp in/*.tar.gz art/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: signed, path: art, compression-level: 0, retention-days: 1 }
+  check:
+    needs: sign
+    strategy:
+      fail-fast: false
+      matrix: { include: [{ os: macos-15, arch: arm64 }, { os: macos-15-intel, arch: x64 }] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { name: signed, path: art }
+      - name: Compare with the original signatures
+        run: |
+          mkdir s o; tar -xf art/signed.tar -C s; for a in art/*.tar.gz; do tar -xzf "$a" -C o; done
+          find o -type f \( -perm -u+x -o -name '*.node' -o -name '*.dylib' \) | while read f; do file -b "$f" | grep -q Mach-O || continue; g="s/${f#o/}"
+            echo "=== ${f#o/}"
+            codesign --verify --strict=all --verbose=2 "$g" 2>&1 | sed 's/^/  verify: /'
+            for x in "$f" "$g"; do codesign -dvv --entitlements - --xml "$x" 2>&1 | grep -aE '^(Identifier|CodeDirectory|TeamIdentifier|Timestamp|Runtime Version|Authority)|allow-jit|<key>' | tr '\n' ' ' | cut -c1-420; echo; done; done
+      - name: Start the programs
+        if: always()
+        run: |
+          for d in o s; do for b in happier happier-server; do for f in $(find $d -type f -name "$b" -path "*${{ matrix.arch }}*"); do echo "== $f"; if [ $b = happier ]; then perl -e 'alarm 60; exec @ARGV' "$f" --version; echo "rc $?"; perl -e 'alarm 60; exec @ARGV' "$f" --help | head -3; else mkdir -p data-$d; (PORT=0 METRICS_PORT=0 HAPPIER_SERVER_LIGHT_DATA_DIR=$PWD/data-$d HAPPIER_SERVER_STARTUP_RECEIPT_PATH=$PWD/r-$d.json HAPPIER_SERVER_STARTUP_RECEIPT_NONCE=n perl -e 'alarm 45; exec @ARGV' "$f" > log-$d 2>&1); echo "rc $? (142 = still running after 45 s)"; cat r-$d.json; tail -5 log-$d; fi; done; done; done
+          find s -name '*.node' -path "*${{ matrix.arch }}*" | head -20 | while read n; do node -e 'try{require(process.argv[1]);console.log("loads",process.argv[1])}catch(e){console.log("FAILS",process.argv[1],e.message.slice(0,300))}' "$PWD/$n"; done
