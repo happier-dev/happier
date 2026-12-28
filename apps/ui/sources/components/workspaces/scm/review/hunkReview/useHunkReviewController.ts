@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
-import { getScmComparisonDiscardRestriction, type ScmWorkingEntry, type ScmComparisonDiscardReason } from '@happier-dev/protocol/scm';
+import { classifyScmCapturedDiscard, getScmComparisonDiscardRestriction, type ScmWorkingEntry, type ScmComparisonDiscardReason } from '@happier-dev/protocol/scm';
 import type { ScmComparison, ScmComparisonFile } from '@happier-dev/protocol/scm/comparison';
 import { buildReviewUnits, buildScmFileReviewUnits, buildScmReviewScopeId, type ReviewUnit } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { formatHunk } from '@happier-dev/protocol/diff/hunks';
@@ -367,9 +367,20 @@ export function useHunkReviewController(params: HunkReviewControllerParams) {
             if (current) return current.hunks;
             const open = path === params.path;
             const pathUnits = unitsByPath.get(path) ?? EMPTY_UNITS;
-            const facts = [...authority, open, open ? currentIndex : null, open ? displayedHash : null,
-                offersDiscard(pathUnits[0]?.key ?? null, path),
-                pathUnits.map(unit => `${unit.key}\u0000${stateOfKey(unit.key)}\u0000${restrictionFor(unit.key, path)?.reason ?? ''}`).join('\u0001')];
+            const file = params.onDiscard && pathUnits.length > 0 ? capturedFileByPath?.get(path) : undefined;
+            const capturedRestrictions = file ? classifyScmCapturedDiscard(file) : null;
+            const liveReason = params.onDiscard && !captured ? getScmComparisonDiscardRestriction({
+                kind: 'live', entry: liveEntryByPath?.get(path), hunks: true,
+            })?.reason : undefined;
+            const reasonsByKey = new Map<string, ScmComparisonDiscardReason>();
+            const rowFacts = pathUnits.map(unit => {
+                const reason = capturedRestrictions?.forHunk(unit.hunkIndex)?.reason ?? liveReason;
+                if (reason) reasonsByKey.set(unit.key, reason);
+                return `${unit.key}\u0000${stateOfKey(unit.key)}\u0000${reason ?? ''}`;
+            }).join('\u0001');
+            const canOfferDiscard = Boolean(params.onDiscard)
+                && (pathUnits[0] ? reasonsByKey.get(pathUnits[0].key) : liveReason) !== 'added_file';
+            const facts = [...authority, open, open ? currentIndex : null, open ? displayedHash : null, canOfferDiscard, rowFacts];
             const prior = previous.get(path);
             if (prior && prior.facts.length === facts.length && prior.facts.every((fact, index) => Object.is(fact, facts[index]))) {
                 published.set(path, prior);
@@ -379,17 +390,21 @@ export function useHunkReviewController(params: HunkReviewControllerParams) {
                 ...(open ? { onHunks } : {}),
                 currentIndex: open && currentIndex >= 0 ? currentIndex : null, numbering: numbering.forPath(path),
                 stateOf: hunk => stateOfKey(hunk.key),
-                disabledReason: (hunk, action) => disabledReason(action, hunk.key, path),
+                disabledReason: (hunk, action) => {
+                    if (action !== 'discard') return disabledReason(action);
+                    const reason = reasonsByKey.get(hunk.key);
+                    return reason ? describeDiscardRestriction(reason) : params.discardDisabledReason ?? null;
+                },
                 // A captured comparison's change can only be marked, never kept against a discard: it reads "Mark reviewed".
                 keepVerb: captured ? 'markReviewed' : 'keep',
                 actions: { keep: hunk => keep(hunk.key, path), copy: hunk => copy(hunk.key, path),
-                    ...(offersDiscard(pathUnits[0]?.key ?? null, path) ? { discard: (hunk: DiffHunkInfo) => { void discard(hunk.key, path); } } : {}),
+                    ...(canOfferDiscard ? { discard: (hunk: DiffHunkInfo) => { void discard(hunk.key, path); } } : {}),
                     ...(params.onAsk ? { ask: (hunk: DiffHunkInfo) => ask(hunk.key, path) } : {}) },
             };
             published.set(path, { facts, hunks: next });
             return next;
         };
-    }, [captured, liveRoot, scopeId, params.path, displayedHash, params.liveEntries,
+    }, [captured, capturedFileByPath, liveEntryByPath, liveRoot, scopeId, params.path, displayedHash,
         params.discardDisabledReason, writeUnavailableReason, marked, discardingKey,
         currentIndex, unitsByPath, marks.setReviewedKeys, numbering,
         onHunks, params.onOutOfDate, params.onReviewAction, params.onDiscard, params.onAsk, writeClipboard]);

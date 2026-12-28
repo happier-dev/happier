@@ -85,6 +85,62 @@ describe('hunk review through the shared keyboard and Account port', () => {
     } finally { builds.mockRestore(); }
   });
 
+  it.each([[2, 100], [20, 1000]])('bounds captured discard classification for %i files with %i changes', async (fileCount, changeCount) => {
+    const diff = Array.from({ length: changeCount }, (_, index) =>
+      `@@ -${index * 2 + 1},1 +${index * 2 + 1},1 @@\n-old ${index}\n+new ${index}\n`).join('');
+    let occurrenceReads = 0;
+    const comparison = ScmComparisonSchema.parse({ id: 'capture', source: { kind: 'session', sessionId: 's1' },
+      repository: { rootPath: '/repo' }, endpoints: {}, inventory: { state: 'complete', reasons: [],
+        files: Array.from({ length: fileCount }, (_, fileIndex) => {
+          const path = `file-${fileIndex}.ts`;
+          return { path, changeKind: 'modified', binary: false, generated: false, lockfile: false,
+            evidence: { state: 'available', unifiedDiff: diff },
+            occurrences: Array.from({ length: changeCount }, (_, index) => ({ id: `${path}:${index}`, alias: `${path}:${index}`,
+              path, position: index, before: { startLine: index * 2 + 1, lineCount: 1 }, after: { startLine: index * 2 + 1, lineCount: 1 },
+              layer: index === 0 ? 'staged' : 'unstaged' })) };
+        }) } });
+    for (const file of comparison.inventory.files) {
+      for (const occurrence of file.occurrences) {
+        const layer = occurrence.layer;
+        Object.defineProperty(occurrence, 'layer', { get() { occurrenceReads++; return layer; } });
+      }
+    }
+    const marks = { record: null, pending: false, unavailableReason: null, setReviewed() {}, setReviewedKeys() {}, clear() {} };
+    const discard = vi.fn();
+    const paths = comparison.inventory.files.map(file => file.path);
+    let controller!: ReturnType<typeof useHunkReviewController>;
+    function Review({ canDiscard }: { canDiscard: boolean }) {
+      controller = useHunkReviewController({ source: { kind: 'captured', comparison }, path: paths[0]!, unifiedDiff: diff,
+        host: null, serverId: null, fileViewed: null, marks, onDiscard: canDiscard ? discard : undefined });
+      for (const path of paths) controller.hunksForPath(path);
+      return null;
+    }
+    const readOnly = await renderScreen(<Review canDiscard={false} />);
+    const readOnlyOpen = occurrenceReads;
+    occurrenceReads = 0;
+    await act(async () => controller.next());
+    const readOnlyMove = occurrenceReads;
+    await readOnly.unmount();
+    occurrenceReads = 0;
+    const write = await renderScreen(<Review canDiscard />);
+    const writableOpen = occurrenceReads;
+    expect(controller.discardUnavailableReason).toBe('staged');
+    await act(async () => controller.discardCurrent?.());
+    expect(discard).not.toHaveBeenCalled();
+    occurrenceReads = 0;
+    await act(async () => controller.next());
+    const writableMove = occurrenceReads;
+    expect(controller.discardUnavailableReason).toBeNull();
+    await write.unmount();
+    occurrenceReads = 0;
+    await renderScreen(<Review canDiscard />);
+    const reopened = occurrenceReads;
+    console.info('captured discard layer reads', { fileCount, changeCount, readOnlyOpen, readOnlyMove, writableOpen, writableMove, reopened });
+    expect(readOnlyMove).toBeLessThanOrEqual(3 * changeCount);
+    expect(writableMove).toBeLessThanOrEqual((2 * fileCount + 3) * changeCount);
+    expect(reopened).toBeLessThanOrEqual((2 * fileCount + 3) * changeCount);
+  });
+
   it('marks and unmarks only the displayed file units through the existing Account record', async () => {
     const aKeys = buildReviewUnits('a.ts', undefined, patch).map(unit => unit.key);
     const bKeys = buildReviewUnits('b.ts', undefined, patch).map(unit => unit.key);

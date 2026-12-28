@@ -5,6 +5,35 @@ import type { ScmWorkingEntry } from './workingSnapshot.js';
 export type ScmComparisonDiscardReason = 'staged' | 'renamed_or_copied' | 'untracked' | 'added_file';
 export type ScmComparisonDiscardRestriction = Readonly<{ reason: ScmComparisonDiscardReason; error: string }>;
 
+const staged: ScmComparisonDiscardRestriction = { reason: 'staged', error: 'Unstage these changes first' };
+const addedFile: ScmComparisonDiscardRestriction = { reason: 'added_file', error: 'Discard an added file as a whole file' };
+
+/** Classify the captured evidence once, preserving the displayed hunk order. */
+export function classifyScmCapturedDiscard(file: ScmComparisonFile): Readonly<{
+  forFile: ScmComparisonDiscardRestriction | null;
+  forHunk: (index?: number) => ScmComparisonDiscardRestriction | null;
+}> {
+  const added = file.changeKind === 'added' && !file.beforeBlobId ? addedFile : null;
+  const fileRestriction = (reason: ScmComparisonDiscardRestriction) => ({
+    forFile: reason, forHunk: () => added ?? reason,
+  });
+  if (file.changeKind === 'renamed' || file.changeKind === 'copied') {
+    return fileRestriction({ reason: 'renamed_or_copied', error: 'Use turn rollback for renamed or copied files' });
+  }
+  let hasStaged = false;
+  let index = 0;
+  const stagedHunks = new Set<number>();
+  for (const occurrence of file.occurrences) {
+    const layer = occurrence.layer;
+    if (layer === 'untracked') return fileRestriction({ reason: 'untracked', error: 'Use Git discard for untracked files' });
+    if (layer === 'staged') hasStaged = true;
+    if (isMetadataOccurrence(occurrence)) continue;
+    if (layer === 'staged') stagedHunks.add(index);
+    index++;
+  }
+  return { forFile: hasStaged ? staged : null, forHunk: index => added ?? (index !== undefined && stagedHunks.has(index) ? staged : null) };
+}
+
 /**
  * Structural restrictions of the comparison arm of scm.change.discard. Presentation uses its
  * displayed evidence; the executor repeats this decision on authoritative evidence before writing.
@@ -23,11 +52,11 @@ export function getScmComparisonDiscardRestriction(input:
     return null;
   }
   const { file, hunkIndexes } = input;
-  if (hunkIndexes && file.changeKind === 'added' && !file.beforeBlobId) return { reason: 'added_file', error: 'Discard an added file as a whole file' };
-  if (file.changeKind === 'renamed' || file.changeKind === 'copied') return { reason: 'renamed_or_copied', error: 'Use turn rollback for renamed or copied files' };
-  if (file.occurrences.some(occurrence => occurrence.layer === 'untracked')) return { reason: 'untracked', error: 'Use Git discard for untracked files' };
-  const occurrences = file.occurrences.filter(occurrence => !isMetadataOccurrence(occurrence));
-  if (hunkIndexes ? hunkIndexes.some(index => occurrences[index]?.layer === 'staged')
-    : file.occurrences.some(occurrence => occurrence.layer === 'staged')) return { reason: 'staged', error: 'Unstage these changes first' };
-  return null;
+  const restrictions = classifyScmCapturedDiscard(file);
+  if (!hunkIndexes) return restrictions.forFile;
+  for (const index of hunkIndexes) {
+    const restriction = restrictions.forHunk(index);
+    if (restriction) return restriction;
+  }
+  return restrictions.forHunk();
 }
