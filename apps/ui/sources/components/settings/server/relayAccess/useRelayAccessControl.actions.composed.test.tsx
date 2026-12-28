@@ -555,6 +555,8 @@ it('saved-host onboarding completion keeps Relay access behind the bound Home Ac
     await waitForHomeGovernance(() => expect(getRemoteHostCatalogSnapshot({ serverId, accountId: 'account' })?.catalog).toMatchObject({ status: 'ready' }));
     const management = await renderHook(() => useFeatureDecision('remoteHosts.management'));
     expect(management.getCurrent()).toMatchObject({ state: 'enabled' });
+    // Only the desktop app offers a Home on another computer.
+    vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async () => null });
     const controller: { current: ReturnType<typeof useOnboardingWizardController> | null } = { current: null };
     function WizardBody() {
         controller.current = useOnboardingWizardController({ layout: 'portrait', isDesktopShell: true, initialStepId: 'relay_select',
@@ -566,6 +568,11 @@ it('saved-host onboarding completion keeps Relay access behind the bound Home Ac
     await screen.pressByTestIdAsync('onboarding-wizard-relay:remoteComputer');
     await act(async () => { await controller.current?.onPrimary?.(); });
     expect(controller.current?.stepId).toBe('host_relay_remote');
+    // The step first reads this computer's own SSH hosts; there are none.
+    const discoveryIndex = () => bridge.specs.findIndex(spec => spec.kind === 'local.ssh.discoverConfiguredHosts.v1');
+    await waitForHomeGovernance(() => expect(bridge.listeners.has(bridge.taskIds[discoveryIndex()])).toBe(true));
+    const discoveryTaskId = bridge.taskIds[discoveryIndex()];
+    await act(async () => { bridge.listeners.get(discoveryTaskId)?.onResult({ protocolVersion: 1, taskId: discoveryTaskId, ok: true, data: { hosts: [] } }); });
     await waitForHomeGovernance(() => expect(screen.findByTestId('onboarding-wizard-server-home.ssh-remote-host-picker')).not.toBeNull());
     await act(async () => { screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'onboarding-wizard-server-home.ssh-remote-host-picker')!.props.onSelect(host.id); });
     expect(controller.current?.primaryDisabled).toBe(false);
