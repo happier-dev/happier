@@ -2061,6 +2061,28 @@ describe('the GitHub write-parity controls', () => {
     expect(write?.input).toMatchObject({ headRevision: OBSERVED_HEAD });
   });
 
+  it.each([
+    ['Remove blocker', 'Add blocker'],
+    ['Add blocker', 'Remove blocker'],
+  ])('shows the latest relationship refusal after %s then %s', async (first, latest) => {
+    const issue = await mountWritableDetail({ presentation: 'active', nativeLabel: 'Open' }, 'issue');
+    await openRow(issue, 'Blocked by');
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Issue number"]');
+    expect(input).not.toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '7');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    nextResult = { kind: 'failed', failure: { class: 'rateLimit', code: 'github_rate_limited' } };
+    await act(async () => { await actionHost(issue).press(first); });
+    await expect(issue.getByText('GitHub is limiting requests.')).resolves.toBeDefined();
+
+    nextResult = { kind: 'failed', failure: { class: 'transient', code: 'github_write_failed' } };
+    await act(async () => { await actionHost(issue).press(latest); });
+    await expect(issue.getByText('GitHub could not complete this change.')).resolves.toBeDefined();
+    await expect(issue.queryByText('GitHub is limiting requests.')).resolves.toBeUndefined();
+  });
+
   it('offers an issue its relationships and a pull request its closing references', async () => {
     nextOverview = {
       kind: 'overview', kindId: 'issue', observedAtMs: 1_760_000_800_000, title: 'Normalizer drops a field',

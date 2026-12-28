@@ -1311,7 +1311,16 @@ function GithubRelationshipRow({ input, title, value, relatedKindId, add, remove
     : buildGithubRelatedEntryInputV1(input, relatedKindId, number);
   const removal = buildGithubRelatedEntryInputV1(input, relatedKindId, number);
   const pending = addWrite.pending || removeWrite.pending;
-  const outcome = removeWrite.outcome ?? addWrite.outcome;
+  const outcome = addWrite.outcome ?? removeWrite.outcome;
+  const controllerFor = (controller: ReturnType<typeof addWrite.controllerFor>, previous: typeof addWrite):
+    typeof controller => ({
+    ...controller,
+    prepare(options) {
+      const prepared = controller.prepare(options);
+      if (prepared !== null) previous.clearOutcome();
+      return prepared;
+    },
+  });
   return (
     <GithubPropertyRow title={title} {...(value === undefined ? {} : { value })}>
       {children}
@@ -1323,9 +1332,9 @@ function GithubRelationshipRow({ input, title, value, relatedKindId, add, remove
         onChange={setNumberValue}
       />
       <Row gap="small" wrap>
-        <Action.Control action={addWrite.action} controller={addWrite.controllerFor(payload)}
+        <Action.Control action={addWrite.action} controller={controllerFor(addWrite.controllerFor(payload), removeWrite)}
           title={add.title} titleKey={add.titleKey} variant="secondary" disabled={payload === null || pending} />
-        <Action.Control action={removeWrite.action} controller={removeWrite.controllerFor(removal)}
+        <Action.Control action={removeWrite.action} controller={controllerFor(removeWrite.controllerFor(removal), addWrite)}
           title={remove.title} titleKey={remove.titleKey} variant="plain" disabled={removal === null || pending} />
       </Row>
       {outcome === null ? null : <WriteOutcome outcome={outcome} />}
