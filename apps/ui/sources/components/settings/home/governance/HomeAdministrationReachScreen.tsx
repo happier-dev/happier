@@ -334,7 +334,11 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
             return t('homeGovernance.reach.conflict');
         }
         const invalid = homeSettingsFieldFailure(outcome.failure);
-        if (invalid) return invalid.reason === 'out_of_bounds' ? t('homeGovernance.reach.httpsRequired') : t('homeGovernance.reach.invalidAddress');
+        if (invalid) {
+            return invalid.message ?? (invalid.reason === 'out_of_bounds'
+                ? t('homeGovernance.reach.httpsRequired')
+                : t('homeGovernance.reach.invalidAddress'));
+        }
         return homeGovernanceFailureNotice(outcome.failure).body;
     }, [context, reads]);
     const writeSetting = React.useCallback(
@@ -346,6 +350,7 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
     const [relayUrlsDraft, setRelayUrlsDraft] = React.useState<HomeSettingDraftValue | undefined>(undefined);
     const relayUrlsDraftRef = React.useRef<HomeSettingDraftValue | undefined>(undefined);
     const [relayUrlsFailure, setRelayUrlsFailure] = React.useState<string | null>(null);
+    const [relayPolicyFailure, setRelayPolicyFailure] = React.useState<string | null>(null);
     const stageRelayUrls: HomeSettingStage = React.useCallback((_key, next) => {
         relayUrlsDraftRef.current = next ?? undefined;
         setRelayUrlsDraft(next ?? undefined);
@@ -537,6 +542,7 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
                 {irohAvailable && relayEntry ? (
                     <SettingAnchor setting={HOME_REACH_SETTINGS.settings.relay}>
                         {isOwner && !relayEntry.fixed ? (
+                            <>
                                 <SegmentedChoiceItem<'automatic' | 'disabled'>
                                     {...relayRow}
                                     testIDPrefix="home-reach-relay-policy"
@@ -550,11 +556,13 @@ const ReachPage = React.memo(function ReachPage(props: Readonly<{ context: HomeA
                                         // Relays off cannot keep custom relays: the direct-connection runtime refuses both.
                                         void writeSettings(tabId === 'disabled' && relayCustomCount > 0 && relayUrlsEntry && !relayUrlsEntry.fixed
                                             ? { [RELAY_POLICY_KEY]: tabId, [RELAY_URLS_KEY]: null }
-                                            : { [RELAY_POLICY_KEY]: tabId });
+                                            : { [RELAY_POLICY_KEY]: tabId }).then(setRelayPolicyFailure);
                                     }}
                                     disabled={disabled}
                                 />
-                            ) : <Item {...relayRow} mode="info" showChevron={false} detail={relayPolicy === 'disabled' ? t('homeGovernance.reach.relayOff') : t('homeGovernance.reach.relayAutomatic')} />}
+                                    {relayPolicyFailure ? <SurfaceStateCard testID="home-reach-relay-policy-error" size="line" kind="error" title={relayPolicyFailure} /> : null}
+                            </>
+                        ) : <Item {...relayRow} mode="info" showChevron={false} detail={relayPolicy === 'disabled' ? t('homeGovernance.reach.relayOff') : t('homeGovernance.reach.relayAutomatic')} />}
                     </SettingAnchor>
                 ) : null}
                 {irohAvailable && relayPolicy === 'automatic' && relayUrlsEntry ? (

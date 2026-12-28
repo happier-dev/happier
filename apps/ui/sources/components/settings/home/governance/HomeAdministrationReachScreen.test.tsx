@@ -61,6 +61,17 @@ const REACH_GET = '/v1/home/reachability/get';
 const IROH_SET = '/v1/home/reachability/iroh/set';
 const PUBLIC_ADDRESS = 'HAPPIER_PUBLIC_SERVER_URL';
 const SUBPATH_LINKS = 'HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH';
+const RELAY_POLICY = 'HAPPIER_IROH_RELAY_POLICY';
+
+function relaySettings(revision: number, policy: 'automatic' | 'disabled' = 'automatic') {
+    const settings = reachSettings(revision);
+    settings.entries.push(homeSettingEntryFixture(RELAY_POLICY, {
+        value: policy,
+        apply: 'restart',
+        declaration: { type: 'enum', section: 'reach', group: 'iroh', default: 'automatic', bounds: { values: ['automatic', 'disabled'] } },
+    }));
+    return settings;
+}
 
 function reachSettings(revision = 2) {
     return homeSettingsProjectionFixture({
@@ -429,25 +440,55 @@ describe('HomeAdministrationReachScreen', () => {
         expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-reach-exposure:internet');
     });
 
+    it('keeps Automatic selected on a stale relay policy write, shows the conflict, and clears it on retry', async () => {
+        const home = await addHome();
+        harness.answer(home, SETTINGS_GET, { body: relaySettings(2) });
+        harness.answer(home, REACH_GET, { body: homeReachabilityFixture() });
+        harness.answer(home, SETTINGS_SET, { status: 409, body: { error: 'home_settings_revision_conflict' } });
+        const screen = await renderReach(home);
+        const off = 'home-reach-relay-policy:disabled';
+        const automatic = 'home-reach-relay-policy:automatic';
+        const refreshed = relaySettings(3);
+        refreshed.entries = refreshed.entries.map(entry => entry.key === SUBPATH_LINKS
+            ? { ...entry, value: true, source: 'home' as const }
+            : entry);
+        harness.answer(home, SETTINGS_GET, { body: refreshed });
+
+        await screen.pressByTestIdAsync(off);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-reach-public-subpath.switch')?.props.value).toBe(true));
+        expect(screen.findByTestId(automatic)?.props.accessibilityState.checked).toBe(true);
+        expect(screen.getTextContent()).toContain('homeGovernance.reach.conflict');
+
+        const refusal = 'HAPPIER_IROH_RELAY_POLICY=disabled cannot be combined with HAPPIER_IROH_RELAY_URLS';
+        harness.answer(home, SETTINGS_SET, {
+            status: 400,
+            body: { error: 'home_settings_invalid', key: RELAY_POLICY, reason: 'out_of_bounds', message: refusal },
+        });
+        await screen.pressByTestIdAsync(off);
+        expect(screen.findByTestId(automatic)?.props.accessibilityState.checked).toBe(true);
+        expect(screen.getTextContent()).toContain(refusal);
+
+        harness.answer(home, SETTINGS_SET, { body: relaySettings(4, 'disabled') });
+        await screen.pressByTestIdAsync(off);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(off)?.props.accessibilityState.checked).toBe(true));
+        expect(screen.getTextContent()).not.toContain(refusal);
+        expect(harness.requestsFor(SETTINGS_SET).map(request => request.input)).toEqual([
+            { expectedRevision: 2, values: { [RELAY_POLICY]: 'disabled' } },
+            { expectedRevision: 3, values: { [RELAY_POLICY]: 'disabled' } },
+            { expectedRevision: 3, values: { [RELAY_POLICY]: 'disabled' } },
+        ]);
+    });
+
     it('edits custom relay servers entry by entry, naming a refused entry before asking the Home', async () => {
-        const RELAY_POLICY = 'HAPPIER_IROH_RELAY_POLICY';
         const RELAY_URLS = 'HAPPIER_IROH_RELAY_URLS';
         const withRelays = (revision: number, urls: string[] | null) => {
-            const settings = reachSettings(revision);
-            settings.entries = [
-                ...settings.entries,
-                homeSettingEntryFixture(RELAY_POLICY, {
-                    value: 'automatic',
-                    apply: 'restart',
-                    declaration: { type: 'enum', section: 'reach', group: 'iroh', default: 'automatic', bounds: { values: ['automatic', 'disabled'] } },
-                }),
-                homeSettingEntryFixture(RELAY_URLS, {
-                    value: urls,
-                    source: urls ? 'home' : 'default',
-                    apply: 'restart',
-                    declaration: { type: 'list', section: 'reach', group: 'iroh', bounds: { scheme: 'https' } },
-                }),
-            ];
+            const settings = relaySettings(revision);
+            settings.entries.push(homeSettingEntryFixture(RELAY_URLS, {
+                value: urls,
+                source: urls ? 'home' : 'default',
+                apply: 'restart',
+                declaration: { type: 'list', section: 'reach', group: 'iroh', bounds: { scheme: 'https' } },
+            }));
             return settings;
         };
         const home = await addHome();
