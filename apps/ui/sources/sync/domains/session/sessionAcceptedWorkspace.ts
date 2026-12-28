@@ -54,7 +54,8 @@ export function readSessionAcceptedWorkspaceContext(session: Parameters<typeof r
     const ref = resolved?.kind === 'resolved' ? resolved.ref : undefined;
     return { projectContextSource: resolveSessionProjectContextSourceV1({
         resolution: resolved ?? { kind: 'unavailable' }, workspaceRefs: workspaceRefs ?? [],
-    }), ...(ref ? { acceptedWorkspace: projectSessionAcceptedWorkspaceV2(ref) } : {}) };
+    }), ...(resolved?.kind === 'resolved' ? { projectKey: resolved.projectKey } : {}),
+        ...(ref ? { acceptedWorkspace: projectSessionAcceptedWorkspaceV2(ref) } : {}) };
 }
 
 export function readSessionAcceptedWorkspace(...input: Parameters<typeof readSessionAcceptedWorkspaceRef>): SessionAcceptedWorkspaceV2 | undefined {

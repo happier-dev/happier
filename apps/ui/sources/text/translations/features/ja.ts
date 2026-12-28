@@ -16342,6 +16342,7 @@ const ja: ReviewWalkthroughTranslations = {
         advanced: '詳細設定',
         keysAndAccounts: 'キーとアカウント',
         costEstimate: '費用の見積もり',
+        useDefaults: '既定値を使う',
         countFiles: '数える',
         stopCount: '集計を停止',
         countStopped: '集計を停止しました',

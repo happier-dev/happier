@@ -16422,6 +16422,7 @@ const pl: ReviewWalkthroughTranslations = {
         advanced: 'Zaawansowane',
         keysAndAccounts: 'Klucze i konta',
         costEstimate: 'Szacowany koszt',
+        useDefaults: 'Użyj ustawień domyślnych',
         countFiles: 'Policz',
         stopCount: 'Zatrzymaj liczenie',
         countStopped: 'Liczenie zatrzymane',

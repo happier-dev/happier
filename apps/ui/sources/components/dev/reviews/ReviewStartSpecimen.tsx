@@ -19,6 +19,7 @@ import {
   type ContextualStartSource,
 } from '@/components/sessions/authoring/ContextualStartComposer';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
+import { ExecutionRunProfileOptionFields } from '@/components/sessions/runs/launcher/ExecutionRunLauncherOptions';
 import { createReviewStartSheetChrome } from '@/components/sessions/runs/launcher/reviewStartSheetChrome';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -180,6 +181,7 @@ const SCENES: Readonly<Record<string, readonly ReviewStepV1[]>> = {
   ],
   'count-stopped': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
   'count-error': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
+  'option-defaults': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
   deep: [
     { kind: 'review', reviewers: pick('claude', 'deepsec'), instructions: '' },
     {
@@ -208,14 +210,26 @@ function present(
   };
 }
 
+const SPECIMEN_OPTION_PROFILE = {
+  id: 'specimen.review/review',
+  optionsInputHints: {
+    fields: [{
+      path: 'limit', title: 'Review limit', widget: 'select',
+      unsetLabel: 'All files', options: [{ value: 20, label: 'First 20 files' }],
+    }],
+  },
+} as const;
+
 /** One step's Who list: the shared composer over fixture rows, its checks bound to the step's reviewers. */
 function SpecimenWho(
   props: Readonly<{
     step: ReviewStepV1;
+    showOptionDefaults: boolean;
     onToggle: (reviewer: ReviewReviewerSelectionV1) => void;
   }>,
 ) {
   const [query, setQuery] = React.useState('');
+  const [options, setOptions] = React.useState<Record<string, unknown>>({ limit: 20 });
   const { step, onToggle } = props;
   const source = React.useMemo<ContextualStartSource>(() => {
     const selected = new Set(
@@ -263,6 +277,9 @@ function SpecimenWho(
       model={model}
       whoLabel={t('reviewWalkthrough.start.whoReviews')}
       question={null}
+      details={props.showOptionDefaults ? new Map([['deepsec', () => <ExecutionRunProfileOptionFields
+        profile={SPECIMEN_OPTION_PROFILE} options={options} editable
+        onPatch={setOptions} onUseDefaults={() => setOptions({})} />]]) : undefined}
     />
   );
 }
@@ -329,10 +346,11 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
     (stepIndex: number) => (
       <SpecimenWho
         step={latest.current[stepIndex]!}
+        showOptionDefaults={scene === 'option-defaults'}
         onToggle={(reviewer) => toggleReviewer(stepIndex, reviewer)}
       />
     ),
-    [toggleReviewer],
+    [scene, toggleReviewer],
   );
   const hasDeepSec = steps.some((step) =>
     step.reviewers.some(

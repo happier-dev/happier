@@ -102,6 +102,7 @@ export type ReviewWalkthroughTranslations = {
         advanced: string;
         keysAndAccounts: string;
         costEstimate: string;
+        useDefaults: string;
         countFiles: string;
         stopCount: string;
         countStopped: string;
@@ -473,6 +474,7 @@ export const en: ReviewWalkthroughTranslations = {
         advanced: 'Advanced',
         keysAndAccounts: 'Keys and accounts',
         costEstimate: 'Cost estimate',
+        useDefaults: 'Use defaults',
         countFiles: 'Count',
         stopCount: 'Stop count',
         countStopped: 'Count stopped',

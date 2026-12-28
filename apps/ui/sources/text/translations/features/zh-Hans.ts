@@ -16282,6 +16282,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         advanced: '高级',
         keysAndAccounts: '密钥和账户',
         costEstimate: '费用估算',
+        useDefaults: '使用默认值',
         countFiles: '计数',
         stopCount: '停止统计',
         countStopped: '已停止统计',

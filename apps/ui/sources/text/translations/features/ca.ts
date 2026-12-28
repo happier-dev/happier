@@ -16389,6 +16389,7 @@ const ca: ReviewWalkthroughTranslations = {
         advanced: 'Avançat',
         keysAndAccounts: 'Claus i comptes',
         costEstimate: 'Cost estimat',
+        useDefaults: 'Utilitza els valors predeterminats',
         countFiles: 'Compta',
         stopCount: 'Atura el recompte',
         countStopped: 'Recompte aturat',

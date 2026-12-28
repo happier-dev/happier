@@ -3,6 +3,7 @@ import {
     RecentMachinePathSchema,
     RememberedEngineSelectionsByScopeV1Schema as RetainedRememberedEngineSelectionsByScopeV1Schema,
 } from '@happier-dev/protocol/account/authoringMemory';
+import { ReviewEngineInputSchema, type ReviewEngineInput } from '@happier-dev/protocol/reviews/reviewStart';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { z } from 'zod/mini';
 
@@ -14,17 +15,14 @@ import {
 import { getPersistenceStorage } from './persistenceStorage';
 import { WorkflowProjectTargetsByDefinitionIdV1Schema } from '@happier-dev/protocol/account/authoringMemory';
 
-const AuthoringMemoryProjectionSchema: z.ZodMiniObject<{
-    recentMachinePaths: z.ZodMiniArray<typeof RecentMachinePathSchema>;
-    lastUsedProfile: typeof LastUsedProfileSchema;
-    lastEngineSelectionsByScopeV1: typeof RetainedRememberedEngineSelectionsByScopeV1Schema;
-    workflowProjectTargetsByDefinitionId: z.ZodMiniOptional<typeof WorkflowProjectTargetsByDefinitionIdV1Schema>;
-}, z.core.$strict> = z.strictObject({
+const ReviewOptionsByEngineSchema = z.record(z.string(), ReviewEngineInputSchema);
+const AuthoringMemoryProjectionSchema = z.strictObject({
     // A persisted projection is admitted as a whole.
     recentMachinePaths: z.array(RecentMachinePathSchema),
     lastUsedProfile: LastUsedProfileSchema,
     lastEngineSelectionsByScopeV1: RetainedRememberedEngineSelectionsByScopeV1Schema,
     workflowProjectTargetsByDefinitionId: z.optional(WorkflowProjectTargetsByDefinitionIdV1Schema),
+    lastReviewOptionsByProject: z.optional(z.record(z.string(), ReviewOptionsByEngineSchema)),
 });
 const StoredAuthoringMemoryProjectionSchema = createStoredReadSchema(AuthoringMemoryProjectionSchema);
 
@@ -34,9 +32,7 @@ function projectionKey(scope: AccountSettingsScope): string {
     return `authoring-memory:v1:${accountSettingsScopeKeySuffix(scope)}`;
 }
 
-/** A device-local read projection; canonical rows remain the sync authority. */
-export function loadAuthoringMemoryProjection(scope: AccountSettingsScope): AuthoringMemoryProjection | null {
-    const raw = getPersistenceStorage().getString(projectionKey(scope));
+function readProjection(raw: string | undefined): AuthoringMemoryProjection | null {
     if (typeof raw !== 'string') return null;
     try {
         const parsed = StoredAuthoringMemoryProjectionSchema.safeParse(JSON.parse(raw) as unknown);
@@ -46,16 +42,47 @@ export function loadAuthoringMemoryProjection(scope: AccountSettingsScope): Auth
     }
 }
 
-export function saveAuthoringMemoryProjection(scope: AccountSettingsScope, values: AuthoringMemoryProjection): void {
-    const projection = AuthoringMemoryProjectionSchema.parse({
+type SyncedAuthoringMemoryProjection = Omit<AuthoringMemoryProjection, 'lastReviewOptionsByProject'>;
+
+/** A device-local read projection of the synced authoring rows. */
+export function loadAuthoringMemoryProjection(scope: AccountSettingsScope): SyncedAuthoringMemoryProjection | null {
+    const projection = readProjection(getPersistenceStorage().getString(projectionKey(scope)));
+    if (!projection) return null;
+    const { lastReviewOptionsByProject: _local, ...synced } = projection;
+    return synced;
+}
+
+export function saveAuthoringMemoryProjection(scope: AccountSettingsScope, values: SyncedAuthoringMemoryProjection): void {
+    updateProjection(scope, previous => ({
         recentMachinePaths: values.recentMachinePaths,
         lastUsedProfile: values.lastUsedProfile,
         lastEngineSelectionsByScopeV1: values.lastEngineSelectionsByScopeV1,
-        ...(values.workflowProjectTargetsByDefinitionId === undefined ? {} : { workflowProjectTargetsByDefinitionId: values.workflowProjectTargetsByDefinitionId }),
-    });
+        workflowProjectTargetsByDefinitionId: values.workflowProjectTargetsByDefinitionId,
+        lastReviewOptionsByProject: previous?.lastReviewOptionsByProject,
+    }));
+}
+
+export function readLastReviewOptions(scope: AccountSettingsScope, projectKey: string): Readonly<Record<string, ReviewEngineInput>> | undefined {
+    return readProjection(getPersistenceStorage().getString(projectionKey(scope)))?.lastReviewOptionsByProject?.[projectKey];
+}
+
+export function rememberAcceptedReviewOptions(scope: AccountSettingsScope, projectKey: string, options: Record<string, ReviewEngineInput>): void {
+    updateProjection(scope, previous => ({
+        recentMachinePaths: [], lastUsedProfile: null, lastEngineSelectionsByScopeV1: {},
+        ...previous,
+        lastReviewOptionsByProject: {
+            ...previous?.lastReviewOptionsByProject,
+            [projectKey]: { ...previous?.lastReviewOptionsByProject?.[projectKey], ...options },
+        },
+    }));
+}
+
+function updateProjection(scope: AccountSettingsScope,
+    update: (previous: AuthoringMemoryProjection | null) => AuthoringMemoryProjection): void {
     const storage = getPersistenceStorage();
     const key = projectionKey(scope);
-    const serialized = JSON.stringify(projection);
-    if (storage.getString(key) === serialized) return;
+    const raw = storage.getString(key);
+    const serialized = JSON.stringify(AuthoringMemoryProjectionSchema.parse(update(readProjection(raw))));
+    if (raw === serialized) return;
     storage.set(key, serialized);
 }

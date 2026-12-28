@@ -16303,6 +16303,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         advanced: '進階',
         keysAndAccounts: '金鑰與帳戶',
         costEstimate: '費用估算',
+        useDefaults: '使用預設值',
         countFiles: '計數',
         stopCount: '停止統計',
         countStopped: '已停止統計',

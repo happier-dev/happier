@@ -16383,6 +16383,7 @@ const pt: ReviewWalkthroughTranslations = {
         advanced: 'Avançado',
         keysAndAccounts: 'Chaves e contas',
         costEstimate: 'Custo estimado',
+        useDefaults: 'Usar valores predefinidos',
         countFiles: 'Contar',
         stopCount: 'Parar contagem',
         countStopped: 'Contagem interrompida',

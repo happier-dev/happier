@@ -16390,6 +16390,7 @@ const de: ReviewWalkthroughTranslations = {
         advanced: 'Erweitert',
         keysAndAccounts: 'Schlüssel und Konten',
         costEstimate: 'Kostenschätzung',
+        useDefaults: 'Standardeinstellungen verwenden',
         countFiles: 'Zählen',
         stopCount: 'Zählung stoppen',
         countStopped: 'Zählung gestoppt',

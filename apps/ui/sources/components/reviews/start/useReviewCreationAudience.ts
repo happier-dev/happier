@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { buildProjectLastOpenedMemoryKeyV1, type ProjectLastOpenedMemoryAnchorV1 } from '@happier-dev/protocol/account/authoringMemory';
 import type { ReviewCreationAudienceV1 } from '@happier-dev/protocol/reviews/reviewCreationAudienceV1';
 import { resolveSessionProjectContextSourceV1, type ProjectContextSourceResolutionV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -57,7 +58,7 @@ export function useReviewCreationAudience(
   const demanded = params.enabled && scope !== null && subject !== null;
   // A primitive: an unrelated Project push re-runs the selector but never re-renders the sheet.
   const source = useProjectAccountRows(
-    (rows) => (demanded ? readProjectSource(rows, scope, subject) : null),
+    (rows) => (demanded ? readReviewStartProject(rows, scope, subject)?.source ?? null : null),
     demanded,
   );
   const [settled, setSettled] = React.useState<Readonly<{
@@ -97,27 +98,35 @@ export function useReviewCreationAudience(
 /** `unreadable`: the opened census belongs to another Account, so this start's Project can't be previewed. */
 type ReviewStartProjectSource = `source:${string}` | 'personal' | 'unavailable' | 'unreadable';
 
+export function useReviewStartProjectMemoryKey(scope: ServerAccountScope | null, subject: ReviewStartProjectSubject | null): string | null {
+  return useProjectAccountRows(rows => {
+    const key = readReviewStartProject(rows, scope, subject)?.key;
+    return key ? buildProjectLastOpenedMemoryKeyV1(key) : null;
+  }, scope !== null && subject !== null);
+}
+
 /** The writer's Project resolution over the opened census: `null` while the census is still being read. */
-function readProjectSource(
+function readReviewStartProject(
   rows: ProjectAccountRowsSnapshot | null,
   scope: ServerAccountScope | null,
   subject: ReviewStartProjectSubject | null,
-): ReviewStartProjectSource | null {
+): Readonly<{ source: ReviewStartProjectSource; key?: ProjectLastOpenedMemoryAnchorV1 }> | null {
   if (!rows || !scope || !subject) return null;
-  if (!areServerAccountScopesEqual(rows.scope, scope)) return 'unreadable';
+  if (!areServerAccountScopesEqual(rows.scope, scope)) return { source: 'unreadable' };
   const workspaceRefs = readProjectAccountWorkspaceRefs({ projectAccountRows: rows });
   if (!workspaceRefs && (rows.status === 'idle' || rows.status === 'loading' || rows.status === 'ready')) return null;
   if (subject.kind === 'session') {
-    return subject.session
-      ? projectSourceFact(readSessionAcceptedWorkspaceContext(subject.session, scope, rows).projectContextSource)
-      : null;
+    if (!subject.session) return null;
+    const context = readSessionAcceptedWorkspaceContext(subject.session, scope, rows);
+    return { source: projectSourceFact(context.projectContextSource), key: context.projectKey };
   }
   const placement = { machineId: subject.machineId, path: subject.directory };
-  return projectSourceFact(resolveSessionProjectContextSourceV1({
-    resolution: rows.sessionProjectKeyResolver?.(placement, scope.serverId)
-      ?? resolveSessionProjectKeyV1(placement, scope.serverId, workspaceRefs, workspaceRefResolutionContextV1()),
-    workspaceRefs: workspaceRefs ?? [],
-  }));
+  const resolution = rows.sessionProjectKeyResolver?.(placement, scope.serverId)
+    ?? resolveSessionProjectKeyV1(placement, scope.serverId, workspaceRefs, workspaceRefResolutionContextV1());
+  return {
+    source: projectSourceFact(resolveSessionProjectContextSourceV1({ resolution, workspaceRefs: workspaceRefs ?? [] })),
+    key: resolution.kind === 'resolved' ? resolution.projectKey : undefined,
+  };
 }
 
 /** One comparable fact, so the selector's result stays equal across unrelated Project pushes. */

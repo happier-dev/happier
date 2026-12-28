@@ -42,6 +42,7 @@ type Props = Readonly<{
     source: ContextualStartSource;
     choices: readonly ExecutionRunLauncherBackendChoice[];
     costConsents?: ReturnType<typeof readReviewLauncherCostConsents>;
+    rememberedOptions?: (reviewer: Extract<ReviewReviewerSelectionV1, { kind: 'engine' }>) => Record<string, unknown> | undefined;
     counts?: ReviewStartOptionsProps['counts'];
     inheritedModel?: ReviewLauncherInheritedModel;
     /** The Roles that can review, each a row of Who that runs on its own Agent, else on this start's. */
@@ -202,7 +203,7 @@ export function ReviewStartBody(props: Props) {
                 ...current, reviewers: readReviewLauncherReviewers(current).map((value, index) => {
                     if (index !== reviewerIndex || value.kind !== 'engine') return value;
                     // Unticked is no answer, not a refusal: saved for later, it must not hold back work the setting allows.
-                    const { [consent.optionKey]: _answer, ...options } = value.options ?? {};
+                    const { [consent.optionKey]: _answer, ...options } = value.options ?? props.rememberedOptions?.(value) ?? {};
                     return { ...value, options: next ? { ...options, [consent.optionKey]: true } : options };
                 }),
             }))) }));

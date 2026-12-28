@@ -396,7 +396,7 @@ export default {
             ['Engines', 'CodeRabbit, DeepSec, RoboRev, Clawpatch'],
             ['Scope', 'A turn, session, branch, commit, PR or repo'],
             ['Accounts', 'Runner, model and account per engine; a missing account fails visibly'],
-            ['Options', 'An empty option can show the reviewer’s default'],
+            ['Options', 'A new Review reuses the options you last accepted in that Project on this device. Choose Use defaults to clear them.'],
             ['Runner', 'Some reviewer options depend on the Agent running the review'],
             ['Round options', 'Edit reviewer options in a Workflow or its next round'],
           ],

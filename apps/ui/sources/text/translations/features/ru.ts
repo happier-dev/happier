@@ -16432,6 +16432,7 @@ const ru: ReviewWalkthroughTranslations = {
         advanced: 'Дополнительно',
         keysAndAccounts: 'Ключи и аккаунты',
         costEstimate: 'Оценка стоимости',
+        useDefaults: 'Использовать значения по умолчанию',
         countFiles: 'Посчитать',
         stopCount: 'Остановить подсчёт',
         countStopped: 'Подсчёт остановлен',

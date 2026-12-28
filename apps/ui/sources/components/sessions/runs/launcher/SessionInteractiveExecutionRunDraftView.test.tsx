@@ -1784,6 +1784,191 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         });
     });
 
+    async function openReviewOptionMemoryFixture(options?: Record<string, unknown>, profileId = 'fixture.claude/review') {
+        reviewProfileIds = { claude: profileId };
+        executionRunProfiles = [{
+            id: profileId, intent: 'review', title: 'Review', compatibleAgents: ['claude'], available: true,
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' },
+            defaults: { retention: 'resumable', runClass: 'bounded', io: 'streaming' },
+            optionsSchema: { type: 'object', additionalProperties: false, properties: {
+                limit: { type: 'number', enum: [20, 40] }, hidden: { type: 'string' },
+            } },
+            optionsInputHints: { fields: [{ path: 'limit', title: 'Review limit', widget: 'select',
+                options: [{ value: 20, label: 'First 20 files' }, { value: 40, label: 'First 40 files' }] }] },
+        }];
+        projectWorkspaceRefs = [{ id: 'memory-checkout', serverId, projectKey: 'memory-project',
+            machineId: 'machine_1', rootPath: '/memory-project', createdAtMs: 1 }];
+        await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/memory-project' },
+            initialActionInput: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'claude',
+                ...(options === undefined ? {} : { options }) }] } });
+        await loadProjectRows();
+    }
+
+    async function openRememberedReviewLimit() {
+        const engine = agentRows().find(option => option.testID === 'contextual-start-agent:claude');
+        if (!engine) throw new Error('Expected the selected reviewer');
+        await screen.pressByTestIdAsync('contextual-start-change:' + engine.id);
+        const fields = () => screen.findAllByType(ActionInputFields).find(node => node.props.fields.some(
+            (field: { path: string }) => field.path === 'limit'));
+        await waitFor(() => expect(fields()).toBeDefined());
+        return fields()!;
+    }
+
+    it('saves the visible remembered options in a new Workflow', async () => {
+        await openReviewOptionMemoryFixture({ limit: 20 });
+        await send();
+        await screen.unmount();
+        await openReviewOptionMemoryFixture();
+        expect((await openRememberedReviewLimit()).props.input).toEqual({ limit: 20 });
+        await screen.pressByTestIdAsync('review-start-advanced:header');
+        await screen.pressByTestIdAsync('review-start-save-as-workflow');
+        const entry = reviewRouterPush.mock.calls.at(-1)?.[0];
+        expect(entry).toMatchObject({ pathname: '/workflows/new' });
+        const seed = readWorkflowDefinitionDraftSeed(entry.params.definitionDraftSeedId, { serverId, accountId: 'account_1' });
+        if (!seed?.draft) throw new Error('Expected an editable Workflow draft');
+        const block = validateWorkflowEditorDraft(seed.draft).normalizedDefinition?.blocks[0];
+        if (block?.kind !== 'action') throw new Error('Expected the Review start Action');
+        const reviewers = block.input.reviewers;
+        const saved = reviewers?.kind === 'literal' ? reviewers.value
+            : reviewers?.kind === 'input' ? seed.inputValues?.[reviewers.name] : undefined;
+        expect(saved).toMatchObject([{ kind: 'engine', engineId: 'claude', options: { limit: 20 } }]);
+    });
+
+    it('opens the accepted Review even when device storage rejects the option write', async () => {
+        const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+        const storage = getPersistenceStorage();
+        const write = storage.set.bind(storage);
+        let refused = false;
+        await openReviewOptionMemoryFixture({ limit: 20 });
+        const failingWrite = vi.spyOn(storage, 'set').mockImplementation((key, value) => {
+            if (key.startsWith('authoring-memory:v1:') && typeof value === 'string' && value.includes('"lastReviewOptionsByProject"')) {
+                refused = true;
+                throw new DOMException('Device storage is full', 'QuotaExceededError');
+            }
+            return write(key, value);
+        });
+        try {
+            await send();
+            expect(refused).toBe(true);
+            expect(relayedReviewStarts).toHaveLength(1);
+            expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId }));
+        } finally {
+            failingWrite.mockRestore();
+        }
+    });
+
+    it('uses defaults again after remembering a choice', async () => {
+        await openReviewOptionMemoryFixture({ limit: 20 });
+        await send();
+        await screen.unmount();
+        await openReviewOptionMemoryFixture();
+        expect((await openRememberedReviewLimit()).props.input).toEqual({ limit: 20 });
+        await screen.pressByTestIdAsync('review-start-use-defaults');
+        expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.start.useDefaults'));
+        await send();
+        expect(relayedReviewStarts[1]?.reviewers[0]).not.toMatchObject({ options: { limit: 20 } });
+        await screen.unmount();
+        await openReviewOptionMemoryFixture();
+        expect((await openRememberedReviewLimit()).props.input).toEqual({});
+    });
+
+    it('keeps remembered options scoped to the profile and to fields with controls', async () => {
+        const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+        const refresh = () => publishMachineContributionRegistryProjectionInvalidation({ machineId: 'machine_1', serverId }, 'refresh');
+        await openReviewOptionMemoryFixture({ limit: 20, hidden: 'internal' });
+        await send();
+        await screen.unmount();
+        await openReviewOptionMemoryFixture();
+        expect.soft((await openRememberedReviewLimit()).props.input).toEqual({ limit: 20 });
+        await screen.unmount();
+        refresh();
+        await openReviewOptionMemoryFixture(undefined, 'fixture.claude/security');
+        expect((await openRememberedReviewLimit()).props.input).toEqual({});
+    });
+
+    it('restores accepted engine options only in their Project, with fresh consent and the current profile', async () => {
+        const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjectionRevision');
+        const profileId = 'fixture.claude/review';
+        reviewProfileIds = { claude: profileId };
+        reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Paid analysis', description: 'Charged by the engine' };
+        const setProfile = (hasRetiredField: boolean) => {
+            executionRunProfiles = [{
+                id: profileId, intent: 'review', title: 'Review', compatibleAgents: ['claude'], available: true,
+                sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' },
+                defaults: { retention: 'resumable', runClass: 'bounded', io: 'streaming' },
+                metadata: { reviewCostConsentOption: 'confirmedCostWarning' },
+                optionsSchema: { type: 'object', additionalProperties: false, properties: {
+                    focus: { type: 'string' }, confirmedCostWarning: { type: 'boolean' },
+                    token: { type: 'string' }, ...(hasRetiredField ? { retired: { type: 'string' } } : {}),
+                } },
+                optionsInputHints: { fields: [
+                    { path: 'focus', title: 'Focus', widget: 'text' },
+                    { path: 'token', title: 'Token', widget: 'secret' },
+                    ...(hasRetiredField ? [{ path: 'retired', title: 'Retired', widget: 'text' }] : []),
+                ] },
+            }];
+        };
+        setProfile(true);
+        projectWorkspaceRefs = ['a', 'b'].map(key => ({
+            id: 'checkout-' + key, serverId, projectKey: 'project-' + key,
+            machineId: 'machine_1', rootPath: '/project-' + key, createdAtMs: 1,
+        }));
+        const open = async (key: string, options?: Record<string, unknown>) => {
+            await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/project-' + key },
+                initialActionInput: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'claude',
+                    ...(options ? { options } : {}) }] } });
+            await loadProjectRows();
+            await waitFor(() => {
+                const consent = screen.findHostByTestId('review-start-cost-consent');
+                expect(consent?.props.accessibilityState?.checked ?? consent?.props['aria-checked']).toBe(false);
+            });
+        };
+        const openFields = async () => {
+            const engine = agentRows().find(option => option.testID === 'contextual-start-agent:claude');
+            if (!engine) throw new Error('Expected the selected reviewer');
+            await screen.pressByTestIdAsync('contextual-start-change:' + engine.id);
+            const findFields = () => screen.findAllByType(ActionInputFields).find(node => node.props.fields.some(
+                (field: { path: string }) => field.path === 'focus'));
+            await waitFor(() => expect(findFields()).toBeDefined());
+            return findFields()!;
+        };
+        const readOptions = async () => (await openFields()).props.input;
+        const accept = async () => {
+            await screen.pressByTestIdAsync('review-start-cost-consent');
+            await send('Scan the project');
+            await screen.unmount();
+        };
+        await open('a', { focus: 'storage', retired: 'obsolete', token: 'private value' });
+        await openFields();
+        await accept();
+        expect(relayedReviewStarts).toMatchObject([{ cwd: '/project-a', reviewers: [
+            { options: { focus: 'storage', retired: 'obsolete', token: 'private value', confirmedCostWarning: true } },
+        ] }]);
+        await open('a');
+        expect(await readOptions()).toEqual({ focus: 'storage', retired: 'obsolete' });
+        await accept();
+        expect(relayedReviewStarts[1]?.reviewers).toMatchObject([
+            { options: { focus: 'storage', retired: 'obsolete', confirmedCostWarning: true } },
+        ]);
+
+        await open('b');
+        expect(await readOptions()).toEqual({});
+        await screen.unmount();
+
+        setProfile(false);
+        publishMachineContributionRegistryProjectionInvalidation({ machineId: 'machine_1', serverId }, 'refresh');
+        await open('a');
+        const fields = await openFields();
+        expect(fields.props.fields.map((field: { path: string }) => field.path)).not.toContain('retired');
+        expect(fields.props.input).toEqual({ focus: 'storage' });
+        await act(async () => fields.props.onPatch({ focus: undefined }));
+        await accept();
+        expect(relayedReviewStarts[2]?.reviewers).toMatchObject([{ options: { confirmedCostWarning: true } }]);
+        expect(relayedReviewStarts[2]?.reviewers[0]).not.toMatchObject({ options: { focus: 'storage' } });
+        await open('a');
+        expect(await readOptions()).toEqual({});
+    });
+
     it('previews the Team audience of the selected Project once, distinguishing an empty audience from an unreadable one (lab teams-start)', async () => {
         // The Account's Project census (Home row list) carries the checkout's Project Source; the audience route is the server boundary.
         projectWorkspaceRefs = [{ id: 'checkout-1', serverId, projectKey: 'happier', machineId: 'machine_1', rootPath: '/repo',

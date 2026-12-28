@@ -2,6 +2,7 @@ import type { EffectiveInputField  as EffectiveActionInputField} from '@happier-
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ExpandableItem, type ExpandableItemProps } from '@/components/ui/lists/ExpandableItem';
 
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
@@ -34,6 +35,7 @@ export function ExecutionRunProfileOptionFields(props: Readonly<{
     predicateContext?: Readonly<Record<string, unknown>>;
     editable: boolean;
     onPatch: (patch: Record<string, unknown>) => void;
+    onUseDefaults?: () => void;
 }>) {
     const localize = useProjectedPluginLocalizedTextResolver();
     const hints = React.useMemo(() => {
@@ -46,8 +48,14 @@ export function ExecutionRunProfileOptionFields(props: Readonly<{
     const fields = React.useMemo(() => resolveEffectiveInputFields({ inputHints: hints },
         props.predicateContext ? { ...props.options, ...props.predicateContext } : props.options),
     [hints, props.options, props.predicateContext]);
-    return fields.length === 0 ? null : <View style={stylesheet.root}><ActionInputFields fields={fields} input={props.options}
-        editable={props.editable} resolveFieldOptions={resolveProfileFieldOptions} onPatch={props.onPatch} /></View>;
+    const useDefaults = props.editable && Object.keys(props.options).length > 0 ? props.onUseDefaults : undefined;
+    if (fields.length === 0 && !useDefaults) return null;
+    return <View style={stylesheet.root}>
+        {fields.length > 0 ? <ActionInputFields fields={fields} input={props.options}
+            editable={props.editable} resolveFieldOptions={resolveProfileFieldOptions} onPatch={props.onPatch} /> : null}
+        {useDefaults ? <TextLinkButton testID="review-start-use-defaults" size="meta" tone="quiet"
+            label={t('reviewWalkthrough.start.useDefaults')} onPress={useDefaults} /> : null}
+    </View>;
 }
 
 const alwaysCustomFieldPaths = new Set([

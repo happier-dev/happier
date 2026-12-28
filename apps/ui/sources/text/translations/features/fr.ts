@@ -16425,6 +16425,7 @@ const fr: ReviewWalkthroughTranslations = {
         advanced: 'Avancé',
         keysAndAccounts: 'Clés et comptes',
         costEstimate: 'Estimation du coût',
+        useDefaults: 'Utiliser les valeurs par défaut',
         countFiles: 'Compter',
         stopCount: 'Arrêter le comptage',
         countStopped: 'Comptage arrêté',
