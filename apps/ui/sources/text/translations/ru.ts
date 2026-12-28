@@ -18506,6 +18506,8 @@ settingsSession: {
     },
     remoteSshChecklist: {
       remoteCliUpdateRequired: 'Обновите Happier CLI на удалённой машине, чтобы подключить её к этому Home, затем повторите настройку.',
+      localApprovalAccountRequired: 'Войдите в Happier CLI на этом компьютере с тем же аккаунтом, что и в приложении, затем повторите попытку.',
+      localApprovalCliUpdateRequired: 'Обновите Happier CLI на этом компьютере и повторите настройку по SSH.',
       guestCliLibatomicMissing: 'Установите libatomic.so.1 на удалённом компьютере, затем запустите эту команду ещё раз.',
       guestCliLibatomicInstall: ({ command }: { command: string }) => `Для работы Happier нужна библиотека libatomic.so.1, поэтому выполните ${command} на удалённом компьютере, затем запустите эту команду ещё раз.`,
       planTitle: "Проверьте план настройки",

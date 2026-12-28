@@ -57,6 +57,7 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
             const relay = resolveRemoteHostBootstrapRelayUrls(active);
             const descriptor = buildHomeConnectionDescriptorForProfile(profile);
             return { runner, relayUrl: relay?.relayUrl ?? profile.serverUrl,
+                ...(runner.mode === 'tauri' ? { expectedAccountId: scope.accountId } : {}),
                 webappUrl: relay?.webappUrl ?? resolveWebappUrlFromServerUrl(profile.serverUrl), publicRelayUrl: relay?.publicRelayUrl ?? undefined,
                 ...(descriptor ? { homeTarget: resolveHomeTargetFromDescriptor({ descriptor, authority: 'saved_profile',
                     profile: { id: profile.id, serverUrl: profile.serverUrl, webappUrl: resolveWebappUrlFromServerUrl(profile.serverUrl) } }) } : {}) };

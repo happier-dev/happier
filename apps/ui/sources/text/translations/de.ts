@@ -18767,6 +18767,8 @@ settingsSession: {
         },
         remoteSshChecklist: {
           remoteCliUpdateRequired: 'Aktualisiere die Happier CLI auf dem entfernten Rechner, um ihn mit diesem Home zu verbinden, und versuche die Einrichtung erneut.',
+          localApprovalAccountRequired: 'Melde dich bei der Happier CLI auf diesem Computer mit demselben Konto wie in der Desktop-App an und versuche es erneut.',
+          localApprovalCliUpdateRequired: 'Aktualisiere die Happier CLI auf diesem Computer und versuche die SSH-Einrichtung erneut.',
           guestCliLibatomicMissing: 'Installiere libatomic.so.1 auf dem entfernten Computer und führe diesen Befehl erneut aus.',
           guestCliLibatomicInstall: ({ command }: { command: string }) => `Happier benötigt libatomic.so.1, also führe ${command} auf dem entfernten Computer aus und wiederhole diesen Befehl.`,
             planTitle: 'Den Einrichtungsplan prüfen',

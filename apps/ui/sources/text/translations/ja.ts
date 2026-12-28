@@ -18877,6 +18877,8 @@ settingsSession: {
           },
           remoteSshChecklist: {
             remoteCliUpdateRequired: 'リモートマシンの Happier CLI を更新してこの Home に接続し、セットアップを再試行してください。',
+            localApprovalAccountRequired: 'このコンピューターの Happier CLI にデスクトップアプリと同じアカウントでサインインしてから、もう一度お試しください。',
+            localApprovalCliUpdateRequired: 'このコンピューターの Happier CLI を更新してから、SSH セットアップをやり直してください。',
             guestCliLibatomicMissing: 'リモートコンピューターに libatomic.so.1 をインストールし、このコマンドをもう一度実行してください。',
             guestCliLibatomicInstall: ({ command }: { command: string }) => `Happier には libatomic.so.1 が必要なため、リモートコンピューターで ${command} を実行してから、このコマンドをもう一度実行してください。`,
               planTitle: 'セットアップ計画を確認',

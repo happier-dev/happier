@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 
 import {
   approveTerminalAuthRequest,
+  checkSshApprovalAccount,
+  SshApprovalAccountError,
   TerminalPairingContextRequiredError,
 } from '@/auth/terminalAuthApproval';
 import { presentPhoneApprovalInTerminal } from '@/auth/presentUserApproval';
@@ -135,9 +137,11 @@ export async function handleAuthApprove(
     fail('Missing required flag: --json', 2);
   }
 
+  const checkAccount = args.includes('--check-approval-account');
+  if (checkAccount && !homeTargetFromRequestJson) fail('SSH approval checks require a Home target on stdin.', 2);
   const keyIndex = args.findIndex((a) => a === '--public-key');
   const publicKeyRaw = keyIndex >= 0 ? (args[keyIndex + 1] ?? '') : '';
-  if (!publicKeyRaw || String(publicKeyRaw).startsWith('--')) {
+  if (!checkAccount && (!publicKeyRaw || String(publicKeyRaw).startsWith('--'))) {
     fail('Missing required flag: --public-key <base64>', 2);
   }
 
@@ -155,6 +159,7 @@ export async function handleAuthApprove(
     fail('SSH enrollment approval requires one non-persisted request envelope on stdin.', 2);
   }
 
+  let expectedAccountId: string | undefined;
   let pairing: unknown;
   let supportsTokenOnly = false;
   let target: ResolvedHomeTarget | undefined;
@@ -163,9 +168,15 @@ export async function handleAuthApprove(
       ? await readRequestPairingEnvelopeFromStdin()
       : await readRequestPairingEnvelope(String(requestJsonFile));
     if (homeTargetFromRequestJson) {
-      const expectedKeys = new Set(['homeTarget', 'pairing', 'publicKey', 'supportsTokenOnly']);
+      const expectedKeys = new Set(['homeTarget', 'pairing', 'publicKey', 'supportsTokenOnly', 'expectedAccountId']);
       if (Object.keys(envelope).some((key) => !expectedKeys.has(key)) || envelope.homeTarget === undefined) {
         fail('The SSH enrollment request envelope has unexpected or missing fields.', 2);
+      }
+      if (envelope.expectedAccountId !== undefined) {
+        if (typeof envelope.expectedAccountId !== 'string' || !envelope.expectedAccountId.trim()) {
+          fail('The SSH enrollment request envelope contains an invalid Account.', 2);
+        }
+        expectedAccountId = envelope.expectedAccountId.trim();
       }
       try {
         target = await resolveCliHomeTarget(parseHomeTargetInput(envelope.homeTarget));
@@ -195,6 +206,12 @@ export async function handleAuthApprove(
   }
 
   try {
+    if (checkAccount) {
+      if (!target || !expectedAccountId) fail('SSH approval checks require an Account and Home target.', 2);
+      await checkSshApprovalAccount(target, expectedAccountId, signal);
+      await writeJsonStdout({ success: true });
+      return;
+    }
     if (!homeTargetFromRequestJson && (requestJsonFile || requestJsonStdin)
       && (selection ?? explicitServerSelection)?.homeTarget.authority !== 'manual_url') {
       target = await resolveCurrentCliHomeTargetWithIroh();
@@ -202,6 +219,7 @@ export async function handleAuthApprove(
     await approveTerminalAuthRequest({
       publicKey: String(publicKeyRaw),
       presentPhoneApproval: presentPhoneApprovalInTerminal,
+      ...(expectedAccountId ? { expectedAccountId } : {}),
       ...(pairing ? { pairing } : {}),
       ...(supportsTokenOnly ? { supportsTokenOnly: true } : {}),
       ...(target ? { target } : {}),
@@ -209,6 +227,10 @@ export async function handleAuthApprove(
       ...(signal ? { signal } : {}),
     });
   } catch (error) {
+    if (error instanceof SshApprovalAccountError) {
+      await writeJsonStdout({ ok: false, error: { code: error.code, message: error.message } });
+      process.exit(1);
+    }
     if (error instanceof TerminalPairingContextRequiredError) {
       console.error(error.message);
       if (!requestJsonFile && !requestJsonStdin) {

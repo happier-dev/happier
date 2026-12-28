@@ -267,11 +267,29 @@ async function waitForTerminalPhoneApproval(input: Readonly<{
   }
 }
 
+export class SshApprovalAccountError extends Error {
+  constructor(readonly code: 'ssh_approval_sign_in_required' | 'ssh_approval_account_mismatch') {
+    super('Sign in to the Happier CLI on this computer with the same Account as the desktop App, then retry.');
+  }
+}
+
+function assertSshApprovalAccount(credentials: StoredCredentials | null, expectedAccountId: string): void {
+  const accountId = credentials ? readAccountIdFromToken(credentials.token) : null;
+  if (!accountId) throw new SshApprovalAccountError('ssh_approval_sign_in_required');
+  if (accountId !== expectedAccountId) throw new SshApprovalAccountError('ssh_approval_account_mismatch');
+}
+
+export async function checkSshApprovalAccount(target: ResolvedHomeTarget, expectedAccountId: string, signal?: AbortSignal): Promise<void> {
+  const selected = await resolveCredentialsForApprovalTarget(target, signal, expectedAccountId);
+  assertSshApprovalAccount(selected?.credentials ?? null, expectedAccountId);
+}
+
 export async function approveTerminalAuthRequest(params: Readonly<{
   publicKey: string;
   pairing?: unknown;
   supportsTokenOnly?: boolean;
   target?: ResolvedHomeTarget;
+  expectedAccountId?: string;
   /** Finite admitted Account custody, separate from the ambient terminal sign-in. */
   accountCredentials?: StoredCredentials;
   /** Host-stamped authority when approval is called from an Action. `admitted_acquire` names the guest sign-in that an
@@ -296,9 +314,10 @@ export async function approveTerminalAuthRequest(params: Readonly<{
         descriptor: params.target.descriptor,
         credentialDestination: params.target.descriptor
           ? createHomeCredentialDestinationV1(params.target.descriptor) : null,
-      } : await resolveCredentialsForApprovalTarget(params.target, params.signal)
+      } : await resolveCredentialsForApprovalTarget(params.target, params.signal, params.expectedAccountId)
     : null;
   const creds = params.target ? targetCredentials?.credentials ?? null : params.accountCredentials ?? await readStoredCredentials();
+  if (params.expectedAccountId) assertSshApprovalAccount(creds, params.expectedAccountId);
   if (!creds) {
     throw new Error('Not authenticated. Run `happier auth login` first.');
   }
@@ -422,7 +441,7 @@ export async function approveTerminalAuthRequest(params: Readonly<{
   } catch (error) {
     if (!(error instanceof PresentUserApprovalRequiredError)
       && !(error instanceof AccountEncryptionCurrentnessUnavailableError && error.presentUserApprovalRequired)) throw error;
-    if (!params.presentPhoneApproval) throw new PresentUserApprovalRequiredError();
+    if (params.expectedAccountId || !params.presentPhoneApproval) throw new PresentUserApprovalRequiredError();
     params.signal?.throwIfAborted();
 
     const currentProfile = params.target ? null : await readSavedCliHomeProfile(configuration.activeServerId);
@@ -468,6 +487,7 @@ export async function approveTerminalAuthRequest(params: Readonly<{
 async function resolveCredentialsForApprovalTarget(
   target: ResolvedHomeTarget,
   signal?: AbortSignal,
+  expectedAccountId?: string,
 ): Promise<Readonly<{
   credentials: StoredCredentials;
   observedHomeServerIdentityId: string | null;
@@ -534,6 +554,7 @@ async function resolveCredentialsForApprovalTarget(
     } catch (error) {
       if (!(error instanceof Error) || !error.message.includes('not found')) throw error;
     }
+    if (expectedAccountId) return null;
     throw new Error('The explicit remote Home route does not match a saved Home. No approval was sent.');
   }
   return null;

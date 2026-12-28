@@ -78,7 +78,7 @@ export async function runLocalHappierJsonCommand(params: FirstPartyAcquisitionOp
   });
 
   const parsed = parseFirstJsonObject(result.stdout);
-  const reportedFailure = readServiceManagerFailure(parsed);
+  const reportedFailure = readLocalCliFailure(parsed);
 
   if (result.status !== 0) {
     if (params.allowJsonFailure && parsed && typeof parsed === 'object') {
@@ -120,8 +120,8 @@ export async function runLocalHappierJsonCommand(params: FirstPartyAcquisitionOp
   return parsed;
 }
 
-/** Preserve the CLI's explicit manager prerequisite failure, without classifying raw output. */
-function readServiceManagerFailure(value: unknown) {
+/** Preserve prerequisite failures carried by the local CLI's JSON envelope. */
+function readLocalCliFailure(value: unknown) {
   if (!isJsonFailureEnvelope(value)) return null;
   const envelope = value as { error?: unknown; message?: unknown };
   const error = envelope.error;
@@ -129,13 +129,16 @@ function readServiceManagerFailure(value: unknown) {
     ? error as { code?: unknown; message?: unknown }
     : null;
   const code = typeof error === 'string' ? error : detail?.code;
-  if (code !== 'service_manager_unavailable') return null;
+  if (code !== 'service_manager_unavailable' && code !== 'ssh_approval_sign_in_required'
+    && code !== 'ssh_approval_account_mismatch') return null;
   const message = typeof envelope.message === 'string' ? envelope.message : detail?.message;
   return {
     code,
     message: typeof message === 'string' && message.trim()
       ? message.trim()
-      : 'The background service manager is not available on this computer.',
+      : code === 'service_manager_unavailable'
+        ? 'The background service manager is not available on this computer.'
+        : 'Sign in to the Happier CLI on this computer with the same Account as the desktop App, then retry.',
   };
 }
 

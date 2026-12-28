@@ -10,7 +10,7 @@ import { buildRemoteSshBootstrapMachineSystemTaskSpec, type RemoteSshPromptResol
 import type { RemoteSshBootstrapFormState, RemoteSshBootstrapPrompt } from './useRemoteSshBootstrapTask';
 
 export type RemoteSshTaskTarget = Readonly<{
-    runner: SystemTaskRunner; relayUrl: string; homeTarget?: ResolvedHomeTarget;
+    runner: SystemTaskRunner; relayUrl: string; homeTarget?: ResolvedHomeTarget; expectedAccountId?: string;
     webappUrl?: string; publicRelayUrl?: string; serviceMode?: 'user' | 'none';
     enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
     intent?: 'machineSetup' | 'personalHome.create';
@@ -44,7 +44,7 @@ export async function startRemoteSshBootstrapTask(options: RemoteSshTaskTarget, 
             relayRuntime: { channel, mode: 'user' }, enrollInvokingClient: true, serviceMode: 'none' })
         : buildRemoteSshBootstrapMachineSystemTaskSpec({ ...ssh, relayUrl: options.relayUrl, webappUrl: options.webappUrl,
             publicRelayUrl: options.publicRelayUrl, homeTarget: options.homeTarget, serviceMode: options.serviceMode,
-            enrollmentIdentity: options.enrollmentIdentity,
+            enrollmentIdentity: options.enrollmentIdentity, expectedAccountId: options.expectedAccountId,
             channel, installRelayRuntime: form.installRelayRuntime, promptResolution }));
 }
 

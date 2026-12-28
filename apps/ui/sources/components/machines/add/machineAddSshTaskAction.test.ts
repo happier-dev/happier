@@ -130,7 +130,7 @@ describe('standalone SSH enrollment Actions', () => {
                 error: { code: 'prompt_required', message: 'Approval required' } });
             expect(await executor.execute('machines.add.ssh.respond', { taskId: 'personal-home-task-1',
                 answer: { kind: 'auth.approveRemoteProvisioning', approved: true } }, context)).toEqual({ ok: true, result: { taskId: 'personal-home-task-2' } });
-            expect(manual.bridge.start.mock.calls.at(-1)?.[0]).toMatchObject({ params: { enrollmentIdentity } });
+            expect(manual.bridge.start.mock.calls.at(-1)?.[0]).toMatchObject({ params: { enrollmentIdentity, expectedAccountId: 'alice' } });
             expect(readMachineAddFlowDraft().sshTask?.sshSubmission?.draft.enrollmentIdentity).toEqual(enrollmentIdentity);
         } finally { discardMachineAddFlowDraft(); storage.setState(previous); vi.unstubAllGlobals(); }
     });

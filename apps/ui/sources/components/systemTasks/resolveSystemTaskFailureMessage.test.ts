@@ -43,6 +43,15 @@ describe('resolveSystemTaskFailureMessage', () => {
         expect(message).toBe(t('setupOnboarding.remoteSshChecklist.remoteCliUpdateRequired'));
     });
 
+    it.each([
+        ['ssh_approval_sign_in_required', 'setupOnboarding.remoteSshChecklist.localApprovalAccountRequired'],
+        ['ssh_approval_account_mismatch', 'setupOnboarding.remoteSshChecklist.localApprovalAccountRequired'],
+        ['ssh_approval_check_unavailable', 'setupOnboarding.remoteSshChecklist.localApprovalCliUpdateRequired'],
+    ] as const)('presents actionable local approval recovery for %s', async (code, key) => {
+        const { resolveSystemTaskFailureMessage } = await import('./resolveSystemTaskFailureMessage');
+        expect(resolveSystemTaskFailureMessage({ code, message: 'private native diagnostic' })).toBe(t(key));
+    });
+
     it('presents the scoped setup admission conflict in app copy at the start-error boundary', async () => {
         const { readSystemTaskStartErrorMessage } = await import('./systemTaskStartError');
         const error = Object.assign(new Error('system_task_setup_in_progress'), { code: 'system_task_setup_in_progress' });

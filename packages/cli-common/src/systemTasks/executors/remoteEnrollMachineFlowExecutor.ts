@@ -104,6 +104,7 @@ export function createEnrollMachineFlowExecutorFromRemoteCommandRunner(params: R
         machineRegistered: authStatus.machineRegistered === true,
         machineRegistrationState: readMachineRegistrationState(authStatus.machineRegistrationState),
         machineId: typeof authStatus.machineId === 'string' ? authStatus.machineId : null,
+        ...(typeof authStatus.accountId === 'string' ? { accountId: authStatus.accountId } : {}),
       };
     },
 

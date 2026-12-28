@@ -14,6 +14,7 @@ import {
 import { createHsetupSystemTaskRegistry, createSystemTaskId } from '../systemTasks/registry.js';
 import {
   approveLocalRemoteAuthRequestDefault,
+  checkLocalRemoteApprovalAccountDefault,
   resolveRemoteSshHostTrustDefault,
   runRemoteBootstrapCommandDefault,
   createRemoteEnrollmentExecutorDefault,
@@ -206,6 +207,7 @@ export function createDefaultInteractiveKinds(): InteractiveSystemTaskKindMap {
         });
       },
       approveLocalAuthRequest: approveLocalRemoteAuthRequestDefault,
+      checkLocalApprovalAccount: checkLocalRemoteApprovalAccountDefault,
       createRemoteEnrollmentExecutor: createRemoteEnrollmentExecutorDefault,
       runRemoteCommand: runRemoteBootstrapCommandDefault,
     }),

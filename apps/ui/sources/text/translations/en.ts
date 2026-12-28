@@ -20971,6 +20971,8 @@ const enSetupOnboarding = {
   },
   remoteSshChecklist: {
     remoteCliUpdateRequired: 'Update Happier CLI on the remote machine to connect it to this Home, then retry setup.',
+    localApprovalAccountRequired: 'Sign in to the Happier CLI on this computer with the same Account as the desktop App, then retry.',
+    localApprovalCliUpdateRequired: 'Update the Happier CLI on this computer and retry SSH setup.',
     guestCliLibatomicMissing: 'Install libatomic.so.1 on the remote computer and then run this command again.',
     guestCliLibatomicInstall: ({ command }: { command: string }) => `Happier needs libatomic.so.1, so run ${command} on the remote computer and then run this command again.`,
     planTitle: 'Review the setup plan',

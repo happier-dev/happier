@@ -127,14 +127,38 @@ export function createRemoteEnrollmentExecutorDefault(params: Readonly<{
   });
 }
 
-export async function approveLocalRemoteAuthRequestDefault(params: Readonly<{
-  publicKey: string;
+export async function approveLocalRemoteAuthRequestDefault(params: Pick<
+  Parameters<RemoteSshBootstrapMachineDeps['approveLocalAuthRequest']>[0],
+  'publicKey' | 'pairing' | 'supportsTokenOnly' | 'parsed' | 'signal'
+>,
+  deps: LocalApprovalDependencies = {},
+): Promise<void> {
+  await runLocalRemoteApproval(params, deps);
+}
+
+type LocalApprovalDependencies = Readonly<{
+  runLocalHappierJsonCommand?: typeof runLocalHappierJsonCommand;
+}>;
+
+export async function checkLocalRemoteApprovalAccountDefault(parsed: RemoteBootstrapMachineParams, signal?: AbortSignal): Promise<void> {
+  const result = await runLocalRemoteApproval({ parsed, signal }, {}).catch((error: unknown) => {
+    // Older approval commands ignore the check switch and ask for a pairing key.
+    if (error instanceof SystemTaskExecutionError && error.code === 'cli_command_failed'
+      && error.message === 'Missing required flag: --public-key <base64>') return null;
+    throw error;
+  });
+  if (!result || typeof result !== 'object' || !('success' in result) || result.success !== true) {
+    throw new SystemTaskExecutionError('ssh_approval_check_unavailable', 'Update the Happier CLI on this computer and retry SSH setup.');
+  }
+}
+
+async function runLocalRemoteApproval(params: Readonly<{
+  publicKey?: string;
   pairing?: unknown;
   supportsTokenOnly?: boolean;
   parsed: RemoteBootstrapMachineParams;
-}>, deps: Readonly<{
-  runLocalHappierJsonCommand?: typeof runLocalHappierJsonCommand;
-}> = {}): Promise<void> {
+  signal?: AbortSignal;
+}>, deps: LocalApprovalDependencies): Promise<unknown> {
   const releaseRing = normalizeBootstrapChannel(params.parsed.channel).releaseChannel;
   const serverUrl = (params.parsed.relay.publicRelayUrl ?? params.parsed.relay.relayUrl).trim();
   const webappUrl = (params.parsed.relay.webappUrl ?? params.parsed.relay.relayUrl).trim();
@@ -151,12 +175,11 @@ export async function approveLocalRemoteAuthRequestDefault(params: Readonly<{
         ...(localServerUrl ? { localUrl: localServerUrl } : {}),
         ...(webappUrl !== new URL(serverUrl).origin ? { webappUrl } : {}),
       };
-  await (deps.runLocalHappierJsonCommand ?? runLocalHappierJsonCommand)({
+  return await (deps.runLocalHappierJsonCommand ?? runLocalHappierJsonCommand)({
     args: [
       'auth',
       'approve',
-      '--public-key',
-      params.publicKey,
+      ...(params.publicKey === undefined ? ['--check-approval-account'] : ['--public-key', params.publicKey]),
       '--json',
       '--request-json-stdin',
       '--home-target-from-request-json',
@@ -166,8 +189,10 @@ export async function approveLocalRemoteAuthRequestDefault(params: Readonly<{
       ...(params.pairing !== undefined && params.pairing !== null ? { pairing: params.pairing } : {}),
       ...(params.supportsTokenOnly === true ? { supportsTokenOnly: true } : {}),
       homeTarget,
+      expectedAccountId: params.parsed.expectedAccountId,
     })}\n`,
     releaseRing,
+    ...(params.signal ? { signal: params.signal } : {}),
   });
 }
 

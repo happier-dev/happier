@@ -20,6 +20,7 @@ export function buildRemoteSshBootstrapMachineSystemTaskSpec(params: Readonly<{
     webappUrl?: string;
     publicRelayUrl?: string;
     homeTarget?: ResolvedHomeTarget;
+    expectedAccountId?: string;
     channel: PublicReleaseRingLabel;
     sshTarget?: string;
     sshUsername?: string;
@@ -77,6 +78,7 @@ export function buildRemoteSshBootstrapMachineSystemTaskSpec(params: Readonly<{
                     : {}),
             },
             ...(params.homeTarget ? { homeTarget: params.homeTarget } : {}),
+            ...(params.expectedAccountId ? { expectedAccountId: params.expectedAccountId } : {}),
             ...(params.enrollmentIdentity ? { enrollmentIdentity: params.enrollmentIdentity } : {}),
             channel: params.channel,
             serviceMode,

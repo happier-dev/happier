@@ -294,6 +294,7 @@ export interface RemoteBootstrapMachineParams {
     publicRelayUrl?: string;
   }>;
   homeTarget?: ResolvedHomeTarget;
+  expectedAccountId?: string;
   managedEnrollment?: MachineEnrollmentCorrelationV1;
   /** Initial managed-guest presentation, not an update to an incumbent Machine name. */
   machineDisplayName?: string;
@@ -367,6 +368,7 @@ export type RemoteSshBootstrapMachineDeps = Readonly<{
     context?: Pick<InteractiveSystemTaskContext, 'taskId' | 'emit' | 'prompt'>;
     signal?: AbortSignal;
   }>) => Promise<void | Readonly<{ binaryPath: string; initialAdminAccess?: MachineAdminAccessV1 }>>;
+  checkLocalApprovalAccount?: (parsed: RemoteBootstrapMachineParams, signal?: AbortSignal) => Promise<void>;
   approveLocalAuthRequest: (params: Readonly<{
     publicKey: string;
     machineId?: string;
@@ -440,6 +442,12 @@ export function createRemoteSshBootstrapMachineTaskKind(
       let cleanupTempIdentityFile: (() => Promise<void>) | null = null;
       try {
         const parsedRaw = await parseRemoteBootstrapMachineParamsAsync(ctx.params);
+        if (parsedRaw.expectedAccountId) {
+          if (!deps.checkLocalApprovalAccount) {
+            throw new SystemTaskExecutionError('ssh_approval_check_unavailable', 'Update Happier on this computer and retry SSH setup.');
+          }
+          await deps.checkLocalApprovalAccount(parsedRaw, ctx.signal);
+        }
         const publicRelayUrl = typeof parsedRaw.relay.publicRelayUrl === 'string'
           ? parsedRaw.relay.publicRelayUrl.trim()
           : '';
@@ -709,6 +717,8 @@ function parseRemoteBootstrapMachineParamsBase(params: unknown): ParsedRemoteSsh
       ...(typeof relayRecord.publicRelayUrl === 'string' ? { publicRelayUrl: relayRecord.publicRelayUrl } : {}),
     },
     ...(value.homeTarget !== undefined ? { homeTarget: parseResolvedHomeTarget(value.homeTarget) } : {}),
+    ...(value.expectedAccountId !== undefined
+      ? { expectedAccountId: ensureNonEmptyString(value.expectedAccountId, 'expectedAccountId') } : {}),
     ...(value.guestCli !== undefined ? { guestCli: GuestCliIdentityV1Schema.parse(value.guestCli) } : {}),
     ...(value.deploymentAppBinding !== undefined ? { deploymentAppBinding: DeploymentAppMachineBindingSchema.parse(value.deploymentAppBinding) } : {}),
     ...(value.machineDisplayName !== undefined ? { machineDisplayName: MachineDisplayNameSchema.parse(value.machineDisplayName) } : {}),
@@ -1142,6 +1152,7 @@ async function runRemoteMachineBootstrapRecipe({
       const flowResult: EnrollMachineFlowResult = enrolledMachineId ? { machineId: enrolledMachineId, publicKey: null } : await runEnrollMachineFlow({
         relayProfile,
         executor: flowExecutor,
+        expectedAccountId: parsedRemote.expectedAccountId,
         // Explicit Home enrollment selects the guest profile from pairing authority.
         // A URL-only `server set` would select a credential scope before that identity is known.
         ...(initialAuthStatus ? { initialAuthStatus } : parsedRemote.homeTarget
