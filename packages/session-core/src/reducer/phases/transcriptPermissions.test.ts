@@ -184,6 +184,29 @@ describe('linked AgentState approvals without a matching call', () => {
         },
     );
 
+    it.each([
+        { order: 'result first', output: 'written' },
+        { order: 'approval first', output: 'written' },
+        { order: 'approval first', output: 'Approved' },
+    ] as const)('keeps output $output of a Session call that arrives last ($order)', ({ order, output }) => {
+        const state = createReducer();
+        const outcome = row(3, { type: 'tool-result', callId: toolCallId, output }, { source: 'runtime', runtimeTurnId: turnId });
+        const approval = AgentStateSchema.parse({ completedRequests: {
+            [requestId]: { ...linkedRequest, status: 'approved', completedAt: 150 },
+        } });
+        const messages = new Map<string, Message>();
+        const deliver = (rows: NormalizedMessage[], agentState: typeof approval | null) => {
+            for (const message of reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true }).messages) messages.set(message.id, message);
+        };
+        if (order === 'result first') deliver([outcome], null);
+        deliver([], approval);
+        if (order === 'approval first') deliver([outcome], null);
+        deliver([nativeCall(2, { turnId })], null);
+        expect(toolRows([...messages.values()])).toMatchObject([
+            { state: 'completed', result: output, permission: { id: requestId, status: 'approved' } },
+        ]);
+    });
+
     it.each(['Session', 'attached Run'] as const)('keeps a completed %s approval whose call never arrived', surface => {
         const scope = surface === 'Session' ? {} : { sidechainId };
         const completed = AgentStateSchema.parse({ completedRequests: {

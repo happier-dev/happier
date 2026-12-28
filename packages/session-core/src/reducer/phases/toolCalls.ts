@@ -3,6 +3,7 @@ import type { ToolCall } from "../../messages/messageTypes.js";
 import { compareToolCalls } from "../../tools/toolComparison.js";
 import type { ReducerState } from "../reducer.js";
 import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndApplyOrphanToolResultsToMessage.js";
+import { isApprovedToolResultPlaceholder } from "../helpers/applyToolResultUpdateToReducerMessage.js";
 import { setThinkingMergeCursor } from "../helpers/mergeCursors.js";
 import { normalizeTranscriptSeq, transcriptBlockIndexFromContentIndex } from "../../messages/transcriptOrdering.js";
 import { createTranscriptToolCallProjection } from "../helpers/toolCallProjection.js";
@@ -148,8 +149,7 @@ export function runToolCallsPhase(params: Readonly<{
                             }
 
                             // If permission was approved and shown as completed (no tool), now it's running
-                            if (message.tool.permission?.status === 'approved' && message.tool.state === 'completed'
-                                && !((runtimeSnapshotKind === 'tool-progress' || msg.isAuthoritativeUpdate) && message.tool.result !== undefined)) {
+                            if (isApprovedToolResultPlaceholder(message)) {
                                 message.tool.state = 'running';
                                 message.tool.completedAt = null;
                                 message.tool.result = undefined;
