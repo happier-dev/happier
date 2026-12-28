@@ -117,7 +117,13 @@ details; this list is the overview.
   decision times are stored in clear metadata. Only the Session owner can
   retrieve that history through Usage. Commands, arguments, questions and
   answers follow the Session's encryption mode.
+- **Memory documents and saved secrets that computers use on their own
+  come with keys the Home vouches for.**
 - **The Home decides when a saved Workflow starts.**
+  The Home also says which trigger started it, just as it supplies the time.
+- **Which of your accounts in a Pool is in use is the Home's answer.**
+- **The danger level of a hosted plugin's Action comes from the Home's
+  list entry.**
 - **Requests to an AI account through the sharer's computer go to the computer the Home names.**
 - **An older genuine record or request can be repeated.** The content is
   authentic, but encryption alone does not prove that it is the newest one.
