@@ -40,7 +40,7 @@ const LAB_HOME = buildYourHomeModel([
 ]);
 const NO_HOME = buildYourHomeModel([]);
 const LAB_SERVICES = [['Storefront', ':5173'], ['Billing API', ':8080'], ['Component book', ':6006']].map(([title, detail]) => ({
-    id: title!, title: title!, detail: detail!, running: true, openTarget: null, machineId: 'studio', machineName: 'Studio Mac', status: 'running' as const,
+    id: title!, title: title!, detail: detail!, openTarget: null, machineId: 'studio', machineName: 'Studio Mac', status: 'running' as const,
 }));
 
 /**

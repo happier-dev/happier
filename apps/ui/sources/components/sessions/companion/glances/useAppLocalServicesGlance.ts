@@ -14,7 +14,7 @@ import { selectLocalServiceInventoryPresentationRows } from '@/sync/domains/loca
 import { getLocalServiceLauncherState, subscribeLocalServiceLauncherStore,
     type LocalServiceLauncherStoreKeyInput } from '@/sync/domains/local/services/launch/sharedStore';
 import { selectLocalServiceLaunchTargets } from '@/sync/domains/local/services/launch/store';
-import { buildLocalServiceRows, selectLocalServiceRunningCount, type ServiceRowStatus } from '@/sync/domains/local/services/serviceRow';
+import { buildLocalServiceRows, selectLocalServiceRunningCount } from '@/sync/domains/local/services/serviceRow';
 import { readLocalServiceDiagnostics } from '@/sync/domains/local/services/presentation';
 import { resolveLocalServicesGlanceRows, type LocalServicesGlanceRow } from './glanceModels';
 
@@ -23,7 +23,7 @@ export type AppLocalServicesDegradedFact = Readonly<{ kind: 'machineOutage'; mac
 export type AppLocalServicesGlanceState = Readonly<{
     kind: 'loading' | 'ready';
     scope: 'app';
-    rows: readonly (LocalServicesGlanceRow & Readonly<{ machineId: string; machineName: string; status: ServiceRowStatus }>)[];
+    rows: readonly (LocalServicesGlanceRow & Readonly<{ machineId: string; machineName: string }>)[];
     runningCount: number;
     degraded: readonly AppLocalServicesDegradedFact[];
     /** Machines whose services were read: with none, an empty list is not known to be empty. */
@@ -77,11 +77,8 @@ export function useAppLocalServicesGlance(inputServerId: string, showsServices =
             }
             const services = buildLocalServiceRows({ inventoryRows: selectLocalServiceInventoryPresentationRows(feed.inventory),
                 launchTargets: feed.launcher ? selectLocalServiceLaunchTargets(feed.launcher) : [], sessionId: null, scope: 'machine' });
-            const projected = resolveLocalServicesGlanceRows(services, 'machine');
-            for (let rowIndex = 0; rowIndex < projected.length; rowIndex++) {
-                const row = projected[rowIndex]!;
-                rows.push({ ...row, id: JSON.stringify([machineId, row.id]), machineId, machineName,
-                    status: services[rowIndex]!.status });
+            for (const row of resolveLocalServicesGlanceRows(services, 'machine')) {
+                rows.push({ ...row, id: JSON.stringify([machineId, row.id]), machineId, machineName });
             }
             runningCount += selectLocalServiceRunningCount(services);
             const inventoryRefused = feed.inventory.refreshState === 'error' || feed.inventory.refreshState === 'unavailable';

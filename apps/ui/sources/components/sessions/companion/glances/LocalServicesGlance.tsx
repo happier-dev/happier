@@ -13,6 +13,7 @@ import { useLocalServiceLiveFeeds } from '@/components/sessions/localServices/us
 import { useLocalServicePresentationFeatures } from '@/components/sessions/localServices/useLocalServicePublicPreviewFeature';
 import type { FeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { SERVICE_STATUS_LABEL_KEYS, ServiceStatusDot } from '@/components/sessions/localServices/ServiceStatusDot';
 import { useServicesOpenInBrowser } from '@/components/sessions/localServices/useServicesOpenInBrowser';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
@@ -20,7 +21,6 @@ import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPan
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
-import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
 import { Text } from '@/components/ui/text/Text';
 import { WidgetFrame, type WidgetFrameBody, type WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
@@ -132,12 +132,12 @@ export const LocalServicesGlanceView = React.memo(function LocalServicesGlanceVi
             children: <>{state.rows.slice(0, displayed).map((row) => {
                 const onOpen = props.onOpen;
                 const openTarget = row.openTarget;
-                const status = row.running ? t('widgetGlances.running') : t('widgetGlances.notRunning');
+                const status = row.status === 'stopped' ? t('widgetGlances.notRunning') : t(SERVICE_STATUS_LABEL_KEYS[row.status]);
                 return (
                     <View key={row.id} style={styles.row} testID={`${props.testID}.row.${row.id}`}
                         accessibilityLabel={[row.title, row.detail, status].filter(Boolean).join(', ')}>
                         <View style={styles.dotCell} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-                            <StatusDot color={row.running ? theme.colors.state.success.foreground : theme.colors.border.strong} />
+                            <ServiceStatusDot status={row.status} testID={`${props.testID}.row.${row.id}.dot`} />
                         </View>
                         <View style={styles.labels}>
                             <Text style={styles.title} numberOfLines={1}>
@@ -210,7 +210,7 @@ function LocalServicesHomeSummary(props: Readonly<{
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
     const { state, onOpen, onOpenList, testID } = props;
-    const running = React.useMemo(() => state.rows.filter(row => row.running), [state.rows]);
+    const running = React.useMemo(() => state.rows.filter(row => row.status === 'running'), [state.rows]);
     const machineCount = new Set(running.map(row => row.machineId)).size;
     const degradedLine = readAppDegradedLine(state);
     const sentence = degradedLine ?? (onOpen && running.some(row => row.openTarget) ? t('widgetGlances.pressOneToOpen') : null);

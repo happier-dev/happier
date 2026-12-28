@@ -110,7 +110,7 @@ const STOREFRONT_TARGET = LocalServiceLaunchTargetV1Schema.parse({
   browserTarget: { kind: 'externalUrl', targetId: 'inventory-loopback:storefront', url: 'http://127.0.0.1:5173/',
     display: { title: 'Storefront', addressLabel: 'localhost:5173' } },
 });
-const ON_STUDIO = { machineId: 'studio', machineName: 'Studio Mac', running: true, status: 'running' as const };
+const ON_STUDIO = { machineId: 'studio', machineName: 'Studio Mac', status: 'running' as const };
 const SERVICES_STATE = {
   kind: 'ready' as const, scope: 'app' as const, degraded: [], runningCount: 3, listedMachineCount: 1,
   rows: [

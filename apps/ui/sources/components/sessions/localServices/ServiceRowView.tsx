@@ -23,14 +23,13 @@ import { Typography } from '@/constants/Typography';
 import { formatMachineDuration } from '@/components/machines/durationWords';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
 import type { ServicesOpenInBrowserResult } from '@/components/browser/surfaces/openBrowserTargetInWorkspace';
-import type { ServiceRow, ServiceRowStatus } from '@/sync/domains/local/services/serviceRow';
+import type { ServiceRow } from '@/sync/domains/local/services/serviceRow';
 import type { LocalServicePublicPreviewState } from '@/sync/domains/local/services/publicPreview/store';
 import type { LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { formatLocalServiceDiagnostic, resolveLocalServiceOutput } from '@/sync/domains/local/services/serviceFailure';
 import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import type { TranslationKey } from '@/text/i18n';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 
 import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
@@ -54,7 +53,7 @@ import {
 } from './LocalServicePublicPreviewControls';
 import type { LocalServicePublicPreviewActions } from './publicPreviewActions';
 import { ServiceMark } from './ServiceMark';
-import { ServiceStatusDot } from './ServiceStatusDot';
+import { SERVICE_STATUS_LABEL_KEYS, ServiceStatusDot } from './ServiceStatusDot';
 import type { LocalServiceCapabilityDisabledReasons } from './useLocalServicePublicPreviewFeature';
 import { useProjectServicePlacementObservation } from '@/components/projects/detail/services/projectServicePlacementObservation';
 
@@ -204,17 +203,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-const STATUS_LABEL_KEYS: Readonly<Record<ServiceRowStatus, TranslationKey>> = {
-    loading: 'common.loading',
-    running: 'localServices.rowStatus.running',
-    starting: 'localServices.rowStatus.starting',
-    stopping: 'localServices.rowStatus.stopping',
-    stale: 'localServices.rowStatus.stale',
-    stopped: 'localServices.rowStatus.stopped',
-    failed: 'localServices.rowStatus.failed',
-    unavailable: 'localServices.rowStatus.unavailable',
-};
-
 /** A declaration nobody has started yet: it is Ready to start, so it carries no status word. */
 function isNotStarted(row: ServiceRow): boolean {
     return row.status === 'stopped'
@@ -247,7 +235,7 @@ function ServiceRowTitle(props: Readonly<{
     const statusLabel = props.operationText ?? (props.offline
         ? t('localServices.rowStatus.lastKnown')
         : unsettled ? t('localServices.rowStatus.unknown')
-            : props.row.status === 'starting' ? startingLabel : t(STATUS_LABEL_KEYS[props.row.status]));
+            : props.row.status === 'starting' ? startingLabel : t(SERVICE_STATUS_LABEL_KEYS[props.row.status]));
     // Hydration is not a state of the service: a loading row reads like a Ready one, with its own spinner.
     const ready = !props.operationText && ((props.row.scope === 'suggestion' && props.row.status === 'stopped')
         || isNotStarted(props.row) || props.row.status === 'loading');
