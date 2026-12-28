@@ -217,20 +217,21 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
         invocation?: CurrentUiContextCommandInvocation) => changeFilters({ period: next }, caller, invocation), [changeFilters]);
     const changeCostMode = React.useCallback((next: UsageCostMode, caller?: ActionExecutorContext,
         invocation?: CurrentUiContextCommandInvocation) => changeFilters({ costMode: next }, caller, invocation), [changeFilters]);
+    const currentResult = usage.resultIsCurrentQuery ? usage.result : null;
     const externalApiKeyLabelRequests = React.useMemo(() => (
         breakdown === 'external_api_key'
-            ? (usage.result?.breakdown ?? []).flatMap((entry) => entry.privateLabel ? [{
+            ? (currentResult?.breakdown ?? []).flatMap((entry) => entry.privateLabel ? [{
                 key: entry.key,
                 binding: teamCredentialExternalApiKeyLabelBinding(entry.key),
                 label: entry.privateLabel,
                 readPolicy: { kind: 'team-resource' as const },
             }] : [])
             : []
-    ), [breakdown, usage.result?.breakdown]);
+    ), [breakdown, currentResult?.breakdown]);
     const openedExternalApiKeyLabels = useOpenedPrivateLabels({
         scope,
         requests: externalApiKeyLabelRequests,
-        enabled: usageEnabled && breakdown === 'external_api_key',
+        enabled: usageEnabled && currentResult !== null && breakdown === 'external_api_key',
     });
     const seriesMotion = useUsageSeriesMotion(usage.result?.series.length ?? 0);
     const refreshToNow = (caller?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) =>
@@ -374,11 +375,11 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
         : [...new Set([...resolveAvailableCostModes(result.totals.cost), costMode])];
     const limits = result ? orderTeamCredentialLimitsByRemaining(result.limits) : [];
     const recipientLimit = catalogResource?.usageLimit ?? null;
-    // Retained totals stay visible during refresh and retry. The chart and CSV need a result
-    // for the selected range, which controls the chart's time axis and the export's labels.
+    // Retained totals stay visible during refresh and retry. The chart, breakdown, and CSV
+    // need a result for the selected query to match their axes and labels.
     const exportUnavailable = exportBusy || !usage.resultIsCurrentQuery;
     // One slot per bucket of the range: a period the Home recorded nothing for is an empty slot, not a skipped one.
-    const recordedBuckets = new Map((usage.resultIsCurrentQuery ? result?.series ?? [] : [])
+    const recordedBuckets = new Map((currentResult?.series ?? [])
         .map((bucket) => [bucket.bucketStartMs, bucket] as const));
     const series = contiguousTeamCredentialUsageBuckets([...recordedBuckets.keys()], input).map(({ bucketStartMs }) => {
         const bucket = recordedBuckets.get(bucketStartMs);
@@ -446,8 +447,8 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                     }} />
             </ItemGroup>
 
-            {breakdown !== null && result !== null ? (
-                (result.breakdown ?? []).length === 0 ? (
+            {breakdown !== null && currentResult !== null ? (
+                (currentResult.breakdown ?? []).length === 0 ? (
                     <ItemGroup title={usageBreakdownLabel(breakdown)}>
                         <SurfaceStateCard
                             testID="team-credential-usage-breakdown-empty"
@@ -458,7 +459,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                     </ItemGroup>
                 ) : (
                     <ItemGroup title={usageBreakdownLabel(breakdown)}>
-                        {(result.breakdown ?? []).map((entry) => {
+                        {(currentResult.breakdown ?? []).map((entry) => {
                             const tokenCount = resolveUsageMeasuredTokens(entry.totals.tokens).total;
                             const presentation = usageBreakdownPresentation(breakdown, entry, scope.accountId);
                             const title = breakdown === 'external_api_key'
@@ -472,7 +473,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                                     subtitle={[presentation.hint, t('teams.credentials.usage.sliceSummary', {
                                         requestCount: entry.totals.requestCount,
                                         tokenCount,
-                                        requests: result.coverage.requestCountCoverage === 'brokered_only'
+                                        requests: currentResult.coverage.requestCountCoverage === 'brokered_only'
                                             && entry.totals.requestCount === 0
                                             ? t('common.unavailable')
                                             : formatTokenCountLong(entry.totals.requestCount),

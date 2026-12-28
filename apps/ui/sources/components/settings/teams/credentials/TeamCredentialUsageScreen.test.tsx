@@ -1359,6 +1359,41 @@ describe('TeamCredentialUsageScreen', () => {
         now.mockRestore();
     });
 
+    it('withholds the previous breakdown while a selected dimension fails and recovers', async () => {
+        const serverId = await addHome();
+        harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult() });
+        const screen = await renderUsage(serverId);
+        await waitForTestId(screen, 'team-credential-usage.requests');
+        await screen.pressByTestIdAsync('team-credential-usage-breakdown-trigger');
+        await waitForTestId(screen, 'team-credential-usage-breakdown:model');
+        harness.answer(serverId, USAGE_QUERY_PATH, {
+            body: usageResult({ breakdown: [{ key: 'model-before-retry', requestCount: 1, tokens: 100 }] }),
+        });
+        await screen.pressByTestIdAsync('team-credential-usage-breakdown:model');
+        await waitForTestId(screen, 'team-credential-usage-slice:model-before-retry');
+
+        await screen.pressByTestIdAsync('team-credential-usage-breakdown-trigger');
+        await waitForTestId(screen, 'team-credential-usage-breakdown:member');
+        const failure = createDeferred<void>();
+        harness.answer(serverId, USAGE_QUERY_PATH, { status: 503, body: { error: 'unavailable' }, respondAfter: failure.promise });
+        screen.pressByTestId('team-credential-usage-breakdown:member');
+        await vi.waitFor(() => {
+            expect(harness.requestsFor(USAGE_QUERY_PATH).at(-1)?.input).toMatchObject({ breakdown: 'member' });
+        });
+        expect.soft(screen.findByTestId('team-credential-usage-slice:model-before-retry')).toBeNull();
+
+        failure.resolve();
+        await waitForTestId(screen, 'team-credential-usage-retry');
+        expect.soft(screen.findByTestId('team-credential-usage-slice:model-before-retry')).toBeNull();
+        expect(screen.findByTestId('team-credential-usage-breakdown-empty')).toBeNull();
+
+        harness.answer(serverId, USAGE_QUERY_PATH, {
+            body: usageResult({ breakdown: [{ key: 'account-maya', label: 'Maya Chen', requestCount: 7, tokens: 900 }] }),
+        });
+        await screen.pressByTestIdAsync('team-credential-usage-retry');
+        await waitForTestId(screen, 'team-credential-usage-slice:account-maya');
+    });
+
     it('withholds the chart and export until the selected period has answered', async () => {
         const serverId = await addHome();
         const day = Date.UTC(2026, 8, 14);

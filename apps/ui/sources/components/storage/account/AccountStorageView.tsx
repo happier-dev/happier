@@ -1187,11 +1187,11 @@ function useTrimOldVersions(limit: ArtifactLimitStanding | null) {
     confirmation?: 'bulk'): Promise<ActionExecuteResult | null> => {
     const location = target?.location;
     if (!client || !target || location?.kind !== 'artifact' || target.kind !== 'artifactOldVersions' || trims.has(target.key)) return null;
-    const freesBytes = target.trimPreviewBytes;
-    const limitAfter = limit && freesBytes !== undefined
-      ? { limitBytes: limit.limitBytes, leftBytes: Math.max(0, limit.limitBytes - Math.max(0, limit.usedBytes - freesBytes)) }
+    const { trimPreviewBytes, billedTrimPreviewBytes } = target;
+    const limitAfter = limit && billedTrimPreviewBytes !== undefined
+      ? { limitBytes: limit.limitBytes, leftBytes: Math.max(0, limit.limitBytes - Math.max(0, limit.usedBytes - billedTrimPreviewBytes)) }
       : null;
-    const confirmed = confirmation === 'bulk' || await confirmTrimOldVersions({ title: itemTitle(target), freesBytes, limitAfter });
+    const confirmed = confirmation === 'bulk' || await confirmTrimOldVersions({ title: itemTitle(target), freesBytes: trimPreviewBytes, limitAfter });
     if (!confirmed || !trims.begin(target.key)) return null;
     try {
       const outcome = await client.trimRevisions({ artifactId: location.artifactId }, { confirmed: true });

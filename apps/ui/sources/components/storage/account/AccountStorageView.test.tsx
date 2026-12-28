@@ -313,6 +313,7 @@ async function serve(limit: number | null, options: Readonly<{
   headerRetry?: Promise<void>;
   renewal?: ReturnType<typeof createStorageRenewalFixture>;
   trimLastHistory?: boolean;
+  trimHistoryOwner?: 'account' | 'team' | 'missing';
   deleteSettlement?: Promise<void>;
   pluginAvailability?: Readonly<{
     response: PluginAccountAvailabilityMaterializationsReadResponseV1;
@@ -442,16 +443,20 @@ async function serve(limit: number | null, options: Readonly<{
         const response = createArtifactReadBatchHttpResponse(request.body, (artifactId) => {
           const row = rows.find((candidate) => candidate.id === artifactId);
           // The read batch carries the header row only; sizes come from the storage read.
-          if (!row) return { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+          if (!row || (artifactId === SMALL && options.trimHistoryOwner === 'missing')) {
+            return { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+          }
           if (options.lockedArtifacts?.includes(artifactId)) {
             const { header: _header, dataEncryptionKey: _key, ...facts } = row;
             return (request.body as { projection?: string }).projection === 'headers'
               ? { artifactId, ok: true, artifact: { ...facts, encryptionMode: 'e2ee', availability: { kind: 'locked', reason: 'encryption_material_unavailable' } } }
               : { artifactId, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false };
           }
-          const { storedSizeBytes: _size, ...header } = row;
-          return row ? { artifactId, ok: true, artifact: { ...header, ...((request.body as { projection?: string }).projection === 'headers' ? {} : { body: encodePlainArtifactStoredContent({ body: 'Plan' }) }) }, recipientCensus: null }
-            : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+          const { storedSizeBytes: _size, ownerAccountId, ...header } = row;
+          const ownerFacts = artifactId === SMALL && options.trimHistoryOwner === 'team'
+            ? { owner: { kind: 'team' as const, teamId: 'staging-team' } }
+            : { ownerAccountId };
+          return { artifactId, ok: true, artifact: { ...header, ...ownerFacts, ...((request.body as { projection?: string }).projection === 'headers' ? {} : { body: encodePlainArtifactStoredContent({ body: 'Plan' }) }) }, recipientCensus: null };
         });
         return 'projection' in input && options.headerRetry ? options.headerRetry.then(() => response) : response;
       }
@@ -1388,10 +1393,12 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
   });
 
   it.each([
-    { limit: 500_000_000, billed: 205_000_000, expectedLeft: 300_000_000 },
-    { limit: null, billed: undefined, expectedLeft: null },
-  ])('shows the remaining billed Artifact allowance for a capped Account (limit $limit)', async ({ limit, billed, expectedLeft }) => {
-    const disconnect = await serve(limit, { artifactBilledBytes: billed });
+    { limit: 500_000_000, billed: 205_000_000, expectedLeft: 300_000_000, owner: 'account' },
+    { limit: 500_000_000, billed: 205_000_000, expectedLeft: null, owner: 'team' },
+    { limit: 500_000_000, billed: 205_000_000, expectedLeft: null, owner: 'missing' },
+    { limit: null, billed: undefined, expectedLeft: null, owner: 'account' },
+  ] as const)('shows freed bytes and confirmed allowance for $owner history (limit $limit)', async ({ limit, billed, expectedLeft, owner }) => {
+    const disconnect = await serve(limit, { artifactBilledBytes: billed, trimHistoryOwner: owner });
     const screen = await renderScreen(<AppPaneProvider><StorageSettingsRoute /></AppPaneProvider>);
     try {
       await vi.waitFor(() => expect(screen.findHostByTestId('storage:collection:stage')).not.toBeNull());
@@ -1399,7 +1406,9 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
       const menu = () => screen.findAll(node => Array.isArray(node.props.items)
         && typeof node.props.onSelect === 'function' && node.props.triggerIcon === 'more'
         && (node.props.items as Array<{ id: string }>).some(item => item.id === 'trim')).at(0);
-      await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:artifactOldVersions-${SMALL}`))).toContain('Staging release checklist'));
+      await vi.waitFor(() => expect(textOf(screen.findHostByTestId(`storage:item:artifactOldVersions-${SMALL}`))).toContain(
+        owner === 'missing' ? 'artifacts.untitled' : 'Staging release checklist',
+      ));
       const confirm = vi.mocked(Modal.confirm);
       confirm.mockClear();
       confirm.mockResolvedValueOnce(false);
