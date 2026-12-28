@@ -2,7 +2,7 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTe
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { renderScreen } from '@/dev/testkit';
+import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -10,7 +10,7 @@ import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountD
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { adoptHomeProfile, getActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
+import { adoptHomeProfile, getActiveServerId, setActiveServerId, setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { AuthProvider, getCurrentAuth } from '@/auth/context/AuthContext';
 import { subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
@@ -1201,4 +1201,71 @@ it.each([
         : { kind: 'home_enrolled', homeServerIdentityId: 'srv_home_b' } });
     expect(fixture.state.calls.some(({ path }) => path.startsWith('/v1/account-directory/') || path === '/v1/auth/home-login')).toBe(false);
     expect(await consumeAccountServiceOAuthReturn(destination.params, options)).toEqual({ kind: 'invalid' });
+});
+
+
+it.each([
+    { name: 'late', readFailsFirst: false },
+    { name: 'only after a lost answer and Retry', readFailsFirst: true },
+])('finishes the Home sign-in return when an address-opened Home publishes its connection record $name', async ({ readFailsFirst }) => {
+    let homeAnswers = !readFailsFirst;
+    const fixture = createDirectoryHttpFixture();
+    const serverUrl = 'https://address-opened-home.test';
+    const serverId = 'srv_address_opened_home';
+    const descriptor = { ...fixture.home.connectionDescriptor, homeServerIdentityId: serverId, canonicalServerUrl: serverUrl,
+        endpoints: [{ kind: 'https' as const, url: serverUrl }] };
+    await upsertServerProfile({ serverUrl, source: 'manual' });
+    await setServerProfileIdentityForUrl(serverUrl, serverId);
+    createdCredentialTarget = { serverUrl, serverId };
+    const credentials = { token: createAccountTokenForTests('address-opened-account', { currentAccount: true }) };
+    const directoryTarget = { endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId };
+    await TokenStorage.accountDirectoryAuthCredentials.set(directoryTarget, { token: 'directory-token' });
+    const continuation = { ...directoryTarget, canonicalServerUrl: fixture.service.canonicalServerUrl,
+        entryIntent: { kind: 'enroll' as const, homeServerIdentityId: serverId }, homeServerIdentityId: serverId,
+        returnTo: '/setup/wizard', credentialTokenDigest: 'C0jknAf55a-WIBFlxj8xId4cq00hoNQDzcbt4__9tlM' };
+    await TokenStorage.setPendingExternalAuth({ provider: 'github', proof: 'home-proof', ...createdCredentialTarget,
+        returnTo: '/setup/wizard', accountContinuation: continuation }, createdCredentialTarget);
+
+    const descriptorRequested = createDeferred<void>();
+    const publishDescriptor = createDeferred<void>();
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (endpoint === serverUrl) {
+            if (path === '/v1/auth/external/github/finalize-keyless') return Response.json(credentials);
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                const signed = path === '/v1/features/authenticated';
+                if (signed) {
+                    if (!homeAnswers) throw new TypeError('Network request failed');
+                    expect(new Headers(init?.headers).get('authorization') === `Bearer ${credentials.token}`).toBe(true);
+                    descriptorRequested.resolve();
+                    await publishDescriptor.promise;
+                }
+                return Response.json(createRootLayoutFeaturesResponse({
+                    capabilities: { serverIdentity: { serverIdentityId: serverId } },
+                    ...(signed ? { homeConnectionDescriptor: descriptor } : {}),
+                }));
+            }
+        }
+        return fixture.request(endpoint, path, init);
+    });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/setup/wizard',
+        params: expect.objectContaining({ accountServiceReturn: '1' }) })));
+    const destination = vi.mocked(router.replace).mock.calls.at(-1)?.[0];
+    if (!destination || typeof destination !== 'object' || !('params' in destination) || !destination.params) throw new Error('Expected sanitized return');
+    expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(credentials);
+    const returned = consumeAccountServiceOAuthReturn(destination.params, { invokingSurface: '/setup/wizard', signal: new AbortController().signal });
+    try {
+        await Promise.race([descriptorRequested.promise, returned]);
+    } finally {
+        publishDescriptor.resolve();
+    }
+    let consumed = await returned;
+    if (readFailsFirst) {
+        expect(consumed).toMatchObject({ kind: 'consumed', result: { kind: 'failure', stage: 'material', recovery: 'retry_stage', homeCredentialCommitted: true } });
+        if (consumed.kind !== 'consumed') return;
+        homeAnswers = true;
+        const { resumeAccountServicePostAuth } = await import('@/sync/ops/accountDirectory/completeAccountServicePostAuth');
+        consumed = { ...consumed, result: await resumeAccountServicePostAuth(consumed.input, consumed.result) };
+    }
+    expect(consumed).toMatchObject({ kind: 'consumed', result: { kind: 'home_enrolled', homeServerIdentityId: serverId } });
 });

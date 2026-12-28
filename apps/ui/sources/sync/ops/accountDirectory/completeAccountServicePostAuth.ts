@@ -18,11 +18,15 @@ import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRe
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/accountEncryptionCurrentnessReadinessError';
+import { refreshAuthenticatedServerFeaturesSnapshot, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { buildHomeConnectionDescriptorForProfile, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 import { parseToken } from '@/utils/auth/parseToken';
 import { encodeBase64 } from '@/encryption/base64';
 import { HappyError } from '@/utils/errors/errors';
 import { isExplicitlyRetryableError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
+import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { refreshAccountHomeDirectory } from './refreshAccountHomeDirectory';
 import { provisionAuthenticatedHomeLink } from './provisionAuthenticatedHomeLink';
 import { enrollDirectoryHome, finalizeDirectoryHomeEntryIntent, type DirectoryHomeEnrollmentResult } from './enrollDirectoryHome';
@@ -199,8 +203,7 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
     let homeAccountId: string | undefined;
     if (shouldCancel()) return stopped(input);
     const resolved = resolveServerProfileForPortableIdentity(homeServerIdentityId);
-    const descriptor = resolved.kind === 'resolved' ? buildHomeConnectionDescriptorForProfile(resolved.profile) : null;
-    if (!descriptor || descriptor.homeServerIdentityId !== homeServerIdentityId || resolved.kind !== 'resolved') {
+    if (resolved.kind !== 'resolved') {
         return failure('material', { source: 'local', code: 'account_mode_unavailable' }, 'stop', true, homeServerIdentityId, homeAccountId);
     }
     try {
@@ -220,6 +223,38 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
         // Home in the meantime is a different outcome, never its completion.
         if (expectedHomeAccountId !== undefined && homeAccountId !== expectedHomeAccountId) {
             return { kind: 'stopped', reason: 'superseded' };
+        }
+        let descriptor = buildHomeConnectionDescriptorForProfile(resolved.profile);
+        if (!descriptor) {
+            // Address-opened Homes can commit sign-in before the signed feature read files their descriptor.
+            if (shouldCancel()) return stopped(input);
+            const unreachable = () => failure('material', { source: 'home', code: 'transport_unavailable' }, 'retry_stage', true, homeServerIdentityId, homeAccountId);
+            let transport: Awaited<ReturnType<typeof resolveServerScopedTransport>>;
+            try {
+                transport = await resolveServerScopedTransport({ profile: resolved.profile, credentials, signal: input.signal });
+            } catch (error) {
+                if (!shouldCancel() && error instanceof ServerScopedTransportUnavailableError) return unreachable();
+                throw error;
+            }
+            let snapshot: ServerFeaturesSnapshot;
+            try {
+                if (shouldCancel()) return stopped(input);
+                snapshot = await refreshAuthenticatedServerFeaturesSnapshot({
+                    credentials, serverId: resolved.profile.id, signal: input.signal, scopedTransport: transport, force: true,
+                });
+            } finally {
+                await transport.release().catch(error => {
+                    fireAndForget(Promise.reject(error), { tag: 'account-post-auth-descriptor-transport-release' });
+                });
+            }
+            if (shouldCancel()) return stopped(input);
+            const refreshed = resolveServerProfileForPortableIdentity(homeServerIdentityId);
+            descriptor = refreshed.kind === 'resolved' ? buildHomeConnectionDescriptorForProfile(refreshed.profile) : null;
+            if (!descriptor && snapshot.status === 'error'
+                && (snapshot.reason === 'network' || snapshot.reason === 'home_unreachable' || snapshot.reason === 'timeout')) return unreachable();
+        }
+        if (descriptor?.homeServerIdentityId !== homeServerIdentityId) {
+            return failure('material', { source: 'local', code: 'account_mode_unavailable' }, 'stop', true, homeServerIdentityId, homeAccountId);
         }
         const materialRequired = (reason: 'missing_material' | 'invalid_material'): AccountPostAuthResult => ({
             kind: 'home_material_required', homeServerIdentityId, homeAccountId: homeAccountId!, intent: input.intent, reason,
