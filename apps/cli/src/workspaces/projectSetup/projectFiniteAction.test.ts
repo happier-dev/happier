@@ -21,7 +21,7 @@ import { createProjectWorkerAction } from '@/workspaces/execution/projectWorkerA
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createInstalledMachineRpcFixture } from '@/testkit/apiMachineTransport';
-import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1, ProjectSetupConsentFailureDetailsV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
@@ -1962,7 +1962,10 @@ describe('authenticated finite Project Action owner', () => {
         expect(h.post.mock.calls.filter(([url]) => String(url).endsWith('/project-trust/mutate'))).toEqual([]);
     });
 
-    it.each(['confirm', 'cancel', 'change'] as const)('uses the setup review for the admitted invocation (%s)', async decision => {
+    it.each([
+        ['confirm', 'here'], ['cancel', 'here'], ['change', 'here'],
+        ['confirm', 'on the computer'], ['cancel', 'on the computer'], ['change', 'on the computer'],
+    ] as const)('uses the setup review for the admitted invocation (%s, %s)', async (decision, place) => {
         const manifest = (command: string) => ({ version: 1, workspace: { setup: [{ kind: 'command', command }] } });
         const h = await harness(manifest('echo original'));
         const scope = { accountId: 'owner', machineId: 'machine' };
@@ -1977,9 +1980,22 @@ describe('authenticated finite Project Action owner', () => {
             inspectSetup: input => inspectProjectSetupFromRuntime({ ...input, runtime: h.runtime, ingress: h.context }),
         });
         let reviews = 0;
+        const finite = createFiniteActionWithCapturedRequester(h.runtime, h.context);
+        // The computer checks the App's confirmation again, against the review it makes itself.
+        const computer = createActionExecutor({ projectDefinitionAction, projectAction: finite });
         const executor = createActionExecutor({
             projectDefinitionAction,
-            projectAction: createFiniteActionWithCapturedRequester(h.runtime, h.context),
+            projectAction: place === 'here' ? finite : async ({ actionId, input, context }) => {
+                const invocation = projectExternalActionRequesterInvocationV1({ actionId,
+                    context: { ...context, actionCaller: context.actionCaller ?? { kind: 'host' } },
+                    account: { accountId: 'owner', serverId: h.address.serverId, serverIdentityId: h.address.serverId },
+                    target: { kind: 'machine', machineId: h.address.machineId } });
+                if (!invocation?.presentUserConfirmation) throw new Error('Expected the confirmation to go along');
+                const result = await computer.execute(actionId, input, { ...actor, actionCaller: { kind: 'host' },
+                    externalActionTarget: { kind: 'machine', machineId: h.address.machineId },
+                    presentUserConfirmation: invocation.presentUserConfirmation });
+                return result.ok ? result.result : result;
+            },
             presentUserActionConfirmation: async ({ preview }) => {
                 reviews++;
                 expect(preview).toMatchObject({ setupReview: { reviewedEffectDigest: expect.any(String) } });
@@ -1994,6 +2010,9 @@ describe('authenticated finite Project Action owner', () => {
             expect(reviews).toBe(1);
             if (decision === 'cancel') {
                 expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+                expect(h.operationRuntime.store.get(scope, 'operation')).toBeNull();
+            } else if (decision === 'change' && place === 'on the computer') {
+                expect(result).toMatchObject({ ok: false, errorCode: 'project_setup_effect_changed' });
                 expect(h.operationRuntime.store.get(scope, 'operation')).toBeNull();
             } else {
                 expect(result).toMatchObject({ ok: true, result: { operation: { operationId: 'operation' } } });

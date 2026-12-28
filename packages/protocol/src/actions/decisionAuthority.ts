@@ -128,8 +128,19 @@ export function computeActionReviewDigestV1(actionId: ActionId, review: Readonly
     // The inventory estimate can change. The reviewed service and its other consequences stay bound.
     if (volumeRemoval !== undefined) preview = { ...carried, deploymentReview: { ...deploymentReview, removal } };
   }
+  let actionArgs = review.actionArgs;
+  const setup = actionId === 'projects.prepare' ? readRecord(preview).setupReview : undefined;
+  if (setup !== undefined) {
+    // Confirming adds "these commands, this time" to the input. The review itself already binds these commands.
+    const withoutConfirmedSetup = (value: unknown): unknown => {
+      const { expectedEffectDigest, consentScope, ...input } = readRecord(value);
+      return consentScope === 'thisTime' && expectedEffectDigest === readRecord(setup).reviewedEffectDigest ? input : value;
+    };
+    actionArgs = withoutConfirmedSetup(actionArgs);
+    preview = { ...readRecord(preview), actionArgs: withoutConfirmedSetup(readRecord(preview).actionArgs) };
+  }
   return computeCanonicalDomainSeparatedDigest('action.present-user-review.v1', [actionId,
-    createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(review.actionArgs ?? null)),
+    createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(actionArgs ?? null)),
     createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(preview ?? null))]);
 }
 
