@@ -1861,6 +1861,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const headerEndInset = props.headerEndInsetPx
     ? ({ '--dce-ttop-end': `${props.headerEndInsetPx}px` } as CSSProperties)
     : undefined;
+  // Library Save keeps the same mounted form while the canvas and its controls switch layouts.
+  const renderEditor = (body: ReactNode) => (
+    <div ref={editorScope} className={`dce dce-${chrome}`} data-appearance={props.appearance}
+      data-main-page={chrome === 'touch' && mainPageOpen || undefined} data-focus={focus && !mainPageOpen ? 'on' : undefined}
+      style={headerEndInset}>
+      {body}
+      {!mainPageOpen ? librarySave : null}
+    </div>
+  );
   if (chrome === 'touch' && filling && !mainPageOpen) {
     return (
       <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance} style={headerEndInset}>
@@ -1924,9 +1933,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       const threadId = existing?.id ?? null;
       setThread({ threadId, openingThreadId: threadId, frameId, nodeId, at: null, audience: 'agent' });
     }
-    return (
-      <div ref={editorScope} className="dce dce-touch" data-appearance={props.appearance} data-main-page={mainPageOpen || undefined}
-        style={headerEndInset}>
+    return renderEditor(
+      <>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
         <DesignTouchTopBar title={props.title} onBack={props.onBack} backLabel={props.backLabel} onShare={shareNow && (() => shareNow())}
           onMore={mainPageOpen || quickBar || sheet || threadOpen ? undefined : openMore}
@@ -2059,7 +2067,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {sheet === 'layers' ? <DesignSheet label={say('plugins.design.ui.layers', 'Layers')} detent="large" onClose={() => setSheet(null)}>{layersBody}</DesignSheet> : null}
         {sheet === 'inspector' ? <DesignSheet label={say('plugins.design.ui.inspector', 'Inspector')} detent="large" onClose={() => setSheet(null)}>{inspectorBody}</DesignSheet> : null}
         {improveSheet}
-        {librarySave}
         {insertSurface}
         {assetImport}
         </> : null}
@@ -2069,7 +2076,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         {sheet === 'history' && props.history ? <DesignSheet label={say('plugins.design.ui.history', 'History')} detent="fit" onClose={() => setSheet(null)}>
           <DesignWorkHistory actions={props.history} frameId={activeFrameId} modeId={modeId} previewHost={historyPreviewHost} onRestored={() => setSheet(null)} />
         </DesignSheet> : null}
-      </div>
+      </>
     );
   }
 
@@ -2081,8 +2088,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     </div>
   </> : null;
 
-  return (
-    <div ref={editorScope} className={`dce dce-${chrome}`} data-focus={focus && !mainPageOpen ? 'on' : undefined} data-appearance={props.appearance} style={headerEndInset}>
+  return renderEditor(
+    <>
       <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
       {mainPageOpen ? null : figmaInput}
       {studio && (!focus || mainPageOpen) ? (
@@ -2439,10 +2446,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       )}
       {detailsFoot}
       {improveSheet}
-      {librarySave}
       {assetImport}
       </>}
-    </div>
+    </>
   );
 }
 

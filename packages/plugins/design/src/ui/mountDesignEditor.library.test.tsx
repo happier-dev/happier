@@ -25,6 +25,7 @@ import { FILL_TEMPLATE_HERO } from '../testkit/fillTemplate.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { designFramePlacements } from './editor/designWorkProjection.js';
 import { mountDesignEditor, type DesignOperationProgressV1 } from './mountDesignEditor.js';
+import { watchDesignAppearance } from './designAppearance.js';
 
 const emptyDiscussions = {
   v: 1,
@@ -100,6 +101,7 @@ async function mount(
       serverId: 'home',
       chrome: 'studio',
       libraryPresentation: ui.context,
+      appearanceSource: watchDesignAppearance({ ...ui.context, signal: lifetime.signal }),
       opened: {
         artifactId: 'work',
         revision: { headerVersion: 1, bodyVersion: 1 },
@@ -333,6 +335,51 @@ describe('Studio component library', () => {
     expect(host.querySelector('button[aria-label="Save to: My saved components"]')).not.toBeNull();
     expect(host.querySelector(librarySheet)?.textContent).toContain('AccessUnknown');
     expect(create).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the Library Save destination and entered names across both editor widths', async () => {
+    const { host } = await mount(createPricingWork(), async id => {
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [
+        { artifactId: 'first', access: 'owner', header: { title: 'First library' } },
+        { artifactId: 'second', access: 'owner', header: { title: 'Second library' } },
+      ], nextCursor: null };
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision: { headerVersion: 1, bodyVersion: 1 }, blocks: [] };
+      throw new Error(id);
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
+    await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
+    const sheet = () => host.querySelector(librarySheet)!;
+    const field = (label: string) => sheet().querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    const enter = (label: string, value: string) => act(async () => {
+      const input = field(label);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const resize = (width: number) => act(async () => {
+      vi.stubGlobal('innerWidth', width);
+      window.dispatchEvent(new Event('resize'));
+    });
+    await act(async () => sheet().querySelector<HTMLButtonElement>('button[aria-label^="Save to:"]')!.click());
+    await act(async () => [...sheet().querySelectorAll<HTMLButtonElement>('[role=radio]')]
+      .find(row => row.textContent?.includes('Second library'))!.click());
+    await enter('Name', 'Launch card');
+    await enter('Category', 'Campaign');
+    await resize(390);
+    expect(host.querySelector('.dce-touch')).not.toBeNull();
+    expect(sheet().querySelector('button[aria-label="Save to: Second library"]')).not.toBeNull();
+    expect(field('Name').value).toBe('Launch card');
+    expect(field('Category').value).toBe('Campaign');
+
+    await act(async () => button(sheet(), 'New library')!.click());
+    await enter('Library name', 'Launch assets');
+    await resize(1440);
+    expect(host.querySelector('.dce-studio')).not.toBeNull();
+    expect(field('Library name').value).toBe('Launch assets');
+    expect(field('Name').value).toBe('Launch card');
+    expect(field('Category').value).toBe('Campaign');
+    await act(async () => button(sheet(), 'Use existing library')!.click());
+    expect(sheet().querySelector('button[aria-label="Save to: Second library"]')).not.toBeNull();
   });
 
   it('saves a layer from the sandboxed Studio without native form submission', async () => {
