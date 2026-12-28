@@ -1044,6 +1044,58 @@ describe('PluginDetailGenericSettingsSection', () => {
         }
     });
 
+    it.each([false, true])('evaluates a disabledWhen-only feature on installed detail when enabled: %s', async (enabled) => {
+        const { PluginDetailView } = await import('./PluginDetailScreen');
+        const { getCachedServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const response = createDeferred<HomeDomainAnswer>();
+        const features = createRootLayoutFeaturesResponse({ features: {
+            sessions: { enabled: true, codeMode: { enabled } },
+        } });
+        const endpoint = {
+            ...SETTINGS_FIELDS[0]!,
+            availability: {
+                disabledWhen: { fact: 'host.feature', operator: 'enabled', value: 'sessions.codeMode' },
+                disabledReason: 'Code mode is enabled.',
+            },
+        } satisfies PluginProjectionEditableSettingField;
+        const projection = createProjection(1, [endpoint]);
+        await publishSettingsDeclaration(projection, true);
+        machinePluginSettingsGetMock.mockResolvedValue(settingsResult({}, []));
+        const installed = {
+            pluginId: PLUGIN_ID, title: 'Acme hooks', description: null, version: '1.0.0', enabled: true,
+            source: { kind: 'localPath', locator: '/fixture/plugin' },
+            install: { mode: 'managed', manifestVersion: '2' }, compatibility: { status: 'ready', diagnostics: [] }, diagnostics: [],
+        } satisfies import('../model/pluginMarketplaceModel').InstalledPluginEntry;
+        function Detail() {
+            const state = usePluginSettingsScreenState({ focused: false });
+            return <PluginDetailView pluginId={PLUGIN_ID} presentation="pane" state={{
+                ...state,
+                accountServerIdentityId: 'srv_settings', selectedServerIdentityId: 'srv_settings',
+                executionServerIdentityId: 'srv_settings', executionServerId: account.serverId, executionMachineId: 'machine-1',
+                daemonOperationsAvailable: true, isDaemonSettingsTargetCurrent: () => true,
+                installedPlugins: [installed], installedPluginById: new Map([[PLUGIN_ID, installed]]),
+                pluginProjectionV2: daemonProjection, pluginProjectionById: { [PLUGIN_ID]: projection },
+            }} />;
+        }
+        account.home.answer(account.serverId, '/v1/features', { select: () => response.promise });
+        account.home.answer(account.serverId, '/v1/features/authenticated', { select: () => response.promise });
+        resetServerFeaturesClientForTests();
+        try {
+            const screen = await renderScreen(<Detail />);
+            const field = () => screen.findByTestId(ENDPOINT_INPUT_ID);
+            expect(field()?.props.editable).toBe(false);
+            await act(async () => { response.resolve({ body: features }); });
+            await vi.waitFor(() => {
+                const snapshot = getCachedServerFeaturesSnapshot({ serverId: account.serverId });
+                expect(snapshot?.status === 'ready' && snapshot.features.features.sessions?.codeMode?.enabled).toBe(enabled);
+            });
+            await vi.waitFor(() => expect(field()?.props.editable).toBe(!enabled));
+            await screen.unmount();
+        } finally {
+            response.resolve({ body: features });
+        }
+    });
+
     it('summarises each section as a closed disclosure on a page about something else, and opens it on a save failure', async () => {
         machinePluginSettingsSetMock.mockResolvedValue(unsupportedSetResult);
         const disclosureId = `settings.plugins.detail.${PLUGIN_ID}.settings.${GROUP_ID}.disclosure`;

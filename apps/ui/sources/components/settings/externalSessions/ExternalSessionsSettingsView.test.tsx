@@ -262,7 +262,7 @@ function installSettingsBoundary(accountId: string, settings: Record<string, unk
     account.home.answer(account.serverId, '/v2/account/settings', { select: async (_input, request) => {
         const respondAfter = request.init?.method === 'POST' ? settingsWriteGate : null;
         if (request.init?.method === 'POST') {
-            settingsPosts(_input);
+            settingsPosts(accountId);
             if (rejectSettingsWrite) {
                 rejectSettingsWrite = false;
                 return { status: 503, body: { error: 'account_settings_unavailable' },
@@ -275,7 +275,9 @@ function installSettingsBoundary(accountId: string, settings: Record<string, unk
         const snapshot = AccountSettingsV2GetResponseSchema.parse(await snapshotResponse!.json());
         if (snapshot.content?.t === 'plain') rawAccountSettings = snapshot.content.v;
         settingsVersion = snapshot.version;
-        return { status: response.status, body: await response.json(), ...(respondAfter ? { respondAfter } : {}) };
+        const body = await response.json();
+        if (respondAfter) await respondAfter;
+        return { status: response.status, body };
     } });
 }
 
@@ -1153,8 +1155,9 @@ describe('ExternalSessionsSettingsView passive shell', () => {
         await screen.unmount();
     });
 
-    it('does not join a retired Account restart-follow write when the mounted Account changes', async () => {
+    it.each([false, true])('keeps the active Account restart-follow choice when the old write settles last: %s', async (oldWriteLast) => {
         const first = createDeferred<void>();
+        const second = createDeferred<void>();
         settingsWriteGate = first.promise;
         const { ExternalSessionsSettingsView } = await import('./ExternalSessionsSettingsView');
         const screen = await renderSettingsView(<ExternalSessionsSettingsView />);
@@ -1168,15 +1171,23 @@ describe('ExternalSessionsSettingsView passive shell', () => {
                 machines: effectBoundary.machines, settings: nextSettings }); });
             installSettingsBoundary('account-next', nextSettings);
             expect(toggle().props.value).toBe(false);
-            settingsWriteGate = null;
+            settingsWriteGate = second.promise;
             await act(async () => { toggle().props.onValueChange(true); });
-            await waitForHomeGovernance(() => expect(settingsPosts).toHaveBeenCalledTimes(2));
-            first.resolve();
+            await waitForHomeGovernance(() => expect(settingsPosts.mock.calls).toEqual([['account-1'], ['account-next']]));
+            expect(toggle().props.value).toBe(true);
+            (oldWriteLast ? second : first).resolve();
+            await flushHookEffects();
+            expect(toggle().props.value).toBe(true);
+            (oldWriteLast ? first : second).resolve();
             await flushHookEffects();
             expect(toggle().props.value).toBe(true);
             expect(effectBoundary.accountSettings.externalSessionsSettingsV1).toMatchObject({ keepPassivelyFollowingAfterRestart: true });
             expect(modalMock.spies.alertAsync).not.toHaveBeenCalled();
-        } finally { first.resolve(); await screen.unmount(); }
+        } finally {
+            first.resolve();
+            second.resolve();
+            await screen.unmount();
+        }
     });
 
     it('coalesces identical restore intents and recovers after a rejected account mutation', async () => {

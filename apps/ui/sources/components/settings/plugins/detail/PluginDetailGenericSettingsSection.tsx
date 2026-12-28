@@ -1130,13 +1130,11 @@ function PluginDetailHostFeaturePolicyBridge(props: Readonly<{
             : ({ scopeKind: 'runtime' } as const);
         return {
             ...props.policyContext,
-            isFeatureEnabled: (featureId: string) => isFeatureId(featureId)
-                && resolveRuntimeFeatureDecisionFromSnapshot({
-                    featureId,
-                    settings,
-                    snapshot,
-                    scope,
-                })?.state === 'enabled',
+            isFeatureEnabled: (featureId: string) => {
+                if (!isFeatureId(featureId)) return undefined;
+                const decision = resolveRuntimeFeatureDecisionFromSnapshot({ featureId, settings, snapshot, scope });
+                return decision && decision.state !== 'unknown' ? decision.state === 'enabled' : undefined;
+            },
         };
     }, [props.policyContext, runtimeSnapshot, scopedSnapshot, serverId, settings]);
     return <>{props.children(policyContext)}</>;
@@ -1189,7 +1187,8 @@ export function PluginDetailGenericSettingsSection(props: PluginDetailGenericSet
 
     if (accountGroups.length === 0 && daemonGroups.length === 0) return null;
     const needsHostFeaturePolicy = !props.policyContext?.isFeatureEnabled && groups.some((group) =>
-        group.fields.some((field) => expressionUsesHostFeature(field.availability?.when)),
+        group.fields.some((field) => expressionUsesHostFeature(field.availability?.when)
+            || expressionUsesHostFeature(field.availability?.disabledWhen)),
     );
     const renderSections = (policyContext: PluginUiPolicyEvaluationContext | undefined) => (
         <>
