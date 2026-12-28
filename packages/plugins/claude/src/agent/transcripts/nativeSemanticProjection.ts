@@ -1,3 +1,4 @@
+import { normalizeNativeAskUserQuestionAnswers } from '../permissions/askUserQuestion.js';
 import { readTranscriptPeerSenderV1 } from '@happier-dev/plugin-sdk/sessions';
 import { isAsyncSubagentLaunchToolResult } from '@happier-dev/plugin-sdk/sessions/subagents';
 import { readClaudeProviderIdentityValue, readClaudeTranscriptProviderSessionId } from '../../protocol/providerIdentity.js';
@@ -347,11 +348,17 @@ function readMessageContentParts(value: unknown, row: RawJSONLines, scriptResult
     if (type === 'tool_result') {
       const result = readClaudeNativeToolResultBlock(valuePart);
       const output = result ? withClaudeNativeToolResultMetadata(result.content, row) : undefined;
+      // Claude keeps the actual AskUserQuestion answers in the native tool metadata.
+      // Keep that metadata and expose the normalized answers on the existing result.
+      const native = row.toolUseResult ?? row.tool_use_result;
+      const answers = result && !result.isError && isRecord(native) && Array.isArray(native.questions)
+        ? normalizeNativeAskUserQuestionAnswers(native.questions, native.answers) : null;
       parts.push(result === null
         ? { kind: 'unsupported', source: 'tool_result' }
         : {
             kind: 'tool_result', callId: result.callId,
-            output: result.callId === scriptResultId ? { output } : output,
+            output: result.callId === scriptResultId ? { output }
+              : answers && isRecord(output) ? { ...output, answers } : output,
             ...(result.isError === undefined ? {} : { isError: result.isError }),
             ...(sidechainId ? { sidechainId } : {}),
           });

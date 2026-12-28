@@ -989,3 +989,34 @@ it.each([true, false])('records a Bash permission resolved in Claude (approved: 
       expect(vendor.readTerminalKeys()).toEqual(keysBeforeDecision);
     } finally { await session.dispose(); }
   }, true, 'app_and_terminal'));
+
+it('carries the choice from the native tool result into the existing Claude question row', () =>
+  withTerminal(async engine => {
+    const session = await openSession(engine, 'Ask which color to use');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const callId = 'toolu_native_color';
+      const question = 'Red or blue?';
+      const questions = [{ question, header: 'Color', multiSelect: false,
+        options: [{ label: 'Red', description: 'Warm color.' }, { label: 'Blue', description: 'Cool color.' }],
+      }];
+      await engine.vendor.replay([
+        { type: 'assistant', message: { role: 'assistant', content: [
+          { type: 'tool_use', id: callId, name: 'AskUserQuestion', input: { questions } },
+        ] } },
+        { type: 'user', message: { role: 'user', content: [
+          { type: 'tool_result', tool_use_id: callId,
+            content: 'Your questions have been answered: "Red or blue?"="Blue". You can now continue with these answers in mind.' },
+        ] }, toolUseResult: { questions, answers: { [question]: 'Blue' }, annotations: {} } },
+      ]);
+      await vi.waitFor(() => {
+        const content = session.readAppTranscriptSources().rows.flatMap(row => row.role === 'agent' ? row.content : []);
+        expect(content).toEqual(expect.arrayContaining([
+          expect.objectContaining({ type: 'tool-call', id: callId, name: 'AskUserQuestion' }),
+          expect.objectContaining({ type: 'tool-result', tool_use_id: callId,
+            content: expect.objectContaining({ answers: { [question]: ['Blue'] } }),
+          }),
+        ]));
+      });
+    } finally { await session.dispose(); }
+  }, true));
