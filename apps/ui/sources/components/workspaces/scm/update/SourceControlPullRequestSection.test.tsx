@@ -78,7 +78,53 @@ function createCapabilities(
     };
 }
 
+const providerComposeResponse = {
+    success: false,
+    result: 'opened_compose',
+    errorCode: 'REMOTE_AUTH_REQUIRED',
+    error: 'Sign in to GitHub',
+    nextAction: {
+        kind: 'openUrl',
+        purpose: 'compose',
+        url: 'https://github.com/acme/repo/compare/trunk...feature/pr',
+        allowedBaseUrl: 'https://github.com/acme/repo',
+        urlSafety: { allowedSchemes: ['https:'] },
+    },
+} as const satisfies ScmPullRequestOpenOrReuseResponse;
+
 describe('SourceControlPullRequestSection', () => {
+    it.each([
+        { response: providerComposeResponse, expectedUrl: providerComposeResponse.nextAction.url },
+        { response: { success: false, error: 'Permission denied', errorCode: 'REMOTE_REJECTED' }, expectedUrl: null },
+    ] satisfies Array<{ response: ScmPullRequestOpenOrReuseResponse; expectedUrl: string | null }>)(
+        'handles the provider response to Open or Create ($response.error)',
+        async ({ response, expectedUrl }) => {
+            const { SourceControlPullRequestSection } = await import('./SourceControlPullRequestSection');
+            const openUrl = vi.fn(async () => {});
+            const onRefresh = vi.fn(async () => {});
+            const screen = await renderScreen(
+                <SourceControlPullRequestSection
+                    theme={createThemeFixture() as unknown as SourceControlUpdateTheme}
+                    snapshot={createSnapshot()}
+                    onOpenOrReuse={vi.fn(async () => response)}
+                    onRefresh={onRefresh}
+                    openUrl={openUrl}
+                />,
+            );
+
+            await screen.pressByTestIdAsync('scm-pull-request-primary');
+
+            if (expectedUrl) {
+                expect(openUrl).toHaveBeenCalledWith(expectedUrl);
+                expect(onRefresh).toHaveBeenCalledTimes(1);
+            } else {
+                expect(openUrl).not.toHaveBeenCalled();
+                expect(onRefresh).not.toHaveBeenCalled();
+                expect(screen.getTextContent()).toContain(response.error);
+            }
+        },
+    );
+
     it('can transition from unavailable to available without changing hook order', async () => {
         const { SourceControlPullRequestSection } = await import('./SourceControlPullRequestSection');
         const theme = createThemeFixture() as unknown as SourceControlUpdateTheme;
@@ -104,7 +150,7 @@ describe('SourceControlPullRequestSection', () => {
         expect(screen.findByTestId('scm-pull-request-section')).toBeTruthy();
     });
 
-    it('executes backend default-branch remediation after confirmation', async () => {
+    it('opens the provider compose page after confirmed default-branch remediation', async () => {
         modalMock.spies.confirm.mockClear();
         const defaultBranchResponse = {
             success: false as const,
@@ -124,13 +170,10 @@ describe('SourceControlPullRequestSection', () => {
                 ahead: number;
             };
         };
-        const successResponse = {
-            success: true as const,
-            nextAction: { kind: 'none' as const },
-        } satisfies ScmPullRequestOpenOrReuseResponse;
+        const openUrl = vi.fn(async () => {});
         const onOpenOrReuse = vi.fn()
             .mockResolvedValueOnce(defaultBranchResponse)
-            .mockResolvedValueOnce(successResponse);
+            .mockResolvedValueOnce(providerComposeResponse);
         const onCreateFeatureBranch = vi.fn(async () => ({ success: true as const }));
         const onRefresh = vi.fn(async () => {});
         const { SourceControlPullRequestSection } = await import('./SourceControlPullRequestSection');
@@ -142,6 +185,7 @@ describe('SourceControlPullRequestSection', () => {
                 onOpenOrReuse={onOpenOrReuse}
                 onCreateFeatureBranch={onCreateFeatureBranch}
                 onRefresh={onRefresh}
+                openUrl={openUrl}
             />,
         );
 
@@ -157,6 +201,7 @@ describe('SourceControlPullRequestSection', () => {
             base: 'trunk',
             head: 'feature/trunk-ahead-2',
         });
+        expect(openUrl).toHaveBeenCalledWith(providerComposeResponse.nextAction.url);
         expect(onRefresh).toHaveBeenCalledTimes(1);
     });
 

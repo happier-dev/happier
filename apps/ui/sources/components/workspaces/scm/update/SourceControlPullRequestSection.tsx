@@ -2,13 +2,15 @@ import * as React from 'react';
 import { View } from 'react-native';
 import type {
     ScmBranchCreateResponse} from '@happier-dev/protocol/scm/branches';
-import type {
-    ScmFollowupAction,
-    ScmPullRequestOpenComposeResponse,
-    ScmPullRequestOpenOrReuseResponse,
+import {
+    ScmFollowupActionSchema,
+    type ScmFollowupAction,
+    type ScmPullRequestOpenComposeResponse,
+    type ScmPullRequestOpenOrReuseResponse,
 } from '@happier-dev/protocol/scm/pullRequests';
 
 import { Modal } from '@/modal';
+import { selectScmCreatePrResult } from '@/scm/pullRequests/selectScmCreatePrResult';
 import { useOpenResource } from '@/utils/url/openResource';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -19,6 +21,16 @@ import { SourceControlUpdateButton, SourceControlUpdateSection, type SourceContr
 import { resolveSourceControlPullRequestViewModel } from './resolveSourceControlPullRequestViewModel';
 import { validateScmFollowupOpenUrl } from './validateScmFollowupOpenUrl';
 import { isScmActionNotRun } from '@/sync/ops/scm/scmActionInvocation';
+
+function readOpenOrReuseFollowup(response: ScmPullRequestOpenOrReuseResponse) {
+    const followup = response.success ? response.nextAction : ScmFollowupActionSchema.safeParse(response.nextAction).data;
+    if (followup?.kind !== 'openUrl') return undefined;
+    if (response.success) return followup;
+    if (followup.purpose === 'compose' && selectScmCreatePrResult(response, true).kind === 'provider-page') {
+        return followup;
+    }
+    return undefined;
+}
 
 export function SourceControlPullRequestSection(props: Readonly<{
     theme: SourceControlUpdateTheme;
@@ -89,13 +101,12 @@ export function SourceControlPullRequestSection(props: Readonly<{
                 head: featureBranchName,
             });
             if (isScmActionNotRun(retry)) return true;
-            if (!retry.success) {
+            const followup = readOpenOrReuseFollowup(retry);
+            if (!retry.success && !followup) {
                 setError(readErrorMessage(retry));
                 return true;
             }
-            if (retry.nextAction.kind === 'openUrl') {
-                await openFollowup(retry.nextAction);
-            }
+            if (followup) await openFollowup(followup);
         }
         await props.onRefresh();
         return true;
@@ -118,16 +129,15 @@ export function SourceControlPullRequestSection(props: Readonly<{
                         head: action.headBranch,
                     });
                     if (isScmActionNotRun(response)) return;
-                    if (!response.success) {
+                    const followup = readOpenOrReuseFollowup(response);
+                    if (!response.success && !followup) {
                         if (await handleDefaultBranchRemediation(action, response)) {
                             return;
                         }
                         setError(readErrorMessage(response));
                         return;
                     }
-                    if (response.nextAction.kind === 'openUrl') {
-                        await openFollowup(response.nextAction);
-                    }
+                    if (followup) await openFollowup(followup);
                     await props.onRefresh();
                     return;
                 }
