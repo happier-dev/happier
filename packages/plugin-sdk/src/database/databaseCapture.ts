@@ -56,7 +56,7 @@ export const DatabaseCaptureSummaryV1Schema = z.strictObject({
     transactionId: optionalText, retryOf: optionalText, connectionId: optionalText,
 });
 export const DatabaseCaptureRepeatedQueryV1Schema = z.strictObject({
-    traceId: id, requestSpanId: id, shape: z.string(),
+    traceId: id, requestSpanId: id, shape: z.string(), shapeRef: z.optional(id),
     kind: DatabaseCaptureRepeatedQueryKindV1Schema,
     repetitionCount: count, totalDatabaseTimeMs: z.number(),
     observationIds: z.array(id), callsites: z.array(z.string()), explanation: z.string(),
@@ -100,12 +100,15 @@ export const DatabaseCaptureStatusResultV1Schema = z.union([DatabaseFailureV1Sch
         metrics: z.nullable(time), appLlmCost: z.nullable(time), exceptions: z.nullable(time), events: z.optional(z.nullable(time)),
     })),
 })]);
-const captureQueryView = z.discriminatedUnion('kind', [
+const captureQueryView = z.union([
     z.strictObject({ kind: z.literal('groups'), offset: z.optional(count) }),
     z.strictObject({ kind: z.literal('executions'), shape: z.nullable(z.string()) }),
+    z.strictObject({ kind: z.literal('executions'), shapeRef: id }),
 ]);
 const capturedQueryGroup = z.strictObject({
     shape: z.nullable(z.string()),
+    /** A retained observation identifying the full shape for this database selection. */
+    shapeRef: z.optional(id),
     calls: count,
     p95Ms: z.number(),
     executionsPerRequest: z.nullable(z.number()),

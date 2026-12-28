@@ -35,7 +35,8 @@ type QueryPage = Extract<DatabaseCaptureQueriesListResultV1, { ok: true }>;
 type QueryGroup = NonNullable<QueryPage['groups']>[number];
 type ExampleRequest = NonNullable<QueryGroup['exampleRequest']>;
 const emptyGroups: readonly QueryGroup[] = [];
-const groupKey = (group: QueryGroup) => JSON.stringify(group.shape);
+const statementKey = ({ shape, shapeRef }: Pick<QueryGroup, 'shape' | 'shapeRef'>) =>
+  JSON.stringify(shapeRef === undefined ? [shape] : [shapeRef, null]);
 const noCollapsedGroups: ReadonlySet<string> = new Set();
 
 function requestRoute(request: ExampleRequest | null) {
@@ -227,21 +228,21 @@ function CaptureQueryList({ selection, onDetailIsPageChange }: Readonly<{
   const loaded = React.useMemo(() => {
     if (!held) return newest;
     // An arrival may land between a snapshot and its finite continuation. Keep the first occurrence of each shape.
-    const accumulated = new Map(newest.map(group => [groupKey(group), group]));
+    const accumulated = new Map(newest.map(group => [statementKey(group), group]));
     for (const group of [...held.groups, ...(page?.groups ?? emptyGroups)]) {
-      const key = groupKey(group);
+      const key = statementKey(group);
       if (!accumulated.has(key)) accumulated.set(key, group);
     }
     return [...accumulated.values()];
   }, [held, newest, page]);
-  const selectedKey = opened && loaded.length > 0 ? groupKey(opened) : null;
+  const selectedKey = opened && loaded.length > 0 ? statementKey(opened) : null;
   if (opened && selectedKey === null) setOpened(null);
   // An arrival starts the list again at its newest page. The statement the person has open stays in it.
-  const groups = React.useMemo(() => opened && loaded.length > 0 && !loaded.some(group => groupKey(group) === groupKey(opened))
+  const groups = React.useMemo(() => opened && loaded.length > 0 && !loaded.some(group => statementKey(group) === statementKey(opened))
     ? [...loaded, opened] : loaded, [loaded, opened]);
-  const groupsByKey = React.useMemo(() => new Map(groups.map(group => [groupKey(group), group])), [groups]);
+  const groupsByKey = React.useMemo(() => new Map(groups.map(group => [statementKey(group), group])), [groups]);
   const open = React.useCallback((key: string | null) => setOpened(key === null ? null : groupsByKey.get(key) ?? null), [groupsByKey]);
-  const model = useHappierCollection({ items: groups, keyOf: groupKey, openKey: selectedKey, onOpenChange: open });
+  const model = useHappierCollection({ items: groups, keyOf: statementKey, openKey: selectedKey, onOpenChange: open });
   const label = t('plugins.database.capture.queries', 'Queries');
   const anatomy = React.useMemo<CollectionAnatomy<QueryGroup>>(() => {
     const title = (group: QueryGroup) => group.shape === null
@@ -358,13 +359,13 @@ function CaptureGroupDetail({ selection, group, isPage, onDetailIsPageChange }: 
     items: readonly DatabaseCaptureSummaryV1[];
   }> | null>(null);
   const [selected, setSelected] = React.useState<DatabaseCaptureSummaryV1 | null>(null);
-  const { shape } = group;
+  const { shape, shapeRef } = group;
   const before = history?.before;
   const input = React.useMemo(() => ({
     ...selection,
     page: { limit, ...(before ? { before } : {}) },
-    queryView: { kind: 'executions', shape },
-  }), [selection, before, shape]);
+    queryView: { kind: 'executions', ...(shapeRef === undefined ? { shape } : { shapeRef }) },
+  }), [selection, before, shape, shapeRef]);
   const { state, retry } = useCaptureRead(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, input);
   const page = state.kind === 'ready' ? state.value : null;
   const items = React.useMemo(() => history
@@ -386,7 +387,7 @@ function CaptureGroupDetail({ selection, group, isPage, onDetailIsPageChange }: 
   return <ScrollArea><Stack gap="large">
     {example ? <ContentInset>
       {/* The page's facts line already names the request. */}
-      <CaptureRequestDetail selection={selection} traceId={example.traceId} example={{ shape, spanId: example.spanId }} />
+      <CaptureRequestDetail selection={selection} traceId={example.traceId} example={{ shape, shapeRef, spanId: example.spanId }} />
     </ContentInset> : null}
     {statement ? <CodeBlock code={statement} language="sql" wrap
       copyLabel={t('plugins.database.insights.copyStatement', 'Copy statement')}
@@ -438,7 +439,7 @@ function CaptureQueryDetail({ selection, query }: Readonly<{
 function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
   selection: Selection;
   traceId: string;
-  example?: Readonly<{ shape: string | null; spanId: string }>;
+  example?: Pick<QueryGroup, 'shape' | 'shapeRef'> & Readonly<{ spanId: string }>;
 }>) {
   const t = usePluginTranslation();
   const { locale } = useSurfaceContext();
@@ -452,7 +453,8 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
     { duration: formatHappierDuration(ms, locale) });
   const findingGroup = example ? { surface: 'sheet' as const, accessibilityLabel: title } : { title };
   const repetitions = state.value.repeatedQueries.filter(query => query.kind === 'suspected_n_plus_one');
-  const findings = example ? repetitions.filter(query => query.shape === example.shape && query.requestSpanId === example.spanId)
+  const findings = example ? repetitions.filter(query => query.requestSpanId === example.spanId
+    && (example.shapeRef === undefined ? query.shape === example.shape : query.shapeRef === example.shapeRef))
     : repetitions;
   const countInRequest = (count: number | string) => t('plugins.database.capture.executionsInRequest', '{count} executions in this request',
     { count: formatHappierDataValue(count, locale) });
@@ -479,7 +481,7 @@ function CaptureRequestDetail({ selection, traceId, example }: Readonly<{
     {t('plugins.database.capture.noLikelyNPlusOne', 'No likely N+1 queries in this request')}
   </Text>;
   return <ItemGroup {...findingGroup}>
-    {findings.map(query => <Item key={JSON.stringify([query.requestSpanId, query.shape])}
+    {findings.map(query => <Item key={JSON.stringify([query.requestSpanId, statementKey(query)])}
       title={example ? countInRequest(query.repetitionCount) : `${displayDatabaseStatementShape(query.shape)} × ${query.repetitionCount}`}
       identifier={!example} subtitle={inDatabase(query.totalDatabaseTimeMs)} />)}
   </ItemGroup>;

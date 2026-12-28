@@ -7,7 +7,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev
 import { compactDatabaseFindingsMigration, createProductionFindingStore, databaseFindingMigration, databaseFindingRetention, productionFindingMigration, productionFindingRetention } from './productionFindingStore.js';
 import { createMetricStore, metricMigration, metricRetention, writeMetricPoints } from './metrics.js';
 import { captureUpsert, writeCaptureRows } from './writeRows.js';
-import { captureSummaryFields as summaryFields, sizedCapturePage } from './capturePage.js';
+import { captureQueryShapeRefSql, captureSummaryDisplayTextFields, captureSummaryFields as summaryFields, sizedCapturePage } from './capturePage.js';
 import { readCaptureQueryPage } from './captureQueries.js';
 import { costMigration, createCostStore } from './costs.js';
 import { worktreeMigration, createCaptureWorktrees, writeCaptureWorktree } from './worktrees.js';
@@ -68,8 +68,7 @@ const summaryUpsert = captureUpsert('captureSummaries', summaryWriteFields,
  `ON CONFLICT(worktree,id) DO UPDATE SET ${changingFields.map(field => `${field}=${summaryUpdateValue(field)}`).join(',')} WHERE ${changingFields.map(field => `${field} IS NOT ${summaryUpdateValue(field)}`).join(' OR ')}`);
 const detailUpsert = captureUpsert('captureDetails', ['id', 'worktree', 'at', 'body'],
  'ON CONFLICT(worktree,id) DO UPDATE SET at=excluded.at,body=excluded.body WHERE body IS NOT excluded.body');
-const summaryDisplayTextFields = ['shape', 'callsite'] as const;
-const summaryFreeTextFields = [...summaryDisplayTextFields, 'endpointRoute'] as const;
+const summaryFreeTextFields = [...captureSummaryDisplayTextFields, 'endpointRoute'] as const;
 const exceptionFreeTextFields = ['message', 'type', 'topFrame'] as const;
 const captureRetentionTables = [
  ...metricRetention,
@@ -197,17 +196,13 @@ function exceptionRecurrenceStatement(priorVersionCount: number): string {
 export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) {
  const metricStore = createMetricStore(queryPage);
  async function queryPage<T extends DaemonDatabaseRow>(statement: string, params: readonly DaemonDatabaseValue[],
-  requested: number, prefixLength?: number) {
+  requested: number) {
   let pageSize = requested;
   while (true) {
-   const pageParams = prefixLength === undefined ? [...params, pageSize] : [...params, pageSize, prefixLength];
-   try { return { rows: await db.query<T>(statement, pageParams), pageSize }; }
+   try { return { rows: await db.query<T>(statement, [...params, pageSize]), pageSize }; }
    catch (error) {
-    if (error === null || typeof error !== 'object' || !('code' in error) || error.code !== 'daemon_database_result_too_large') throw error;
-    // Preserve the prefix unless the host refuses even a single row with its metadata.
-    if (pageSize > 1) pageSize = Math.ceil(pageSize / 2);
-    else if (prefixLength) prefixLength = Math.floor(prefixLength / 2);
-    else throw error;
+    if (error === null || typeof error !== 'object' || !('code' in error) || error.code !== 'daemon_database_result_too_large' || pageSize === 1) throw error;
+    pageSize = Math.ceil(pageSize / 2);
    }
   }
  }
@@ -248,7 +243,7 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
  }
  const excludedServices = 'NOT EXISTS (SELECT 1 FROM json_each(?) excluded WHERE excluded.value IS captureSummaries.serviceName)';
  async function readSummaryPage<T extends Pick<CaptureSummary, 'id' | 'at'>>(input: CaptureListInput,
-  fields: readonly string[], includeLogs: boolean): Promise<{ items: readonly T[]; nextCursor: CaptureListInput['before'] }> {
+  fields: readonly string[], includeLogs: boolean, includeShapeRef = false): Promise<{ items: readonly T[]; nextCursor: CaptureListInput['before'] }> {
   const { predicates, params } = captureSummarySelection(input);
   const requested = Math.min(input.limit, limits.maximumResultRows);
   // Look ahead one summary within this read, without projecting its body.
@@ -256,39 +251,58 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
   const pageLimit = `?${params.length + (excludeServices ? 2 : 1)}`;
   const exclusion = excludeServices
    ? ` AND ${excludedServices}` : '';
-  const scoped = `SELECT ${fields.join(',')} FROM captureSummaries WHERE ${predicates.join(' AND ')}${exclusion}`;
+  const memberField = includeShapeRef && input.databaseMember !== undefined ? 'databaseMemberKey' : undefined;
+  const summaryColumns = memberField ? [...fields, memberField] : fields;
+  const scoped = `SELECT ${summaryColumns.join(',')} FROM captureSummaries WHERE ${predicates.join(' AND ')}${exclusion}`;
   const newest = `ORDER BY at DESC,id DESC LIMIT (${pageLimit} + 1)`;
   // Keep the kind index for each stream so recent spans cannot make a database page scan the worktree.
-  const candidates = input.kind === 'databaseActivity'
-   ? `WITH scoped AS NOT MATERIALIZED (${scoped}), candidates AS MATERIALIZED (
+  const candidateName = includeLogs || includeShapeRef ? 'summaryCandidates' : 'candidates';
+  let statement = input.kind === 'databaseActivity'
+   ? `WITH scoped AS NOT MATERIALIZED (${scoped}), ${candidateName} AS MATERIALIZED (
  SELECT * FROM (SELECT * FROM scoped WHERE kind = 'query' ${newest})
  UNION ALL
  SELECT * FROM (SELECT * FROM scoped WHERE kind = 'transaction' ${newest})
  ${newest}
  )`
-   : `WITH candidates AS MATERIALIZED (${scoped} ${newest})`;
-  // Only already-redacted retained bodies are projected, scoped by BOTH keys.
-  // substr works in Unicode code points, so the prefix cannot split UTF-8.
-  return includeLogs ? `${candidates}, selected AS (
- SELECT *, EXISTS (SELECT 1 FROM candidates LIMIT 1 OFFSET ${pageLimit}) AS hasOlder
- FROM candidates ORDER BY at DESC,id DESC LIMIT ${pageLimit}
-),
-logBodies AS MATERIALIZED (SELECT selected.*, CASE WHEN selected.kind = 'log' THEN
- (SELECT CAST(json_extract(body,'$.log.body') AS TEXT) FROM captureDetails WHERE worktree = selected.worktree AND id = selected.id)
- END AS logBody FROM selected),
-logPrefixes AS (SELECT *, substr(
- CASE WHEN instr(logBody,char(10)) > 0 THEN substr(logBody,1,instr(logBody,char(10))-1) ELSE logBody END,
- 1, ?) AS bodyPrefix FROM logBodies)
-SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
- CASE WHEN length(logBody) > length(bodyPrefix) THEN 1 ELSE 0 END AS bodyPrefixTruncated FROM logPrefixes ORDER BY at DESC,id DESC`
-   : candidates + sizedCapturePage(fields, pageLimit, 'at DESC,id DESC', summaryDisplayTextFields);
+   : `WITH ${candidateName} AS MATERIALIZED (${scoped} ${newest})`;
+  let summaries = candidateName;
+  if (includeLogs) {
+   // Project only already-redacted retained bodies within the selected worktree.
+   const prefixLength = Math.floor(limits.maximumResultBytes / 6);
+   statement += `, logBodies AS MATERIALIZED (
+ SELECT summary.*, CASE WHEN summary.kind = 'log' THEN
+  (SELECT CAST(json_extract(body,'$.log.body') AS TEXT) FROM captureDetails WHERE worktree = summary.worktree AND id = summary.id)
+ END AS logBody FROM summaryCandidates summary
+), logPrefixes AS (
+ SELECT *, substr(CASE WHEN instr(logBody,char(10)) > 0 THEN substr(logBody,1,instr(logBody,char(10))-1) ELSE logBody END,
+  1, ${prefixLength}) AS bodyPrefix FROM logBodies
+)`;
+   summaries = 'logPrefixes';
+  }
+  const projections = ['summary.*'];
+  const pageFields = [...fields];
+  if (includeLogs) {
+   projections.push('CASE WHEN length(logBody) > length(bodyPrefix) THEN 1 ELSE 0 END AS bodyPrefixTruncated');
+   pageFields.push('bodyPrefix', 'bodyPrefixTruncated');
+  }
+  if (includeShapeRef) {
+   const member = memberField ? `summary.${memberField}` : undefined;
+   projections.push(`CASE WHEN summary.kind = 'query' AND summary.shape IS NOT NULL THEN
+    ${captureQueryShapeRefSql('summary.shape', 'summary.worktree', member)} END AS shapeRef`);
+   pageFields.push('shapeRef');
+  }
+  if (summaries !== 'candidates') {
+   statement += `, candidates AS MATERIALIZED (SELECT ${projections.join(',')} FROM ${summaries} summary)`;
+  }
+  const displayFields = includeLogs ? [...captureSummaryDisplayTextFields, 'bodyPrefix'] : captureSummaryDisplayTextFields;
+  return statement + sizedCapturePage(pageFields, pageLimit, 'at DESC,id DESC', displayFields);
   };
   let statement: string;
   if (input.excludeServiceNames?.size) {
    const encoded = JSON.stringify([...input.excludeServiceNames]);
    const scoped = statementFor(true);
    const boundBytes = params.reduce<number>((bytes, value) => bytes + (typeof value === 'string' ? Buffer.byteLength(value) : 8),
-    16); // page row limit and either the result byte budget or log prefix length
+    16); // Page row limit and result byte budget.
    if (Buffer.byteLength(scoped) + Buffer.byteLength(encoded) + boundBytes <= limits.maximumInputBytes) {
     params.push(encoded);
     statement = scoped;
@@ -297,23 +311,19 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
     statement = statementFor(false);
    }
   } else statement = statementFor(false);
-  // A JSON-escaped code point can occupy six bytes. The host measures the actual page, including metadata.
-  const prefixLength = includeLogs ? Math.floor(limits.maximumResultBytes / 6) : undefined;
-  const page = includeLogs
-   ? (await queryPage(statement, params, requested, prefixLength)).rows
-   : await db.query(statement, [...params, requested, limits.maximumResultBytes]);
+  const page = await db.query(statement, [...params, requested, limits.maximumResultBytes]);
   // The table is produced only by this store; SQLite scalar decoding is the genuine boundary.
   const items = page.map(({ hasOlder: _hasOlder, ...summary }) => summary) as unknown as readonly T[];
   const last = items.at(-1);
   const nextCursor = last && page[0]?.hasOlder === 1 ? { at: last.at, id: last.id } : undefined;
   return { items, nextCursor };
  }
- async function listPage(input: CaptureListInput): Promise<{
-  items: readonly CaptureSummary[]; nextCursor: CaptureListInput['before'];
+ async function listPage(input: CaptureListInput, includeShapeRef = false): Promise<{
+  items: readonly CaptureTraceSummary[]; nextCursor: CaptureListInput['before'];
  }> {
   const includeLogs = (input.kind === undefined || input.kind === 'log') && input.spanKind === undefined;
   const fields = input.appLlmCalls ? [...summaryFields, 'serviceVersion', 'genAi'] : summaryFields;
-  const { items: summaries, nextCursor } = await readSummaryPage<CaptureSummary>(input, fields, includeLogs);
+  const { items: summaries, nextCursor } = await readSummaryPage<CaptureTraceSummary>(input, fields, includeLogs, includeShapeRef);
   if (input.appLlmCalls) {
    const calls = summaries as unknown as readonly (Omit<CaptureSummary, 'genAi'> & { genAi: string })[];
    return { items: calls.map(call => ({ ...call, genAi: JSON.parse(call.genAi) as DatabaseCaptureCostMetadataV1 })), nextCursor };
@@ -506,7 +516,8 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
    if (changed.size) publish([...changed.keys()], changed);
    return [...(changedTraceIds ?? [])];
   },
-  listPage,
+  listPage: (input: CaptureListInput) => listPage(input),
+  tracePage: (input: CaptureListInput & { traceId: string }) => listPage(input, true),
   listKeyFlowSpansPage(input: CaptureHttpSpanSelection & Pick<CaptureListInput, 'before'>) {
    return readSummaryPage<CaptureKeyFlowSpan>({ ...input, kind: 'span', spanKind: 2, limit: limits.maximumResultRows },
     keyFlowSpanFields, false);
@@ -888,6 +899,7 @@ export type CaptureSummary = Readonly<{
  parentSpanId?: string | null; spanKind?: number | null; serviceName?: string | null; severityNumber?: number | null; endpointMethod?: string | null; endpointRoute?: string | null; httpStatusCode?: number | null;
  statementKind?: 'select' | 'control' | 'other' | 'unknown' | null; parameterIdentity?: string | null; executionIdentity?: string | null; callsite?: string | null; transactionId?: string | null; retryOf?: string | null; connectionId?: string | null;
 }>;
+export type CaptureTraceSummary = CaptureSummary & Readonly<{ shapeRef?: string | null }>;
 /** Values here have already passed the canonical dialect's masking boundary. */
 export type CaptureSummaryEvent = CaptureSummary & Readonly<{ detail?: Readonly<Record<string, unknown>>; databaseMemberKey?: string;
  serviceVersion?: string }>;

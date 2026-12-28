@@ -1,5 +1,15 @@
 export const captureSummaryFields = ['id','worktree','kind','source','at','shape','traceId','spanId','durationMs','outcome','parentSpanId','spanKind','serviceName','endpointMethod','endpointRoute','httpStatusCode','statementKind','parameterIdentity','executionIdentity','callsite','transactionId','retryOf','connectionId','severityNumber'] as const;
 
+export const captureSummaryDisplayTextFields = ['shape', 'callsite'] as const;
+
+// Reuse a retained observation as the reference for an exact shape. The member
+// index supplies the oldest observation for both the group and its scoped trace.
+export function captureQueryShapeRefSql(shape: string, worktree: string, member?: string): string {
+ return `(SELECT shapeRow.id FROM captureSummaries shapeRow ${member === undefined ? 'INDEXED BY captureShape' : ''}
+  WHERE shapeRow.worktree = ${worktree} AND shapeRow.kind = 'query' AND shapeRow.shape = ${shape}
+  ${member === undefined ? '' : `AND shapeRow.databaseMemberKey = ${member} ORDER BY shapeRow.at,shapeRow.id`} LIMIT 1)`;
+}
+
 function encodedValueBytes(field: string): string {
  // A finite JS number needs at most 25 bytes: sign, 17 significant digits, point, exponent and exponent sign/digits.
  return `CASE WHEN typeof(${field}) IN ('integer', 'real') THEN 25 ELSE length(CAST(json_quote(${field}) AS BLOB)) END`;
@@ -17,12 +27,18 @@ export function sizedCapturePage(fields: readonly string[], pageLimit: string, o
  const budget = fittedFields.length === 0 ? '' : ', resultBudget(bytes) AS (VALUES (?))';
  const textBytes = fittedFields.map(encodedValueBytes).join(' + ');
  const share = `((${resultBudget} - pageBytes + ${textBytes}) / ${fittedFields.length})`;
+ const needsFit = (field: string) => `position = 1 AND pageBytes > ${resultBudget} AND ${encodedValueBytes(field)} > ${share}`;
  const projection = fields.map(field => {
+  if (field === 'bodyPrefixTruncated' && fittedFields.includes('bodyPrefix')) {
+   return `(${field} OR (${needsFit('bodyPrefix')})) AS ${field}`;
+  }
   if (!fittedFields.includes(field)) return field;
-  // Only the leading row can exceed the budget. Reserve JSON quotes and the
-  // ellipsis, then allow up to six encoded bytes per Unicode code point.
-  return `CASE WHEN position = 1 AND pageBytes > ${resultBudget} AND ${encodedValueBytes(field)} > ${share}
-   THEN substr(${field}, 1, max(0, (${share} - 5) / 6)) || '…' ELSE ${field} END AS ${field}`;
+  // Only the leading row can exceed the budget. Allow up to six encoded
+  // bytes per Unicode code point after reserving the JSON quotes and suffix.
+  const isLogPrefix = field === 'bodyPrefix';
+  const suffix = isLogPrefix ? '' : " || '…'";
+  return `CASE WHEN ${needsFit(field)}
+   THEN substr(${field}, 1, max(0, (${share} - ${isLogPrefix ? 2 : 5}) / 6))${suffix} ELSE ${field} END AS ${field}`;
  });
  return `, sized AS (
  SELECT *, row_number() OVER pageOrder AS position,

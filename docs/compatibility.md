@@ -781,6 +781,13 @@ daemons refuse the opt-in. The Environment collector path keeps its existing
 resource. These additions require matching 0.3 development builds for the new
 paths. Captured observations keep their existing storage format.
 
+Query groups and trace repetitions can carry a `shapeRef` backed by a retained
+observation. Workbench uses the reference to open executions in the selected
+database member even when the displayed SQL is shortened. The existing
+`shape` execution operand remains valid. An expired reference returns an
+empty page. Bundled 0.3 SDK, Telemetry and Workbench builds need to match
+because earlier strict readers reject the added field and selector.
+
 ## Own-server PostgreSQL statistics admission (unreleased 0.3)
 
 Home qualifies its signed database access as native statistics setup. This

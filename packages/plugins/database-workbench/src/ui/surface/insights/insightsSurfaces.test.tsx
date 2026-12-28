@@ -389,7 +389,7 @@ describe('Database Insights surfaces', () => {
       likelyNPlusOne: false, callsite: null, exampleRequest: null,
     });
     const linesGroup = {
-      ...group(selected), calls: 3, executionsPerRequest: 3, likelyNPlusOne: true,
+      ...group(selected), shapeRef: 'representative-query', calls: 3, executionsPerRequest: 3, likelyNPlusOne: true,
       exampleRequest: { traceId: selected.traceId, spanId: 'request', method: 'GET', route: '/invoices/:id' },
     };
     const cursor = { at: selected.at, id: selected.id };
@@ -455,7 +455,7 @@ describe('Database Insights surfaces', () => {
             return { ok: true, source, items: [], groups: [group(older)] };
           }
           if (JSON.stringify(view) === JSON.stringify({ kind: 'executions', shape: older.shape })) return { ok: true, source, items: [older] };
-          expect(view).toEqual({ kind: 'executions', shape: LINES });
+          expect(view).toEqual({ kind: 'executions', shapeRef: linesGroup.shapeRef });
           if (input.page?.before) {
             expect(input.page.before).toEqual(cursor);
             return { ok: true, source, items: [oldest] };
@@ -472,7 +472,7 @@ describe('Database Insights surfaces', () => {
           expect(request.input).toMatchObject({ traceId: selected.traceId });
           return { ok: true, source, traceId: selected.traceId, summaries: [selected], slowChildSpans: [], logCorrelations: [],
             findings: [finding, otherFinding],
-            repeatedQueries: [{ traceId: selected.traceId, requestSpanId: 'request', shape: LINES,
+            repeatedQueries: [{ traceId: selected.traceId, requestSpanId: 'request', shape: 'select …', shapeRef: linesGroup.shapeRef,
               kind: 'suspected_n_plus_one', repetitionCount: 3, totalDatabaseTimeMs: 9,
               observationIds: [selected.id], callsites: [], explanation: 'Different parameter values within one request',
               findingEvidenceIdentity: finding.evidenceIdentity },

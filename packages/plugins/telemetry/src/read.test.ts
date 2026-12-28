@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseRow, type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { createCaptureReader, observedEndpointErrorRate } from './read.js';
@@ -18,6 +19,60 @@ function query(id: string, parameterIdentity: string): CaptureEvent {
 }
 
 describe('selected capture reads through SQLite', () => {
+    it.each([false, true])('traces wide quoted SQL without merging different last aliases (database scoped: %s)', async (scoped) => {
+        const f = createCaptureSqliteFixture();
+        try {
+            for (const migration of captureMigrations) await migration.up(f.db);
+            const databaseMember = {
+                kind: 'worktree', accountId: 'account', installationId: 'installation', projectKey: 'project',
+                workspace: { serverId: 'home', workspaceId: 'workspace', machineId: 'machine', rootPath: '/project' },
+                source: { kind: 'service', serviceId: 'api', variable: 'DATABASE_URL' },
+            } as const;
+            const databaseMemberKey = createCanonicalJsonSigningInput(databaseMember);
+            const store = createCaptureStore({
+                ...f.db, async query<T extends DaemonDatabaseRow>(statement: string, params?: readonly DaemonDatabaseValue[]) {
+                    const rows = await f.db.query<T>(statement, params);
+                    if (Buffer.byteLength(JSON.stringify(rows)) - 2 > PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultBytes)
+                        throw Object.assign(new Error('Host result byte limit'), { code: 'daemon_database_result_too_large' });
+                    return rows;
+                },
+            }, () => {});
+            const normalize = createPostgresqlObservationNormalizer();
+            const projection = Array.from({ length: 128 }, () => `1 AS "${'a""'.repeat(30)}"`).join(', ');
+            await store.write([
+                root('request-a', 'trace-a', 1),
+                ...['a1', 'a2', 'b1', 'b2'].map((id, index) => {
+                    const { shape, statementKind } = normalize(`SELECT ${projection}, 1 AS "last_${id[0]}"`, {});
+                    return { ...query(id, id), shape, statementKind, at: 11 + index, databaseMemberKey };
+                }),
+            ]);
+            const stored = await f.db.query<{ tail: string }>(
+                "SELECT DISTINCT substr(shape,-8) AS tail FROM captureSummaries WHERE kind = 'query' ORDER BY tail");
+            expect(stored.map(row => row.tail)).toEqual(['"last_a"', '"last_b"']);
+            const trace = await createCaptureReader(store).trace({
+                worktree, traceId: 'trace-a', pageSize: 10, ...(scoped && { databaseMember }),
+            });
+            const wideRows = trace.summaries.filter(row => row.kind === 'query');
+            expect(wideRows.map(row => row.id)).toEqual(['b2', 'b1', 'a2', 'a1']);
+            expect(wideRows.every(row => row.shape?.endsWith('…'))).toBe(true);
+            expect(new Set(wideRows.map(row => row.shape)).size).toBe(1);
+            expect(trace.repeatedQueries.map(evidence => [evidence.repetitionCount, [...evidence.observationIds].sort()]).sort()).toEqual([
+                [2, ['a1', 'a2']], [2, ['b1', 'b2']],
+            ]);
+            if (scoped) {
+                const scope = { worktree, databaseMember, limit: 10 };
+                const head = await store.groupedQueries(scope, { kind: 'groups' });
+                const tail = await store.groupedQueries(scope, { kind: 'groups', offset: head.nextGroupOffset });
+                const groups = [...head.groups!, ...tail.groups!];
+                expect(groups.map(group => group.calls)).toEqual([2, 2]);
+                expect(new Set(groups.map(group => group.shape)).size).toBe(1);
+                expect(groups.map(group => group.shapeRef).sort()).toEqual(trace.repeatedQueries.map(row => row.shapeRef).sort());
+                const selected = await store.groupedQueries(scope, { kind: 'executions', shapeRef: groups[1]!.shapeRef! });
+                expect(selected.items.map(row => row.id)).toEqual(['b2']);
+            }
+        } finally { f.close(); }
+    });
+
     it('opens the exact SQL shape returned by groups even when its text cannot fit in the execution statement', async () => {
         const f = createCaptureSqliteFixture();
         try {
@@ -157,18 +212,19 @@ describe('selected capture reads through SQLite', () => {
             const scope = { worktree, databaseMember, limit: 1 };
             const groups = await reader.groupedQueries(scope, { kind: 'groups' });
             expect(groups).toEqual({ items: [], nextGroupOffset: 1, groups: [{
-                shape, calls: 3, p95Ms: 9, executionsPerRequest: 3, likelyNPlusOne: true, callsite: 'users.ts:42',
+                shape, shapeRef: expect.any(String), calls: 3, p95Ms: 9, executionsPerRequest: 3, likelyNPlusOne: true, callsite: 'users.ts:42',
                 exampleRequest: { traceId: 'trace-a', spanId: 'request-a', method: 'GET', route: '/users/:id' },
             }] });
             const unnamed = await reader.groupedQueries(scope, { kind: 'groups', offset: groups.nextGroupOffset });
             expect(unnamed.groups?.[0]).toMatchObject({ shape: null, p95Ms: 0, likelyNPlusOne: false });
             expect(unnamed.nextGroupOffset).toBeUndefined();
-            const head = await reader.groupedQueries(scope, { kind: 'executions', shape });
+            const executions = { kind: 'executions', shapeRef: groups.groups![0]!.shapeRef! } as const;
+            const head = await reader.groupedQueries(scope, executions);
             expect(head.nextCursor).toEqual({ at: 50, id: 'newest' });
-            const older = await reader.groupedQueries({ ...scope, before: head.nextCursor }, { kind: 'executions', shape });
+            const older = await reader.groupedQueries({ ...scope, before: head.nextCursor }, executions);
             expect(older.items).toMatchObject([{ id: 'wire', at: 11, durationMs: 9, shape, callsite: 'users.ts:42', statementKind: 'unknown' }]);
             expect(older.nextCursor).toEqual({ at: 11, id: 'wire' });
-            const last = await reader.groupedQueries({ ...scope, before: older.nextCursor }, { kind: 'executions', shape });
+            const last = await reader.groupedQueries({ ...scope, before: older.nextCursor }, executions);
             expect(last.items.map(row => row.id)).toEqual(['retry']);
             expect(last.nextCursor).toBeUndefined();
         } finally { f.close(); }

@@ -25,6 +25,7 @@ export interface DatabaseExecutionEvidence {
     executionIdentity?: string;
     retryOf?: string;
     shape: string | null;
+    shapeRef?: string;
     statementKind: 'select' | 'control' | 'other' | 'unknown';
     parameterIdentity?: string;
     durationMs: number;
@@ -35,6 +36,7 @@ export interface RepeatedQueryEvidence {
     traceId: string;
     requestSpanId: string;
     shape: string;
+    shapeRef?: string;
     kind: 'suspected_n_plus_one' | 'duplicate_work';
     repetitionCount: number;
     totalDatabaseTimeMs: number;
@@ -52,12 +54,12 @@ export interface AttributedDatabaseExecution extends LogicalDatabaseExecution {
     request: RequestSpanEvidence | undefined;
 }
 
-export function captureDatabaseExecutionEvidence(summary: DatabaseCaptureSummaryV1): DatabaseExecutionEvidence | undefined {
+export function captureDatabaseExecutionEvidence(summary: DatabaseCaptureSummaryV1, shapeRef?: string): DatabaseExecutionEvidence | undefined {
     if (summary.kind !== 'query' || summary.source === 'capture') return undefined;
     return { observationId: summary.id, source: summary.source,
         traceId: summary.traceId ?? undefined, spanId: summary.spanId ?? undefined,
         parentSpanId: summary.parentSpanId ?? undefined, executionIdentity: summary.executionIdentity ?? undefined,
-        retryOf: summary.retryOf ?? undefined, shape: summary.shape ?? null, statementKind: summary.statementKind ?? 'unknown',
+        retryOf: summary.retryOf ?? undefined, shape: summary.shape ?? null, shapeRef, statementKind: summary.statementKind ?? 'unknown',
         parameterIdentity: summary.parameterIdentity ?? undefined, durationMs: summary.durationMs ?? 0, callsite: summary.callsite ?? undefined,
     };
 }
@@ -95,6 +97,7 @@ export function correlateDatabaseExecutions(executions: readonly DatabaseExecuti
         first.evidence = {
             ...app, ...wire,
             shape: wire.shape ?? app.shape,
+            shapeRef: wire.shape === null ? app.shapeRef : wire.shapeRef,
             statementKind: wire.statementKind === 'unknown' ? app.statementKind : wire.statementKind,
             parameterIdentity: wire.parameterIdentity ?? app.parameterIdentity,
             callsite: app.callsite ?? wire.callsite,
@@ -250,20 +253,21 @@ requestRepetitions AS (
 
 /** Classify the same logical executions used by the grouped query read. */
 export function analyzeAttributedRequestQueries(executions: readonly AttributedDatabaseExecution[]): readonly RepeatedQueryEvidence[] {
-    const grouped = new Map<string, { request: RequestSpanEvidence; shape: string; executions: LogicalDatabaseExecution[] }>();
+    const grouped = new Map<string, { request: RequestSpanEvidence; shape: string; shapeRef?: string; executions: LogicalDatabaseExecution[] }>();
     for (const logical of executions) {
         const execution = logical.evidence;
         if (execution.statementKind !== repeatedSelect.statementKind || !execution.shape
             || (execution.retryOf ?? '') !== repeatedSelect.retryIdentity) continue;
         const request = logical.request;
         if (!request) continue;
-        const key = JSON.stringify([request.traceId, request.spanId, execution.shape]);
+        const { shape, shapeRef } = execution;
+        const key = JSON.stringify([request.traceId, request.spanId, shapeRef ?? null, shapeRef === undefined ? shape : null]);
         let group = grouped.get(key);
-        if (!group) { group = { request, shape: execution.shape, executions: [] }; grouped.set(key, group); }
+        if (!group) { group = { request, shape, shapeRef, executions: [] }; grouped.set(key, group); }
         group.executions.push(logical);
     }
     const result: RepeatedQueryEvidence[] = [];
-    for (const { request, shape, executions: group } of grouped.values()) {
+    for (const { request, shape, shapeRef, executions: group } of grouped.values()) {
         if (group.length < 2) continue;
         const parameterIdentities = new Set(group.map(item => item.evidence.parameterIdentity).filter(value => value !== undefined));
         const allParametersKnown = group.every(item => item.evidence.parameterIdentity !== undefined);
@@ -271,7 +275,7 @@ export function analyzeAttributedRequestQueries(executions: readonly AttributedD
         const kind = allParametersKnown && parameterIdentities.size < distinctParametersForSuspectedNPlusOne
             ? 'duplicate_work' : 'suspected_n_plus_one';
         result.push({
-            traceId: request.traceId, requestSpanId: request.spanId, shape, kind,
+            traceId: request.traceId, requestSpanId: request.spanId, shape, kind, ...(shapeRef === undefined ? {} : { shapeRef }),
             repetitionCount: group.length,
             totalDatabaseTimeMs: group.reduce((sum, item) => sum + item.evidence.durationMs, 0),
             observationIds: group.flatMap(item => item.observationIds),
