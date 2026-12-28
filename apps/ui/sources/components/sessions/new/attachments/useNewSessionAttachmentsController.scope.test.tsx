@@ -5,7 +5,7 @@ import type { HandleCreateSessionOptions } from '../hooks/useCreateNewSession';
 import { storage } from '@/sync/domains/state/storageStore';
 import { EMPTY_SCM_CAPABILITIES } from '@/scm/core/snapshotMappers';
 import { buildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
-import { act, createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { Modal } from '@/modal';
 import { resolveWorkspaceTargetForSessionFromState } from '@/sync/domains/session/resolveWorkspaceTargetForSessionFromState';
 import { useWorkspaceReviewCommentsDrafts } from '@/sync/store/hooks';
@@ -87,7 +87,7 @@ it('shares folder review drafts with the Session through reload, repository disc
     storage.getState().activateSessionLocalStateScope(activeScope);
     const promptStore = createNewSessionPromptStore('Check the workspace');
     const handleCreateSession = vi.fn<(options?: HandleCreateSessionOptions) => void>();
-    const response = Promise.withResolvers<unknown>();
+    const response = createDeferred<unknown>();
     machineRpc.mockImplementation(async (request: { method: string; serverId?: string }) => {
         if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT && request.serverId === targetServerId) return response.promise;
         return { success: false, errorCode: 'NOT_SUPPORTED' };
