@@ -246,6 +246,7 @@ const RoleDetail = React.memo(function RoleDetail(
     !entry.viewOnly &&
     entry.revision !== undefined;
   const roleForEdits = ownRole ? originalRole : role;
+  const instructionsText = readRoleInlineInstructionsV1(roleForEdits.instructions);
   // The crews that start somebody with it: deleting the role leaves them without one.
   const crewActions = useScopedCrewActions(undefined, ownRole);
   const crews = useCrewCollection(crewActions.api, ownRole && crewActions.ready);
@@ -456,9 +457,12 @@ const RoleDetail = React.memo(function RoleDetail(
         }
       >
         <RoleInstructionsField
-          value={readRoleInlineInstructionsV1(roleForEdits.instructions)}
-          onCommit={(text) => {
-            void commit({ instructions: replaceRoleInlineInstructionsV1(roleForEdits.instructions, text) });
+          value={instructionsText}
+          onCommit={(text, startedFrom) => {
+            if (ownRole && startedFrom !== instructionsText) {
+              return reportFailure({ ok: false, error: 'version_mismatch', errorCode: 'version_mismatch' });
+            }
+            return commit({ instructions: replaceRoleInlineInstructionsV1(roleForEdits.instructions, text) });
           }}
         />
       </ItemGroup>
@@ -645,7 +649,7 @@ function RolePreviewBlock(props: Readonly<{ block: string }>) {
  * pressing them. The stored text is exactly what the field holds; only the reading is structured.
  */
 function RoleInstructionsField(
-  props: Readonly<{ value: string; onCommit: (value: string) => void }>,
+  props: Readonly<{ value: string; onCommit: (value: string, startedFrom: string) => Promise<boolean> }>,
 ) {
   const { theme } = useUnistyles();
   const [editing, setEditing] = React.useState(false);
@@ -663,6 +667,7 @@ function RoleInstructionsField(
         autoFocus={editing}
         accessibilityLabel={t('roles.settings.instructionsTitle')}
         onCommit={props.onCommit}
+        onDraftChange={startEditing}
         onBlurred={stopEditing}
       />
     );

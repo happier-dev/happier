@@ -599,6 +599,29 @@ describe('Settings › Roles detail', () => {
                 .toBe(ownRole.secondOpinion);
         }
     });
+    it('keeps a shared instructions draft when newer instructions arrive before blur', async () => {
+        const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
+        const id = await sharedRole('edit');
+        const screen = await renderRole(id);
+        const field = () => screen.findByTestId('settings.roles.detail.instructions');
+        const draft = 'My instructions';
+        const newer = roleInstructionsFromTextV1('Newer shared instructions');
+        await screen.pressByTestIdAsync('settings.roles.detail.instructions.read');
+        await act(async () => { field()!.props.onChangeText(draft); });
+
+        await act(async () => { await saveRole({ name: 'Updated shared role', instructions: newer }, id); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Updated shared role'));
+        const revision = home.artifacts.read(id)!.bodyVersion;
+
+        await act(async () => { field()!.props.onBlur(); });
+        expect(storedRole(id).instructions).toEqual(newer);
+        expect(alert).toHaveBeenCalledWith('roles.settings.saveFailed', 'artifacts.browser.conflict.title');
+        expect(field()?.props.value).toBe(draft);
+
+        await act(async () => { field()!.props.onBlur(); });
+        expect(home.artifacts.read(id)!.bodyVersion).toBe(revision);
+        expect(field()?.props.value).toBe(draft);
+    });
     it('replaces shared instruction text while preserving the original references and the reader override', async () => {
         const id = await sharedRole('edit');
         const reference = { kind: 'reference', scope: 'user_prompt', id: 'checklist-entry', enabled: true,
@@ -719,7 +742,7 @@ describe('Settings › Roles detail', () => {
         await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(`/settings/roles/${created.id}`));
         expect(storedRole(created.id).name).toBe('Payments reviewer');
     });
-    it('names the unreachable Home when the instructions write loses its connection', async () => {
+    it('names the unreachable Home and keeps the instructions draft when a write loses its connection', async () => {
         const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
         const screen = await renderRole();
         await screen.pressByTestIdAsync('settings.roles.detail.instructions.read');
@@ -732,6 +755,7 @@ describe('Settings › Roles detail', () => {
         expect(write).toHaveBeenCalled();
         expect(alert).toHaveBeenCalledWith('roles.settings.saveFailed', 'settingsPlugins.targetSelection.unreachableThisHome');
         expect(storedRole().instructions).toEqual(ownRole.instructions);
+        expect(screen.findByTestId('settings.roles.detail.instructions')?.props.value).toBe('Instructions edited offline');
     });
     it('says the Home cannot be reached when a new role is not saved, and keeps the draft', async () => {
         const { apiSocket } = await import('@/sync/api/session/apiSocket');
