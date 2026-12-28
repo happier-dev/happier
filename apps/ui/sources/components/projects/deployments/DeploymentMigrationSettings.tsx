@@ -29,6 +29,7 @@ export function DeploymentMigrationSettings(props: Readonly<{
   const [opened, setOpened] = React.useState<Readonly<{
     environment: DeploymentEnvironmentReadDetailV1['environment']; policy: Policy }> | null>(null);
   const editingCommand = opened !== null;
+  const [reviewed, setReviewed] = React.useState<typeof change.outcome>(null);
   const [service, setService] = React.useState(policy?.migration?.service ?? '');
   const [argv, setArgv] = React.useState(policy?.migration?.argv.join('\n') ?? '');
   const [pending, setPending] = React.useState(policy?.migration?.pendingCheck?.argv.join('\n') ?? '');
@@ -62,7 +63,7 @@ export function DeploymentMigrationSettings(props: Readonly<{
   };
   // Repeating a refused revision can only be refused again: reviewing the latest changes leaves the draft and reads them.
   const banner = change.outcome?.kind === 'refused' && change.outcome.code === 'deployment_conflict'
-    ? { ...change.banner, retry: async () => { setOpened(null); editing?.onChanged(); } } : change.banner;
+    ? { ...change.banner, retry: async () => { setReviewed(change.outcome); setOpened(null); editing?.onChanged(); } } : change.banner;
   return <><ItemGroup testID={id} title={t('projects.deployments.settingsSections.migrationTitle')}
     description={t('projects.deployments.settingsSections.migrationBody')}
     action={editing && !editingCommand ? <SectionActionButton testID={`${id}.edit`}
@@ -103,7 +104,7 @@ export function DeploymentMigrationSettings(props: Readonly<{
       {policy.migration && editing ? <Item testID={`${id}.remove`} title={t('common.remove')} disabled={change.running}
         onPress={() => { void change.press(() => editing.actions.updateEnvironment(props.detail.environment, { ownServer: { migration: null } })); }} /> : null}
     </>}
-    {change.outcome && editing ? <DeployOutcomeBanner controller={banner}
+    {change.outcome && change.outcome !== reviewed && editing ? <DeployOutcomeBanner controller={banner}
       machine={props.controllerMachineName} copy="setting" /> : null}
   </ItemGroup>
   {/* A form of sheet rows ends after its sheet: its one primary, then a quiet Cancel (R2-D15 ruling). */}

@@ -519,6 +519,8 @@ it.each(['plain', 'e2ee'] as const)('saves and removes a literal candidate migra
     expect(screen.findByTestId(`${prefix}.argv.input`)).toBeNull();
     expect(screen.getTextContent()).toContain('migrate · --newer');
     expect(onChanged).toHaveBeenCalledTimes(refreshed + 1);
+    // The conflict is settled: its button must not be left to throw away the next draft.
+    expect(screen.findByTestId('project-deployments.outcome.refused.other')).toBeNull();
     await screen.pressByTestIdAsync(`${prefix}.edit`);
     expect(screen.findHostByTestId(`${prefix}.argv.input`)!.props.value).toBe('migrate\n--newer');
     await screen.pressByTestIdAsync(`${prefix}.cancel`);
