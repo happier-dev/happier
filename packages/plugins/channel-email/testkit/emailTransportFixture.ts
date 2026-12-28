@@ -37,6 +37,9 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
   const connectionReadRequests: string[] = [];
   const fetchRequests: string[] = [];
   let refs = ['opaque-incoming'];
+  // Mail set after a batch was listed is newer: a checkpoint skips only the batch it was issued for.
+  let position = 1;
+  let listed = false;
   let forceNotFound = false;
   let retainedCatalog: ReturnType<PluginTestkit['readTargetedContributionFixture']> | undefined;
   let ambiguous = false;
@@ -54,8 +57,10 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
     list: transportAction('listSince', async input => {
       const { checkpoint } = EmailTransportListSinceInputV1Schema.parse(input);
       const consumed = checkpoint !== null && typeof checkpoint === 'object' && 'position' in checkpoint
-        && checkpoint.position === 1;
-      return { kind: 'batch', refs: consumed ? [] : refs, checkpointAfterBatch: { position: consumed || refs.length > 0 ? 1 : 0 } };
+        && checkpoint.position === position;
+      if (consumed || refs.length === 0) return { kind: 'batch', refs: [], checkpointAfterBatch: { position: consumed ? position : position - 1 } };
+      listed = true;
+      return { kind: 'batch', refs, checkpointAfterBatch: { position } };
     }),
     fetch: transportAction('fetchRaw', async (input): Promise<JsonValue> => {
       if (fetchFailure !== undefined) throw fetchFailure;
@@ -214,7 +219,7 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
     setAmbiguous(value: boolean) { ambiguous = value; }, replaceFetched(raw: Uint8Array) { lookupOverride = raw; },
     setFetchFailure(error: unknown) { fetchFailure = error; },
     setSubmitFailure(error: unknown) { submitFailure = error; },
-    setMessages(values: readonly (readonly [string, Uint8Array])[]) { for (const [ref, raw] of values) messages.set(ref, raw); refs = values.map(([ref]) => ref); },
+    setMessages(values: readonly (readonly [string, Uint8Array])[]) { for (const [ref, raw] of values) messages.set(ref, raw); refs = values.map(([ref]) => ref); if (listed) position += 1; listed = false; },
     addMessage(ref: string, raw: Uint8Array) { messages.set(ref, raw); },
     setNotFound() { forceNotFound = true; },
     loseNextSettlement() { loseSettlement = true; },
