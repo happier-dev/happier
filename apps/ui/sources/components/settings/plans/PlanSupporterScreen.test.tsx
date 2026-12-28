@@ -2333,11 +2333,12 @@ describe('PlanSupporterScreen', () => {
     it('saves the shown card as an SVG on the web and adds it to Google Wallet through the save link', async () => {
         respond = () => Response.json({ ...freeOnCloud([]), contributor: { number: 1, since: '2026-11-29T00:00:00.000Z' }, walletAvailable: { apple: true, google: true } });
         const walletPosts: unknown[] = [];
+        const issued = createDeferred<Response>();
         setRuntimeFetch(async (input, init) => {
             const url = String(input);
             if (url.endsWith('/v1/supporter/wallet/google') && init?.method === 'POST') {
                 walletPosts.push(JSON.parse(String(init.body)));
-                return Response.json({ saveUrl: 'https://pay.google.com/gp/v/save/example' });
+                return issued.promise;
             }
             if (url.replace(/\?.*$/, '').endsWith('/v1/account/plan')) return respond();
             if (url.includes('/v2/sessions/leaving')) return leaving();
@@ -2374,9 +2375,14 @@ describe('PlanSupporterScreen', () => {
 
             expect(screen.findAllByTestId('plan-pass-wallet-apple').length).toBeGreaterThan(0);
             await screen.pressByTestIdAsync('plan-pass-wallet-google');
-            await flush();
+            expect(screen.root.findAllByType('a').filter((link) => link.props.href === 'https://pay.google.com/gp/v/save/example')).toHaveLength(0);
+            await act(async () => { issued.resolve(Response.json({ saveUrl: 'https://pay.google.com/gp/v/save/example' })); });
+            const links = screen.root.findAllByType('a').filter((link) => link.props.href === 'https://pay.google.com/gp/v/save/example');
+            expect(links).toHaveLength(1);
+            expect(links[0]!.props).toMatchObject({ target: '_blank', rel: 'noopener noreferrer' });
+            expect(screen.findAllByTestId('plan-pass-wallet-google')).toHaveLength(0);
             expect(walletPosts).toEqual([{ card: 'contributor' }]);
-            expect(openBrowser).toHaveBeenCalledExactlyOnceWith('https://pay.google.com/gp/v/save/example');
+            expect(openBrowser).not.toHaveBeenCalled();
             expect(screen.findAllByTestId('plan-pass-export-error')).toHaveLength(0);
         } finally {
             createObjectURL.mockRestore();
