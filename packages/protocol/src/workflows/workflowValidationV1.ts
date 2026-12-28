@@ -46,12 +46,13 @@ import {
 } from './workflowReferenceV1.js';
 import { readWorkflowWorkspaceProducerRef } from './workflowWorkspaceV1.js';
 import { readWorkflowMetricSeriesValueTypeV1 } from './workflowMetricSeriesV1.js';
-import { createWorkflowResultFieldLocator, findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
+import { createWorkflowResultFieldLocator, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
 import { projectWorkflowBlockResultFields, readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowRoleV1Schema } from '../prompts/roles/rolesV1.js';
 import { MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
 import { readWorkflowStepInputIndexV1 } from './workflowComposerDocumentV1.js';
+import { listWorkflowActionTextInputIndexesV1 } from './workflowActionTextV1.js';
 import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
 import { projectActionWorkflowSelectionInputV1, readActionWorkflowTargetInputFieldV1 } from '../actions/executor/agentStartAdmission.js';
@@ -440,16 +441,18 @@ function resolveReferenceScope(state: WalkState, scope: WorkflowReferenceScope):
   };
 }
 
-function validateClosedResultField(state: WalkState, reference: WorkflowValueReference, path: string, blockId?: string): void {
+function validateClosedResultField(
+  state: WalkState, reference: WorkflowValueReference, path: string, blockId?: string, requireResultPath = false,
+): void {
   const location = state.locateResultField(reference);
   if (location === null) return;
   const declared = state.closedResultFields.get(location.producerBlockId);
-  // A Report must resolve its path. Other consumers can handle an absent result.
-  const reportProducer = path === '/finalOutput' && declared === undefined
-    ? findWorkflowBlock(state.definition, location.producerBlockId) : null;
+  // Reports and required Action values must resolve their paths into an Agent result.
+  const producer = requireResultPath && declared === undefined
+    ? getWorkflowDraftBlockIndex(state.definition).blocksById.get(location.producerBlockId) : undefined;
   if ((declared !== undefined && !declared.has(location.field))
-    || (reportProducer?.kind === 'step' && reportProducer.imageInputs === undefined
-      && resolveWorkflowStepResultContractV1(reportProducer).kind === 'text')) {
+    || (producer?.kind === 'step' && producer.imageInputs === undefined
+      && resolveWorkflowStepResultContractV1(producer).kind === 'text')) {
     state.issues.push(issue(
       'missing_reference',
       joinPath(path, 'path', location.pathIndex),
@@ -464,7 +467,7 @@ function validateValueReference(
   reference: WorkflowValueReference,
   path: string,
   blockId: string | undefined,
-  options?: Readonly<{ allowUnrunProducer?: boolean; allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean; allowMetricSeriesRange?: boolean; allowProducerSession?: boolean; conversationProducer?: boolean }>,
+  options?: Readonly<{ allowUnrunProducer?: boolean; allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean; allowMetricSeriesRange?: boolean; allowProducerSession?: boolean; conversationProducer?: boolean; requireResultPath?: boolean }>,
 ): void {
   if (reference.kind === 'result' && reference.optional === true && !options?.allowOptionalResult) {
     state.issues.push(issue('invalid_reference_scope', path, 'Optional results require an Agent input, an entire Action field, or an observation fingerprint.', blockId));
@@ -623,7 +626,9 @@ function validateValueReference(
           return;
         }
       }
-      if (reference.kind === 'result') validateClosedResultField(state, reference, path, blockId);
+      if (reference.kind === 'result') {
+        validateClosedResultField(state, reference, path, blockId, options?.requireResultPath === true && !reference.optional);
+      }
       const handlerStart = state.handlerStarts.get(resolved.level);
       if (workflowProducerMayNotHaveRunV1(sourcePosition, handlerStart)
         && !options?.allowUnrunProducer && !state.levels.some(level => level.availableProducers?.has(reference.producer.blockId))) {
@@ -937,7 +942,8 @@ function validateNonAgentLeaf(
           joinPath(path, 'input', field, ...(key === null ? [] : [binding.kind === 'object' ? 'fields' : 'items', key])), leaf.id,
           { allowOptionalResult: leaf.kind === 'action' && key === null,
             allowSessionContext: leaf.kind === 'action', allowStructuredTriggerEvent: leaf.kind === 'action',
-            allowMetricSeriesRange: leaf.kind === 'action', allowProducerSession: leaf.kind === 'action' });
+            allowMetricSeriesRange: leaf.kind === 'action', allowProducerSession: leaf.kind === 'action',
+            requireResultPath: leaf.kind === 'action' });
       }
     });
   }
@@ -951,11 +957,12 @@ function validateActionTextBinding(
   blockId: string,
 ): void {
   const invalidBindings = new Map<number, WorkflowValidationIssue>();
+  const usedBindings = new Set(listWorkflowActionTextInputIndexesV1(binding.document));
   binding.input.forEach((reference, index) => {
     if (reference.kind === 'origin_session_id') return;
     const issueCount = state.issues.length;
     validateValueReference(state, reference, joinPath(path, 'input', index), blockId,
-      { allowSessionContext: true, allowProducerSession: true });
+      { allowSessionContext: true, allowProducerSession: true, requireResultPath: usedBindings.has(index) });
     const bindingIssue = state.issues[issueCount];
     if (bindingIssue) invalidBindings.set(index, bindingIssue);
   });
@@ -1418,7 +1425,7 @@ function validateFinalOutput(state: WalkState, definition: WorkflowDefinitionV1)
       ));
     return;
   }
-  validateClosedResultField(state, finalOutput, path);
+  validateClosedResultField(state, finalOutput, path, undefined, true);
 }
 
 export type ValidateWorkflowDefinitionOptions = Readonly<{

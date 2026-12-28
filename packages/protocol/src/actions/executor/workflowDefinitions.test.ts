@@ -35,7 +35,7 @@ const definition = WorkflowDefinitionV1Schema.parse({ version: 1,
   blocks: [{ kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
 });
 
-describe('positional Workflow cleanup authoring', () => {
+describe('Workflow definition Save validation', () => {
   const producer = { kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] },
     result: { kind: 'text' } } as const;
   const cleanup = { kind: 'wait', id: 'cleanup', document: { text: 'Clean up', references: [], attachments: [] } } as const;
@@ -61,8 +61,8 @@ describe('positional Workflow cleanup authoring', () => {
           row = { artifactId, header, body, ownerAccountId: 'account', access: 'owner',
             revision: { headerVersion: 1, bodyVersion: 1 } };
         },
-        update: async ({ header, body }) => {
-          const revision = { headerVersion: 2, bodyVersion: 2 };
+        update: async ({ header, body, expectedRevision }) => {
+          const revision = { headerVersion: expectedRevision.headerVersion + 1, bodyVersion: expectedRevision.bodyVersion + 1 };
           row = { ...row!, header, body, revision };
           return { ok: true, revision };
         },
@@ -85,6 +85,46 @@ describe('positional Workflow cleanup authoring', () => {
     expect(await create(grouped)).toMatchObject({ definitionId });
     expect(await execute({ actionId: 'workflow.definition.get', input: { definitionId }, context }))
       .toMatchObject({ definition: { blocks: grouped.blocks, observationFingerprint: grouped.observationFingerprint } });
+  });
+
+  it('refuses Save after switching an Agent result with a required downstream Action field to Text', async () => {
+    const { execute, stored } = harness();
+    const context = { surface: 'ui' } as const;
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const agent = {
+      kind: 'step', id: 'check', document: { text: 'Write a summary', references: [], attachments: [] },
+      result: { kind: 'json', schema: { type: 'object', properties: { summary: { type: 'string' } },
+        required: ['summary'], additionalProperties: false } },
+    } as const;
+    const reference = { kind: 'result', producer: { blockId: agent.id, scope: { kind: 'current' } }, path: ['summary'] } as const;
+    const notify = { kind: 'action', id: 'notify', actionId: 'notifications.notify_me', input: { message: reference } } as const;
+    const candidate = { ...definition, blocks: [agent, notify] };
+    expect(await execute({ actionId: 'workflow.definition.create',
+      input: { definitionId, metadata, definition: candidate }, context })).toMatchObject({ definitionId, revision });
+
+    const textAgent = { ...agent, result: { kind: 'text' } } as const;
+    const stale = { ...candidate, blocks: [textAgent, notify] };
+    expect(await execute({ actionId: 'workflow.definition.update',
+      input: { definitionId, metadata, definition: stale, expectedRevision: revision }, context })).toMatchObject({
+      ok: false, errorCode: 'invalid_input', details: { issues: [
+        { code: 'missing_reference', path: '/blocks/1/input/message/path/0', blockId: 'notify', severity: 'error' },
+      ] },
+    });
+    expect(stored()?.revision).toEqual(revision);
+
+    const validResults = [
+      { block: textAgent, binding: { ...reference, optional: true } },
+      { block: textAgent, binding: { ...reference, path: [] } },
+      { block: { ...textAgent, decisionMode: { kind: 'yesno' } }, binding: { ...reference, path: ['value'] } },
+      { block: { ...textAgent, imageInputs: [] }, binding: { ...reference, path: ['value'] } },
+      { block: { kind: 'code', id: agent.id, code: 'return { summary: "Ready" };', input: [] }, binding: reference },
+    ];
+    for (const { block, binding } of validResults) {
+      expect(await execute({ actionId: 'workflow.definition.update', context, input: {
+        definitionId, metadata, expectedRevision: stored()!.revision,
+        definition: { ...candidate, blocks: [block, { ...notify, input: { message: binding } }] },
+      } })).toMatchObject({ definitionId });
+    }
   });
 
   it('refuses update without overwriting the openable revision', async () => {
