@@ -83,9 +83,11 @@ it.each([
     });
     const app = fastify();
     const events: string[] = [];
+    let shownConfirmation: string | undefined;
     const verifiedName = 'Verified certificate holder';
     terminal.confirm.mockImplementation(async question => {
       if (scenario.operation !== 'disconnect') expect(question).toContain(verifiedName);
+      shownConfirmation = question;
       events.push('review');
       return scenario.allow;
     });
@@ -135,6 +137,9 @@ it.each([
         : scenario.operation === 'disconnect' ? [...(yes.length ? [] : ['review']), 'disconnect']
         : ['preview', ...(!yes.length && (scenario.policy === 'ask' || scenario.policy === 'default') ? ['review'] : []), ...(scenario.allow ? ['claim'] : [])];
       expect(events).toEqual(expectedEvents);
+      if (scenario.operation === 'disconnect' && !yes.length) {
+        expect(shownConfirmation).toMatch(/a Home allowing certificate enrollment.+could create a new Account/i);
+      }
       const envelope = JSON.parse(output.text());
       if ('isLastRoute' in scenario) expect(envelope).toMatchObject({ ok: false, error: { code: 'last_login_method' } });
       else if ('losesClaimAcknowledgement' in scenario) expect(envelope).toMatchObject({ ok: false, error: { code: 'outcome_unknown' } });

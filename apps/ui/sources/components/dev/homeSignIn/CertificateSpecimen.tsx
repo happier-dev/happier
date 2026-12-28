@@ -14,6 +14,8 @@ import {
 } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import type { HomeSettingsRead } from '@/hooks/home/useHomeSettings';
 
+import { DeviceCertificateSpecimen } from './DeviceCertificateSpecimen';
+
 export type CertificateSpecimenScene = 'new' | 'on' | 'restart' | 'locked';
 
 const MTLS = 'HAPPIER_FEATURE_AUTH_MTLS__';
@@ -109,6 +111,7 @@ export function CertificateSpecimen(props: Readonly<{ viewer: 'edit' | 'view'; s
             <HomeCertificateReachContext.Provider value={reach}>
                 <HomeSignInPlatformsSection context={context} home={home} />
             </HomeCertificateReachContext.Provider>
+            <DeviceCertificateSpecimen />
         </ItemList>
     );
 }

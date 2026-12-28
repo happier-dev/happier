@@ -75,3 +75,23 @@ it('promises no certificate in use when the saved one has expired too', async ()
     expect(text).toContain('Your certificate has expired');
     expect(text).not.toContain('stays in use');
 });
+
+it('shows device certificate states on the certificate development page', async () => {
+    const { default: CertificateDevScreen } = await import('@/app/(app)/dev/certificate');
+    const page = await renderScreen(<CertificateDevScreen />);
+    try {
+        expect(page.findHostByTestId('device-certificate.none.choose')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.checking.card.cancel')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.saved.card.options')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.expired.card')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.refused.failure')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.invalid-file.choose-another')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.wrong-password.password')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.shared.card')).not.toBeNull();
+        expect(page.getTextContent()).toContain('Research Home');
+        expect(page.findHostByTestId('device-certificate.managed.card')).not.toBeNull();
+        expect(page.findHostByTestId('device-certificate.managed.card.options')).toBeNull();
+    } finally {
+        await page.unmount();
+    }
+});
