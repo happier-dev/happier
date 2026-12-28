@@ -40,10 +40,12 @@ export function applyTranscriptAccountActorMetadata(
         && previous.accountId === next.accountId
         && previous.accessibility === next.accessibility
         && (previous.profile === next.profile || (previous.profile && next.profile
+            && previous.profile.name === next.profile.name
             && previous.profile.firstName === next.profile.firstName
             && previous.profile.lastName === next.profile.lastName
             && previous.profile.username === next.profile.username
-            && previous.profile.avatarUrl === next.profile.avatarUrl))) return false;
+            && previous.profile.avatarUrl === next.profile.avatarUrl
+            && previous.profile.supporter === next.profile.supporter))) return false;
     target.accountActor = next;
     return true;
 }

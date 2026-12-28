@@ -387,6 +387,35 @@ describe('runSessionMessagesPagePipeline', () => {
         expect(decryptMessages).toHaveBeenCalledTimes(1);
     });
 
+    it('shows a changed supporter ring and name on a row that is otherwise unchanged', async () => {
+        const row = buildEncryptedApiMessage({ id: 'actor-ring', seq: 1 });
+        const sessionReceivedMessages = new Map<string, Map<string, number>>();
+        const decryptMessages = vi.fn(async (rows: SessionMessageV1[]) => rows.map((item) => buildTextContent(item)));
+        const base = { name: 'Alice', firstName: 'Alice', lastName: null, username: 'alice', avatarUrl: null };
+        const refresh = async (profile: typeof base & { supporter?: true }) => {
+            await runSessionMessagesPagePipeline({
+                sessionId: 's1', serverId: 'home-a', purpose: 'initial',
+                page: { direction: 'initial', requestPath: '/messages', scope: 'main' },
+                lifecyclePolicy: 'suppress',
+                getSessionEncryption: sessionEncryptionGetter({ decryptMessages }),
+                request: async () => Response.json({ messages: [{ ...row, accountActor: { v: 1, accountId: 'alice', profile } }] }),
+                sessionReceivedMessages,
+                applyMessages: (sessionId, messages) => storage.getState().applyMessages(sessionId, messages),
+                applyMessageMetadata: (sessionId, metadataUpdates) => storage.getState().applyMessages(sessionId, [], { metadataUpdates }),
+                log: { log: () => {} },
+            });
+            return Object.values(storage.getState().sessionMessages.s1.messagesById)[0]!;
+        };
+        storage.getState().applySessions([createSessionFixture({ id: 's1' })]);
+        expect((await refresh(base)).accountActor?.profile).not.toHaveProperty('supporter');
+        const withRing = await refresh({ ...base, supporter: true });
+        expect(withRing.accountActor?.profile).toMatchObject({ supporter: true });
+        expect(await refresh({ ...base, supporter: true })).toBe(withRing);
+        expect((await refresh(base)).accountActor?.profile).not.toHaveProperty('supporter');
+        expect((await refresh({ ...base, name: 'Alice Moss' })).accountActor?.profile).toMatchObject({ name: 'Alice Moss' });
+        expect(decryptMessages).toHaveBeenCalledTimes(1);
+    });
+
     it('does not rediscover the known absence of thinking while refreshing transcript metadata', () => {
         storage.getState().applySessions([createSessionFixture({ id: 'metadata-store' })]);
         storage.getState().applyMessages('metadata-store', [{
