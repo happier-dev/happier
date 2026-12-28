@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { openAccountScopedBlobCiphertext } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -6,6 +7,8 @@ import { join, resolve } from 'node:path';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createTestAuth } from '../../src/testkit/auth';
+import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
+import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
@@ -25,47 +28,6 @@ type SpawnResponse = {
 function asRecord(value: unknown): UnknownRecord | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   return value as UnknownRecord;
-}
-
-function getNumber(record: UnknownRecord, key: string): number {
-  const value = record[key];
-  if (typeof value !== 'number') {
-    throw new Error(`Expected numeric ${key}`);
-  }
-  return value;
-}
-
-async function writeAccountSettings(params: Readonly<{
-  baseUrl: string;
-  token: string;
-  settings: Record<string, unknown>;
-}>): Promise<number> {
-  const getRes = await fetch(`${params.baseUrl}/v1/account/settings`, {
-    headers: { Authorization: `Bearer ${params.token}` },
-  });
-  expect(getRes.ok).toBe(true);
-  const getJson: unknown = await getRes.json().catch(() => null);
-  const getRow = asRecord(getJson);
-  if (!getRow) throw new Error('Expected account settings response object');
-  const settingsVersion = getNumber(getRow, 'settingsVersion');
-
-  const postRes = await fetch(`${params.baseUrl}/v1/account/settings`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${params.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      settings: JSON.stringify(params.settings),
-      expectedVersion: settingsVersion,
-    }),
-  });
-  expect(postRes.ok).toBe(true);
-  const postJson: unknown = await postRes.json().catch(() => null);
-  const postRow = asRecord(postJson);
-  if (!postRow) throw new Error('Expected account settings write response object');
-  expect(postRow.success).toBe(true);
-  return getNumber(postRow, 'version');
 }
 
 async function spawnClaudeSession(params: Readonly<{
@@ -227,9 +189,15 @@ describe('core e2e: daemon spawn account settings version hints', () => {
       env: daemonEnv,
     });
 
-    const settingsVersion = await writeAccountSettings({
-      baseUrl: server.baseUrl,
+    const account = { baseUrl: server.baseUrl, token: auth.token };
+    const material = resolveCliAccountScopedCryptoMaterial({
       token: auth.token,
+      encryption: { type: 'legacy', secret: auth.accountSigningSeed },
+    });
+    const settingsVersion = await upsertEncryptedAccountSettingsV2({
+      ...account,
+      material,
+      writePolicy: await readEncryptedAccountWritePolicy(account),
       settings: {
         schemaVersion: 2,
         codingPromptBehaviorV1: {
@@ -254,9 +222,15 @@ describe('core e2e: daemon spawn account settings version hints', () => {
     expect(cache.settingsVersion).toBe(settingsVersion);
     const settingsContent = asRecord(cache.settingsContent);
     if (!settingsContent) throw new Error('Expected cached settingsContent object');
-    expect(settingsContent.t).toBe('encrypted');
-    const cachedSettings = asRecord(JSON.parse(String(settingsContent.c)) as unknown);
-    if (!cachedSettings) throw new Error('Expected cached account settings JSON');
+    if (settingsContent.t !== 'encrypted' || typeof settingsContent.c !== 'string') {
+      throw new Error('Expected encrypted cached Account settings');
+    }
+    const cachedSettings = asRecord(openAccountScopedBlobCiphertext({
+      kind: 'account_settings',
+      material,
+      ciphertext: settingsContent.c,
+    })?.value);
+    if (!cachedSettings) throw new Error('Expected decryptable cached Account settings');
     expect(cachedSettings.codingPromptBehaviorV1).toEqual({
       v: 1,
       sessionTitleUpdates: 'disabled',
