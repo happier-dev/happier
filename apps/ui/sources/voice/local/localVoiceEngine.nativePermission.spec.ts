@@ -334,6 +334,72 @@ describe('native Voice permission input', () => {
     } finally { playback?.(); await lifecycle.stop(controlSessionId); }
   });
 
+  it.each(['goes on', 'is stopped'] as const)('holds a question at the first sound of the person, and counts it as read only at its end (%s)', async outcome => {
+    const storage = await getStorage();
+    const { settings } = storage.getState();
+    const config = readLocalConversationVoiceSettings(settings.voice);
+    storage.__setState({ settings: { ...settings, voice: { ...settings.voice,
+      providerId: 'local_conversation', canApproveRequests: true, executionMachine: { mode: 'fixed', machineId: 'machine-1' },
+      welcome: { ...settings.voice.welcome, enabled: false },
+      providers: { ...settings.voice.providers,
+        'happier.voice.google/google-cloud-tts': { schemaVersion: 2, config: {
+          voiceName: 'en-US-Wavenet-D', languageCode: 'en-US', format: 'mp3', speakingRate: 1, pitch: 0 } },
+        local_conversation: { schemaVersion: 1,
+          config: { ...config, conversationMode: 'agent', agent: { ...config.agent, prewarmOnConnect: false },
+            handsFree: { ...config.handsFree, enabled: true }, stt: { ...config.stt, provider: 'device' },
+            tts: { ...config.tts, provider: 'happier.voice.google/google-cloud-tts', autoSpeakReplies: true, bargeInEnabled: true } } } },
+    } } });
+    speechRecStart.mockImplementation(() => emitSpeechRecEvent('audiostart'));
+    speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+    const { createLocalConversationVoiceAdapter } = await import('@/voice/adapters/localConversation/localConversationAdapter');
+    const { registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
+    const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
+    const { setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
+    const { voiceAgentSessions } = await import('@/voice/agent/voiceAgentSessions');
+    const { sendLocalVoiceAgentTextUpdate } = await import('./localVoiceEngine');
+    registerVoiceAdapters([createLocalConversationVoiceAdapter()]);
+    const lifecycle = createVoiceSessionLifecycleController();
+    setVoiceSessionLifecycleController(lifecycle);
+    lifecycle.setConfiguredProviderId('local_conversation');
+    await lifecycle.toggle({ serverId: localVoiceHomeId, sessionId: 's1' });
+    const controlSessionId = lifecycle.getSnapshot().sessionId!;
+    const playback = localVoiceSpeechOutputBoundary.holdNextPlayback('encoded');
+    const { setPaused, stop } = localVoiceSpeechOutputBoundary.encodedAudio;
+    const readClock = Date.now.bind(Date);
+    let clock: { mockRestore(): void } | undefined;
+    try {
+      await voiceAgentSessions.ensureRunning(controlSessionId);
+      setPaused.mockClear();
+      stop.mockClear();
+      const read = vi.fn();
+      await sendLocalVoiceAgentTextUpdate(controlSessionId, Object.assign(
+        () => ({ text: 'Ready to send the travel form to after@example.test. Yes or no?', continuesPersonTurn: false }),
+        { exact: { signal: new AbortController().signal, heard: read, shownOnCard: vi.fn() } },
+      ));
+      await playback.started;
+      await vi.waitFor(() => expect(lifecycle.getSnapshot().mode).toBe('speaking'));
+      clock = vi.spyOn(Date, 'now').mockImplementation(() => readClock() + 5_000);
+      emitSpeechRecEvent('speechstart');
+      expect(setPaused.mock.calls).toEqual([[true]]);
+      expect(read).not.toHaveBeenCalled();
+      const hear = (transcript: string) => emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript, confidence: 0.9 }] });
+      if (outcome === 'goes on') {
+        hear('ready to send the travel form');
+        await vi.waitFor(() => expect(setPaused.mock.calls).toEqual([[true], [false]]));
+        expect(read).not.toHaveBeenCalled();
+        expect(stop).not.toHaveBeenCalled();
+        playback();
+        await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+      } else {
+        hear('wait please change the date of the first trip to Tuesday');
+        await vi.waitFor(() => expect(stop).toHaveBeenCalled());
+        playback();
+        await flushMicrotasks(50);
+        expect(read).not.toHaveBeenCalled();
+      }
+    } finally { clock?.mockRestore(); playback(); await lifecycle.stop(controlSessionId); }
+  });
+
   it.each([false, true])('retains a delayed native permission transcript without replacing newer Say playback (announcement waits: %s)', async announcementWaits => {
     const storage = await getStorage();
     const state = storage.getState();

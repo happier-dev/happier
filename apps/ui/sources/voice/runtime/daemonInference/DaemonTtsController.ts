@@ -6,7 +6,7 @@ import {
     createTtsPlaybackController,
     type TtsChunk,
 } from '@/voice/output/TtsController';
-import { createVoicePlaybackController, type VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
+import { createVoicePlaybackController, registerNestedPlayback, type VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 
 import {
@@ -135,13 +135,7 @@ export class DaemonTtsController {
                 return;
             }
             const stop = () => abortController.abort();
-            clearStopper = params.registerPlaybackStopper.registerTarget?.({
-                stop,
-                beginCandidate: playback.beginInterruptionCandidate,
-                resolveCandidate: resolution => {
-                    if (resolution === 'false_alarm') playback.resolveInterruptionCandidate(resolution);
-                },
-            }) ?? params.registerPlaybackStopper(stop);
+            clearStopper = registerNestedPlayback(params.registerPlaybackStopper, playback, stop);
 
             if (abortController.signal.aborted) {
                 return;

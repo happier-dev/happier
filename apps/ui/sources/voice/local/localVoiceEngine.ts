@@ -31,7 +31,7 @@ import { VoiceRunStopUnconfirmedError } from '@/voice/runtime/execution/voiceRun
 import { speakAssistantText } from '@/voice/output/speakAssistantText';
 import { localVoiceTtsController } from '@/voice/backends/tts/localVoiceTtsController';
 import { resolveVoiceNetworkTimeoutMs } from '@/voice/runtime/fetchWithTimeout';
-import { createVoicePlaybackController } from '@/voice/runtime/playback/VoicePlaybackController';
+import { createVoicePlaybackController, type VoicePlaybackTarget } from '@/voice/runtime/playback/VoicePlaybackController';
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
 import { createVoiceBargeInController } from '@/voice/runtime/machine/voiceBargeInController';
@@ -1103,7 +1103,11 @@ async function readNativeTurnMessage(
     await speakAssistantText({
       sessionId, text, settings: captureAttempt.settings,
       networkTimeoutMs: resolveVoiceNetworkTimeoutMs(config?.networkTimeoutMs, 15_000),
-      registerPlaybackStopper: stopper => registerPlaybackStopper(() => { interrupted = true; stopper(); }),
+      registerPlaybackStopper: Object.assign(
+        (stopper: () => void) => registerPlaybackStopper(() => { interrupted = true; stopper(); }),
+        { registerTarget: registerPlaybackStopper.registerTarget && ((target: VoicePlaybackTarget) =>
+          registerPlaybackStopper.registerTarget!({ ...target, stop: () => { interrupted = true; target.stop(); } })) },
+      ),
       onSpeaking: () => {
         if (!isCurrent() || spoken) return;
         spoken = true;

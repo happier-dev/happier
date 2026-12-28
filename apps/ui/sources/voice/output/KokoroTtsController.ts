@@ -1,4 +1,4 @@
-import { createVoicePlaybackController, type VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
+import { createVoicePlaybackController, registerNestedPlayback, type VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 import { playAudioBytesWithStopper } from '@/voice/output/playAudioBytesWithStopper';
 import { streamKokoroWavSentences } from '@/voice/kokoro/runtime/synthesizeKokoroWav';
 import { isKokoroRuntimeSupported } from '@/voice/kokoro/runtime/kokoroSupport';
@@ -28,7 +28,7 @@ export async function speakKokoroText(opts: {
   };
 
   try {
-    clearStopper = opts.registerPlaybackStopper(() => {
+    clearStopper = registerNestedPlayback(opts.registerPlaybackStopper, playback, () => {
       try {
         controller.abort();
       } catch {

@@ -16,7 +16,7 @@ import { guessAudioMimeType } from '@/voice/input/guessAudioMimeType';
 import { playAudioBytesWithStopper } from '@/voice/output/playAudioBytesWithStopper';
 import type { VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { bundledSpeechDaemonClient } from '@/voice/credentials/bundledSpeechClient';
-import { createVoicePlaybackController, type VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
+import { createVoicePlaybackController, registerNestedPlayback, type VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 
 type BundledSpeechClient = Pick<typeof bundledSpeechDaemonClient, 'transcribe' | 'synthesize'>
   & Partial<Pick<typeof bundledSpeechDaemonClient, 'fetchCatalog' | 'bindOperation'>>;
@@ -202,7 +202,7 @@ export function createBundledSpeechRuntime(input: Readonly<{
 
       let clearStopper = () => {};
       try {
-        clearStopper = params.registerPlaybackStopper(stop);
+        clearStopper = registerNestedPlayback(params.registerPlaybackStopper, playback, stop);
         if (abortController.signal.aborted) return;
         let playbackStarted = false;
         let nextAudio: ReturnType<typeof synthesize> | undefined;

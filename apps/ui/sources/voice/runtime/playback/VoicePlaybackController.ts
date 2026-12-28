@@ -31,6 +31,22 @@ export type VoicePlaybackController = Readonly<{
     setWaitingCue: (since: number | null, play: (register: VoicePlaybackStopperRegistrar) => Promise<void>) => Promise<void>;
 }>;
 
+/** Lets the outer owner hold, resume and stop speech that plays through its own `playback`. */
+export function registerNestedPlayback(
+    register: VoicePlaybackStopperRegistrar,
+    playback: Pick<VoicePlaybackController, 'beginInterruptionCandidate' | 'resolveInterruptionCandidate'>,
+    stop: () => void,
+): () => void {
+    return register.registerTarget?.({
+        stop,
+        beginCandidate: playback.beginInterruptionCandidate,
+        // A confirmed interruption arrives as `stop`.
+        resolveCandidate: resolution => {
+            if (resolution === 'false_alarm') playback.resolveInterruptionCandidate(resolution);
+        },
+    }) ?? register(stop);
+}
+
 /** An answer that comes about this soon after the person stopped needs no sound. */
 const WAITING_CUE_AFTER_MS = 1_500;
 const WAITING_CUE_AGAIN_MS = 4_000;
