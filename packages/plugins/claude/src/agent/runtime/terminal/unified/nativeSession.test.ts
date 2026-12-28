@@ -117,13 +117,9 @@ describe('openClaudeNativeUnifiedTerminalSession', () => {
       const defaultMode = await hook.onPermissionHook({ ...toolCall, tool_use_id: 'tool-3', permission_mode: 'default' });
       expect(defaultMode?.hookSpecificOutput?.permissionDecision).toBeUndefined();
       const approval = await hook.onPermissionHook({ ...toolCall, hook_event_name: 'PermissionRequest', tool_use_id: 'tool-1' });
-      if (tool === 'Edit') {
-        expect(requestDecision).toHaveBeenCalledWith(expect.objectContaining({ toolName: tool, input, toolCallId: 'tool-1' }), expect.anything());
-      } else {
-        expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({
-          subject: { kind: 'tool', name: tool, input, toolCallId: 'tool-1' },
-        }), expect.anything());
-      }
+      expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({
+        subject: { kind: 'tool', name: tool, input, toolCallId: 'tool-1' },
+      }), expect.anything());
       expect(approval?.hookSpecificOutput?.decision?.behavior).toBe('deny');
     } finally {
       await operations.disposeProviderSession('test_complete');
