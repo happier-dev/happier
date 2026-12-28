@@ -15,7 +15,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { readContributedActionReviewV1 } from '@happier-dev/protocol/actions/contributedActionReviewV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { presentPluginActionApprovalDescription } from '@/sync/domains/plugins/ui/actionPresentation';
-import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, FRIENDS_REMOVE_ACTION_ID_V1, REGISTRY_SOURCE_DELETE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, FRIENDS_REMOVE_ACTION_ID_V1, isWorkspaceSyncConflictResolveActionIdV1, REGISTRY_SOURCE_DELETE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1, HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { readShownProviderAddressChangeV1 } from '@happier-dev/protocol/providers/connections/v1';
 import { readShownDetectedProviderV1 } from '@happier-dev/protocol/providers/detection/v1';
@@ -416,7 +416,7 @@ function describeRequesterAppWorkflowStart(input: ActionApprovalPresentationInpu
 /** What a yes to a Sync conflict does: whose version replaces which, by the machines this device can name. */
 export function readWorkspaceSyncConflictReview(input: Pick<ActionApprovalPresentationInput, 'actionId' | 'actionArgs'>): Readonly<{
     path: string; consequence: string; summary: string }> | null {
-    if (input.actionId !== 'workspace.sync.conflict.resolve') return null;
+    if (!isWorkspaceSyncConflictResolveActionIdV1(input.actionId)) return null;
     const parsed = WorkspaceSyncConflictResolutionV1Schema.safeParse(input.actionArgs);
     if (!parsed.success) return null;
     const { path, source, strategy, targets } = parsed.data;
@@ -431,8 +431,10 @@ export function readWorkspaceSyncConflictReview(input: Pick<ActionApprovalPresen
     // Folders on one machine are told apart by their own names.
     const oneMachine = new Set(folders.map(folder => folder.machineName)).size < folders.length;
     const [from = null, ...to] = folders.map(folder => folder.machineName && (oneMachine ? joinHappierFacts(folder.name, folder.machineName) : folder.machineName));
-    const consequence = t('workspaceSync.resolve.approvalConsequence', { source: from,
-        targets: to.every(name => name !== null) ? to.join(', ') : null });
+    const destinations = to.every(name => name !== null) ? to.join(', ') : null;
+    const consequence = source.expected.kind === 'missing'
+        ? t('workspaceSync.resolve.approvalRemoval', { targets: destinations })
+        : t('workspaceSync.resolve.approvalConsequence', { source: from, targets: destinations });
     return { path, consequence, summary: strategy === 'keep_both' ? `${consequence} ${t('workspaceSync.resolve.approvalKeepsOther')}` : consequence };
 }
 

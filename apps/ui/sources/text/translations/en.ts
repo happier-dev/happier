@@ -16551,7 +16551,9 @@ const enWorkspaceSync = {
       source || targets
         ? `The version from ${source ?? 'the other machine'} replaces the one on ${targets ?? 'the other machine'}.`
         : 'The version from one linked folder replaces the one in the other.',
-    approvalKeepsOther: 'The replaced version is kept as a separate file.',
+    approvalRemoval: ({ targets }: { targets: string | null }) =>
+      targets ? `The file on ${targets} will be removed.` : 'The file will be removed from the selected destination folders.',
+    approvalKeepsOther: 'The other version is kept as a separate file.',
     unverifiedFile:
       'A version without a current file fingerprint cannot be removed safely. Refresh the conflict and try again.',
     unsupported:

@@ -705,9 +705,9 @@ describe('ApprovalInboxCard', () => {
           workspaceRefs: [folder('ref-studio', 'machine-studio', '/work/app'), folder('ref-laptop', 'machine-laptop', '/me/app'),
             folder('ref-laptop-copy', 'machine-laptop', '/me/app-copy')] } });
       const file = (digit: string) => ({ kind: 'file', digest: digit.repeat(40), executable: false, size: 7 });
-      const rowText = async (source: string, target: string) => {
+      const rowText = async (source: string, target: string, expected: ReturnType<typeof file> | { kind: 'missing' } = file('a')) => {
         const actionArgs = { strategy: 'use_source', controllerMachineId: 'machine-studio', hubWorkspaceRefId: 'ref-studio', path: 'docs/note.txt',
-          source: { workspaceRefId: source, expected: file('a') }, targets: [{ workspaceRefId: target, expected: file('b') }], relationshipIds: ['link-1'] };
+          source: { workspaceRefId: source, expected }, targets: [{ workspaceRefId: target, expected: file('b') }], relationshipIds: ['link-1'] };
         const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
           createdBy: { surface: 'mcp', sessionId: 'cli-global' }, requestedSurface: 'mcp', actionId: 'workspace.sync.conflict.resolve', actionArgs,
           summary: getActionSpec('workspace.sync.conflict.resolve').title,
@@ -723,6 +723,9 @@ describe('ApprovalInboxCard', () => {
       expect(named).toContain(t('workspaceSync.resolve.approvalConsequence', { source: 'Studio', targets: 'Laptop' }));
       expect(named).toContain(t('detailPages.approval.origin.mcp'));
       expect(named).not.toContain(t('detailPages.approval.sessionOnHome', { home: 'Home B' }));
+      const removal = await rowText('ref-studio', 'ref-laptop', { kind: 'missing' });
+      expect(removal).toContain('The file on Laptop will be removed.');
+      expect(removal).not.toContain('The version from Studio replaces');
       // A folder this device doesn't know is never read by its id.
       const unknown = await rowText('ref-unknown', 'ref-laptop');
       expect(unknown).toContain(t('workspaceSync.resolve.approvalConsequence', { source: null, targets: 'Laptop' }));

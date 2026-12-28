@@ -4496,7 +4496,7 @@ describe('ApprovalDetailScreen', () => {
     expect(readRenderedText(screen)).not.toContain('/Users/tester/repo');
   });
 
-  it('shows the exact reviewed source and destination in a conflict approval without a second Use Version action', async () => {
+  it.each(['file', 'missing'] as const)('shows the consequence when the reviewed Sync source is %s', async (kind) => {
     currentArtifact = await createBuiltInApprovalArtifact({
       actionId: 'workspace.sync.conflict.resolve',
       summary: 'Resolve src/tool',
@@ -4507,8 +4507,8 @@ describe('ApprovalDetailScreen', () => {
         path: 'src/tool',
         source: {
           workspaceRefId: 'workspace-c',
-          expected: {
-            kind: 'file',
+          expected: kind === 'missing' ? { kind } : {
+            kind,
             digest: 'a'.repeat(40),
             executable: true,
             size: 12,
@@ -4538,7 +4538,9 @@ describe('ApprovalDetailScreen', () => {
     // Neither folder is known on this device: the question says so in words, and the exact versions wait in Technical details.
     const text = readRenderedText(screen);
     expect(text).toContain('src/tool');
-    expect(text).toContain(t('workspaceSync.resolve.approvalConsequence', { source: null, targets: null }));
+    expect(text).toContain(kind === 'missing'
+      ? 'The file will be removed from the selected destination folders.'
+      : t('workspaceSync.resolve.approvalConsequence', { source: null, targets: null }));
     for (const raw of ['workspace-a', 'workspace-b', 'workspace-c', 'a-b', 'a'.repeat(40), 'b'.repeat(40)]) expect(text).not.toContain(raw);
     expect(screen.findByTestId('approvals.approve')).not.toBeNull();
     expect(
