@@ -128,7 +128,7 @@ it.each([
 });
 
 it.each([true, false])('materializes the diagnosis prompt with settlement available=%s', async available => {
-  const block = [...walkWorkflowBlocks(TELEMETRY_REGRESSION_WORKFLOW_V1.definition.blocks)].find(({ id }) => id === 'diagnose');
+  const block = walkWorkflowBlocks(TELEMETRY_REGRESSION_WORKFLOW_V1.definition.blocks as readonly WorkflowBlock[]).find(({ id }) => id === 'diagnose');
   if (block?.kind !== 'step') throw new Error('Missing diagnosis step');
   const comparison = { status: 'comparable', changePercent: -40 };
   const settlement = { incidents: [{ taskId: 'incident-for-this-deployment' }] };

@@ -1981,7 +1981,7 @@ describe('executionRuns session RPC handlers', () => {
           parentProvider: 'claude',
           createBackend: () => createDelayedBackend(JSON.stringify({ findings: [], summary: 'late' }), 50_000),
           sendAcp: async () => {},
-          resolveAccountSettings: async (_actionId, demand) => (await settings(demand)).settings,
+          resolveAccountSettings: async (_actionId, demand) => (await settings(demand))?.settings ?? null,
         });
       },
     });
@@ -2025,7 +2025,7 @@ describe('executionRuns session RPC handlers', () => {
           parentProvider: 'claude',
           createBackend: () => createDelayedBackend(JSON.stringify({ findings: [], summary: 'late' }), 50_000),
           sendAcp: async () => {},
-          resolveAccountSettings: async (_actionId, demand) => (await settings(demand)).settings,
+          resolveAccountSettings: async (_actionId, demand) => (await settings(demand))?.settings ?? null,
         });
       },
     });

@@ -1213,7 +1213,7 @@ describe('plugin daemon database owner', () => {
                 isOccurrenceCurrent: () => true,
                 daemonDatabase: incumbent,
             });
-            const { database: incumbentDatabase } = await incumbentStorage.daemon.acquireDatabase('index', incumbentRuntime.index);
+            const { database: incumbentDatabase } = await incumbentStorage.daemon.acquireDatabase!('index', incumbentRuntime.index);
             const writeStarted = Promise.withResolvers<void>();
             const releaseWrite = Promise.withResolvers<void>();
             const pendingWrite = incumbentDatabase.transaction(async transaction => {
