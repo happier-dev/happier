@@ -221,7 +221,7 @@ describe('detached exact Run output observation transport', () => {
       detachedScope: true, startAndWait: false, exactInputResults: false,
       runScopedAgentBindings: false, secretReferenceOverlay: false,
     }, { exactMachineId: 'machine-1', authority: 'account_automation' })).resolves.toMatchObject({
-      ok: false, errorCode: 'execution_run_protocol_unsupported',
+      ok: false, errorCode,
     });
     expect(methods).toEqual([RPC_METHODS.CAPABILITIES_DESCRIBE]);
   });
@@ -1808,7 +1808,9 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       dataEncryptionKey: encryption ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
         dataKey: sessionKey, recipientPublicKey: encryption.publicKey, randomBytes: tweetnacl.randomBytes })).toString('base64') : null,
       share: { accessLevel: 'edit', canApprovePermissions: false } }));
-    const deps = createCliActionDeps({ token, credentials: { token, encryption }, sessionId: 'cli-global', mode, ctx: null });
+    const deps = createCliActionDeps(encryption
+      ? { token, credentials: { token, encryption }, sessionId: 'cli-global', mode: 'e2ee', ctx: null }
+      : { token, credentials: { token, encryption: null }, sessionId: 'cli-global', mode: 'plain', ctx: null });
     await expect(deps.executionRunStart('guest-shared-session', { instructions: 'Summarize.' },
       { exactMachineId: 'capable-machine' })).resolves.toMatchObject({ ok: false, code: 'session_machine_not_shared',
       message: 'This runs on the Session owner’s computer, which isn’t shared with you. Ask the Session owner to do it.',
