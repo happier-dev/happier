@@ -2622,8 +2622,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 ? <SurfaceFreshnessLine testID="workflow-run-read-freshness" reason={t('workflows.run.evidenceStale')}
                     action={{ testID: 'workflow-run-read-retry', label: t('common.retry'), onPress: retryLoad }} />
                 : <SurfaceStateCard testID="workflow-run-read-problem" size="line" kind="unavailable"
-                    title={t('workflows.contentUnavailable')}
-                    reason={t('workflows.readState.keysBody')}
+                    title={t('common.unavailable')}
                     accessibilitySemantics="status"
                     action={{ testID: 'workflow-run-read-retry', label: t('common.retry'), onPress: retryLoad }} />;
 
