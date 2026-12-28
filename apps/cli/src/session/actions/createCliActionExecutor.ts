@@ -29,6 +29,7 @@ import { createCliTerminalClientActionExecutor } from './cliActionDeps/terminalC
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, RuntimeActionExecute, ActionId } from '@happier-dev/protocol';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { relaysWorkflowDeploymentBackup } from './controllerDeploymentDispatch';
+import { relaysWorkflowSetupToOwnMachine } from '@/machines/setup/composeMachineSetup';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type {
   ExternalSessionPluginAdmissionOwner,
@@ -502,8 +503,9 @@ export function createCliActionHost(params: CliActionExecutorParams):
       ...(params.sessionStop ? { sessionStop: params.sessionStop } : {}),
       ...(params.hostActionApprovalLifetime ? { hostActionApprovalLifetime: params.hostActionApprovalLifetime } : {}),
       ...(runActionOperation ? { runActionOperation: async (request) => {
-        // The signed receiver owns the operation for relayed Workflow backup work.
-        if (relaysWorkflowDeploymentBackup(request.actionId, request.context)) {
+        // The signed receiver owns the operation for relayed Workflow backup work and a Setup step on this computer.
+        if (relaysWorkflowDeploymentBackup(request.actionId, request.context)
+          || relaysWorkflowSetupToOwnMachine(request, params.machineActionDirectTargetTransport?.machineId)) {
           return request.execute(request.context);
         }
         return runActionOperation(request);

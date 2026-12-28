@@ -1,6 +1,6 @@
 import { isReviewedMachineSetupCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
-import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1, isMachineSetupOperationActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineSetupApplyInputV1Schema, MachineSetupCombinedPlanInputV1Schema, MachineSetupCombinedPlanResultV1Schema, MachineSetupPlanResultV1Schema, buildMachineSetupTargetApplyInput, machineSetupPlanInputFromApplyTargetV1, type MachineSetupApplyInputV1, type MachineSetupApplyTargetV1, type MachineSetupCombinedPlanResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveCombinedActionWorkflowHostV1, prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { deriveBackupReceiverSetupRunIdV1, deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
@@ -18,6 +18,8 @@ import { WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema } from '
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readHostAdmittedReviewedChildV1, readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { isBackupReceiverSetupChildOperandV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { requiresWorkflowMachineActionAdmission } from '@/session/actions/cliActionDeps/machineTransport';
 import { isBackupReceiverSelection } from './backupReceiverResult';
 
 type Preparation = NonNullable<ActionExecutorDeps['prepareMachineSetupApply']>;
@@ -66,6 +68,18 @@ export function readMachineSetupNativeTarget(input: MachineSetupApplyInputV1) {
   const [target] = input.targets;
   return input.targets.length === 1 && target && target.machineId === input.machineId && target.homeId === input.homeId
     ? target : undefined;
+}
+
+/** A Workflow's Setup step comes back to this computer as a signed request; a second operation here would wait for itself. */
+export function relaysWorkflowSetupToOwnMachine(request: Readonly<{ actionId: string; input: unknown; context: ActionExecutorContext }>,
+  localMachineId: string | undefined): boolean {
+  if (!localMachineId || !isMachineSetupOperationActionIdV1(request.actionId)
+    || !requiresWorkflowMachineActionAdmission(request.actionId, request.context)) return false;
+  if (request.actionId !== MACHINE_SETUP_APPLY_ACTION_ID_V1) return readRecord(request.input).machineId === localMachineId;
+  const input = MachineSetupApplyInputV1Schema.safeParse(request.input);
+  const target = input.success ? readMachineSetupNativeTarget(input.data) : undefined;
+  // Setup with apps still runs, and is observed, as a Run of its own.
+  return target?.machineId === localMachineId && !machineSetupTargetHasApps(target);
 }
 
 /** Resolve native placement from the admitted exact leaf or the incumbent Run owner. */

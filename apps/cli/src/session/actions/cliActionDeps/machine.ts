@@ -2,7 +2,7 @@ import { readMachineDoctorActionReply } from '@happier-dev/protocol/diagnostics/
 import type { CliActionDepsParams } from './types';
 import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1, MACHINE_CAPABILITIES_DETECT_ACTION_ID, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID, MACHINE_RUN_MARKERS_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { MACHINE_HOME_CLIENT_CERTIFICATE_SET_ACTION_ID_V1, MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
-import type { CliMachineActionCall, CliMachineActionServerScopeCurrent } from './machineTransport';
+import { requiresWorkflowMachineActionAdmission, type CliMachineActionCall, type CliMachineActionServerScopeCurrent } from './machineTransport';
 import axios from '@/api/client/credentialAxios';
 import { MachineCapabilityInstallInputSchema, MachineCapabilityInstallOutputSchema, MachineHomeClientCertificateSetInputV1Schema, MachineReplacementSetInputSchema } from '@happier-dev/protocol/actions/specs/machineConnection';
 import { parseCapabilitiesDetectResponse } from '@happier-dev/protocol/capabilities';
@@ -48,6 +48,9 @@ export function createCliMachineActionDeps(
       request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>>;
   }>,
 ): Pick<ActionExecutorDeps, 'machineCommandRun' | 'machineWorkSummaryGet' | 'actionOperationAction' | 'machinePageAction' | 'machineTerminalAction' | 'machineAgentInstallStart' | 'machineAgentInstallRead' | 'machineAgentInstallList' | 'machineAgentInstallCancel' | 'machineSetupPlan' | 'machineSetupApply' | 'machineSetupRemove' | 'machineSetupUpdatesApply'> {
+  // A Workflow step reaches Setup only through its signed request, also on this computer.
+  const readDirectSetup = (actionId: string, context: ActionExecutorContext) =>
+    requiresWorkflowMachineActionAdmission(actionId, context) ? undefined : params.machineActionDirectTargetTransport;
   return {
     machineCommandRun: async (input, context) => {
       context.signal?.throwIfAborted();
@@ -408,9 +411,9 @@ export function createCliMachineActionDeps(
     },
     machineSetupUpdatesApply: async request => {
       const { input, context, signal } = request;
-      const direct = params.machineActionDirectTargetTransport;
+      const direct = readDirectSetup('machines.setup.updates.apply', context);
       if (direct?.machineId === input.machineId && direct.machineSetupUpdatesApply) return direct.machineSetupUpdatesApply(request);
-      if (!params.credentials && direct?.machineId !== input.machineId) {
+      if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== input.machineId) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
       return await callMachineAction({ machineId: input.machineId, serverId: context.serverId ?? params.serverId,
@@ -419,9 +422,9 @@ export function createCliMachineActionDeps(
     },
     machineSetupRemove: async request => {
       const { input, context, signal } = request;
-      const direct = params.machineActionDirectTargetTransport;
+      const direct = readDirectSetup('machines.setup.remove', context);
       if (direct?.machineId === input.machineId && direct.machineSetupRemove) return direct.machineSetupRemove(request);
-      if (!params.credentials && direct?.machineId !== input.machineId) {
+      if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== input.machineId) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       }
       return await callMachineAction({ machineId: input.machineId, serverId: context.serverId ?? params.serverId,
@@ -430,7 +433,7 @@ export function createCliMachineActionDeps(
     },
     machineSetupApply: async request => {
       const { input, context, signal } = request;
-      const direct = params.machineActionDirectTargetTransport;
+      const direct = readDirectSetup('machines.setup.apply', context);
       if (direct?.machineId === input.machineId && direct.machineSetupApply) return direct.machineSetupApply(request);
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== input.machineId) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };

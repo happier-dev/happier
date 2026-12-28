@@ -2020,12 +2020,14 @@ async function prepareOriginalAccountAction(
     if (!await isCurrent()) return fail('requester_account_material_unavailable');
   }
   const stepReplay = workflow?.context.approvedActionReplay;
+  const answeredStepArtifactId = workflowCaller?.kind === 'workflowRun' && stepReplay?.artifactId
+    && stepReplay.origin?.surface === 'agent' && stepReplay.origin.accountId === accountId
+    && stepReplay.origin.caller.kind === 'workflowRun' && stepReplay.origin.caller.runId === workflowCaller.runId
+    ? stepReplay.artifactId : undefined;
   const runActionOrigin = workflow && workflowCaller?.kind === 'workflowRun'
     ? { runId: workflowCaller.runId, requestId: input.requestId,
-      ...(isDeploymentBackupEvidenceActionIdV1(input.actionId) && stepReplay?.artifactId
-        && stepReplay.origin?.surface === 'agent' && stepReplay.origin.accountId === accountId
-        && stepReplay.origin.caller.kind === 'workflowRun' && stepReplay.origin.caller.runId === workflowCaller.runId
-        ? { stepApprovalArtifactId: stepReplay.artifactId } : {}),
+      ...(isDeploymentBackupEvidenceActionIdV1(input.actionId) && answeredStepArtifactId
+        ? { stepApprovalArtifactId: answeredStepArtifactId } : {}),
       ...(workflowCaller.authorization.reviewedChild ? { reviewedChild: workflowCaller.authorization.reviewedChild } : {}) }
     : undefined;
   const actionId = ExternalActionActionIdV1Schema.parse(input.actionId);
@@ -2053,8 +2055,9 @@ async function prepareOriginalAccountAction(
   }
   // Somebody else's computer can't read this person's Run or ask them. Their own computer has decided this exact Apply before
   // it leaves, so the signed request names it as decided. What the person may do there, that computer still checks.
+  // The person's yes to this step's own question decides it for their own computer too, which would otherwise ask again.
   const workflowActionOrigin = runActionOrigin && !runActionOrigin.reviewedChild && actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
-    && workflowRecipient && workflowRecipient.custodianAccountId !== accountId
+    && workflowRecipient && (workflowRecipient.custodianAccountId !== accountId || answeredStepArtifactId)
     ? { ...runActionOrigin, reviewedChild: { actionId, role: actionId,
       inputDigest: computeActionInputApprovalDigestV1(actionId, input.input) } } : runActionOrigin;
   const savedProviderDescribe = savedProviderDescribeTargetV1({ actionId, target: input.target, input: input.input });
