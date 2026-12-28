@@ -231,7 +231,7 @@ import { AcpCatalogOperationError, readAcpCatalogInContext, readAcpCatalogRowInC
 import { createWorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { createUiSharedArtifactFolderAction } from '@/sync/api/artifacts/apiArtifactSharedFolders';
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
-import { createAccountRoleActionExecutorV1, createRoleArtifactStoreV1, createRoleSourceReaderV1, prepareSessionCrewRowMetadataEditV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { createAccountRoleActionExecutorV1, createRoleSourceReaderV1, prepareSessionCrewRowMetadataEditV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { applySessionRoleEditToMetadata, SESSION_ROLE_NOT_SAVED_V1, SESSION_ROLE_SAVED_BY_REQUESTER_V1, SessionRoleEditSchema } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { isRoleActionIdV1, isSessionCrewRowActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { RoleActionInputSchemasV1, RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
@@ -2157,7 +2157,7 @@ function deferActionPort<T>(create: () => T): () => T {
   const readRoleSourcePorts = deferActionPort(() => accountContext ? {
     accountId: accountContext.accountId,
     readRawAccountSettings: accountContext.readRawSettings,
-    artifactStore: createRoleArtifactStoreV1(accountContext.workflowArtifacts),
+    artifactStore: accountContext.workflowArtifacts,
     readPluginRoles: (signal?: AbortSignal) => readUiPluginRoleSources(accountContext, signal),
   } : null);
   const readAccountRoleAction = deferActionPort(() => accountContext ? createAccountRoleActionExecutorV1({

@@ -6,7 +6,6 @@ import { buildHappierBaseSystemPromptV1, type HappierSessionTaskGuidanceV1 } fro
 export function buildCodingSessionPromptPlanBaseV1(args: Readonly<{
   settings: Record<string, unknown> | null | undefined;
   base?: string;
-  executionRunsFeatureEnabled: boolean;
   memoryRecallGuidanceEnabled?: boolean;
   sessionTitleToolAvailable?: boolean;
   sessionCompactionToolAvailable?: boolean;
@@ -52,7 +51,6 @@ export function buildCodingSessionPromptPlanBaseV1(args: Readonly<{
 export function buildAppendSystemPromptBaseV1(args: Readonly<{
   settings: Record<string, unknown> | null | undefined;
   base?: string;
-  executionRunsFeatureEnabled: boolean;
   memoryRecallGuidanceEnabled?: boolean;
   sessionTitleToolAvailable?: boolean;
   sessionCompactionToolAvailable?: boolean;

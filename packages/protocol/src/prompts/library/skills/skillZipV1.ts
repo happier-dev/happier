@@ -1,4 +1,4 @@
-import { openZipEntriesV1 } from '../../../archives/zipEntriesV1.js';
+import { openZipEntriesV1, writeZipEntriesV1 } from '../../../archives/zipEntriesV1.js';
 import { decodeBase64, encodeBase64 } from '../../../crypto/base64.js';
 import { createPortablePathCollisionRegistry } from '../../../filesystem/portablePathSegment.js';
 import type { SkillFileInputV1 } from './skillActionSchemasV1.js';
@@ -22,24 +22,23 @@ export async function readSkillZipFilesV1(bytes: Uint8Array): Promise<SkillFileI
 
 /** One portable archive producer for both UI downloads and CLI exports. */
 export async function exportSkillBundlesAsZipV1(items: readonly Readonly<{ name: string; sourceFolderName?: string; files: readonly SkillFileInputV1[] }>[]) {
-  const { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } = await import('@zip.js/zip.js');
-  const writer = new ZipWriter(new Uint8ArrayWriter());
   const folders = createPortablePathCollisionRegistry();
   // Reserve source folders before assigning fallbacks, so a fallback cannot displace a linked sibling.
   const preferredFolders = items.map(item => {
     const folderName = item.sourceFolderName ?? item.name;
     return folders.add(folderName, 'directory') ? undefined : folderName;
   });
-  for (const [index, item] of items.entries()) {
-    let folderName = preferredFolders[index];
-    if (folderName === undefined) {
-      folderName = item.name;
-      for (let suffix = 2; folders.add(folderName, 'directory'); suffix += 1) folderName = `${item.name}-${suffix}`;
+  const bytes = await writeZipEntriesV1((function* () {
+    for (const [index, item] of items.entries()) {
+      let folderName = preferredFolders[index];
+      if (folderName === undefined) {
+        folderName = item.name;
+        for (let suffix = 2; folders.add(folderName, 'directory'); suffix += 1) folderName = `${item.name}-${suffix}`;
+      }
+      for (const file of item.files) {
+        yield { path: `${folderName}/${file.path}`, bytes: decodeBase64(file.contentBase64, 'base64'), unixMode: file.unixMode ?? undefined };
+      }
     }
-    for (const file of item.files) {
-      await writer.add(`${folderName}/${file.path}`, new Uint8ArrayReader(decodeBase64(file.contentBase64, 'base64')),
-        { level: 0, useWebWorkers: false, externalFileAttributes: ((0o100000 | (file.unixMode ?? 0o644)) << 16) >>> 0, msDosCompatible: false });
-    }
-  }
-  return { fileName: items.length === 1 ? `${items[0]!.name}.zip` : 'skills.zip', bytes: encodeBase64(await writer.close(), 'base64') };
+  })());
+  return { fileName: items.length === 1 ? `${items[0]!.name}.zip` : 'skills.zip', bytes: encodeBase64(bytes, 'base64') };
 }

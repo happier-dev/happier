@@ -43,7 +43,7 @@ import {
     isPlainArtifactDataKeyBytes,
     openArtifactStoredContentPair,
 } from "@/app/artifacts/artifactStoredContent";
-import { decodePluginUiArtifactArchiveBodyV1, openPluginUiArtifactArchiveV1, PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, type PluginUiArtifactArchiveOpenedV1 } from '@happier-dev/protocol/plugins/ui';
+import { openPluginUiArtifactArchiveV1, PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, type PluginUiArtifactArchiveOpenedV1 } from '@happier-dev/protocol/plugins/ui';
 import { deriveGeneratedHostedWebAssetPolicyV1, resolveHostedWebAssetPolicy, type GeneratedHostedWebAssetPolicyV1 } from '@happier-dev/protocol/plugins/ui/hostedWebAssetPolicy';
 import { PluginUiArtifactDigestV1Schema, type PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import {
@@ -1067,10 +1067,7 @@ function isExactPlainUiArtifactArchive(input: Readonly<{
     const bodyEnvelope = decodePlainArtifactStoredContent(
         privacyKit.encodeBase64(copyArtifactBytes(input.envelope.body)),
     );
-    const encodedBody = readArtifactArchiveBodyString(bodyEnvelope);
-    const body = encodedBody
-        ? decodePluginUiArtifactArchiveBodyV1(encodedBody)
-        : null;
+    const body = readArtifactArchiveBodyString(bodyEnvelope);
     const archive = header !== null && body !== null
         ? openPluginUiArtifactArchiveV1({
             pluginId: input.pluginId,
@@ -3544,10 +3541,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         }
         const archiveHeader = decodePlainArtifactStoredContent(opened.header);
         const archiveBodyEnvelope = decodePlainArtifactStoredContent(opened.body);
-        const archiveBodyEncoded = readArtifactArchiveBodyString(archiveBodyEnvelope);
-        const archiveBody = archiveBodyEncoded
-            ? decodePluginUiArtifactArchiveBodyV1(archiveBodyEncoded)
-            : null;
+        const archiveBody = readArtifactArchiveBodyString(archiveBodyEnvelope);
         if (archiveHeader === null || !archiveBody) {
             throw new PluginAvailabilityOperationError(
                 "plugin_ui_artifact_invalid_content",

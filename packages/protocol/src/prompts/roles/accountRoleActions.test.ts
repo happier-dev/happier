@@ -2,7 +2,7 @@ import { roleInstructionsFromTextV1 } from './roleInstructionsV1.js';
 import { describe, expect, it } from 'vitest';
 import { ActionsSettingsV1Schema } from '../../actions/actionSettings.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../../actions/actionExecutor.js';
-import { prepareAccountRoleArtifactDeletionV1, createAccountRoleActionExecutorV1, createRoleArtifactStoreV1, createRoleSourceReaderV1, projectAccountRoleActionRefusalV1, RoleActionRefusalV1, type RoleArtifactStoreV1 } from './accountRoleActions.js';
+import { prepareAccountRoleArtifactDeletionV1, createAccountRoleActionExecutorV1, createRoleSourceReaderV1, projectAccountRoleActionRefusalV1, RoleActionRefusalV1, type RoleArtifactStoreV1 } from './accountRoleActions.js';
 import { BUILT_IN_ROLES_V1 } from './builtInRolesV1.js';
 import { RoleActionOutputSchemasV1 } from './roleActionsV1.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
@@ -13,21 +13,6 @@ it('preserves the context reason carried by a Role mutation refusal', () => {
   const details = { code: 'target_unavailable', reason: 'caller_depth_unavailable' };
   expect(projectAccountRoleActionRefusalV1(new RoleActionRefusalV1('target_unavailable', details)))
     .toEqual({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details });
-});
-
-it('uses the committed Role create receipt without rereading the new Artifact', async () => {
-  let reads = 0;
-  const store = createRoleArtifactStoreV1({
-    create: async input => ({ artifactId: input.artifactId, revision: { headerVersion: 4, bodyVersion: 5 } }),
-    read: async () => { reads++; throw new Error('unexpected_create_readback'); },
-    list: async () => ({ items: [] }),
-    update: async () => ({ ok: true, revision: { headerVersion: 1, bodyVersion: 1 } }),
-    delete: async () => ({ ok: true }),
-  });
-
-  await expect(store.create({ artifactId: 'created-role', header: { kind: 'role.v1' }, body: '{}' }))
-    .resolves.toEqual({ artifactId: 'created-role', revision: { headerVersion: 4, bodyVersion: 5 } });
-  expect(reads).toBe(0);
 });
 
 function createHarness(readError?: Error, guidanceSource?: Readonly<Record<string, unknown>> | Error | (() => Readonly<Record<string, unknown>>), storedArtifactId = 'user-role', retainedArtifactId?: string, settingsMutationError?: Error) {
@@ -405,9 +390,14 @@ describe('Account Role Action refusal projection', () => {
     expect(h.readSettings()).toEqual({ ...guidance, executionRunsGuidanceEntries: [neighbor] });
     const listed = await h.execute('roles.list', {}, context);
     expect(listed).toMatchObject({ ok: true, result: { items: expect.not.arrayContaining([expect.objectContaining({ roleId: entry.artifactId })]) } });
-    const ordinary = createHarness(undefined, guidance, 'ordinary-role', entry.artifactId);
+    let ordinarySettingsReads = 0;
+    const ordinary = createHarness(undefined, () => {
+      ordinarySettingsReads++;
+      throw new Error('Settings unavailable');
+    }, 'ordinary-role', entry.artifactId);
     expect(await ordinary.execute('roles.delete', { ...input, roleId: 'ordinary-role' }, context)).toMatchObject({ ok: true });
     expect(ordinary.state().settingsWrites).toBe(0);
+    expect(ordinarySettingsReads).toBe(0);
   });
   it('serves a known canonical Role while reporting an unavailable pre-import guidance source', async () => {
     const h = createHarness(undefined, new Error('Settings transport unavailable'));

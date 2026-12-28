@@ -181,15 +181,6 @@ function isSafeForPluginManifestSchemaValidation(root: unknown): boolean {
   return true;
 }
 
-function readCatalogEntries(contributes: Readonly<Record<string, unknown>>, manifestKey: string): readonly unknown[] {
-  let current: unknown = contributes;
-  for (const segment of manifestKey.split('.')) {
-    if (!current || typeof current !== 'object' || Array.isArray(current)) return [];
-    current = (current as Readonly<Record<string, unknown>>)[segment];
-  }
-  return Array.isArray(current) ? current : [];
-}
-
 function isContributionLocalIdIssuePath(path: readonly PropertyKey[]): boolean {
   if (path[0] !== 'contributes') return false;
   return PLUGIN_CONTRIBUTION_CATALOG_V2.some((catalogEntry) => {

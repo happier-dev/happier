@@ -416,6 +416,26 @@ describe('readAiLaunchProfileCollection', () => {
     expect(mismatched.diagnostics).toEqual([{ index: 0, reason: 'identity_mismatch' }]);
   });
 
+  it('opens each attached or shared-only artifact once and reports a malformed attachment once', () => {
+    const bodyReads: string[] = [];
+    const artifact = (id: string, body: string) => ({
+      artifactId: id, access: 'view' as const, header: { kind: 'launch-profile.v1', profileId: id, name: id },
+      get body() { bodyReads.push(id); return body; },
+    });
+    const good = (id: string) => artifact(id, JSON.stringify({
+      kind: 'launch-profile.v1', profile: { v: 2, id, name: id, createdAt: 1, updatedAt: 1 },
+    }));
+    const artifactsById = new Map([['attached', good('attached')], ['broken', artifact('broken', '{')], ['shared', good('shared')]]);
+    const records = ['attached', 'broken'].map(id => ({
+      v: 1, id, definition: { kind: 'artifact', artifactId: id }, enabled: true, promptStack: [], secretBindings: {},
+    }));
+    const result = readAiLaunchProfileRecords(records, { artifactsById, includeShared: true });
+    expect(result.entries.flatMap(entry => entry.kind === 'opaque' ? [] : [entry.profile.id])).toEqual(['attached', 'shared']);
+    expect(bodyReads).toEqual(['attached', 'attached', 'broken', 'broken', 'shared', 'shared']);
+    expect(result.diagnostics).toHaveLength(1);
+    expect(result.diagnostics[0]).toMatchObject({ index: 1 });
+  });
+
   it('never downgrades a future or malformed versioned row to a legacy profile just because id and name exist', async () => {
     const rows = [
       { v: 99, id: 'future', name: 'Future', artifactId: 'published', payload: { retain: true } },

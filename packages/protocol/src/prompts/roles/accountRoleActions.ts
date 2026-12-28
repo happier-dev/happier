@@ -55,10 +55,6 @@ export type RoleArtifactStoreV1 = Omit<WorkflowDefinitionArtifactOperations, 'cr
   }>>;
 }>;
 
-/** Reuses the generic host store while obtaining the committed create receipt. */
-export function createRoleArtifactStoreV1(operations: RoleArtifactStoreV1): RoleArtifactStoreV1 {
-  return operations;
-}
 export type RoleSourceInventoryV1 = Readonly<{
   status: 'ready' | 'partial';
   entries: readonly RoleActionEntryV1[];
@@ -335,7 +331,6 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
     await retainLegacyRoleArtifactsV1({ rawSettings, accountId: params.accountId, artifactStore: params.artifactStore,
       ...(savedBy ? { savedBy } : {}), ...(signal ? { signal } : {}),
     });
-    return rawSettings;
   };
   return async ({ actionId, input, context }) => {
     context.signal?.throwIfAborted();
@@ -365,10 +360,7 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
     if (!params.artifactStore) refuse('not_authenticated');
     const request = RoleActionInputSchemasV1[actionId].parse(input);
     if ('roleId' in request && request.roleId && (Object.hasOwn(BUILT_IN_ROLES_V1, request.roleId) || request.roleId.startsWith('plugin:'))) refuse('role_read_only');
-    // Deletion requires the retained target, not an import of every neighboring
-    // guidance entry. Incomplete unrelated payloads must not prevent its removal.
-    const retainedRawSettings = actionId === 'roles.delete' && params.accountId && params.readRawAccountSettings
-      ? await params.readRawAccountSettings() : await retainLegacy(context);
+    if (actionId !== 'roles.delete') await retainLegacy(context);
     if (actionId === 'roles.create') {
       const request = RoleActionInputSchemasV1[actionId].parse(input);
       const roleId = request.roleId ?? params.generateId();
@@ -388,8 +380,9 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
       if (!existing || existing.header.kind !== ROLE_ARTIFACT_KIND_V1) refuse('role_target_unavailable');
       if (existing.revision.headerVersion !== request.expectedRevision.headerVersion
         || existing.revision.bodyVersion !== request.expectedRevision.bodyVersion) refuse('currentness_conflict');
-      if (retainedRawSettings && params.accountId) await prepareAccountRoleArtifactDeletionV1({
-        artifactId: request.roleId, readTargetArtifactKind: () => ROLE_ARTIFACT_KIND_V1, accountId: params.accountId, rawSettings: retainedRawSettings,
+      if (params.accountId && params.readRawAccountSettings) await prepareAccountRoleArtifactDeletionV1({
+        artifactId: request.roleId, readTargetArtifactKind: () => ROLE_ARTIFACT_KIND_V1, admittedArtifactKind: ROLE_ARTIFACT_KIND_V1,
+        accountId: params.accountId, rawSettings: params.readRawAccountSettings,
         expectedRevision: request.expectedRevision, readTargetArtifactRevision: () => existing.revision,
         mutateRawAccountSettings: params.mutateRawAccountSettings,
         signal: context.signal,

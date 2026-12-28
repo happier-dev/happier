@@ -570,6 +570,24 @@ describe('start values for another person\'s Machine', () => {
   });
 });
 
+it('reads the Project once for Skill and tool server rules across Workflow starts in the same folder', async () => {
+  const readProjectKey = vi.fn(async () => 'app');
+  const target = { t: 'project' as const, projectKey: 'app' };
+  const catalog = McpServersSettingsV1Schema.parse({
+    servers: [{ id: 'tool', name: 'tool', transport: 'stdio', stdio: { command: 'run', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
+    bindings: [{ id: 'tool-rule', serverId: 'tool', enabled: true, target, createdAt: 1, updatedAt: 1 }],
+  });
+  const result = await prepareRestrictedStartContentOmissionsV1([{ cwd: folder.path }, { cwd: folder.path }], 'other-machine', {
+    readAccountPrompts: async () => [], readProjectPrompts: async () => ({ entries: [], designPrompt: null }),
+    readSkillRules: async () => ({ ...noSkills, readProjectKey,
+      rules: [{ id: 'skill-rule', skillId: 'saved-skill', enabled: true, target, createdAt: 1, updatedAt: 1 }] }),
+    readProjectKey, readGitIdentity: async () => null,
+    toolServers: () => ({ machineId: 'other-machine', agentId: 'claude', canStart: true, agentAcceptsUserMcp: true, readCatalog: async () => catalog }),
+  });
+  expect(result).toEqual(['skill', 'mcp_server']);
+  expect(readProjectKey.mock.calls).toEqual([[folder.path]]);
+});
+
 it('names the Project of a Workflow Session whose saved setup could not be read', async () => {
   const project = async (readProjectContent: () => Promise<boolean>) => await prepareRestrictedStartContentOmissionsV1(
     [{ cwd: folder.path, session: true }], 'other-machine', {

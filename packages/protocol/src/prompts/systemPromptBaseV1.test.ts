@@ -153,7 +153,7 @@ describe('HAPPIER_BASE_SYSTEM_PROMPT_V1', () => {
       properties: { verdict: { enum: ['continue', 'converged'] }, reason: { type: 'string' as const } },
       required: ['verdict'], additionalProperties: false } };
     const input = `${renderSessionInputPromptPlanV1(buildCodingSessionPromptPlanBaseV1({
-      settings: {}, executionRunsFeatureEnabled: true,
+      settings: {},
     }))}\n\nCheck convergence.\n\n${buildExecutionRunResultContractPrompt(contract)}`;
 
     // This is the model-facing policy, not a decoder exception for the incident's XML suffix.

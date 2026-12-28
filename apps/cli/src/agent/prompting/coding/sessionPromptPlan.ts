@@ -400,7 +400,6 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       baseOverride,
       roleContext: roleContext.value,
       startupInstructions: params.opts.agentSessionStartupInstructionsV1,
-      executionRunsFeatureEnabled,
       sessionReactionsEnabled: homeFeatures?.status === 'ready'
         && readServerEnabledBit(homeFeatures.features, 'sessions.reactions') === true,
       agentId: params.agentId,

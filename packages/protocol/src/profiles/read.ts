@@ -351,11 +351,10 @@ export function readAiLaunchProfileRecords(raw: readonly unknown[], options?: Re
     else entries.push({ ...entry, raw: value, profile: { ...entry.profile, ...source }, ...source });
   });
   if (options?.includeShared) {
-    const shared = readAiLaunchProfileCollection([], { artifactsById: options.artifactsById, includeShared: true });
+    const artifactsById = new Map([...options.artifactsById].filter(([, resource]) => !referencedArtifactIds.has(resource.artifactId)));
+    const shared = readAiLaunchProfileCollection([], { artifactsById, includeShared: true });
     diagnostics.push(...shared.diagnostics.map(diagnostic => ({ ...diagnostic, index: raw.length + diagnostic.index })));
-    for (const entry of shared.entries) {
-      if (entry.kind !== 'opaque' && entry.artifactId && !referencedArtifactIds.has(entry.artifactId)) entries.push(entry);
-    }
+    for (const entry of shared.entries) if (entry.kind !== 'opaque') entries.push(entry);
   }
   return { raw, entries, diagnostics };
 }

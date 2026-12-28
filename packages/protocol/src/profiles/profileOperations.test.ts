@@ -872,14 +872,18 @@ describe('Profile semantic operations', () => {
       revision: { headerVersion: 2, bodyVersion: 3 } };
     const membership = ProfileRecordV1Schema.parse({ ...row, definition: { kind: 'artifact', artifactId: artifact.artifactId } });
     let bodyWrites = 0;
-    const owner = createProfileOperations({ readCatalog: () => ({ ...activeAuthority, status: 'ready', records: [{ record: membership, revision: 4 }], diagnostics: [], referenceGuardRevision: 5 }),
-      artifactsById: () => new Map([[artifact.artifactId, artifact]]),
+    let catalogReads = 0;
+    const owner = createProfileOperations({ readCatalog: () => {
+      catalogReads++;
+      return { ...activeAuthority, status: 'ready', records: [{ record: membership, revision: 4 }], diagnostics: [], referenceGuardRevision: 5 };
+    }, artifactsById: () => new Map([[artifact.artifactId, artifact]]),
       writeRecord: async input => ({ status: 'conflict', id: input.record.id, revision: 6 }),
       deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 5 }),
       writeArtifactProfile: async input => { bodyWrites++; return { status: 'updated', artifactRevision: { headerVersion: 3, bodyVersion: 4 } }; } });
     expect(await owner.save({ profile: { ...profile, name: 'Edited' }, secretBindings: { TOKEN: null },
       expectedRevision: 4, expectedArtifactRevision: artifact.revision })).toEqual({ status: 'conflict', id: 'a', revision: 6 });
     expect(bodyWrites).toBe(0);
+    expect(catalogReads).toBe(1);
   });
 
   it('edits known private membership without requiring an unrelated Artifact body', async () => {

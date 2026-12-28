@@ -23,7 +23,7 @@ import { deriveSkillTrustV1 } from './skillTrustV1.js';
 import { estimateSkillCostV1 } from './skillCostV1.js';
 import { readSiblingSkillPathsV1, readSkillOutsideReferencesV1 } from './skillReferencesV1.js';
 import { deriveSkillAccountStatusesV1 } from './skillStatusV1.js';
-import { readSkillUsageRowV1, skillUsageObservedSinceV1, type SkillUsageRowV1 } from './skillUsageV1.js';
+import { skillUsageObservedSinceV1, type SkillUsageRowV1 } from './skillUsageV1.js';
 import { exportSkillBundlesAsZipV1, skillFileFromBytesV1 } from './skillZipV1.js';
 import { FoundSkillBundleV1Schema, type FoundSkillBundleV1 } from './foundSkillTransferV1.js';
 import { FIRST_PARTY_SKILLS_V1, type ReadOnlySkillV1 } from './firstPartySkillsV1.js';
@@ -78,8 +78,7 @@ export async function readSkillUsageCatalogV1(port: Pick<SkillRulesActionPortV1,
     signal?.throwIfAborted(); port.assertCurrent();
     const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'skill-usage' });
     if (read.status !== 'ready' || read.record.key !== 'skill-usage') return null;
-    const row = readSkillUsageRowV1(read.record.value);
-    return row ? { row, revision: read.revision } : null;
+    return { row: read.record.value, revision: read.revision };
   } catch {
     signal?.throwIfAborted(); port.assertCurrent();
     return null;

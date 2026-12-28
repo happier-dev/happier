@@ -460,7 +460,6 @@ describe('resolveEffectiveCodingPromptText', () => {
       readArtifact: async (ref) => {
         return artifactById[ref.artifactId] ?? null;
       },
-      executionRunsFeatureEnabled: false,
     });
 
     artifactById.d1 = createPromptDocArtifactRecord({ artifactId: 'd1', markdown: 'Current coding text', recipientPublicKey: publicKey });
@@ -476,7 +475,6 @@ describe('resolveEffectiveCodingPromptText', () => {
       readArtifact: async (ref) => {
         return artifactById[ref.artifactId] ?? null;
       },
-      executionRunsFeatureEnabled: false,
     });
 
     expect(first).toContain('BASE\n\nHello from coding\n\nHello from profile');
@@ -568,7 +566,6 @@ describe('resolveEffectiveCodingPromptText', () => {
       settings: {},
       profileId: null,
       baseOverride: 'BASE',
-      executionRunsFeatureEnabled: false,
       memoryRecallGuidanceEnabled: true,
       readArtifact: async () => null,
     });
@@ -596,7 +593,6 @@ describe('resolveEffectiveCodingPromptText', () => {
       settings: {},
       profileId: null,
       baseOverride: 'BASE',
-      executionRunsFeatureEnabled: false,
       agentId: 'codex',
       readArtifact: async () => null,
     });
@@ -613,7 +609,6 @@ describe('resolveEffectiveCodingPromptText', () => {
       settings: {},
       profileId: null,
       baseOverride: 'BASE',
-      executionRunsFeatureEnabled: false,
       readArtifact: async () => null,
       toolPromptContributions: [
         {
@@ -754,7 +749,6 @@ describe('resolveEffectiveCodingPromptText', () => {
       settings: {},
       profileId: null,
       baseOverride: null,
-      executionRunsFeatureEnabled: false,
       agentId: 'codex',
       toolDelivery: 'shell_bridge',
       toolDeliverySessionId: 's1',
@@ -774,7 +768,6 @@ describe('resolveEffectiveCodingPromptText', () => {
       credentials,
       settings: {},
       profileId: null,
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'unsupported',
       readArtifact: async () => null,
     });
@@ -798,7 +791,6 @@ describe('resolveEffectiveCodingPromptText', () => {
         },
       },
       profileId: null,
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'shell_bridge',
       toolDeliverySessionId: 's1',
       toolDeliveryDirectory: '/tmp/worktree',
@@ -829,7 +821,6 @@ describe('resolveEffectiveCodingPromptText', () => {
         },
       },
       profileId: null,
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'shell_bridge',
       toolDeliverySessionId: 's1',
       toolDeliveryDirectory: '/tmp/worktree',
@@ -857,7 +848,6 @@ describe('resolveEffectiveCodingPromptText', () => {
         },
       },
       profileId: null,
-      executionRunsFeatureEnabled: false,
       readArtifact: async () => null,
     });
 
@@ -923,7 +913,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       settings: settingsWithProfile({ sessionTitleUpdates: 'disabled', responseOptions: 'disabled' }),
       currentProfile: currentProfileWithOverrides({ sessionTitleUpdates: 'disabled', responseOptions: 'disabled' }),
       profileId: 'focused',
-      executionRunsFeatureEnabled: false,
       readArtifact: async () => null,
     });
 
@@ -938,7 +927,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       settings: settingsWithProfile({ responseOptions: 'disabled' }),
       currentProfile: currentProfileWithOverrides({ responseOptions: 'disabled' }),
       profileId: 'focused',
-      executionRunsFeatureEnabled: false,
       readArtifact: async () => null,
     });
 
@@ -951,7 +939,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       credentials: createCredentials(),
       settings: settingsWithProfile({ sessionTitleUpdates: 'disabled', responseOptions: 'disabled' }),
       profileId: null,
-      executionRunsFeatureEnabled: false,
       readArtifact: async () => null,
     });
 
@@ -965,7 +952,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       settings: settingsWithProfile({ sessionTitleUpdates: 'initial' }),
       currentProfile: currentProfileWithOverrides({ sessionTitleUpdates: 'initial' }),
       profileId: 'focused',
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'shell_bridge',
       toolDeliverySessionId: 's1',
       toolDeliveryDirectory: '/tmp/worktree',
@@ -988,7 +974,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       settings: settingsWithProfile({ sessionTitleUpdates: 'disabled' }),
       currentProfile: currentProfileWithOverrides({ sessionTitleUpdates: 'disabled' }),
       profileId: 'focused',
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'shell_bridge',
       toolDeliverySessionId: 's1',
       toolDeliveryDirectory: '/tmp/worktree',
@@ -1006,7 +991,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       settings: settingsWithProfile({ sessionTitleUpdates: 'initial' }),
       currentProfile: currentProfileWithOverrides({ sessionTitleUpdates: 'initial' }),
       profileId: 'focused',
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'native_extension',
       readArtifact: async () => null,
     });
@@ -1019,7 +1003,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       credentials: createCredentials(),
       settings: {},
       profileId: null,
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'native_mcp',
       codeMode: { bootstrap: true, scriptRunner: false, onDemandServers: ['github', 'linear'] },
       readArtifact: async () => null,
@@ -1032,7 +1015,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       credentials: createCredentials(),
       settings: {},
       profileId: null,
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'native_mcp',
       codeMode: { bootstrap: true, scriptRunner: true, onDemandServers: ['github'] },
       readArtifact: async () => null,
@@ -1044,7 +1026,6 @@ describe('resolveEffectiveCodingPromptText launch-profile coding prompt override
       credentials: createCredentials(),
       settings: {},
       profileId: null,
-      executionRunsFeatureEnabled: false,
       toolDelivery: 'native_mcp',
       codeMode: { bootstrap: false, scriptRunner: false },
       readArtifact: async () => null,

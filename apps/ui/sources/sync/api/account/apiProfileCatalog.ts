@@ -1,4 +1,3 @@
-import { createRoleArtifactStoreV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import type { RetainedProfileAttachmentConversionV1 } from '@happier-dev/protocol/profiles/convertRetainedProfileAttachmentsV1';
 import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import {
@@ -143,7 +142,7 @@ function readResponse(context: ProfileAccountContext, path: string, signal?: Abo
 }
 
 function prepareProfileAttachmentConversion(context: ProfileAccountContext, signal?: AbortSignal): RetainedProfileAttachmentConversionV1 {
-    return { accountId: context.accountId, artifactStore: createRoleArtifactStoreV1(context.workflowArtifacts), signal,
+    return { accountId: context.accountId, artifactStore: context.workflowArtifacts, signal,
         readArtifactHeaders: refs => readCatalogStackSkillHeaders(context, refs, signal),
     };
 }

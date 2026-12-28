@@ -205,18 +205,20 @@ export function openPluginUiArtifactArchiveV1(input: Readonly<{
   body: unknown;
 }>): PluginUiArtifactArchiveOpenedV1 | null {
   const header = createStoredReadSchema(PluginUiArtifactArchiveHeaderV1Schema).safeParse(input.header);
-  const body = createStoredReadSchema(PluginUiArtifactArchiveBodyV1Schema).safeParse(input.body);
+  const body = typeof input.body === 'string'
+    ? decodePluginUiArtifactArchiveBodyV1(input.body)
+    : createStoredReadSchema(PluginUiArtifactArchiveBodyV1Schema).safeParse(input.body).data;
   const expectedArtifactDigest = PluginUiArtifactDigestV1Schema.safeParse(
     input.expectedArtifactDigest,
   );
   const pluginId = String(input.pluginId ?? '').trim();
-  if (!header.success || !body.success || !expectedArtifactDigest.success || !pluginId) {
+  if (!header.success || !body || !expectedArtifactDigest.success || !pluginId) {
     return null;
   }
   if (header.data.artifactGraph.digest !== expectedArtifactDigest.data) return null;
 
   const files = new Map<string, Uint8Array>();
-  for (const file of body.data.files) {
+  for (const file of body.files) {
     if (files.has(file.relativePath)) return null;
     const bytes = decodeCanonicalBase64(file.bytesBase64);
     if (!bytes) return null;

@@ -69,7 +69,6 @@ import {
 } from '@happier-dev/protocol/plugins/availability';
 import {
     createPluginUiArtifactArchiveV1,
-    decodePluginUiArtifactArchiveBodyV1,
     encodePluginUiArtifactArchiveBodyV1,
     openPluginUiArtifactArchiveV1,
     type PluginUiArtifactArchiveOpenedV1,
@@ -571,15 +570,12 @@ export function createActivePluginAccountHostedArtifactReader(
             if (currentnessAfterEnvelope) return unavailable(currentnessAfterEnvelope);
             if (!envelope) return unavailable('artifact_envelope_unavailable');
             if (accountCurrentness.mode === 'e2ee' && envelope.authoredBy !== 'account') return unavailable(SAVED_CONTENT_AUTHORSHIP_REQUIRED);
-            const body = typeof envelope.body.body === 'string'
-                ? decodePluginUiArtifactArchiveBodyV1(envelope.body.body)
-                : null;
-            const archive = body
+            const archive = typeof envelope.body.body === 'string'
                 ? openPluginUiArtifactArchiveV1({
                     pluginId: request.data.release.pluginId,
                     expectedArtifactDigest: parsed.data.link.artifactDigest,
                     header: envelope.header,
-                    body,
+                    body: envelope.body.body,
                 })
                 : null;
             if (!archive || !archiveMatchesLink({ archive, link: parsed.data.link })) {

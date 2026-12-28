@@ -59,7 +59,6 @@ export type ResolveEffectiveCodingPromptArgs = Omit<CliPromptStackSystemAppendIn
   baseOverride?: string | null;
   roleContext?: SessionRolePromptContextV1 | null;
   startupInstructions?: AgentSessionStartupInstructionsV1;
-  executionRunsFeatureEnabled?: boolean;
   /** The Session Home's admitted reaction support. */
   sessionReactionsEnabled?: boolean;
   memoryRecallGuidanceEnabled?: boolean;
@@ -329,7 +328,6 @@ export async function resolveEffectiveCodingPromptPlan(
   const basePlan = buildCodingSessionPromptPlanBaseV1({
     settings: basePromptSettings,
     base: args.baseOverride === null ? '' : args.baseOverride,
-    executionRunsFeatureEnabled: args.executionRunsFeatureEnabled === true,
     memoryRecallGuidanceEnabled,
     sessionTitleToolAvailable,
     sessionCompactionToolAvailable: codingPromptBehavior.sessionCompactionNudge && (toolDelivery === 'native_mcp' || toolDelivery === 'native_extension')

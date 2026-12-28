@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { InstallableDependencyDescriptorSchema } from './descriptor.js';
-import { resolveEffectiveInstallablePolicy } from './policy.js';
+import { resolveEffectiveInstallablePolicy, resolveInstallablePolicy } from './policy.js';
 
 function managedPypiDescriptor(overrides: Readonly<{
   source?: Partial<Extract<ReturnType<typeof InstallableDependencyDescriptorSchema.parse>['source'], { kind: 'managed_pypi_wheel_asset' }>>;
@@ -47,6 +47,20 @@ function managedPypiDescriptor(overrides: Readonly<{
     },
   });
 }
+
+it('resolves only the requested own policy override', () => {
+  const unrelated = () => { throw new Error('Unrelated override read'); };
+  const byKey = Object.assign(Object.create({ inherited: { autoInstallWhenNeeded: true } }), {
+    tool: { autoInstallWhenNeeded: true, autoUpdateMode: 'notify' },
+    malformed: { autoInstallWhenNeeded: 'yes', autoUpdateMode: 'always' },
+  });
+  Object.defineProperty(byKey, 'unrelated', { enumerable: true, get: unrelated });
+  const settings = { installablesPolicyByMachineId: { machine: byKey } };
+  const defaults = { autoInstallWhenNeeded: false, autoUpdateMode: 'off' as const };
+  const resolve = (installableKey: string) => resolveInstallablePolicy({ settings, machineId: 'machine', installableKey, defaults });
+  expect(resolve('tool')).toEqual({ autoInstallWhenNeeded: true, autoUpdateMode: 'notify' });
+  for (const key of ['missing', 'inherited', 'malformed']) expect(resolve(key)).toEqual(defaults);
+});
 
 describe('resolveEffectiveInstallablePolicy', () => {
   it('requires host-managed first-install consent for managed PyPI wheel assets even when descriptor consent is not_required', () => {

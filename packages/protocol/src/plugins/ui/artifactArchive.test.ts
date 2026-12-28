@@ -55,16 +55,14 @@ describe('Plugin UI Artifact archive codec', () => {
     expect(archive).not.toBeNull();
     if (!archive) throw new Error('Expected archive');
 
-    const decoded = decodePluginUiArtifactArchiveBodyV1(
-      encodePluginUiArtifactArchiveBodyV1(archive.body),
-    );
-    expect(decoded).toEqual(archive.body);
+    const encoded = encodePluginUiArtifactArchiveBodyV1(archive.body);
+    expect(decodePluginUiArtifactArchiveBodyV1(encoded)).toEqual(archive.body);
 
     const opened = openPluginUiArtifactArchiveV1({
       pluginId,
       expectedArtifactDigest: graph.digest,
       header: archive.header,
-      body: decoded,
+      body: encoded,
     });
     expect(opened?.artifactGraph).toEqual(graph);
     expect(opened?.files.get('hosted-web/hosted/index.html')).toEqual(entryBytes);
@@ -76,6 +74,10 @@ describe('Plugin UI Artifact archive codec', () => {
     expect(decodePluginUiArtifactArchiveBodyV1(JSON.stringify(retainedBody))).toEqual(archive.body);
     expect(openPluginUiArtifactArchiveV1({ pluginId, expectedArtifactDigest: graph.digest,
       header: retainedHeader, body: retainedBody })).toEqual(opened);
+    expect(openPluginUiArtifactArchiveV1({ pluginId, expectedArtifactDigest: graph.digest,
+      header: retainedHeader, body: JSON.stringify(retainedBody) })).toEqual(opened);
+    expect(openPluginUiArtifactArchiveV1({ pluginId, expectedArtifactDigest: graph.digest,
+      header: retainedHeader, body: '{' })).toBeNull();
     expect(() => encodePluginUiArtifactArchiveBodyV1(retainedBody)).toThrow();
     expect(openPluginUiArtifactArchiveV1({ pluginId, expectedArtifactDigest: graph.digest,
       header: retainedHeader, body: { ...retainedBody, files: [...retainedBody.files,

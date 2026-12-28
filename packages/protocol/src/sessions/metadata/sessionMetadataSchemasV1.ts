@@ -16,6 +16,7 @@ import {
   SessionWorkStateTruncationV1Schema,
   SessionWorkStateV1Schema,
 } from '../work/state/sessionWorkStateV1.js';
+import { SessionWorkflowActivityHeadlineTruncationV1Schema, SessionWorkflowActivityHeadlineV1Schema, SessionWorkflowRunHeadlineV1Schema } from '../work/workflow/sessionWorkflowActivityHeadlineV1.js';
 import { MachineInstallationXWingPublicKeySchema } from '../../machines/identity/installationKeySchemas.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
@@ -1309,18 +1310,11 @@ const SessionOwnerWorkStateV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 
 const SessionOwnerWorkflowRunHeadlineV1Schema = lazyZodSchema(() => z.strictObject({
+  ...SessionWorkflowRunHeadlineV1Schema.shape,
   runId: BoundedIdentifierSchema,
-  title: z.string().check(z.trim(), z.minLength(1), z.maxLength(4_000)),
-  status: z.enum(['active', 'complete', 'failed', 'stopped', 'blocked', 'cancelled', 'unknown']),
-  statusReason: z.optional(z.literal('interrupted')),
   workflowToolUseId: z.optional(BoundedIdentifierSchema),
   updatedAt: TimestampSchema,
-  recordRevision: z.string().check(z.trim(), z.regex(/^\d+$/)),
   recordUpdatedAt: TimestampSchema,
-  totalAgents: z.number().check(z.int(), z.nonnegative()),
-  completedAgents: z.number().check(z.int(), z.nonnegative()),
-  failedAgents: z.optional(z.number().check(z.int(), z.nonnegative())),
-  blockedAgents: z.optional(z.number().check(z.int(), z.nonnegative())),
 }));
 
 /**
@@ -1393,17 +1387,14 @@ const SessionOwnerWorkV1Schema = lazyZodSchema(() => z.strictObject({
   authoringOriginV1: z.optional(PluginUiNewSessionSeedOriginV1Schema),
   sessionWorkStateV1: z.optional(SessionOwnerWorkStateV1Schema),
   sessionWorkflowActivityHeadlineV1: z.optional(z.strictObject({
-    v: z.literal(1),
+    ...SessionWorkflowActivityHeadlineV1Schema.shape,
     backendId: BoundedIdentifierSchema,
     agentId: z.optional(BoundedIdentifierSchema),
     updatedAt: TimestampSchema,
     primaryRunId: z.optional(OptionalOwnerIdentifierSchema),
     activeRuns: z.array(SessionOwnerWorkflowRunHeadlineV1Schema).check(z.maxLength(20_000)),
     recentRuns: z.optional(z.array(SessionOwnerWorkflowRunHeadlineV1Schema).check(z.maxLength(20_000))),
-    truncated: z.optional(z.strictObject({
-      reason: z.literal('run_limit'),
-      omittedCount: z.number().check(z.int(), z.nonnegative()),
-    })),
+    truncated: z.optional(z.strictObject(SessionWorkflowActivityHeadlineTruncationV1Schema.shape)),
   })),
   sessionAgentActivityHeadlineV1: z.optional(SessionOwnerAgentActivityHeadlineV1Schema),
   agentActivitySourcesV1: z.optional(z.strictObject({

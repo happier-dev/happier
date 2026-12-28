@@ -30,7 +30,7 @@ import type { ArtifactAccessRecipientCensusResponseV1 } from '@happier-dev/proto
 import { ArtifactBodyEnvelopeV1StoredSchema, type ArtifactBlobReadResponseV1, type ArtifactBlobStoredContentV1, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobAccountEncryptionStageV1, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactAccountEncryptionMigrationInventoryV1, ArtifactAccountEncryptionMigrationOwnershipV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { decodePackageAssetArchiveBodyV1, openPackageAssetArchiveV1 } from '@happier-dev/protocol/plugins/availability';
-import { decodePluginUiArtifactArchiveBodyV1, openPluginUiArtifactArchiveV1 } from '@happier-dev/protocol/plugins/ui';
+import { openPluginUiArtifactArchiveV1 } from '@happier-dev/protocol/plugins/ui';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
@@ -473,7 +473,7 @@ export async function buildArtifactDirective(params: Readonly<{
                     : (() => {
                         const archive = archiveBody !== null ? openPluginUiArtifactArchiveV1({ pluginId: ownership.pluginId,
                             expectedArtifactDigest: ownership.slot.artifactDigest, header: opened.header,
-                            body: decodePluginUiArtifactArchiveBodyV1(archiveBody) }) : null;
+                            body: archiveBody }) : null;
                         return archive !== null && archive.artifactGraph.artifactId === ownership.slot.artifactId
                             && archive.artifactGraph.tier === ownership.slot.tier && archive.artifactGraph.hostUiApiRange === ownership.slot.hostUiApiRange;
                     })();

@@ -13,55 +13,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function readInstallablesPolicyByMachineId(
-  settingsLike: unknown,
-): Record<string, Record<string, InstallablePolicyOverride>> {
-  const raw = isRecord(settingsLike) ? settingsLike.installablesPolicyByMachineId : null;
-  if (!isRecord(raw)) return {};
-
-  const out: Record<string, Record<string, InstallablePolicyOverride>> = {};
-  for (const [machineId, byKeyRaw] of Object.entries(raw)) {
-    if (!isRecord(byKeyRaw)) continue;
-    const byKey: Record<string, InstallablePolicyOverride> = {};
-    for (const [installableKey, overrideRaw] of Object.entries(byKeyRaw)) {
-      if (!isRecord(overrideRaw)) continue;
-      const autoInstallWhenNeeded = overrideRaw.autoInstallWhenNeeded;
-      const autoUpdateMode = overrideRaw.autoUpdateMode;
-      Object.defineProperty(byKey, installableKey, { configurable: true, enumerable: true, writable: true, value: {
-        ...(typeof autoInstallWhenNeeded === 'boolean' ? { autoInstallWhenNeeded } : {}),
-        ...(autoUpdateMode === 'off' || autoUpdateMode === 'notify' || autoUpdateMode === 'auto'
-          ? { autoUpdateMode }
-          : {}),
-      } });
-    }
-    Object.defineProperty(out, machineId, { configurable: true, enumerable: true, writable: true, value: byKey });
-  }
-
-  return out;
-}
-
 export function resolveInstallablePolicy(params: Readonly<{
   settings: unknown;
   machineId: string;
   installableKey: string;
   defaults: InstallableDefaultPolicy;
 }>): InstallableDefaultPolicy {
-  const byMachine = readInstallablesPolicyByMachineId(params.settings);
-  const byKey = Object.hasOwn(byMachine, params.machineId) ? byMachine[params.machineId] : null;
-  const overrides = byKey && Object.hasOwn(byKey, params.installableKey) ? byKey[params.installableKey] : null;
-  if (!overrides) return params.defaults;
-
+  const byMachine = isRecord(params.settings) ? params.settings.installablesPolicyByMachineId : null;
+  if (!isRecord(byMachine) || !Object.hasOwn(byMachine, params.machineId)) return params.defaults;
+  const byKey = byMachine[params.machineId];
+  if (!isRecord(byKey) || !Object.hasOwn(byKey, params.installableKey)) return params.defaults;
+  const overrides = byKey[params.installableKey];
+  if (!isRecord(overrides)) return params.defaults;
+  const { autoInstallWhenNeeded, autoUpdateMode } = overrides;
   return {
-    autoInstallWhenNeeded:
-      typeof overrides.autoInstallWhenNeeded === 'boolean'
-        ? overrides.autoInstallWhenNeeded
-        : params.defaults.autoInstallWhenNeeded,
-    autoUpdateMode:
-      overrides.autoUpdateMode === 'off' ||
-      overrides.autoUpdateMode === 'notify' ||
-      overrides.autoUpdateMode === 'auto'
-        ? overrides.autoUpdateMode
-        : params.defaults.autoUpdateMode,
+    autoInstallWhenNeeded: typeof autoInstallWhenNeeded === 'boolean' ? autoInstallWhenNeeded : params.defaults.autoInstallWhenNeeded,
+    autoUpdateMode: autoUpdateMode === 'off' || autoUpdateMode === 'notify' || autoUpdateMode === 'auto' ? autoUpdateMode : params.defaults.autoUpdateMode,
   };
 }
 

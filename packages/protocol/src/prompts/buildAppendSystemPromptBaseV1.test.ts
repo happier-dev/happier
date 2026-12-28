@@ -5,7 +5,7 @@ import { buildAppendSystemPromptBaseV1 } from './buildAppendSystemPromptBaseV1.j
 
 describe('buildAppendSystemPromptBaseV1', () => {
   it('places fresh-Bot first-message guidance in the canonical coding base', () => {
-    const text = buildAppendSystemPromptBaseV1({ settings: {}, executionRunsFeatureEnabled: false, createdAsBot: true });
+    const text = buildAppendSystemPromptBaseV1({ settings: {}, createdAsBot: true });
     expect(text).toMatch(/task or remit[\s\S]*proceed[\s\S]*without asking/i);
     expect(text).toMatch(/one concise focus question/i);
     expect(text).toMatch(/persona name/i);
@@ -15,18 +15,7 @@ describe('buildAppendSystemPromptBaseV1', () => {
     expect(buildAppendSystemPromptBaseV1({
       settings: {},
       base: 'BASE',
-      executionRunsFeatureEnabled: false,
     })).toBe('BASE');
-  });
-
-  it('keeps role guidance out of the frozen fresh-session base when execution runs are enabled', () => {
-    const out = buildAppendSystemPromptBaseV1({
-      settings: {},
-      base: 'BASE',
-      executionRunsFeatureEnabled: true,
-    });
-
-    expect(out).toBe('BASE');
   });
 
   it('honors an explicit guidance opt-out', () => {
@@ -36,7 +25,6 @@ describe('buildAppendSystemPromptBaseV1', () => {
         executionRunsGuidanceEntries: [{ id: 'rule', description: 'Use a Happier review run' }],
       },
       base: 'BASE',
-      executionRunsFeatureEnabled: true,
     })).toBe('BASE');
   });
 
@@ -49,7 +37,6 @@ describe('buildAppendSystemPromptBaseV1', () => {
         ],
       },
       base: 'BASE',
-      executionRunsFeatureEnabled: true,
     });
 
     expect(out).toBe('BASE');
@@ -71,7 +58,6 @@ describe('buildAppendSystemPromptBaseV1', () => {
         ],
       },
       base: 'BASE',
-      executionRunsFeatureEnabled: true,
     });
 
     expect(out).toBe('BASE');
@@ -81,13 +67,11 @@ describe('buildAppendSystemPromptBaseV1', () => {
     const withMemory = buildAppendSystemPromptBaseV1({
       settings: {},
       base: 'BASE',
-      executionRunsFeatureEnabled: false,
       memoryRecallGuidanceEnabled: true,
     });
     const withoutMemory = buildAppendSystemPromptBaseV1({
       settings: {},
       base: 'BASE',
-      executionRunsFeatureEnabled: false,
       memoryRecallGuidanceEnabled: false,
     });
 
@@ -110,7 +94,6 @@ describe('buildAppendSystemPromptBaseV1', () => {
           responseOptions: 'agent',
         },
       },
-      executionRunsFeatureEnabled: false,
       memoryRecallGuidanceEnabled: false,
     });
 
@@ -123,7 +106,6 @@ describe('buildAppendSystemPromptBaseV1', () => {
   it('omits session title instructions when the delivery has no title tool', () => {
     const out = buildAppendSystemPromptBaseV1({
       settings: {},
-      executionRunsFeatureEnabled: false,
       memoryRecallGuidanceEnabled: false,
       sessionTitleToolAvailable: false,
     });
@@ -142,7 +124,6 @@ describe('buildAppendSystemPromptBaseV1', () => {
           responseOptions: 'disabled',
         },
       },
-      executionRunsFeatureEnabled: false,
       memoryRecallGuidanceEnabled: false,
     });
 
@@ -162,7 +143,6 @@ describe('buildAppendSystemPromptBaseV1', () => {
           responseOptions: 'disabled',
         },
       },
-      executionRunsFeatureEnabled: false,
       memoryRecallGuidanceEnabled: false,
     });
 
@@ -181,7 +161,6 @@ describe('buildAppendSystemPromptBaseV1', () => {
           responseOptions: 'disabled',
         },
       },
-      executionRunsFeatureEnabled: false,
       memoryRecallGuidanceEnabled: false,
     });
 

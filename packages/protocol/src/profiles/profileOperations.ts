@@ -416,10 +416,6 @@ export function createProfileOperations(ports: ProfileOperationsPorts) {
       }
       if (!isLaunchProfileV2(input.profile) && existing?.record.definition.kind !== 'legacy' && !input.profile.artifactId && !input.legacyCloneSource) return invalid('legacy-creation-unsupported', id);
       if (addressed?.record.definition.kind === 'artifact') {
-        if (existing) {
-          const admitted = current(id, typeof expected === 'number' ? expected : undefined);
-          if (admitted.status !== 'ready') return admitted;
-        }
         if (opened.profiles.find(profile => profile.id === id)?.viewOnly) return invalid('read-only', id);
         const expectedArtifactRevision = input.expectedArtifactRevision ?? input.profile.revision;
         const { artifactId } = addressed.record.definition;

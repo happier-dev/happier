@@ -9,7 +9,7 @@ import { PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityIntentSetActionInputV1Schema, PluginAvailabilityIntentSetActionOutputV1Schema,
     createPluginAccountBundledSelectionV1, resolvePluginAccountExecutionSelectionV1, isPluginUiReleaseSlotCompatibleWithArtifactLinkV1,
     type PluginAvailabilityIntentReadActionOutputV1, type PluginAccountExecutionSelectionV1 } from '@happier-dev/protocol/plugins/availability';
-import { createPluginUiArtifactArchiveV1, decodePluginUiArtifactArchiveBodyV1, openPluginUiArtifactArchiveV1 } from '@happier-dev/protocol/plugins/ui/artifactArchive';
+import { createPluginUiArtifactArchiveV1, openPluginUiArtifactArchiveV1 } from '@happier-dev/protocol/plugins/ui/artifactArchive';
 import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -304,7 +304,7 @@ export async function resolveAccountPluginActivationSources(input: AccountPlugin
                         .openStoredEnvelope(response.artifact, { signal: input.signal, requireAccountAuthorship: true }));
                     if (typeof artifact.body !== 'string') throw new Error('plugin_account_execution_artifact_invalid');
                     const opened = openPluginUiArtifactArchiveV1({ pluginId, expectedArtifactDigest: graph.digest,
-                        header: artifact.header, body: decodePluginUiArtifactArchiveBodyV1(artifact.body) });
+                        header: artifact.header, body: artifact.body });
                     if (!opened || createCanonicalJsonSigningInput(opened.artifactGraph) !== createCanonicalJsonSigningInput(graph)) {
                         throw new Error('plugin_account_execution_artifact_invalid');
                     }

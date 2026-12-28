@@ -405,16 +405,20 @@ export async function prepareRestrictedStartContentOmissionsV1(starts: readonly 
     Promise.all(starts.map(async ({ agentTarget, cwd, capabilitySelection, promptStack, session }) => {
       const folder = cwd ? directories.get(cwd) ?? {} : undefined;
       if (cwd && folder) directories.set(cwd, folder);
+      const readProjectKey = cwd && folder ? () => folder.key ??= ports.readProjectKey(cwd) : null;
       const [skills, prompts, tools, project] = await Promise.all([
         selectStartSkills({ spawnInput: { agentTarget, capabilitySelection, ...(cwd ? { directory: { kind: 'path', path: cwd } } : {}) },
-          readSkillRules: () => rules ??= ports.readSkillRules() }),
+          readSkillRules: async () => {
+            const known = await (rules ??= ports.readSkillRules());
+            return known && readProjectKey ? { ...known, readProjectKey } : known;
+          } }),
         prepareRestrictedStartPromptsV1({ ...ports, promptStack,
           readAccountPrompts: () => accountPrompts ??= ports.readAccountPrompts(),
           readProjectPrompts: input => folder ? folder.prompts ??= ports.readProjectPrompts(input) : ports.readProjectPrompts(input),
           projectFolder: cwd ? { machineId, path: cwd } : undefined,
         }).then(result => result !== undefined, () => true),
         hasRestrictedRunStartToolServerOmissionV1(ports.toolServers(agentTarget), cwd ?? null,
-          cwd && folder ? () => folder.key ??= ports.readProjectKey(cwd) : null, capabilitySelection),
+          readProjectKey, capabilitySelection),
         session && cwd && folder && ports.readProjectContent ? folder.content ??= ports.readProjectContent(cwd).catch(() => true) : false,
       ]);
       return { skill: skills.incomplete || skills.selected.some(({ skillId }) => !FIRST_PARTY_SKILLS_V1.some(skill => skill.skillId === skillId)),
