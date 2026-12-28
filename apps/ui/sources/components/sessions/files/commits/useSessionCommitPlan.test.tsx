@@ -269,7 +269,7 @@ async function mountWorkspaceProposal(saved = savedResult(1, 'unknown'), renderP
             ? <ScmCommitsView plan={latest.current} branch="main" layout="wide" renderBar={() => null} /> : null;
     }
     const screen = await renderScreen(<Probe />);
-    return { latest, screen, machine, home, target };
+    return { latest, screen, machine, home, target, reopen: () => renderScreen(<Probe />) };
 }
 
 describe('proposal discard Action policy', () => {
@@ -506,6 +506,29 @@ describe('exact workspace commit plans', () => {
         expect(screen.findByTestId('commit-proposal-writing')).toBeNull();
         expect(screen.getTextContent()).toContain('Writing stopped');
         expect(screen.getTextContent()).not.toContain('SUMMARY_FAILED');
+    });
+
+    it('settles a refused proposal after closing and reopening Commits', async () => {
+        boundary.listSaved = false;
+        const admission = createDeferred<unknown>();
+        boundary.generate = () => admission.promise;
+        const saved = savedResult(1, 'complete');
+        const { latest, screen, reopen } = await mountWorkspaceProposal(saved, true, true);
+        await vi.waitFor(() => expect(latest.current?.binding.launch.canLaunchExecutionRuns).toBe(true));
+        let start!: ReturnType<ReturnType<typeof useSessionCommitPlan>['binding']['onStart']>;
+        await act(async () => { start = latest.current!.binding.onStart(['commitPlan']); });
+        await vi.waitFor(() => expect(boundary.requests.some(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_GENERATE)).toBe(true));
+        expect(screen.findByTestId('commit-proposal-writing')).toBeTruthy();
+        await screen.unmount();
+        admission.resolve(ScmDiffSummaryGenerateOutputSchema.parse({ success: false, errorCode: 'SUMMARY_FAILED', error: 'Generation failed.' }));
+        await expect(start).resolves.toMatchObject({ ok: false, errorCode: 'SUMMARY_FAILED' });
+        const reopened = await reopen();
+        try {
+            await vi.waitFor(() => expect(reopened.findByTestId('commit-proposal-start')?.props.disabled).toBe(false));
+            expect(reopened.findByTestId('commit-proposal-writing')).toBeNull();
+        } finally {
+            await reopened.unmount();
+        }
     });
 
     it('shows the saved Start refusal after a pending no-Run receipt while the Action response is outstanding', async () => {

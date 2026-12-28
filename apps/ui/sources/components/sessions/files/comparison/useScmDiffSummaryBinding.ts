@@ -23,7 +23,7 @@ import { t } from '@/text';
 import { SCM_DIFF_SUMMARY_DISABLED_FAILURE, selectScmDiffSummaryProducerModel } from '@/sync/domains/scm/diffSummary/state';
 import { scmComparisonKey } from './filesComparison';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useScmReviewModelChoice } from './useSessionScmReviewTabState';
 import { useSessionSelector } from '@/sync/store/hooks';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
@@ -143,6 +143,8 @@ export function useScmDiffSummaryBinding(params: Readonly<{
             const explicit = isLlmTaskRunnerAutoV1(model) ? null : model;
             return await generateScmDiffSummaryFromUserAction({ ...host, serverId: scope.serverId, scope,
                 shouldContinue: draftAccount?.accountOnlyLifetime.isCurrent ?? isCurrent,
+                isAccountCurrent: draftAccount?.accountOnlyLifetime.isCurrent
+                    ?? (binding ? readServerAccountScopeOwnerLifetime(binding).isCurrent : undefined),
                 ...(explicit ? { backendTarget: readBackendTargetRefV2(parseBackendTargetKeyV2(explicit.modelSelection.agentTargetKey)) } : {}),
                 input: { cwd, source, ...(comparison.comparisonId ? { comparisonId: comparison.comparisonId } : {}),
                     outputs: [...outputs], ...(options.pullRequestDraft ? { pullRequestDraft: options.pullRequestDraft } : {}),

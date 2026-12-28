@@ -89,6 +89,7 @@ export type GenerateScmDiffSummaryParams = ScmDiffSummaryHost & Readonly<{
     scope?: ServerAccountScope;
     signal?: AbortSignal;
     shouldContinue?: () => boolean;
+    isAccountCurrent?: () => boolean;
     /** Omitted lets host admission resolve the applied Session or executable default model. */
     backendTarget?: BackendTargetRefV2;
     input: ScmDiffSummaryGenerateInput;
@@ -378,41 +379,39 @@ export function createScmDiffSummaryOperations(deps: ScmDiffSummaryOperationsDep
             actionId: SCM_DIFF_SUMMARY_GENERATE_ACTION_ID, input: params.input,
             runId: null, requestedAtMs, intent,
         }), [key]);
+        const startedEntry = state.entriesByKey[key];
         const generated = await invokeUiScmAction({ actionId: params.input.pullRequestDraft ? 'scm.diffSummary.draftPullRequest' : 'scm.diffSummary.generate', input: buildGenerateRequest(params),
             schema: ScmDiffSummaryGenerateOutputSchema, context: actionContext(params), executor: deps.actionExecutor,
             shouldContinue: current });
         const parsed = ScmDiffSummaryGenerateOutputSchema.safeParse(generated);
         const output = parsed.success ? parsed.data : null;
-        if (!current()) {
-            // The generator may have admitted a real Run before retirement. Its
-            // receipt stays truthful; this retired binding publishes no state.
-            if (output?.success) return { ok: true, key, resultId: output.resultId, runId: output.runId ?? null, state, viewModel: selectScmDiffSummaryViewModel(state, key) };
+        const viewCurrent = current();
+        const ownsEntry = state.entriesByKey[key] === startedEntry;
+        if (!output || (!output.success && !viewCurrent && !output.resultId)) {
             const error = readOperationError(generated) ?? { ok: false, error: 'Unsupported diff-summary generate response' };
+            if (ownsEntry && (viewCurrent || params.isAccountCurrent?.() === true)) {
+                setState(applyScmDiffSummaryEvent(state, {
+                    type: 'request_failed',
+                    key,
+                    sessionId: params.sessionId ?? null, ...(params.machineId ? { machineId: params.machineId } : {}),
+                    scopeKey: params.scope ? serverAccountScopeKeySuffix(params.scope) : undefined,
+                    actionId: SCM_DIFF_SUMMARY_GENERATE_ACTION_ID,
+                    input: params.input,
+                    error: error.error,
+                    ...(error.errorCode ? { errorCode: error.errorCode } : {}),
+                    failedAtMs: nowMs(),
+                    intent,
+                }), [key]);
+            }
             return { ok: false, key, error: error.error, ...(error.errorCode ? { errorCode: error.errorCode } : {}), state,
                 viewModel: selectScmDiffSummaryViewModel(state, key) };
         }
-        if (!output) {
-            const error = readOperationError(generated) ?? { ok: false, error: 'Unsupported diff-summary generate response' };
-            setState(applyScmDiffSummaryEvent(state, {
-                type: 'request_failed',
-                key,
-                sessionId: params.sessionId ?? null, ...(params.machineId ? { machineId: params.machineId } : {}),
-                scopeKey: params.scope ? serverAccountScopeKeySuffix(params.scope) : undefined,
-                actionId: SCM_DIFF_SUMMARY_GENERATE_ACTION_ID,
-                input: params.input,
-                error: error.error,
-                ...(error.errorCode ? { errorCode: error.errorCode } : {}),
-                failedAtMs: nowMs(),
-                intent,
-            }), [key]);
-            return {
-                ok: false,
-                key,
-                error: error.error,
-                ...(error.errorCode ? { errorCode: error.errorCode } : {}),
-                state,
-                viewModel: selectScmDiffSummaryViewModel(state, key),
-            };
+        // A retired view or an entry already updated by recovery keeps its own state.
+        if (!viewCurrent || !ownsEntry) {
+            const viewModel = selectScmDiffSummaryViewModel(state, key);
+            return output.success
+                ? { ok: true, key, resultId: output.resultId, runId: output.runId ?? null, state, viewModel }
+                : { ok: false, key, resultId: output.resultId, error: output.error, errorCode: output.errorCode, state, viewModel };
         }
 
         const scopeKey = params.scope ? serverAccountScopeKeySuffix(params.scope) : undefined;
