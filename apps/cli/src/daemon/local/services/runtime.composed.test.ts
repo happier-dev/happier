@@ -721,6 +721,79 @@ describe('createLocalServicesDaemonRuntime', () => {
         } finally { await runtime.stop(); serviceActivity.dispose(); await owner.dispose(); }
     });
 
+    it('pushes Machine summary counts for a managed worker without a listener or another scan', async () => {
+        const owner = createManagedServicesOwner({
+            processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
+            dependencies() { throw new Error('These Project workers do not install plugin dependencies'); },
+            resolveScope: scope => scope,
+        });
+        const activity = createLiveWorkProducerGroup(() => [owner.activity]);
+        const scan = vi.fn(async () => ({ listeners: [], processes: new Map(), workspaces: [], diagnostics: [] }));
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId: 'machine-a', startLoop: false, inventoryEnabled: () => true,
+            projectManagedServices: { ...owner, activity },
+            runTargets: () => ({ targets: [], worktreePortDefinitions: [] }),
+            scan,
+        });
+        const workspace = { id: 'checkout', serverId: 'home', machineId: 'machine-a', rootPath: process.cwd(), createdAtMs: 1 };
+        const worker = (name: string) => ({
+            kind: 'workspace' as const, workspace, cwd: workspace.rootPath, serviceId: name, specIdentity: name,
+            declaration: { workspaceRefId: workspace.id, selection: { kind: 'manifest' as const, name } },
+            isCurrent: () => true,
+            requester: { serverId: 'home', accountId: 'owner', machineId: 'machine-a', installationId: 'installation' },
+            authorizeLaunch: async () => ({
+                command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'],
+                env: {}, release: async () => undefined,
+            }),
+        });
+        const counts: number[] = [];
+        const unsubscribe = runtime.subscribeSummary(summary => {
+            if (summary.state === 'ready') counts.push(summary.runningCount);
+        });
+        try {
+            let nativePhase: 'unknown' | 'stopped' = 'unknown';
+            const uncertain = await owner.superviseProject({
+                ...worker('uncertain-worker'),
+                processSpec: { mode: {
+                    kind: 'native',
+                    instance: { adapter: { pluginId: 'fixture.plugin', localId: 'worker' }, nativeResourceId: 'uncertain-worker' },
+                    lifecycle: {
+                        inspect: async () => ({ phase: nativePhase, readiness: 'not_reported', endpoint: null }),
+                        stop: async () => { nativePhase = 'stopped'; return { status: 'stopped' }; },
+                    },
+                } },
+            });
+            await runtime.refreshInventoryNow();
+            const cachedLauncher = () => runtime.launcherRoutes.getSnapshot({ scope: 'machine', discovery: 'cached' });
+            expect((await cachedLauncher()).targets).toEqual([
+                expect.objectContaining({ id: uncertain.serviceId, serviceState: 'unhealthy',
+                    unavailableReason: 'managed_service_native_state_unknown' }),
+            ]);
+            expect(counts).toEqual([0]);
+
+            const handle = await owner.superviseProject({
+                ...worker('worker'),
+                processSpec: { mode: { kind: 'managedSpawn', endpointNone: true } },
+            });
+            await vi.waitFor(() => expect(counts).toEqual([0, 1]));
+            expect((await cachedLauncher()).targets).toContainEqual(expect.objectContaining({
+                id: handle.serviceId, serviceState: 'running', endpointKind: 'none',
+            }));
+            expect(runtime.inventoryRegistry.getSnapshot().entries).toEqual([]);
+
+            await handle.stop();
+            await vi.waitFor(() => expect(counts).toEqual([0, 1, 0]));
+            expect((await cachedLauncher()).targets.map(target => target.id)).toEqual([uncertain.serviceId]);
+            expect(runtime.inventoryRegistry.getSnapshot().entries).toEqual([]);
+            expect(scan).toHaveBeenCalledTimes(1);
+        } finally {
+            unsubscribe();
+            await runtime.stop();
+            activity.dispose();
+            await owner.dispose();
+        }
+    });
+
     it.each(['managed_bindings', 'workspace'] as const)('pushes a retained Project Service Stop during discovery for a %s watch', async projection => {
         const root = await mkdtemp(join(tmpdir(), 'happier-service-stop-push-'));
         const workspace = { id: 'checkout', serverId: 'home', machineId: 'machine-a', rootPath: root, createdAtMs: 1 };

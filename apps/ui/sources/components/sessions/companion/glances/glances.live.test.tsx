@@ -41,6 +41,7 @@ import { readWidgetDescriptor } from '@/components/widgets/widgetCatalog';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { useLocalServiceLiveFeeds } from '@/components/sessions/localServices/useLocalServiceLiveFeeds';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachineDaemonReadServerId } from '@/sync/domains/machines/useMachineDaemonReadTarget';
 import { resolveMachineTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { resolveWorkspaceScopeForSession } from '@/sync/domains/session/resolveWorkspaceScopeForSession';
@@ -371,6 +372,55 @@ describe('Companion glance consumed owners', () => {
         expect(otherCounter.read().commits).toBe(0);
         await home.unmount();
         await other.unmount();
+    });
+
+    it('follows a listenerless managed worker without opening the empty Machine launcher', async () => {
+        const empty = plainMachine({ id: 'empty', activeAt: Date.now() });
+        const machine = plainMachine({ id: 'worker-machine', activeAt: Date.now() });
+        const scope = runtime.accountScope!;
+        const withSummary = (machineRow: typeof machine, runningCount: number, version: number): typeof machine => ({
+            ...machineRow, daemonStateVersion: version,
+            daemonState: { status: 'running', localServices: { v: 1, state: 'ready', runningCount } },
+        });
+        await publishMachineInventoryForTest(scope, [
+            withSummary(empty, 0, empty.daemonStateVersion), withSummary(machine, 0, machine.daemonStateVersion),
+        ]);
+        const publish = (runningCount: number, revision: number) => {
+            storage.getState().applyMachines([withSummary(machine, runningCount, machine.daemonStateVersion + revision)], false, {
+                sourceServerId: scope.serverId, sourceAccountId: scope.accountId,
+            });
+            expect(resolveServerScopedMachine(storage.getState(), scope.serverId, machine.id)?.daemonState?.localServices)
+                .toEqual({ v: 1, state: 'ready', runningCount });
+        };
+        const launcher = LocalServiceLauncherSnapshotV1Schema.parse({
+            v: 1, machineId: machine.id, updatedAt: 1235,
+            targets: [{ id: 'worker', machineId: machine.id, source: 'managed_service', title: 'Worker',
+                declaration: { workspaceRefId: 'checkout-1', selection: { kind: 'manifest', name: 'worker' } },
+                confidence: 'high', state: 'available', serviceState: 'running', endpointKind: 'none', actions: ['manage'] }],
+        });
+        boundary.rpc.mockImplementation(async ({ method, machineId }: { method: string; machineId: string }) => {
+            if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) return new Promise(() => {});
+            return method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT
+                ? { protocolVersion: 1, snapshot: launcher }
+                : { protocolVersion: 1, snapshot: { v: 1, machineId, generatedAt: 1234, refreshState: 'idle', entries: [], diagnostics: [] } };
+        });
+        const launcherReads = () => boundary.rpc.mock.calls.flatMap(([input]) =>
+            input.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT ? [input.machineId] : []);
+        const home = await renderHook(() => useAppLocalServicesGlance(runtime.serverId), { wrapper: runtime.Wrapper });
+        try {
+            await vi.waitFor(() => expect(home.getCurrent()).toMatchObject({ kind: 'ready', rows: [], listedMachineCount: 2 }));
+            expect(launcherReads()).toEqual([]);
+            await act(async () => { publish(1, 1); });
+            await vi.waitFor(() => expect(launcherReads()).toEqual([machine.id]));
+            await vi.waitFor(() => expect(home.getCurrent()).toMatchObject({
+                runningCount: 1, rows: [{ machineId: machine.id, title: 'Worker' }],
+            }));
+            await act(async () => { publish(0, 2); });
+            await vi.waitFor(() => expect(home.getCurrent()).toMatchObject({ runningCount: 0, rows: [] }));
+            expect(launcherReads()).toEqual([machine.id]);
+        } finally {
+            await home.unmount();
+        }
     });
 
     it.each([1, 2])('Home Services reads each of %i online Machines once, independent of checkouts, and reports offline Machines', async onlineCount => {

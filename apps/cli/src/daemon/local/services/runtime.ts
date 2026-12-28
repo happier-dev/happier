@@ -3,6 +3,7 @@ import { startSingleFlightIntervalLoop, type SingleFlightIntervalLoopHandle } fr
 import { listSessionMarkers } from '@/daemon/sessionRegistry';
 import { logger } from '@/ui/logger';
 import type { SessionHeldAgentProcesses } from './sessionHeldAgents';
+import { hasUncertainLocalServiceNativeCustodyV1, isLocalServiceStateRunningV1, type LocalServiceLaunchTargetV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { projectLocalServiceMachineSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import type { LocalServiceMachineSummaryV1 } from '@happier-dev/protocol/local/services/inventory';
 import { DEFAULT_LOCAL_SERVICE_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/localServiceCapabilities';
@@ -315,8 +316,16 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     const isInventoryEnabled = params.inventoryEnabled ?? (() => resolveDecision().state === 'enabled');
     const summarySubscribers = new Set<(summary: LocalServiceMachineSummaryV1) => void>();
     let summary: LocalServiceMachineSummaryV1 = { v: 1, state: 'unknown' };
+    let publishedLauncherTargets: readonly LocalServiceLaunchTargetV1[] = [];
     const publishInventorySummary = (snapshot: NormalizedLocalServiceInventorySnapshot): void => {
-        const next = projectLocalServiceMachineSummaryV1(snapshot);
+        const inventory = projectLocalServiceMachineSummaryV1(snapshot);
+        // Endpoint-free managed services only exist in the launcher projection.
+        const next = inventory.state !== 'ready' ? inventory : {
+            ...inventory,
+            runningCount: inventory.runningCount + publishedLauncherTargets.filter(target =>
+                target.source === 'managed_service' && target.endpointKind === 'none'
+                && isLocalServiceStateRunningV1(target.serviceState) && !hasUncertainLocalServiceNativeCustodyV1(target)).length,
+        };
         if (summary.state === next.state && (
             summary.state !== 'ready' || next.state !== 'ready' || summary.runningCount === next.runningCount
         )) return;
@@ -718,7 +727,6 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         resolveSessionWorkspacePaths,
         now,
     });
-    let publishedLauncherTargets: Awaited<ReturnType<typeof scannedLauncherFeed.getSnapshot>>['targets'] = [];
     let declarationObservationFailure: LocalServiceInventoryDiagnostic | undefined;
     const publishInventorySnapshot = async (snapshot?: Parameters<typeof inventoryRegistry.replaceSnapshot>[0], previewRegistrationChanged = false): Promise<NormalizedLocalServiceInventorySnapshot> => {
         // Scan ticks project admitted declarations and endpoint-free managed occurrences. Reuse
