@@ -340,6 +340,61 @@ it('opens hand-authored HTML without node IDs, saves an edit, and reopens withou
     expect(reopened.work.frames.frame).toEqual(opened.work.frames.frame);
 });
 
+it.each([
+    { gap: '&#10;  ', expected: '\n  ' },
+    { gap: '<!--design-text:"gap"-->&#10;  ', expected: '\n  ' },
+    { gap: '\r\n  ', expected: '\r\n  ' },
+])('keeps an authored gap $gap inside preformatted content after an unrelated edit', async ({ gap, expected }) => {
+    const { port } = await checkout();
+    const manifest = await seed(port);
+    const framePath = join(root, folder + manifest.frames.Frame!.file);
+    await writeFile(framePath, '<div data-design-repo-frame="">\r\n  <pre data-node-id="code"><span>A</span>'
+        + gap + '<span>B</span></pre>\r\n  <p><!--design-text:"title"-->hello</p>\r\n</div>\r\n');
+
+    const readCode = ({ work }: Awaited<ReturnType<typeof openDesignRepoWork>>) => {
+        const { nodes } = work.frames.Frame!.layerTree;
+        const text = (id: string): string => {
+            const node = nodes[id]!;
+            return node.kind === 'text' ? node.text : node.children.map(text).join('');
+        };
+        return text('code');
+    };
+    const opened = await openDesignRepoWork(port, ref);
+    expect(opened.diagnostics).toEqual([]);
+    expect(readCode(opened)).toBe('A' + expected + 'B');
+    await saveDesignRepoWork(port, { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work,
+        work: edit(opened.work, 'Changed only the title') });
+    const reopened = await openDesignRepoWork(port, ref);
+    expect(readCode(reopened)).toBe('A' + expected + 'B');
+    expect(reopened.diagnostics).toEqual([]);
+    expect(reopened.work.frames.Frame?.layerTree.roots).toHaveLength(2);
+});
+
+it.each([false, true])('reports disagreeing picture bindings before replacing the file (src first: %s)', async srcFirst => {
+    const { port } = await checkout();
+    const second = createDesignPackageAssetV1('image/png', Uint8Array.of(42));
+    await copyDesignWorkToRepo(port, { ref, title: 'Launch', work: { ...work, assets: [image.assetId, second.assetId] },
+        media: { assets: [image, second] } });
+    const manifest = decodeDesignRepoManifest(await readFile(join(root, ref.path))).value;
+    const file = manifest.frames.Frame!.file;
+    const framePath = join(root, folder + file);
+    const explicit = `data-design-asset-id="${image.assetId}"`;
+    const src = `src="${second.assetId}"`;
+    const markup = (await readFile(framePath, 'utf8')).replace(explicit, srcFirst ? `${src} ${explicit}` : `${explicit} ${src}`);
+    await writeFile(framePath, markup);
+
+    const opened = await openDesignRepoWork(port, ref);
+    expect(opened.diagnostics).toEqual([expect.objectContaining({ code: 'unsupported_markup', file, frameId: 'Frame' })]);
+    expect(opened.work.frames.Frame?.layerTree.nodes.image).toMatchObject({ assetId: image.assetId });
+    const input = { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work, work: edit(opened.work, 'New title') };
+    await expect(saveDesignRepoWork(port, input)).rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
+    expect(await readFile(framePath, 'utf8')).toBe(markup);
+    await saveDesignRepoWork(port, { ...input, confirmUnsupportedMarkup: [file] });
+    const reopened = await openDesignRepoWork(port, ref);
+    expect(reopened.diagnostics).toEqual([]);
+    expect(reopened.work.frames.Frame?.layerTree.nodes.image).toMatchObject({ assetId: image.assetId });
+});
+
 it('reads one demanded batch for Studio-authored files and one exact follow-up batch for an external asset reference', async () => {
     const { port, admit, transfers, reads, listings, writes } = await checkout();
     const externallyReferenced = createDesignPackageAssetV1('image/png', new Uint8Array([1]));

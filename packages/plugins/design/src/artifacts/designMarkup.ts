@@ -407,7 +407,7 @@ class DesignRepoParser extends Parser {
 }
 
 function parseDesignRepoDocument(html: string) {
-    const options = { xmlMode: true, lowerCaseTags: true, lowerCaseAttributeNames: true, withStartIndices: true,
+    const options = { xmlMode: true, lowerCaseTags: true, lowerCaseAttributeNames: true, withStartIndices: true, withEndIndices: true,
         Tokenizer: DesignRepoTokenizer };
     const handler = new DomHandler(undefined, options);
     new DesignRepoParser(handler, options).end(html);
@@ -452,9 +452,12 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
             roots = wrapper.children;
         }
     }
-    const pending = [{ siblings: roots, output: tree.roots, namespace: 'html' as 'html' | 'svg' }];
+    const repoSourceText = (node: { startIndex: number | null; endIndex: number | null }) =>
+        html.slice(node.startIndex!, node.endIndex! + 1);
+    const repoLinePrefix = (offset: number | null) => html.slice(html.lastIndexOf('\n', offset! - 1) + 1, offset!);
+    const pending = [{ siblings: roots, output: tree.roots, namespace: 'html' as 'html' | 'svg', preformatted: false }];
     while (pending.length) {
-        const { siblings, output, namespace } = pending.pop()!;
+        const { siblings, output, namespace, preformatted } = pending.pop()!;
         const remaining = [...siblings].reverse();
         while (remaining.length) {
             const node = remaining.pop()!;
@@ -465,7 +468,12 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                 catch { report(node, 'Invalid text layer identity.'); }
                 const id = reserveId(node, requested);
                 const next = remaining.at(-1);
-                const text = next?.type === 'text' ? next.data.replace(/\r?\n[\t ]*$/u, '') : '';
+                let text = next?.type === 'text' ? next.data : '';
+                if (next?.type === 'text' && (!preformatted || /^ +$/u.test(repoLinePrefix(node.startIndex)))) {
+                    // Stored content breaks are entities. Only remove the serializer's literal line ending.
+                    const layout = /\r?\n[\t ]*$/u.exec(repoSourceText(next))?.[0];
+                    if (layout) text = text.slice(0, -layout.length);
+                }
                 if (next?.type === 'text') remaining.pop();
                 tree.nodes[id] = { kind: 'text', text };
                 output.push(id);
@@ -484,7 +492,15 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                 continue;
             }
             if (node.type === 'text') {
-                if (repoDocument && node.data.trim() === '' && /\r?\n/u.test(node.data)) continue;
+                if (repoDocument && node.data.trim() === '') {
+                    const raw = repoSourceText(node);
+                    if (raw.trim() === '' && /\r?\n/u.test(raw)) {
+                        // Inside pre, the formatter writes each tag or marked text node on its own indented line.
+                        const layout = /^\r?\n +$/u.test(raw)
+                            && /^ +(?:<!--design-text:.*|<[^<>]+>)$/u.test(repoLinePrefix(node.startIndex));
+                        if (!preformatted || layout) continue;
+                    }
+                }
                 const id = reserveId(node);
                 tree.nodes[id] = { kind: 'text', text: node.data };
                 output.push(id);
@@ -520,19 +536,22 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                         });
                     }
                 }
-                let assetId: string | undefined;
+                const image = childNamespace === 'html' && tag === 'img';
+                // Models often write a supplied asset id as the image's src, where it could never load.
+                const source = repo && image && packagedAssetId.test(node.attribs.src ?? '') ? node.attribs.src : undefined;
+                const binding = repo ? node.attribs[assetBindingAttribute] : undefined;
+                const explicit = image && z.safeParse(designId, binding).success ? binding : undefined;
+                if (binding !== undefined && explicit === undefined) report(node, 'Invalid image asset binding.');
+                if (explicit !== undefined && source !== undefined && explicit !== source) {
+                    report(node, 'Conflicting image asset bindings.');
+                }
+                const assetId = explicit ?? source;
                 for (const [name, value] of Object.entries(node.attribs)) {
                     const key = childNamespace === 'svg' ? svgAttributeNames.get(name.toLowerCase()) ?? name : name;
                     if (name === 'style' || (repo && name === layerIdAttribute)) continue;
                     if (svgIssue && tag === 'svg' && (name === 'xmlns' || name === 'xmlns:xlink')) continue;
                     if (repoDocument && name === layerMetadataAttribute) continue;
-                    // Models often write a supplied asset id as the image's src, where it could never load.
-                    const boundSource = childNamespace === 'html' && tag === 'img' && name === 'src' && packagedAssetId.test(value);
-                    if (repo && (name === assetBindingAttribute || boundSource)) {
-                        if (childNamespace === 'html' && tag === 'img' && z.safeParse(designId, value).success) assetId = value;
-                        else report(node, 'Invalid image asset binding.');
-                        continue;
-                    }
+                    if (repo && (name === assetBindingAttribute || (name === 'src' && source !== undefined))) continue;
                     if (!repo && key === DESIGN_BLOCK_BASE_ATTRIBUTE) continue;
                     if (allowedAttribute(childNamespace, key, value)) attributes[key] = value;
                     else if (options?.rejectUnsafe && (/^(?:on|src|href|xlink:href)/iu.test(name)
@@ -542,7 +561,8 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
                 const children: string[] = [];
                 tree.nodes[id] = { kind: 'element', namespace: childNamespace, tag, attributes, styles, children,
                     ...(assetId === undefined ? {} : { assetId }) };
-                pending.push({ siblings: node.children, output: children, namespace: childNamespace });
+                pending.push({ siblings: node.children, output: children, namespace: childNamespace,
+                    preformatted: preformatted || (childNamespace === 'html' && tag === 'pre') });
                 output.push(id);
             }
         }
