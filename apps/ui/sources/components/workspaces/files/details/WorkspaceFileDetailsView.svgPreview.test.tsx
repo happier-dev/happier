@@ -178,6 +178,9 @@ beforeEach(async () => {
 });
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); portalBoundary?.restore(); vi.unstubAllGlobals(); });
 
+/** The highlighted source is split into one text node per token. */
+const withoutSpaces = (text: string) => text.replace(/\s+/g, '');
+
 describe('SVG File page preview dispatch', () => {
     it('opens explicitly requested raw source in View through the file launch without mounting its path viewer', async () => {
         let phase = 'raw file launch parsing';
@@ -351,7 +354,7 @@ describe('SVG File page preview dispatch', () => {
         } finally { unsubscribe(); await screen.unmount(); }
     });
 
-    it('keeps the real File page usable when recent-history KV writes are refused and records its next activation after recovery', async () => {
+    it('keeps the real File page and its recent files usable while device writes are refused and saves them after recovery', async () => {
         const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
         const { recentWorkspaceFilesState } = await import('@/sync/domains/state/filePaneUiState');
         const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -381,17 +384,18 @@ describe('SVG File page preview dispatch', () => {
             screen = await fixture.render(file(filePath));
             await vi.waitFor(() => expect(refused).toBeGreaterThan(0));
             await screen.pressByTestIdAsync('file-details-view-mode:file');
-            expect(screen.getTextContent()).toContain(svg);
-            expect(recentWorkspaceFilesState.read(recordKey)).toBeUndefined();
+            expect(withoutSpaces(screen.getTextContent())).toContain(withoutSpaces(svg));
+            expect(recentWorkspaceFilesState.read(recordKey)).toEqual([filePath]);
+            expect(recentWorkspaceFilesState.readStrict(recordKey)).toBeUndefined();
             expect(recentWorkspaceFilesState.read(workspaceKey)).toEqual(['legacy-only.txt']);
 
             refuse = false;
             const recoveredPath = 'assets/recovered.svg';
             transfer.setPayload(new TextEncoder().encode(svg), recoveredPath);
             await screen.update(fixture.wrap(file(recoveredPath)));
-            await vi.waitFor(() => expect(recentWorkspaceFilesState.read(recordKey)).toEqual([recoveredPath]));
+            await vi.waitFor(() => expect(recentWorkspaceFilesState.readStrict(recordKey)).toEqual([recoveredPath, filePath]));
             await screen.pressByTestIdAsync('file-details-view-mode:file');
-            expect(screen.getTextContent()).toContain(svg);
+            expect(withoutSpaces(screen.getTextContent())).toContain(withoutSpaces(svg));
             expect(recentWorkspaceFilesState.read(workspaceKey)).toEqual(['legacy-only.txt']);
         } finally { write.mockRestore(); await screen?.unmount(); }
     });
@@ -765,7 +769,7 @@ describe('SVG File page preview dispatch', () => {
             expect(facts().some((fact) => /line/i.test(fact))).toBe(false);
             await screen.pressByTestIdAsync('file-details-view-mode:file');
             expect(screen.findAllByType(ImageWell)).toHaveLength(0);
-            expect(screen.getTextContent()).toContain(svg);
+            expect(withoutSpaces(screen.getTextContent())).toContain(withoutSpaces(svg));
             await screen.pressByTestIdAsync('file-details-view-mode:markdown');
             expect(screen.findAllByType(ImageWell)).toHaveLength(1);
             const previewUri = screen.findByTestId('file-viewer-body-picture')!.props.source.uri as string;
@@ -775,7 +779,7 @@ describe('SVG File page preview dispatch', () => {
 
             await screen.pressByTestIdAsync('file-details-view-mode:file');
             expect(screen.findAllByType(ImageWell)).toHaveLength(0);
-            expect(screen.getTextContent()).toContain(svg);
+            expect(withoutSpaces(screen.getTextContent())).toContain(withoutSpaces(svg));
             await screen.pressByTestIdAsync('file-details-view-mode:markdown');
             await screen.pressByTestIdAsync('file-viewer-body-open');
             await vi.waitFor(() => expect(screen.findByTestId('media-stage-image')).not.toBeNull());
@@ -795,7 +799,7 @@ describe('SVG File page preview dispatch', () => {
                     hasIncludedDelta: false, hasPendingDelta: true, previousPath: null,
                     stats: { pendingAdded: 1, pendingRemoved: 1, includedAdded: 0, includedRemoved: 0, isBinary: false } }],
             })));
-            await vi.waitFor(() => expect(screen.getTextContent()).toContain(updatedSvg));
+            await vi.waitFor(() => expect(withoutSpaces(screen.getTextContent())).toContain(withoutSpaces(updatedSvg)));
             await screen.pressByTestIdAsync('file-details-view-mode:markdown');
             await screen.pressByTestIdAsync('file-viewer-body-open');
             await vi.waitFor(() => expect(screen.findByTestId('media-stage-image')).not.toBeNull());

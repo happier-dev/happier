@@ -137,7 +137,7 @@ describe('voice QA temporary settings scope', () => {
     await expect(coordinator.run({
       ownerId: 'screen-a',
       delta: { experiments: true, voice: createVoiceSettings('temporary') },
-    }, async () => 'unreachable')).rejects.toThrow('settings_apply_failed');
+    }, async () => 'unreachable')).rejects.toMatchObject({ cause: { message: 'settings_apply_failed' } });
     expect(harness.readSettings()).toMatchObject(baseline);
     expect(loadSettings().settings).toEqual(persistedBaseline);
 
