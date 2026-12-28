@@ -283,6 +283,7 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
         case 'connected_account_configuration_consequence_stale':
         case 'connected_account_configuration_settings_conflict':
         case 'connected_account_credential_changed':
+        case 'connect_credential_mutation_superseded':
         case 'connected_account_settlement_conflict':
         case 'connected_account_device_transaction_conflict':
         case 'connected_account_attempt_transaction_conflict':
@@ -445,8 +446,6 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
             return t('connectedServices.errors.credentialReferencedByGroup');
         case 'connected_account_already_connected':
             return t('connectedServices.errors.accountAlreadyConnected');
-        case 'connect_credential_mutation_superseded':
-            return t('connectedServices.errors.generic');
         case 'connect_group_profile_runtime_cooldown':
             return t('connectedServices.errors.runtimeCooldown', { time: formatResetAt(error) });
         case 'connect_group_generation_conflict':

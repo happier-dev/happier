@@ -1910,10 +1910,17 @@ describe('ConnectedAccountSetupController real ownership', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['controller', 'controller stale reconnect', 'controller multi-field reconnect', 'setup-panel', 'Gemini mixed panel', 'Gemini mixed sheet', 'Gemini native begin'] as const)('saves an explicitly Account-direct API key through the real %s draft and Action without reading or contacting a Machine', async surface => {
+    it.each([
+        'controller', 'controller stale reconnect', 'controller refreshed reconnect', 'controller multi-field reconnect',
+        'controller late inventory reconnect', 'controller CAS reconnect', 'panel refreshed reconnect', 'sheet refreshed reconnect',
+        'setup-panel', 'Gemini mixed panel', 'Gemini mixed sheet', 'Gemini native begin',
+    ] as const)('saves an explicitly Account-direct API key through the real %s draft and Action without reading or contacting a Machine', async surface => {
         const staleReconnect = surface === 'controller stale reconnect';
+        const casReconnect = surface === 'controller CAS reconnect';
         const multiFieldReconnect = surface === 'controller multi-field reconnect';
-        const reconnectCase = staleReconnect || multiFieldReconnect;
+        const refreshedReconnect = surface.endsWith('refreshed reconnect');
+        const lateInventoryReconnect = surface === 'controller late inventory reconnect';
+        const reconnectCase = surface.endsWith('reconnect');
         const controller = surface === 'controller' || reconnectCase;
         const gemini = surface.startsWith('Gemini');
         const draftService = gemini ? { pluginId: 'happier.agent.gemini', localId: 'gemini-account' } : service;
@@ -2034,7 +2041,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null,
                 savedSecretResourceIds: held.savedSecretResourceIds,
             });
-            storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: [viewed] });
+            storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: lateInventoryReconnect ? [] : [viewed] });
             const material = SavedSecretResourceMaterialV1Schema.parse({
                 resourceId: resource.resourceId, encryptionMode: resource.encryptionMode, storedContent: resource.storedContent,
                 recipientEnvelope: null,
@@ -2046,7 +2053,10 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 },
             });
             const newerRevision = 'csr_abcdefghijklmnopqrstuvwxyz';
+            let currentRevision = staleReconnect ? newerRevision : credentialRevision;
+            let profileUnavailable = false;
             const credentialReads: unknown[] = [];
+            const rejectedRevisions: string[] = [];
             const credentialWrites: Array<ReturnType<typeof QualifiedConnectedAccountCredentialMutationV4Schema.parse>> = [];
             const secretWrites: Array<ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>> = [];
             const beforeReconnectHttp = handleHttp;
@@ -2059,9 +2069,21 @@ describe('ConnectedAccountSetupController real ownership', () => {
                     triggerReads.push(JSON.parse(String(init?.body)));
                     return Response.json({ automations: [], nextCursor: null });
                 }
+                if (url.pathname === '/v1/account/profile') {
+                    if (profileUnavailable) return Response.json({}, { status: 503 });
+                    return Response.json({ ...storage.getState().profile,
+                        connectedAccountsV4: [{ ...viewed, credentialRevision: currentRevision }] });
+                }
                 if (url.pathname === '/v4/connect/qualified/credential') {
                     if (init?.method === 'POST') {
-                        credentialWrites.push(QualifiedConnectedAccountCredentialMutationV4Schema.parse(JSON.parse(String(init.body))));
+                        const write = QualifiedConnectedAccountCredentialMutationV4Schema.parse(JSON.parse(String(init.body)));
+                        if (casReconnect) currentRevision = newerRevision;
+                        if (write.expectedCredentialRevision !== currentRevision) {
+                            rejectedRevisions.push(write.expectedCredentialRevision ?? 'missing');
+                            return Response.json({ error: 'connect_credential_mutation_superseded', reason: 'credential_revision_mismatch',
+                                credentialRevision: currentRevision, configurationRevision: null }, { status: 409 });
+                        }
+                        credentialWrites.push(write);
                         return Response.json({ success: true, credentialRevision: newerRevision, configurationRevision: null });
                     }
                     credentialReads.push(parseQualifiedConnectedAccountV4StructuredQueryValue(
@@ -2069,7 +2091,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                     ));
                     return Response.json({
                         ref: viewed.ref, authenticationModeId: viewed.authenticationModeId,
-                        revisionSemantics: 'revisioned', credentialRevision: staleReconnect ? newerRevision : credentialRevision,
+                        revisionSemantics: 'revisioned', credentialRevision: currentRevision,
                         configurationRevision: null, content: held.content, metadata: held.metadata,
                     });
                 }
@@ -2084,11 +2106,31 @@ describe('ConnectedAccountSetupController real ownership', () => {
             };
             onConnected.mockClear();
             const reconnect = await renderScreen(<InjectedAuthProvider credentials={null}>
-                <ConnectedAccountSetupController service={draftService} targetSelection={selection}
-                    panel={{ intent: { kind: 'reconnect', accountId: held.ref.accountId }, modeId: mode.id, onConnected, onCancel }} />
+                {surface === 'sheet refreshed reconnect' ? <ConnectSheetContent onClose={onCancel}
+                    request={{ intent: 'reconnect', service: draftService, account: held.ref, targetSelection: selection }}
+                    onResult={result => { if ('account' in result) onConnected(result.account); }} />
+                : surface === 'panel refreshed reconnect' ? <ConnectedServiceSetupPanel chrome="page" registry={registry}
+                    target={{ kind: 'reconnect', serviceKey, accountId: held.ref.accountId }} targetSelection={selection}
+                    catalog={[{ serviceKey, service: draftService, entry: registry.entries.find(entry => entry.service?.pluginId === draftService.pluginId) ?? null,
+                        legacyServiceId: null, label: 'Acme Work', usedBy: [], usedByAgentIds: [], connectedCount: 1, section: 'tools', canAdd: true }]}
+                    targetLocked onTargetChange={() => {}} onClose={onCancel} onConnected={ref => onConnected(ref)} />
+                : <ConnectedAccountSetupController service={draftService} targetSelection={selection}
+                    panel={{ intent: { kind: 'reconnect', accountId: held.ref.accountId }, modeId: mode.id, onConnected, onCancel }} />}
             </InjectedAuthProvider>);
             try {
+                const { sync } = await import('@/sync/sync');
+                if (lateInventoryReconnect) {
+                    expect(storage.getState().profile.connectedAccountsV4).toEqual([]);
+                    await act(async () => { await sync.refreshProfile(); });
+                }
                 await vi.waitFor(() => expect(reconnect.findHostByTestId('connected-account-manual:token')).not.toBeNull());
+                if (refreshedReconnect) {
+                    currentRevision = newerRevision;
+                    await act(async () => { await sync.refreshProfile(); });
+                    expect(storage.getState().profile.connectedAccountsV4).toContainEqual(
+                        expect.objectContaining({ ref: held.ref, credentialRevision: newerRevision }),
+                    );
+                }
                 await act(async () => {
                     reconnect.changeTextByTestId('connected-account-manual:token', 'replacement-key');
                     if (multiFieldReconnect) reconnect.changeTextByTestId('connected-account-manual:namespace', 'next-namespace');
@@ -2100,11 +2142,28 @@ describe('ConnectedAccountSetupController real ownership', () => {
                     || reconnect.findHostByTestId('connected-account:error') !== null).toBe(true));
                 const settled = JSON.stringify({ text: reconnect.getTextContent(), credentialReads,
                     credentialWriteCount: credentialWrites.length, secretWriteCount: secretWrites.length });
-                if (staleReconnect) {
+                if (staleReconnect || refreshedReconnect || casReconnect) {
+                    expect(credentialWrites.map(write => write.expectedCredentialRevision)).toEqual([]);
+                    expect(rejectedRevisions).toEqual(casReconnect ? [credentialRevision] : []);
                     expect(reconnect.getTextContent(), settled).toContain(t('connectedServices.errors.accountConfigurationChanged'));
-                    expect(credentialWrites).toEqual([]);
                     expect(secretWrites).toEqual([]);
                     expect(onConnected).not.toHaveBeenCalled();
+                    expect(reconnect.findHostByTestId('connected-account-manual:token')?.props.value).toBe('replacement-key');
+                    if (staleReconnect) {
+                        profileUnavailable = true;
+                        await reconnect.pressByTestIdAsync('connected-account:error:retry');
+                        await vi.waitFor(() => expect(reconnect.findHostByTestId('connected-account:error:retry')?.props.disabled).toBe(false));
+                        expect(reconnect.findHostByTestId('connected-account-manual:token')?.props.value).toBe('replacement-key');
+                        expect(credentialWrites).toEqual([]);
+                        profileUnavailable = false;
+                    }
+                    await reconnect.pressByTestIdAsync('connected-account:error:retry');
+                    await vi.waitFor(() => expect(reconnect.findHostByTestId('connected-account:error')).toBeNull());
+                    expect(reconnect.findHostByTestId('connected-account-manual:token')?.props.value).toBe('replacement-key');
+                    expect(credentialWrites).toEqual([]);
+                    await reconnect.pressByTestIdAsync('connected-account-manual:submit');
+                    await vi.waitFor(() => expect(onConnected).toHaveBeenCalledWith(held.ref));
+                    expect(credentialWrites).toEqual([expect.objectContaining({ expectedCredentialRevision: newerRevision })]);
                 } else {
                     expect(onConnected, settled).toHaveBeenCalledWith(held.ref);
                     // The held key changes only inside the credential write fenced by the viewed revision.
@@ -2118,12 +2177,12 @@ describe('ConnectedAccountSetupController real ownership', () => {
                     if (content?.t !== 'plain') throw new Error('Expected revised plain Account credential');
                     expect(parseQualifiedConnectedAccountCredentialPlaintextV1({ ref: held.ref, authenticationModeId: mode.id,
                         plaintext: content.v })).toEqual({
-                        v: 1, values: { namespace: 'next-namespace' },
+                        v: 1, values: multiFieldReconnect ? { namespace: 'next-namespace' } : {},
                         secretRefs: { token: formatSharedSavedSecretRefV1(resource.resourceId) },
                     });
                 }
                 expect(triggerReads).toEqual([]);
-                expect(credentialReads).toEqual([held.ref]);
+                expect(credentialReads).toEqual(refreshedReconnect || staleReconnect || casReconnect ? [held.ref, held.ref] : [held.ref]);
                 expect(promoted).toBe(resource);
             } finally { await reconnect.unmount(); }
         }
