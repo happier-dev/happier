@@ -1,6 +1,7 @@
 import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
 import { ACCOUNT_DIRECTORY_ERROR_CODES_V1, AccountDirectoryErrorCodeV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { isHomeIdentityMismatch } from '@/auth/flows/authenticationFailure';
+import { resolveHomeDisplayAddressForUrl } from '@/components/settings/server/homeDisplayName';
 import { AccountDirectoryRequestError } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { readHomeTransportFailure } from '@/sync/http/client';
 import { NonRetryableServerResponseError, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
@@ -175,8 +176,20 @@ export function classifyOAuthProviderRejection(code: string): AccountServiceFail
     }
 }
 
-/** A sign-in that threw on this device: the cause the error carries, or that it did not finish. */
-export function describeSignInError(error: unknown): AccountServiceFailurePresentation {
+/** The Home itself did not answer: the sign-in service has no part in it. */
+export function describeHomeNotAnswering(homeUrl: string): AccountServiceFailurePresentation {
+    return {
+        title: t('welcome.serverUnavailableTitle'),
+        body: t('welcome.serverUnavailableBody', { serverUrl: resolveHomeDisplayAddressForUrl(homeUrl) }),
+    };
+}
+
+/**
+ * A sign-in that threw on this device: the cause the error carries, or that it did not finish. `homeUrl` names the
+ * Home when the request went to a Home and not to the sign-in service.
+ */
+export function describeSignInError(error: unknown, homeUrl?: string): AccountServiceFailurePresentation {
+    if (homeUrl && readHomeTransportFailure(error) !== null) return describeHomeNotAnswering(homeUrl);
     if (error instanceof AccountDirectoryRequestError && error.code) {
         return describeAccountServiceFailure({ source: 'directory', code: error.code });
     }

@@ -183,7 +183,7 @@ describe('/scan/account', () => {
         const screen = await renderScanRoute(<Screen />, { signedIn: true });
         await act(async () => { await lastScannerProps.onScan('not-a-pairing-link'); });
 
-        expect(alertAsyncSpy).toHaveBeenCalledExactlyOnceWith('common.error', 'modals.invalidAuthUrl', [{ text: 'common.ok' }]);
+        expect(alertAsyncSpy).toHaveBeenCalledExactlyOnceWith('connect.pairingInvalidTitle', 'modals.invalidAuthUrl', [{ text: 'common.ok' }]);
         expect(screen.findByTestId('restore-pairing-link-error')).toBeNull();
     });
 

@@ -227,7 +227,8 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                     subtitle={t(Platform.OS === 'web' ? 'connect.cameraRefusedWeb' : 'connect.cameraRefusedNative')} />
                 : scannerHeading === 'camera' && props.entryIntent === 'enter_home'
                 ? <UnauthenticatedStepHeading title={t('connect.pointAtComputerTitle')} subtitle={t('connect.pointAtComputerSubtitle')} />
-                : firstOpenEntry ? null
+                // Adding a Home keeps the page's own title; the sign-in words don't apply there.
+                : firstOpenEntry || props.entryIntent === 'add_home' ? null
                     : <UnauthenticatedStepHeading title={t('setupOnboarding.authRestoreTitle')} subtitle={t('setupOnboarding.authRestoreSubtitle')} />}
             <StepEntranceBody>
                 {renderScanner()}

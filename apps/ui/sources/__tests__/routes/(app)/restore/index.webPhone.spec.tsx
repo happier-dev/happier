@@ -315,6 +315,8 @@ describe('/restore (web phone)', () => {
         expect(restoreRouteIngressState.scannerProps?.entryIntent).toBe('add_home');
         expect(screen.getTextContent()).toContain('setupOnboarding.addHomeTitle');
         expect(screen.getTextContent()).toContain('setupOnboarding.addHomeSubtitle');
+        // Adding a Home offers no recovery key, so the sign-in step's words stay away.
+        expect(screen.getTextContent()).not.toContain('setupOnboarding.authRestoreSubtitle');
 
         screen.pressByTestId('restore-wizard-back');
         expect(restoreRouteIngressState.replaceSpy).toHaveBeenCalledWith('/settings/account');

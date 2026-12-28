@@ -170,7 +170,10 @@ function resolveHomeLabel(
     }
     const link = profile ? resolveLinkOnlyHomeDescriptor(profile) : null;
     const linked = link?.endpoints.find((endpoint) => endpoint.kind === 'https');
-    const address = link ? (linked ? toServerUrlDisplay(linked.url) : '') : profile ? resolveHomeDisplayAddress(profile) : '';
+    // The sign-in service lists a Home with its address, so that address tells it apart even when the Home is reached
+    // directly. A link's own claim never becomes a name.
+    const address = linked ? toServerUrlDisplay(linked.url)
+        : profile && (!link || profile.source === 'account-directory') ? resolveHomeDisplayAddress(profile) : '';
     return (addressStyle === 'compact' ? address.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '') : address) || t('common.homeProductName');
 }
 

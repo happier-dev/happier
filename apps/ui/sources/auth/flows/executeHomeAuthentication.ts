@@ -110,10 +110,10 @@ export type ExecuteHomeAuthenticationOptions = Readonly<{
     }>;
 }>;
 
-async function promptRetryGeneratedKeyModeResolution(error: unknown, signal?: AbortSignal): Promise<boolean> {
+async function promptRetryGeneratedKeyModeResolution(error: unknown, homeUrl: string, signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return false;
     let retry = false;
-    const problem = describeSignInError(error);
+    const problem = describeSignInError(error, homeUrl);
     const alert = Modal.alertAsync(problem.title, problem.body, [
         { text: t('common.retry'), onPress: () => { retry = true; } },
         { text: t('common.cancel'), style: 'cancel' },
@@ -198,7 +198,7 @@ async function startTeamAdmissionConnect(input: Readonly<{
         await input.onExternalAuthStarted?.();
     } catch (error) {
         await TokenStorage.clearPendingExternalConnect().catch(() => false);
-        if (!input.signal?.aborted) return { kind: 'sign_in_failed', ...describeSignInError(error) };
+        if (!input.signal?.aborted) return { kind: 'sign_in_failed', ...describeSignInError(error, input.home.canonicalServerUrl) };
     }
 }
 
@@ -430,7 +430,7 @@ async function runExecutableHomeAuthentication(
                             }));
                         } catch (error) {
                             if (progress) throw error;
-                            if (options.signal?.aborted || !await promptRetryGeneratedKeyModeResolution(error, options.signal)) return;
+                            if (options.signal?.aborted || !await promptRetryGeneratedKeyModeResolution(error, resolvedTarget.canonicalServerUrl, options.signal)) return;
                         }
                     }
                     const accountMode = mode;
@@ -463,7 +463,7 @@ async function runExecutableHomeAuthentication(
                         if (await progress.failed(typed) && !options.signal?.aborted) continue;
                         return;
                     }
-                    const problem = typed ? { title: t('welcome.homeSignInRefusedTitle'), body: typed } : describeSignInError(error);
+                    const problem = typed ? { title: t('welcome.homeSignInRefusedTitle'), body: typed } : describeSignInError(error, signedIn ? undefined : resolvedTarget.canonicalServerUrl);
                     if (!signedIn) return { kind: 'sign_in_failed', ...problem };
                     await Modal.alert(problem.title, problem.body);
                     return;
@@ -619,7 +619,7 @@ async function runExecutableHomeAuthentication(
             if (persistedPending) {
                 await TokenStorage.clearPendingExternalAuth({ ...callbackTarget, removeExact: persistedPending }).catch(() => false);
             }
-            if (!options.signal?.aborted) return { kind: 'sign_in_failed', ...describeSignInError(error) };
+            if (!options.signal?.aborted) return { kind: 'sign_in_failed', ...describeSignInError(error, resolvedTarget.canonicalServerUrl) };
         }
         return;
     }

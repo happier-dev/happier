@@ -6,6 +6,8 @@ vi.mock('@/text', async () => {
     return createTextModuleMock({ translate: (key) => key });
 });
 
+import { ServerFetchReadTimeoutError } from '@/sync/http/client';
+import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import type { AccountPostAuthResult } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
 import { describeAccountPostAuthResultReason, describeSignInError } from './accountServiceFailurePresentation';
 
@@ -57,6 +59,17 @@ describe('describeAccountPostAuthResultReason', () => {
         expect(describeAccountPostAuthResultReason(failure({ recovery: 'use_home_auth' }), { ...context, signInToHome: true }))
             .toBe('settingsAccount.accountServiceOAuth.notLinked.body');
     });
+});
+
+it('says the Home did not answer, not the sign-in service, when a Home request got no answer', () => {
+    const home = 'https://studio.example.test';
+    expect(describeSignInError(new ServerFetchReadTimeoutError(), home)).toEqual({
+        title: 'welcome.serverUnavailableTitle',
+        body: 'welcome.serverUnavailableBody',
+    });
+    // The Home answered, but could not reach the service.
+    expect(describeSignInError(new RetryableServerResponseError(503, 'unavailable'), home).title)
+        .toBe('settingsAccount.accountServiceOAuth.errors.unavailable.title');
 });
 
 it('retains the unavailable sign-in copy when carrier admission detects a Home identity mismatch', () => {

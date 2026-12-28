@@ -5,7 +5,7 @@ import { hideAppSplash, scheduleHideAppSplashOnNextFrame } from '@/boot/hideAppS
 import { loadAsync as loadExpoFontsAsync } from 'expo-font';
 import { loadBundledFontAssets } from '@/constants/bundledFonts';
 import { Ionicons } from '@expo/vector-icons';
-import { Slot, Stack } from 'expo-router';
+import { Slot, Stack, type ErrorBoundaryProps } from 'expo-router';
 import { useCurrentRoutePathname, useCurrentRoutePathnameSelector, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
 import { ctx } from 'expo-router/_ctx';
 import { registerWorkspaceRouteContext } from '@/components/appShell/workspace/workspaceRouteContext';
@@ -559,10 +559,19 @@ void (async () => {
     }
 })();
 
-export {
-    // Catch any errors thrown by the Layout component.
-    ErrorBoundary,
-} from 'expo-router';
+/** An error outside the App's own crash boundary, which the embed shell doesn't mount: the App's error page, not the router's. */
+export function ErrorBoundary({ error, retry }: ErrorBoundaryProps): React.ReactElement {
+    return (
+        <AppBlockingScreen
+            testID="app-error"
+            title={t('appCrash.title')}
+            subtitle={t('sessionConversation.discussion.errorReason')}
+            detailsTitle={t('appCrash.detailsTitle')}
+            details={error.message}
+            actions={[{ testID: 'app-error-retry', label: t('common.retry'), onPress: () => { void retry(); }, variant: 'primary' }]}
+        />
+    );
+}
 
 // Configure splash screen
 SplashScreen.setOptions({

@@ -36,6 +36,20 @@ describe('app/_layout boot and admission', () => {
                 await screen.unmount();
             }
         });
+
+        it("shows the App's own error page with a working Retry when the embed shell fails", async () => {
+            const { ErrorBoundary } = await fixture.importRootLayout();
+            const { renderScreen } = await import('@/dev/testkit');
+            const retry = vi.fn(async () => {});
+            const screen = await renderScreen(React.createElement(ErrorBoundary, { error: new Error('import refused'), retry }));
+            try {
+                expect(screen.findByTestId('app-error')).toBeTruthy();
+                await screen.pressByTestIdAsync('app-error-retry');
+                expect(retry).toHaveBeenCalledOnce();
+            } finally {
+                await screen.unmount();
+            }
+        });
     });
 
     it('wraps the root layout with Sentry.wrap', async () => {
