@@ -29,7 +29,7 @@ function filePath(connection: string): string {
 function column(name: string, nativeType: string): DatabaseColumnV1 {
     const facts = { name, nativeType };
     if (/^(?:U?(?:TINY|SMALL|BIG|HUGE)?INT(?:EGER)?|BIGNUM)$/u.test(nativeType)) return { ...facts, semanticType: 'integer' };
-    if (nativeType.startsWith('DECIMAL(')) return { ...facts, semanticType: 'decimal' };
+    if (/^DECIMAL\(\d+,\s*\d+\)$/u.test(nativeType)) return { ...facts, semanticType: 'decimal' };
     if (nativeType === 'FLOAT' || nativeType === 'DOUBLE') return { ...facts, semanticType: 'float' };
     if (nativeType === 'BOOLEAN') return { ...facts, semanticType: 'boolean' };
     if (/^(?:DATE|TIME|INTERVAL)/u.test(nativeType)) return { ...facts, semanticType: 'temporal' };

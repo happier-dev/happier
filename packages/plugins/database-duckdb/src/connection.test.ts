@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
+import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import type { duckDbEngine as DuckDbEngine } from './connection.js';
 import { seedDuckDbFixture } from '../test-support/nativeFixture.js';
 
@@ -29,6 +30,17 @@ it('opens an existing DuckDB file read-only, preserves exact values and paginate
             expect(first).toMatchObject({ ok: true, results: [{ columns: [{ name: 'x' }, { name: 'x' }], rows: [
                 { cells: [{ type: 'integer', value: '9007199254740993' }, { type: 'text', value: '9007199254740993' }] },
             ] }] });
+            const decimals = await runtime.execute(connection, { ...input, statement: {
+                sql: 'SELECT 1.23::DECIMAL(9,2) AS scalar, [1.23::DECIMAL(9,2), 4.56::DECIMAL(9,2)] AS lst, [4.56, 1.23]::DECIMAL(9,2)[2] AS fixed',
+                parameters: [],
+            } });
+            expect(DatabaseOperationResultV1Schema.parse(decimals)).toMatchObject({
+                ok: true, results: [{ rows: [{ cells: [
+                    { type: 'decimal', value: '1.23' },
+                    { type: 'text', value: '[1.23, 4.56]' },
+                    { type: 'text', value: '[4.56, 1.23]' },
+                ] }] }],
+            });
             const complete = first.ok && first.operation === 'statement.run' ? first.results[0]?.completeness : undefined;
             const next = complete && !complete.complete ? complete.continuation : undefined;
             expect(next?.kind).toBe('rerun');
