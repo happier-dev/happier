@@ -57,7 +57,8 @@ describe('Ask policy privilege boundary', () => {
         expect(() => buildManagedSudoersSteps({ daemonUsername: 'alice', previousPolicy: { version: 1, mode: 'none' },
             policy: { version: 1, mode: 'ask', administratorUsername } })).toThrowError(expect.objectContaining({
                 reasonCode: 'required_fact_unavailable',
-                failure: expect.objectContaining({ kind: 'native_check_unavailable', requiredFact: 'distinctAdministrator' }),
+                failure: expect.objectContaining({ kind: 'native_check_unavailable', requiredFact: 'distinctAdministrator',
+                    remedy: expect.stringContaining(administratorUsername) }),
             }));
         const content = `Defaults>${administratorUsername} targetpw, timestamp_timeout=0\nalice ALL=(${administratorUsername}) PASSWD: ALL\n`;
         expect(recognizeManagedSudoersDropIn(content, 'alice')).toBe('invalid');
@@ -67,7 +68,9 @@ describe('Ask policy privilege boundary', () => {
         expect(() => buildManagedSudoersSteps({ daemonUsername: 'alice', previousPolicy: { version: 1, mode: 'none' },
             policy: { version: 1, mode: 'ask', administratorUsername: 'alice' } })).toThrowError(expect.objectContaining({
                 reasonCode: 'required_fact_unavailable',
-                failure: expect.objectContaining({ kind: 'native_check_unavailable', requiredFact: 'distinctAdministrator' }),
+                failure: expect.objectContaining({ kind: 'native_check_unavailable', requiredFact: 'distinctAdministrator',
+                    // Names the account and both ways out; only the account name is dynamic.
+                    remedy: expect.stringMatching(/\balice\b.*\bsudo\b.*\bPreauthorized\b/) }),
             }));
     });
 });

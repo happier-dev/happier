@@ -31,12 +31,15 @@ export function buildManagedSudoersSteps(input: Readonly<{
     // Sudoers identities use the same admitted native-user grammar as setup.
     MachineRecipeStepV1Schema.parse({ id: 'daemon-principal', kind: 'user', username: input.daemonUsername });
     const path = resolveManagedSudoersPath(input.daemonUsername);
-    // Sudoers reads ALL and other uppercase alias tokens as selectors, not literal account names.
-    if (policy.mode === 'ask' && (policy.administratorUsername === input.daemonUsername
-        || /^[A-Z][A-Z0-9_]*$/.test(policy.administratorUsername))) {
+    // sudo asks nothing when an account switches to itself. It reads ALL and other uppercase alias tokens as
+    // selectors, not literal account names.
+    const isDaemonUser = policy.mode === 'ask' && policy.administratorUsername === input.daemonUsername;
+    if (policy.mode === 'ask' && (isDaemonUser || /^[A-Z][A-Z0-9_]*$/.test(policy.administratorUsername))) {
         throw new MachineSetupEffectError('required_fact_unavailable', { kind: 'native_check_unavailable',
             reason: 'required_fact_unavailable', requiredFact: 'distinctAdministrator',
-            remedy: 'Choose an administrator account different from the Machine daemon user whose name is not a sudoers alias, then retry.' });
+            remedy: isDaemonUser
+                ? `Happier runs as ${input.daemonUsername} on this Machine, so it can't ask for that account's own password. Enter another account that may use sudo (add one on this Machine first if it has none), or choose Preauthorized.`
+                : `sudo reads ${policy.administratorUsername} as an alias, not as an account. Enter an administrator account with another name.` });
     }
     const expectedContentDigest = previous.mode === 'none' ? undefined
         : computeSha256HexDigest(render(input.daemonUsername, previous));
