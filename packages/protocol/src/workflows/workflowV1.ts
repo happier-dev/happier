@@ -704,10 +704,13 @@ export const WorkflowEvaluateRepetitionFieldsSchema = lazyZodSchema(() => z.stri
   history: z.enum(WORKFLOW_EVALUATOR_HISTORY_MODES),
 }));
 
+const WorkflowMaxConcurrentSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive(), z.int()));
+
 function createWorkflowRepetitionSchema(
   evaluator: z.ZodMiniType,
   maxIterations: z.ZodMiniType<WorkflowMaxIterationsV1> = WorkflowMaxIterationsV1Schema,
   stopWhen = WorkflowConditionSchema,
+  maxConcurrent: z.ZodMiniType<number> = WorkflowMaxConcurrentSchema,
 ) {
   return z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('count'), count: WorkflowValueReferenceSchema }),
@@ -716,7 +719,7 @@ function createWorkflowRepetitionSchema(
       items: WorkflowValueReferenceSchema,
       execution: z.enum(WORKFLOW_ITEM_EXECUTION_MODES),
       failurePolicy: z.enum(WORKFLOW_FAILURE_POLICIES),
-      maxConcurrent: z.optional(z.number().check(z.int(), z.positive(), z.int())),
+      maxConcurrent: z.optional(maxConcurrent),
     }),
     z.strictObject({
       kind: z.literal('until'),
@@ -753,7 +756,7 @@ export const WorkflowParallelBlockFieldsSchema = lazyZodSchema(() => z.strictObj
   kind: z.literal('parallel'), id: WorkflowBlockIdSchema,
   name: WorkflowBlockNameV1Schema,
   failurePolicy: z.enum(WORKFLOW_FAILURE_POLICIES),
-  maxConcurrent: z.optional(z.number().check(z.int(), z.positive(), z.int())),
+  maxConcurrent: z.optional(WorkflowMaxConcurrentSchema),
   onlyWhen: zMini.optional(WorkflowConditionSchema),
   runWhen: z.optional(WorkflowRunWhenV1Schema),
 }).check(z.overwrite(omitEmptyWorkflowBlockName)));
@@ -868,7 +871,9 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
   const finish = optionalIds ? workflowFieldsWithOptionalId(WorkflowFinishLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowFinishLeafV1Schema;
   const code = dialect === 'draft' ? replaceWorkflowChildFields(WorkflowCodeLeafV1Schema, { ...draftNumericFields, code: z.string() })
     : optionalIds ? workflowFieldsWithOptionalId(WorkflowCodeLeafV1Schema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowCodeLeafV1Schema;
-  const parallel = optionalIds ? workflowFieldsWithOptionalId(WorkflowParallelBlockFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowParallelBlockFieldsSchema;
+  const maxConcurrent = dialect === 'draft' ? WorkflowDraftNumberSchema : WorkflowMaxConcurrentSchema;
+  const parallel = dialect === 'draft' ? replaceWorkflowChildFields(WorkflowParallelBlockFieldsSchema, { maxConcurrent: z.optional(maxConcurrent) })
+    : optionalIds ? workflowFieldsWithOptionalId(WorkflowParallelBlockFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowParallelBlockFieldsSchema;
   // A lane's blank name is omitted, exactly as a block's (one canonical spelling).
   const branch = (optionalIds ? lazyZodSchema(() => z.partial(WorkflowParallelBranchFieldsSchema, { id: true })) : WorkflowParallelBranchFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName));
   const loop = optionalIds ? workflowFieldsWithOptionalId(WorkflowLoopBlockFieldsSchema).check(z.overwrite(omitEmptyWorkflowBlockName)) : WorkflowLoopBlockFieldsSchema;
@@ -893,7 +898,7 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
     z.safeExtend(parallel, { onlyWhen, branches: z.array(z.extend(branch, { blocks: requiredBody(z.unknown()) })).check(z.minLength(1)) }),
     replaceWorkflowChildFields(loop, { onlyWhen, body: requiredBody(z.unknown()),
       repetition: createWorkflowRepetitionSchema(z.discriminatedUnion('kind', [shallowStep, shallowAction])
-        .check(z.superRefine(refineWorkflowEvaluatorRunWhen)), maxIterations, condition) }),
+        .check(z.superRefine(refineWorkflowEvaluatorRunWhen)), maxIterations, condition, maxConcurrent) }),
     z.safeExtend(conditional, { when: condition, then: requiredBody(z.unknown()), otherwise: z._default(z.array(z.unknown()), []) }),
     z.safeExtend(group, { onlyWhen, body: requiredBody(z.unknown()), always: z.optional(z.array(z.unknown())) }),
   ]);
@@ -965,7 +970,7 @@ function createWorkflowBlockSchema<T extends WorkflowIngressBlock | WorkflowInse
       }),
       replaceWorkflowChildFields(loop, { onlyWhen, body: requiredBody(schema),
         repetition: createWorkflowRepetitionSchema(z.discriminatedUnion('kind', [projectedStep, projectedAction])
-          .check(z.superRefine(refineWorkflowEvaluatorRunWhen)), maxIterations, condition) }),
+          .check(z.superRefine(refineWorkflowEvaluatorRunWhen)), maxIterations, condition, maxConcurrent) }),
       z.safeExtend(conditional, { when: condition, then: requiredBody(schema), otherwise: z._default(z.array(schema), []) }),
       z.safeExtend(group, { onlyWhen, body: requiredBody(schema), always: z.optional(z.array(schema)) }),
     ] as const;

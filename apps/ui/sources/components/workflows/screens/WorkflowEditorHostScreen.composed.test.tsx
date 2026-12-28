@@ -5522,6 +5522,57 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect([boundary.updates.length, boundary.automationCreates.length]).toEqual([1, 1]);
         await screen.unmount();
     });
+    it.each([
+        { kind: 'parallel', input: '1x', reopenedText: '' },
+        { kind: 'parallel', input: '1.5', reopenedText: '1.5' },
+        { kind: 'loop', input: '1x', reopenedText: '' },
+        { kind: 'loop', input: '1.5', reopenedText: '1.5' },
+    ] as const)('recovers unfinished $kind concurrency ($input) alongside another device draft edit', async ({ kind, input, reopenedText }) => {
+        const base = createWorkflowDefinitionFixture();
+        const definition = createWorkflowDefinitionFixture({
+            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            blocks: [kind === 'parallel'
+                ? { kind, id: 'limited', failurePolicy: 'fail_stop', maxConcurrent: 2,
+                    branches: [{ id: 'lane', blocks: base.blocks }] }
+                : { kind, id: 'limited', body: base.blocks, repetition: {
+                    kind: 'items', items: { kind: 'literal', value: [1, 2] }, execution: 'parallel',
+                    failurePolicy: 'fail_stop', maxConcurrent: 2,
+                } }],
+        });
+        const boundary = await serveMountedDraftActionHome(definition);
+        const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        const field = `workflow-editor-inspector-${kind}-limited-max-concurrent`;
+        const openConcurrency = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+            await act(async () => readBodyProps()!.onChangeView('flow'));
+            await screen.pressByTestIdAsync('workflow-editor-flow-node-limited');
+            await vi.waitFor(() => expect(screen.findByTestId(field)).not.toBeNull());
+        };
+
+        const first = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+        await openConcurrency(first);
+        expect(first.findByTestId(field)?.props.value).toBe('2');
+        await act(async () => {
+            readBodyProps()!.onChangeDescription!('Keep this description');
+            first.changeTextByTestId(field, input);
+        });
+        expect(first.findByTestId(field)?.props.value).toBe(input);
+        expect(first.findByTestId(`${field}-error`)).not.toBeNull();
+        await first.unmount();
+
+        const reopened = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.description).toBe('Keep this description'));
+        await openConcurrency(reopened);
+        expect(reopened.findByTestId(field)?.props.value).toBe(reopenedText);
+        expect(reopened.findByTestId(`${field}-error`)).not.toBeNull();
+        await reopened.pressByTestIdAsync('workflow-editor-step-io-close');
+        await reopened.pressByTestIdAsync('workflow-editor-save');
+        expect(reopened.findByTestId('workflow-editor-validity')?.props.accessibilityLabel)
+            .toContain(t('workflows.issue.invalid_max_concurrent'));
+        expect(boundary.updates).toHaveLength(0);
+        await reopened.unmount();
+    });
+
     it('recovers an unfinished new Workflow without saving its credential input', async () => {
         const source = { kind: 'new' } as const;
         const first = await renderScreen(<WorkflowEditorHostScreen source={source} />);
