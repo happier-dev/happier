@@ -850,6 +850,44 @@ describe('ReviewFindingsMessageCard', () => {
         await vi.waitFor(() => expect(composerText(screen, 'review-findings-follow-up')).toBe(''));
     });
 
+    it('keeps a newer question visible after the earlier question is accepted', async () => {
+        serveComments([commentFor('f1')]);
+        let accept!: () => void;
+        sessionExecutionRunActionSpy.mockImplementationOnce(() => new Promise(resolve => {
+            accept = () => resolve({ ok: true, result: {} });
+        }));
+        const [{ SessionViewerDestinationScope, useSessionDestinationAccountBinding }, { InjectedAuthProvider }, { TokenStorage }] =
+            await Promise.all([
+                import('@/components/sessions/viewer/SessionViewerDestinationScope'),
+                import('@/auth/context/AuthContext'),
+                import('@/auth/storage/tokenStorage'),
+            ]);
+        const credentials = await TokenStorage.getCredentialsForServerUrl('https://review-card-home.test', { serverId: home.serverId });
+        const payload = payloadFor([finding('f1', 'high')]);
+        function ReviewPage() {
+            const binding = useSessionDestinationAccountBinding('sess_1', home.serverId);
+            return <ReviewFindingsMessageCard serverId={home.serverId} payload={payload} sessionId="sess_1"
+                canSendMessages={binding?.isCurrent() === true} presentation="page" />;
+        }
+        const page = <InjectedAuthProvider credentials={credentials}>
+            <SessionViewerDestinationScope serverId={home.serverId} sessionId="sess_1"><ReviewPage /></SessionViewerDestinationScope>
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(page);
+        const composerId = 'review-findings-follow-up';
+        await sendThroughComposer(screen, composerId, 'What is the first step?');
+        await vi.waitFor(() => expect(accept).toBeTypeOf('function'));
+        await act(async () => {
+            changeTextTestInstance(composerPart(screen, composerId, 'new-session-composer-input', 'onChangeText'), 'What happens next?');
+        });
+        await act(async () => { accept(); });
+        await flush();
+        expect(composerText(screen, composerId)).toBe('What happens next?');
+
+        await act(async () => { screen.tree.unmount(); });
+        const reopened = await renderScreen(page);
+        await vi.waitFor(() => expect(composerText(reopened, composerId)).toBe('What happens next?'));
+    });
+
     it('keeps the result\'s unsent follow-up in the run\'s draft when the pane closes and opens again', async () => {
         serveComments([commentFor('f1')]);
         const page = <ReviewFindingsMessageCard serverId={home.serverId} payload={payloadFor([finding('f1', 'high')])} sessionId="sess_1" canSendMessages presentation="page" />;

@@ -104,15 +104,10 @@ export function ReviewFollowUpComposer(props: Readonly<{
         isCurrent: () => accountLifetime === null || accountLifetime.isCurrent(),
     });
     const document = owner.read().document;
-    // The repository owner is canonical, but its write notification can arrive after the
-    // controlled input's event. Keep the just-typed projection visible until that owner reflects it.
-    const [editedText, setEditedText] = React.useState<string | null>(null);
-    const displayedText = editedText ?? document.text;
     const [sending, setSending] = React.useState(false);
     const sendingRef = React.useRef(false);
 
     const onChangeText = React.useCallback((text: string) => {
-        setEditedText(text);
         owner.replaceDocument({ ...owner.read().document, text });
     }, [owner]);
     const onMentionsChange = React.useCallback((structuredInputMentions: Parameters<NonNullable<React.ComponentProps<typeof AgentInput>['onStructuredInputMentionsChange']>>[0]) => {
@@ -121,17 +116,14 @@ export function ReviewFollowUpComposer(props: Readonly<{
 
     const onSendProp = props.onSend;
     const send = React.useCallback((options?: AgentInputSendOptions) => {
-        const text = (options?.inputTextOverride ?? editedText ?? owner.read().document.text).trim();
+        const text = (options?.inputTextOverride ?? owner.read().document.text).trim();
         if (text.length === 0 || sendingRef.current) return;
         const accepted = owner.captureCurrentness();
         sendingRef.current = true;
         setSending(true);
         fireAndForget(onSendProp(text).then((sent) => {
             // Text typed while the question was on its way stays.
-            if (sent) {
-                owner.clearAccepted(accepted);
-                setEditedText('');
-            }
+            if (sent) owner.clearAccepted(accepted);
         }).finally(() => {
             sendingRef.current = false;
             setSending(false);
@@ -155,7 +147,7 @@ export function ReviewFollowUpComposer(props: Readonly<{
     return (
         <View testID={props.testID}>
             <AgentInput
-                value={displayedText}
+                value={document.text}
                 placeholder={props.placeholder}
                 inputAccessibilityLabel={props.placeholder}
                 submitAccessibilityLabel={t('common.send')}
