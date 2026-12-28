@@ -313,7 +313,7 @@ display:block;overflow:auto;height:100%;user-select:auto;scrollbar-width:thin}
 .dss-runp svg{width:14px;height:14px}
 .dss-runp i{font-style:normal;color:var(--dce-text3)}
 /* the run: one calm vertical checklist */
-.dss-cks{display:flex;flex-direction:column;padding:0 24px 16px}
+.dss-cks{display:flex;flex-direction:column;padding:0 24px 16px;overflow:auto;min-height:0}
 .dss-sheetb .dss-cks{padding:0 16px 8px}
 .dss-ck{display:flex;align-items:flex-start;gap:10px;padding:8px 0}
 .dss-ck .st{width:20px;height:20px;border-radius:10px;display:grid;place-items:center;flex:none;color:var(--dce-text3)}

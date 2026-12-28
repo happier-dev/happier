@@ -22,6 +22,7 @@ import { sayRefusedDesignActions } from '../designMessages.js';
 import { blendDesignReferences, DesignSystemCreate, readBlendResult, repoReference, type DesignBlendOutcome, type ExecuteDesignAction } from './DesignSystemCreate.js';
 import { ProjectDesignSystemFlow } from './ProjectDesignSystemFlow.js';
 import { routeDesignDrop, websiteReference, type DesignReference } from './designSystemsModel.js';
+import { DESIGN_SYSTEMS_CSS } from './designSystemsCss.js';
 
 beforeAll(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -313,6 +314,41 @@ describe('Design system sources and the run', () => {
         ]);
         expect(onBlended).toHaveBeenCalledTimes(1);
         await view.unmount();
+    });
+
+    it('keeps a long phone checklist scrollable with the recovery row above the Stop footer', async () => {
+        const checkouts = Array.from({ length: 10 }, (_, index) => repoReference(`Checkout ${index + 1}`));
+        const website = websiteReference(new URL('https://ledgerline.app'));
+        const onBlended = vi.fn();
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === 'session.list') return homeSessions;
+            if (id === DESIGN_ACTION_IDS.extractCheckout) return { evidence: repoEvidence };
+            if (id === DESIGN_ACTION_IDS.extract) throw new Error('Sign-in is required.');
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(id);
+        };
+        const view = render(<><style>{DESIGN_SYSTEMS_CSS}</style>
+            <DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal} phone
+                initialReferences={[...checkouts, website]} onClose={() => undefined} onBlended={onBlended} /></>);
+        try {
+            await view.render();
+            await act(async () => view.button('Extract & blend').click());
+            const sheet = view.container.querySelector('[role="dialog"].sheet')!;
+            const list = sheet.querySelector('[role="list"]')!;
+            const failedRow = list.querySelectorAll('[role="listitem"]')[checkouts.length]!;
+            const recovery = view.button('Continue without it');
+            const stop = [...sheet.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Stop')!;
+            const { overflow, minHeight } = window.getComputedStyle(list);
+            expect(failedRow.contains(recovery)).toBe(true);
+            expect(list.contains(stop)).toBe(false);
+            expect(sheet.contains(stop)).toBe(true);
+            await act(async () => recovery.click());
+            expect(onBlended.mock.calls[0]?.[0].references).toEqual(checkouts);
+            await act(async () => stop.click());
+            expect(view.container.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe('New design system');
+            expect(overflow).toBe('auto');
+            expect(minHeight).toBe('0px');
+        } finally { await view.unmount(); }
     });
 
     it('imports a design system from a registry without work on the computer the page is open on', async () => {
