@@ -84,9 +84,10 @@ function refusalCode(error: unknown) {
   return typeof record(error).code === 'string' ? String(record(error).code) : 'provider_unavailable';
 }
 
-function nativeFailure(error: unknown) {
-  return error instanceof LimaNativeCommandError ? { nativeCause: error.nativeCause }
-    : projectMachineProvisionerActionFailure(error, () => ({}));
+function nativeFailure(error: unknown): { nativeCause?: LimaNativeCommandError['nativeCause'] } {
+  if (error instanceof LimaNativeCommandError) return { nativeCause: error.nativeCause };
+  projectMachineProvisionerActionFailure(error, () => undefined);
+  return {};
 }
 
 function nativeSize(instance: LimaInstance) {
