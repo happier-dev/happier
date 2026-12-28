@@ -1913,7 +1913,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
       } catch (error) {
         params.ctx.logger.warn('[ClaudeUnifiedTerminal] onPromptAcceptedByProvider handler failed', { error });
       }
-      ensureAcceptedTurnStarted(input, acceptedTurnId);
+      if (acceptance.acceptedAs === 'in_flight_steer' && acceptedTurnId
+        && publishedTerminalLifecycleTurnIds.has(acceptedTurnId)) {
+        // Claude dequeued this prompt after the turn that the App steered had ended.
+        ensureTerminalOriginTurnStarted(input.text, null);
+      } else {
+        ensureAcceptedTurnStarted(input, acceptedTurnId);
+      }
       rememberAcceptedNativePrompt(acceptance.acceptanceEvidenceId);
       state.turnInFlight = true;
       settlePromptDeliveryTerminal(input);
@@ -3374,7 +3380,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
       return;
     }
     const inputState = await params.ctx.agentRuntime.terminalHost.captureInputState(handle).catch(() => null);
-    if (inputState && !inputState.stable) {
+    let screen = inputState ? parseClaudeScreenState(inputState.currentInput, { cursor: inputState.cursor }) : null;
+    // Generation repaints the area above the composer. Only an observed empty composer
+    // can make an unstable frame eligible for Claude's native steer window.
+    if (inputState && !inputState.stable && !(screen?.generating && screen.composerContent === '')) {
       lastReadinessKind = 'deferred';
       lastSteerVetoReason = 'user_typing';
       arbiter.observeReadiness({
@@ -3388,11 +3397,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       });
       return;
     }
-    if (inputState) {
-      // ONE shared screen-state owner for readiness and steer decisions: the parser
-      // recognizes the real TUI composer shapes (boxed `│ > │`, the `❯` glyph, mode
-      // markers) so a live rendered composer is never false-negatively deferred.
-      let screen = parseClaudeScreenState(inputState.currentInput, { cursor: inputState.cursor });
+    if (inputState && screen) {
       // Claude refuses some launches before any session exists, printing one line and exiting.
       // Readiness can never arrive, and relaunching with the same arguments reproduces it, so
       // terminalize now with the fix Claude named instead of waiting for impossible readiness.
@@ -3962,11 +3967,15 @@ export function createClaudeUnifiedTerminalTurnOperations(
   async function runInFlightSteerPrompt(
     prompt: string,
     meta?: ClaudeUnifiedPromptDeliveryMeta,
-  ): Promise<void> {
+  ): Promise<ClaudeRuntimePromptSubmissionOutcome> {
+    function deferSteer(reason: string): ClaudeRuntimePromptSubmissionOutcome {
+      return { kind: 'rejected_before_effect', code: 'native_steer_requires_turn_admission', reason };
+    }
+
     const text = readPromptText(prompt) ?? '';
-    if (!text && !meta?.terminalImages?.length) return;
+    if (!text && !meta?.terminalImages?.length) return { kind: 'custody_observed' };
     if (state.disposed) {
-      throw new Error('claude_unified_steer_vetoed: runtime_disposed');
+      return deferSteer('runtime_disposed');
     }
     if (isNonSteerablePromptPayload(text)) {
       // Context-mutating special commands keep the deferred path and drain at turn end as
@@ -3977,11 +3986,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
         decision: 'vetoed',
         reason: 'non_steerable_special_command',
       });
-      throw new Error('claude_unified_steer_vetoed: non_steerable_special_command');
+      return deferSteer('non_steerable_special_command');
     }
     await observeReadinessBeforeEnqueue(meta);
     if (lastReadinessKind !== 'writable' && lastReadinessKind !== 'writable_steer') {
-      throw new Error(`claude_unified_steer_vetoed: ${lastSteerVetoReason ?? 'screen_not_steerable'}`);
+      return deferSteer(lastSteerVetoReason ?? 'screen_not_steerable');
     }
     state.promptNonce += 1;
     const input = createClaudeUnifiedPromptInput({
@@ -4003,6 +4012,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         ensureReadinessWake();
       }
       await deliveryTerminal.promise;
+      return { kind: 'custody_observed' };
     } catch (error) {
       deliveryTerminal.cancel();
       throw error;
@@ -4119,10 +4129,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     },
     setGoal: (objective, options) => goalRuntime.setGoal(objective, options),
     clearGoal: () => goalRuntime.clearGoal(),
-    async steerProviderTurn(message, meta) {
-      await runInFlightSteerPrompt(message, meta);
-      return { kind: 'custody_observed' };
-    },
+    steerProviderTurn: runInFlightSteerPrompt,
     // Host in-flight steer hooks (consumed by the session loop's InFlightSteerController):
     // a prompt delivered while a turn is running is steered into the live TUI when the
     // screen is provably safe; any veto throws so the host falls back to the bounded
@@ -4143,7 +4150,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
       return nativeResumeTurnBarrier?.isProvisional() !== true;
     },
     async steerPrompt(prompt: string, options?: ClaudeUnifiedPromptDeliveryMeta) {
-      await runInFlightSteerPrompt(prompt, options);
+      const outcome = await runInFlightSteerPrompt(prompt, options);
+      if (outcome.kind === 'rejected_before_effect') {
+        throw new Error(`claude_unified_steer_vetoed: ${outcome.reason}`);
+      }
     },
     setOnPromptAcceptedByProvider(handler) {
       onPromptAcceptedByProviderHandler = handler;

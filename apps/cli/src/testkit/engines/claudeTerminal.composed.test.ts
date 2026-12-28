@@ -71,6 +71,8 @@ type TerminalVendor = SimulatedVendor & {
   readModeChanges(): readonly string[];
   replayNextModePaint(frames: 'late' | 'without-plan'): void;
   writeDraft(text: string): void;
+  setGenerating(generating: boolean): void;
+  readQueuedAppPrompt(): string | null;
   readDraft(): string;
   readDraftCaptures(): number;
   readAppliedEffort(): string | null;
@@ -112,6 +114,8 @@ const withTerminal = (
   let beforeNextPrompt: (() => Promise<void>) | undefined;
   let lastRowId: string | undefined;
   let draft = '';
+  let generating = false;
+  let queuedAppPrompt: string | null = null;
   let draftCaptures = 0;
   let appliedEffort: string | null = null;
   let failSettingSubmit = false;
@@ -195,9 +199,12 @@ const withTerminal = (
     },
   } : null);
   vi.mocked(terminal.service.captureInputState).mockImplementation(async () => ({
-    stable: true,
-    currentInput: permissionScreen ?? captureComposer(),
-    ...(draft && !permissionScreen ? { cursor: recordedComposer ? { x: 2 + draft.length, y: 6 } : { x: 4 + draft.length, y: 1 } } : {}),
+    stable: !generating,
+    currentInput: permissionScreen ?? (generating
+      ? (queuedAppPrompt ? `❯ ${queuedAppPrompt}\n   ⎿  Queued · ctrl+x ctrl+s to send now\n` : '')
+        + '✶ Forging… (10s · esc to interrupt)\n' + captureComposer() + (queuedAppPrompt ? '\nPress up to edit queued messages' : '')
+      : captureComposer()),
+    ...(draft && !permissionScreen ? { cursor: recordedComposer ? { x: 2 + draft.length, y: 6 + Number(generating) } : { x: 4 + draft.length, y: 1 + Number(generating) } } : {}),
     observedAt: ++draftCaptures,
   }));
   let startup = Promise.resolve();
@@ -238,12 +245,12 @@ const withTerminal = (
   };
   const row = async (payload: Record<string, unknown>) => {
     const uuid = randomUUID();
-    const nativeRow = { uuid, parentUuid: lastRowId, sessionId: providerSessionId,
-      timestamp: new Date().toISOString(), isSidechain: false, ...payload };
+    const nativeRow = { ...(payload.type === 'queue-operation' ? {} : { uuid, parentUuid: lastRowId }),
+      sessionId: providerSessionId, timestamp: new Date().toISOString(), isSidechain: false, ...payload };
     await appendFile(scope().transcript_path, `${JSON.stringify(nativeRow)}\n`);
     await transcript.emitRow(nativeRow);
     await pushSource?.();
-    lastRowId = uuid;
+    if (payload.type !== 'queue-operation') lastRowId = uuid;
   };
   vi.mocked(terminal.service.createOrAttachHost).mockImplementation(async ({ launch }) => {
     const args = launch?.args ?? [];
@@ -278,6 +285,12 @@ const withTerminal = (
       const before = beforeNextPrompt;
       beforeNextPrompt = undefined;
       await before?.();
+      if (generating) {
+        queuedAppPrompt = text;
+        await hook({ hook_event_name: 'UserPromptSubmit', prompt: text, prompt_id: prompts.at(-1)!.promptId });
+        await row({ type: 'queue-operation', operation: 'enqueue', content: text });
+        return;
+      }
       const promptId = randomUUID();
       await hook({ hook_event_name: 'UserPromptSubmit', prompt: text, prompt_id: promptId });
       await row({ type: 'user', promptId, message: { role: 'user', content: text } });
@@ -355,6 +368,11 @@ const withTerminal = (
       readModeChanges: () => modeChanges.slice(),
       replayNextModePaint(frames) { nextModePaint = frames; },
       writeDraft(text) { draft = text; },
+      setGenerating(value) {
+        generating = value;
+        if (!value) queuedAppPrompt = null;
+      },
+      readQueuedAppPrompt: () => queuedAppPrompt,
       readDraft: () => draft,
       readDraftCaptures: () => draftCaptures,
       readAppliedEffort: () => appliedEffort,
@@ -1355,3 +1373,52 @@ it('carries the choice from the native tool result into the existing Claude ques
       });
     } finally { await session.dispose(); }
   }, true));
+
+it.each(['add to turn', 'steer now'] as const)('accepts %s while only the terminal spinner is moving', choice =>
+  withTerminal(async engine => {
+    const session = await openSession(engine, 'Keep working');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const { vendor } = engine;
+      const busyPromptId = vendor.prompts[0]!.promptId;
+      vendor.setGenerating(true);
+      const send = session.sendWhileBusy('Add this detail', choice);
+      void send.catch(() => undefined);
+      const queued = await vi.waitFor(() => {
+        const text = vendor.readQueuedAppPrompt();
+        expect(text).toContain('Add this detail');
+        return text!;
+      });
+      expect(session.readOutcomes()).toEqual([]);
+      vendor.setGenerating(false);
+      await vendor.say('The first answer.');
+      await vendor.emitStop(busyPromptId, 'The first answer.');
+      const dequeuedId = randomUUID();
+      await vendor.replay([
+        { type: 'queue-operation', operation: 'dequeue' },
+        { type: 'user', promptId: dequeuedId, message: { role: 'user', content: queued } },
+      ]);
+      await send;
+      await vi.waitFor(() => expect(session.readOutcomes().map(outcome => outcome.status)).toEqual(['completed']));
+      await vi.waitFor(() => expect(session.working).toBe(true));
+      await vendor.emitInterrupt(dequeuedId);
+      await vi.waitFor(() => expect(session.readOutcomes().map(outcome => outcome.status)).toEqual(['completed', 'cancelled']));
+    } finally { await session.dispose(); }
+  }));
+
+it('protects a busy terminal draft without creating uncertain input custody', () =>
+  withTerminal(async engine => {
+    const session = await openSession(engine, 'Keep working');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      engine.vendor.setGenerating(true);
+      engine.vendor.writeDraft('My terminal draft');
+      const observed = engine.vendor.readDraftCaptures();
+      const send = session.sendWhileBusy('Add this detail', 'add to turn').catch(error => error);
+      await vi.waitFor(() => expect(engine.vendor.readDraftCaptures()).toBeGreaterThan(observed));
+      expect(engine.vendor.readDraft()).toBe('My terminal draft');
+      expect(engine.vendor.prompts.map(prompt => prompt.text)).toEqual([expect.stringContaining('Keep working')]);
+      await send;
+      expect(JSON.stringify(session.shown())).not.toContain('unknown_provider_input_custody');
+    } finally { await session.dispose(); }
+  }));
