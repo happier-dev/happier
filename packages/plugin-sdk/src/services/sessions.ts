@@ -9,6 +9,7 @@ import type { Disposable, PluginCancellationOptions } from '../lifecycle.js';
 import type { ProjectKeyV1, SessionSpawnNewInputV2, SessionServerStartSpawnDraftV1 } from '../sessions/authoring.js';
 export type { ProjectKeyV1, SessionSpawnNewInputV2, SessionServerStartSpawnDraftV1 } from '../sessions/authoring.js';
 export type { NativePermissionChoicesV1, NativePermissionChoiceAnswerV1 } from '@happier-dev/agents';
+export { CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type {
     SessionMcpElicitDecisionV1,
     SessionMcpElicitRequestV1,
