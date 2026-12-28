@@ -2860,8 +2860,9 @@ describe('SessionView (direct sessions)', () => {
     const screen = await renderSessionViewAndSettle();
     const action = findAgentInput(screen).props.connectionStatus?.action;
     expect(action?.label).toBe((await import('@/text')).t('session.pendingActivation.actions.resume'));
-    // Home reachability is an independent real store fact, not Machine activity. The real
-    // scoped request owner must refuse before any native dispatch; no executor is substituted.
+    // A person's press checks the Home again before refusing a write.
+    homes.answer('server-route-1', '/v1/auth/ping', { dispatchThenFail: true });
+    homes.answer('server-route-1', '/health', { dispatchThenFail: true });
     storage.setState({ endpointStatus: 'offline' });
     await act(async () => { await action.onPress(); });
     await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalled());
