@@ -9213,6 +9213,7 @@ const es: typeof en = {
         gatewayDescription: 'Qué comprueba y qué envía a este Home.',
         recogniseTitle: 'Reconocer a las personas por',
         recogniseDescription: 'Qué campo del certificado dice quién es cada persona.',
+        confirmRecognise: 'Si aquí ya hay personas que usan certificados, nadie nuevo podrá unirse con uno hasta que confirmes esta opción.',
         openingTitle: 'Cuando la gente abre Happier',
         openingDescription: 'Si Happier prueba el certificado por sí solo.',
         newAccountsTitle: 'Cuentas nuevas',

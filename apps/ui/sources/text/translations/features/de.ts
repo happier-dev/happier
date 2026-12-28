@@ -9327,6 +9327,7 @@ const de: typeof en = {
         gatewayDescription: 'Was es prüft und was es an dieses Home sendet.',
         recogniseTitle: 'Personen erkennen über',
         recogniseDescription: 'Welches Feld im Zertifikat sagt, wer jemand ist.',
+        confirmRecognise: 'Wenn hier schon Personen Zertifikate nutzen, kann niemand Neues mit einem beitreten, bis du diese Auswahl bestätigst.',
         openingTitle: 'Beim Öffnen von Happier',
         openingDescription: 'Ob Happier das Zertifikat von selbst versucht.',
         newAccountsTitle: 'Neue Konten',

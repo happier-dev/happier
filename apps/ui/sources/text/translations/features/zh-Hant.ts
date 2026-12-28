@@ -9236,6 +9236,7 @@ const zhHant: typeof en = {
         gatewayDescription: '它檢查什麼，以及向這個 Home 傳送什麼。',
         recogniseTitle: '辨識使用者的依據',
         recogniseDescription: '憑證中的哪個欄位表明對方是誰。',
+        confirmRecognise: '如果這裡已有人使用憑證，在你確認此選項之前，新使用者無法透過憑證加入。',
         openingTitle: '開啟 Happier 時',
         openingDescription: 'Happier 是否自動嘗試憑證。',
         newAccountsTitle: '新帳號',

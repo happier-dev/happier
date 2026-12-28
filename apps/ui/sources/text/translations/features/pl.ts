@@ -9346,6 +9346,7 @@ const pl: typeof en = {
         gatewayDescription: 'Co sprawdza i co wysyła do tego Home.',
         recogniseTitle: 'Rozpoznawaj ludzi po',
         recogniseDescription: 'Które pole certyfikatu mówi, kim ktoś jest.',
+        confirmRecognise: 'Jeśli ktoś już używa tu certyfikatu, nikt nowy nie dołączy z certyfikatem, dopóki nie potwierdzisz tego wyboru.',
         openingTitle: 'Gdy ludzie otwierają Happier',
         openingDescription: 'Czy Happier sam próbuje użyć certyfikatu.',
         newAccountsTitle: 'Nowe konta',

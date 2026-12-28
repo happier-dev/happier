@@ -294,22 +294,20 @@ Have the gateway remove client-supplied certificate and identity headers.
 Restrict upstream access to the gateway. The gateway must verify client TLS
 before it forwards certificate evidence.
 
-When the deployment sets a non-default identity source or forwarding format on
-a fresh Home, the first certificate link records both active values. On an
-upgraded Home with existing certificate links and no recorded mapping, save the
-original mapping before admitting new certificate Accounts under an override.
+On a fresh Home, the first certificate link records the active identity source
+and forwarding format, including the defaults. An upgraded Home with existing
+certificate links still recognizes exact returning matches. If it has no recorded
+source or inherits a non-default forwarding format from the deployment, it
+pauses new certificate Accounts until an operator records the mapping through
+the impact review, even when keeping the active values.
 
-If a Home was upgraded without its former identity source setting, the default
-matches none of the existing links and new certificate Accounts are refused.
-Set the former source in the deployment again, then record it with
-`happier home settings set`. To keep the default instead, record `san_email`
-the same way.
-
-Recording the default changes no existing link. People linked under the former
-source can't sign in with their certificate until they connect it again from
-their Account. If an older link holds too little to recognize its owner, that
-person's certificate can create a new Account, so prefer the former source when
-you still know it.
+If the deployment now uses a different source, set the former source in the
+deployment again, sign in, and record it through the review. An owner who signs
+in only by certificate needs the former source to reach the review. The review
+lists links that need attention. People whose links need repair can use another
+sign-in method and reconnect their certificate from their Account.
+If such a person has left, delete their Account from this Home; suspending it
+leaves the link in the review.
 
 Keep independent operator access when changing the mapping. If deployment
 variables lock the old mapping, first record the same values in Home settings
@@ -434,6 +432,7 @@ history. See [Account Security](/accounts/account-security#if-you-lose-a-device-
 - Confirm **New accounts** on the Certificate card says **Created at first sign-in**, or that `HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION=1` is set.
 - Confirm your identity mapping is producing a stable id (use `san_email`/`san_upn` when possible).
 - Confirm domain allowlists are not rejecting the cert.
+- On an upgraded 0.3 development Home that already has certificate links, open **Certificate → Recognise people by**. If **Confirm** is shown there, press it and finish the review.
 
 Also confirm that plaintext storage is allowed if you want keyless auto-provisioning:
 

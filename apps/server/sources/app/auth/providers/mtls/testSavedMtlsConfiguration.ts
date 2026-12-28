@@ -83,7 +83,8 @@ export async function testSavedMtlsConfiguration(input: Readonly<{
             return { status: "recognized", identity: displayIdentity, eligibility: encrypted ? "restore_required" : "existing" };
         }
 
-        if (await resolveNewMtlsMappingAdmissionInTx(tx, env, settings, identity.profile) === "inherited") {
+        const mapping = await resolveNewMtlsMappingAdmissionInTx(tx, env, settings, identity.profile);
+        if (mapping === "inherited" || mapping === "changed") {
             return unavailable("not_eligible");
         }
 

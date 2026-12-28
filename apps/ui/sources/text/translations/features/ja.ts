@@ -9275,6 +9275,7 @@ const ja: typeof en = {
         gatewayDescription: '何を確認し、この Home に何を送るか。',
         recogniseTitle: '人を見分ける項目',
         recogniseDescription: '証明書のどの項目で、誰なのかを判断するか。',
+        confirmRecognise: 'すでに証明書を使っている人がいる場合、この選択を確認するまで、新しい人は証明書で参加できません。',
         openingTitle: 'Happier を開いたとき',
         openingDescription: 'Happier が自動で証明書を試すかどうか。',
         newAccountsTitle: '新規アカウント',

@@ -9215,6 +9215,7 @@ const zhHans: typeof en = {
         gatewayDescription: '它检查什么，以及向这个 Home 发送什么。',
         recogniseTitle: '识别用户的依据',
         recogniseDescription: '证书中的哪个字段表明对方是谁。',
+        confirmRecognise: '如果这里已有人使用证书，在你确认此选项之前，新用户无法通过证书加入。',
         openingTitle: '打开 Happier 时',
         openingDescription: 'Happier 是否自动尝试证书。',
         newAccountsTitle: '新账户',

@@ -18,7 +18,6 @@ import { AuthEntryProjectionV1Schema } from "@happier-dev/protocol/auth/entry";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
-import { resolveNewMtlsMappingAdmissionInTx } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { registerMtlsAuthRoutes } from "@/app/auth/providers/mtls/registerMtlsAuthRoutes";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
 import { registerAuthEntryRoute } from "./registerAuthEntryRoute";
@@ -114,8 +113,9 @@ describe("authRoutes (mTLS) (integration)", () => {
         return { app, enter };
     }
 
-    it("enrolls two fresh keyless people with a deployment-only certificate mapping", async () => {
+    it.each(["san_email", "san_upn"] as const)("records the %s mapping for two successive enrollments on a new Home", async (source) => {
         const { app, enter } = useDeploymentCertificateMapping("keyless");
+        if (source === "san_email") delete process.env.HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE;
         await app.ready();
         const first = await enter("alice@example.com");
         expect(first.statusCode, first.body).toBe(200);
@@ -125,11 +125,11 @@ describe("authRoutes (mTLS) (integration)", () => {
         const settings = await db.homeSettings.findUniqueOrThrow({ where: { id: "home" } });
         expect(settings.values).toMatchObject({
             HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT: "legacy_headers",
-            HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_upn",
+            HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: source,
         });
         expect(await db.accountIdentity.count({ where: { provider: "mtls" } })).toBe(2);
 
-        process.env.HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE = "san_email";
+        process.env.HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE = source === "san_email" ? "san_upn" : "san_email";
         const changed = await enter("carol@example.com");
         expect(changed.statusCode).toBe(403);
         expect(changed.json()).toEqual({ error: "not-eligible" });
@@ -181,11 +181,10 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(await db.account.count()).toBe(1);
     });
 
-    it.each(["keyless", "keyed"] as const)("never gives a person with an own old link a second %s Account, whoever else fits the default", async (mode) => {
+    it.each(["keyless", "keyed"] as const)("detects a person’s link under a former source before creating a second %s Account", async (mode) => {
         const { app, enter } = useDeploymentCertificateMapping(mode);
         const key = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
         delete process.env[key];
-        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), homeRole: "owner" } });
         // Both links were made by UPN. Bob's email is the same, so his also fits the default; Alice's is not.
         const retain = async (email: string, upn: string) => {
             const { id: accountId } = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
@@ -196,6 +195,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         };
         await retain("bob@example.com", "bob@example.com");
         const alice = await retain("alice@example.com", "alice@directory.example.com");
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: { [key]: "san_email" } } });
         await app.ready();
         const enterAlice = () => enter("alice@example.com", "alice@directory.example.com");
         const expectOnlyNewcomersEnter = async (newcomer: string) => {
@@ -212,10 +212,6 @@ describe("authRoutes (mTLS) (integration)", () => {
             }
         };
         await expectOnlyNewcomersEnter("carol");
-        expect(await setHomeSettings({
-            actorAccountId: owner.id, write: { expectedRevision: 0, values: { [key]: "san_email" } },
-        })).toMatchObject({ status: "applied" });
-        await expectOnlyNewcomersEnter("dana");
 
         await db.homeSettings.deleteMany();
         process.env[key] = "san_upn";
@@ -238,6 +234,9 @@ describe("authRoutes (mTLS) (integration)", () => {
         };
         await retain("bob@example.com", "bob@example.com", "CN=Bob");
         await retain("Sam Lee", "sam.old@example.com", "CN=Sam Lee");
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: {
+            HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_email",
+        } } });
         await app.ready();
         const enterSam = (email: string) => app.inject({
             method: "POST", url: "/v1/auth/mtls",
@@ -282,71 +281,79 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(await removePassword()).toMatchObject({ status: "applied" });
     });
 
-    it("admits newcomers under the default when the owner saves it or one inherited link uses it", async () => {
+    it.each([false, true])("reviews an inherited default mapping with an agreeing neighbor: %s", async (withBob) => {
+        const { app } = useDeploymentCertificateMapping("keyless");
+        const key = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+        delete process.env[key];
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), homeRole: "owner" } });
+        const retain = async (providerUserId: string, email: string, upn: string | null) => {
+            const { id: accountId } = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+            await db.accountIdentity.create({ data: { accountId, provider: "mtls", providerUserId, profile: {
+                email, upn, subject: null, fingerprint: null, issuer: null,
+            } } });
+            return accountId;
+        };
+        const alice = await retain("alice@directory.example.com", "alice@example.com", "alice@directory.example.com");
+        if (withBob) await retain("bob@example.com", "bob@example.com", null);
+        await app.ready();
+        const enter = (email: string) => app.inject({
+            method: "POST", url: "/v1/auth/mtls", headers: { "x-happier-client-cert-email": email },
+        });
+        if (withBob) expect((await enter("bob@example.com")).statusCode).toBe(200);
+        expect((await enter("alice@example.com")).statusCode).toBe(403);
+        const write = { expectedRevision: 0, values: { [key]: "san_email" } };
+        expect(await setHomeSettings({ actorAccountId: owner.id, write })).toMatchObject({
+            status: "mtls_mapping_review",
+            review: { confirmation: null, impact: { items: expect.arrayContaining([
+                expect.objectContaining({ accountId: alice, status: "needs_attention" }),
+            ]) } },
+        });
+        expect(await db.homeSettings.count()).toBe(0);
+    });
+
+    it("records the unchanged inherited default after a confirmable review", async () => {
         const { app, enter } = useDeploymentCertificateMapping("keyless");
         const key = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
         delete process.env[key];
         const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), homeRole: "owner" } });
-        const retain = async (providerUserId: string, profile: object) => {
-            const { id: accountId } = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
-            await db.accountIdentity.create({ data: { accountId, provider: "mtls", providerUserId, profile } });
-        };
-        const evidence = { upn: null, subject: null, issuer: null };
-        await retain("unreadable", {});
+        const { id: accountId } = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
+        await db.accountIdentity.create({ data: { accountId, provider: "mtls", providerUserId: "bob@example.com", profile: {
+            email: "bob@example.com", upn: null, subject: null, fingerprint: null, issuer: null,
+        } } });
         await app.ready();
-        expect((await enter("bob@example.com")).statusCode).toBe(200);
-        await db.accountIdentity.deleteMany({ where: { providerUserId: "bob@example.com" } });
-        await retain("aa11", { ...evidence, email: "alice@example.com", fingerprint: "aa11" });
+        const write = { expectedRevision: 0, values: { [key]: "san_email" } };
+        const preview = await setHomeSettings({ actorAccountId: owner.id, write });
+        if (preview.status !== "mtls_mapping_review" || !preview.review.confirmation) throw new Error("expected a confirmable mapping review");
         expect((await enter("carol@example.com")).statusCode).toBe(403);
-        await retain("alice@example.com", { ...evidence, email: "alice@example.com", fingerprint: null });
-        expect((await enter("carol@example.com")).statusCode).toBe(200);
-        // The default is not recorded for the owner: returning to another rule stays as easy as before.
-        expect(await db.homeSettings.count()).toBe(0);
-
-        await db.accountIdentity.deleteMany({ where: { providerUserId: { not: "aa11" } } });
-        expect((await enter("dana@example.com")).statusCode).toBe(403);
         expect(await setHomeSettings({
-            actorAccountId: owner.id, write: { expectedRevision: 0, values: { [key]: "san_email" } },
+            actorAccountId: owner.id, write: { ...write, mtlsMappingConfirmation: preview.review.confirmation },
         })).toMatchObject({ status: "applied" });
-        expect((await enter("dana@example.com")).statusCode).toBe(200);
+        expect((await enter("carol@example.com")).statusCode).toBe(200);
     });
 
-    it("finds the one link that uses the default among many, and stops reading there", async () => {
-        const { app, enter } = useDeploymentCertificateMapping("keyless");
-        delete process.env.HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE;
-        const link = async (name: string, providerUserId: string) => {
-            const { id: accountId } = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
-            await db.accountIdentity.create({ data: { accountId, provider: "mtls", providerUserId, profile: {
-                email: `${name}@example.com`, upn: null, subject: null, fingerprint: null, issuer: null,
-            } } });
-        };
-        const readRows = async () => {
-            let rows = 0;
-            const settings = readAuthMtlsFeatureEnv(process.env);
-            const admission = await inTx(tx => resolveNewMtlsMappingAdmissionInTx(new Proxy(tx, {
-                get: (target, key) => key !== "accountIdentity" ? Reflect.get(target, key) : {
-                    findMany: async (args: Parameters<typeof tx.accountIdentity.findMany>[0]) => {
-                        const links = await target.accountIdentity.findMany(args);
-                        rows += links.length;
-                        return links;
-                    },
-                },
-            }), process.env, settings, {
-                email: "erin@example.com", upn: null, subject: null, fingerprint: null, issuer: null,
-            }));
-            return { admission, rows };
-        };
-        await app.ready();
-        for (let index = 10; index < 55; index += 1) await link(`old${index}`, `aa${index}`);
-        expect((await enter("carol@example.com")).statusCode).toBe(403);
-        expect(await readRows()).toEqual({ admission: "inherited", rows: 45 });
-
-        await link("zoe", "zoe@example.com");
-        expect(await readRows()).toEqual({ admission: "compatible", rows: 46 });
-        expect((await enter("carol@example.com")).statusCode).toBe(200);
-
-        for (let index = 10; index < 55; index += 1) await link(`a${index}`, `a${index}@example.com`);
-        expect((await readRows()).rows).toBeLessThanOrEqual(20);
+    it("reviews the first recording of the deployed forwarding format even when the source is saved", async () => {
+        useDeploymentCertificateMapping("keyless");
+        const source = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+        const format = "HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT";
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), homeRole: "owner" } });
+        process.env[source] = "san_email";
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: { [source]: "san_email" } } });
+        const account = await db.account.create({ data: { publicKey: crypto.randomUUID() } });
+        await db.accountIdentity.create({ data: { accountId: account.id, provider: "mtls",
+            providerUserId: "bob@example.com", profile: {
+                email: "bob@example.com", upn: null, subject: null, fingerprint: null, issuer: null,
+            },
+        } });
+        process.env[format] = "rfc9440_client_cert";
+        expect(await setHomeSettings({
+            actorAccountId: owner.id, write: { expectedRevision: 1, values: { [format]: "rfc9440_client_cert" } },
+        })).toMatchObject({
+            status: "mtls_mapping_review",
+            review: { confirmation: null, impact: { items: [
+                expect.objectContaining({ accountId: account.id, status: "needs_attention" }),
+            ] } },
+        });
+        expect((await db.homeSettings.findFirstOrThrow()).revision).toBe(1);
     });
 
     it("protects the member password when the deployed certificate mapping disagrees with the saved mapping", async () => {
@@ -2338,6 +2345,9 @@ describe("authRoutes (mTLS) (integration)", () => {
             HAPPIER_FEATURE_AUTH_MTLS__RETURN_TO_ALLOW_PREFIXES: "happier://",
         });
         const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: {
+            HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_email",
+        } } });
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
         await db.accountIdentity.create({ data: {
             accountId: account.id,

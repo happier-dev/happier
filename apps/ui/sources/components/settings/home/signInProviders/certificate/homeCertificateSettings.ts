@@ -19,7 +19,7 @@ import {
 } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { readUnchosenAccountModes } from '../../governance/homeAccountModes';
-import type { HomeSettingDraft, HomeSettingDraftValue } from '../../governance/homeSettingDraft';
+import { isHomeCertificateChoiceUnrecorded, type HomeSettingDraft, type HomeSettingDraftValue } from '../../governance/homeSettingDraft';
 
 /**
  * Certificate sign-in on Sign-in providers (Plan 2 U1, lab `certificate-sign-in-1217` final mode): which Home
@@ -139,6 +139,24 @@ export function stageEmailDomains(entry: HomeSettingEntryV1, domains: readonly s
   const next = domains.map((domain) => domain.trim()).filter(Boolean);
   const saved = Array.isArray(entry.value) ? entry.value.map(String) : [];
   return sameList(saved, next) ? null : { kind: 'value', value: next.length > 0 ? next : null };
+}
+
+/**
+ * Whether new people may wait for the owner to confirm how certificates are read: the identity field is unrecorded, or
+ * the deployment sets a format other than the default that is. An unrecorded default format holds nobody back.
+ */
+export function needsHomeCertificateConfirmation(entries: HomeCertificateEntries): boolean {
+  return isHomeCertificateChoiceUnrecorded(entries.identitySource)
+    || (isHomeCertificateChoiceUnrecorded(entries.forwardedFormat) && entries.forwardedFormat.value !== 'legacy_headers');
+}
+
+/** The draft with every certificate choice this Home has not recorded staged as it is, so Save records it. */
+export function stageUnrecordedCertificateChoices(entries: HomeCertificateEntries, draft: HomeSettingDraft): HomeSettingDraft {
+  const next: Record<string, HomeSettingDraftValue> = { ...draft };
+  for (const entry of [entries.identitySource, entries.forwardedFormat]) {
+    if (isHomeCertificateChoiceUnrecorded(entry)) next[entry.key] ??= { kind: 'value', value: entry.value };
+  }
+  return next;
 }
 
 function sameList(left: readonly string[], right: readonly string[]): boolean {

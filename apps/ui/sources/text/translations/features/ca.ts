@@ -9318,6 +9318,7 @@ const ca: typeof en = {
         gatewayDescription: 'Què comprova i què envia a aquest Home.',
         recogniseTitle: 'Reconeix les persones per',
         recogniseDescription: 'Quin camp del certificat diu qui és cadascú.',
+        confirmRecognise: 'Si aquí ja hi ha persones que fan servir certificats, ningú nou no podrà entrar amb un fins que confirmis aquesta opció.',
         openingTitle: 'Quan la gent obre Happier',
         openingDescription: 'Si Happier prova el certificat per si mateix.',
         newAccountsTitle: 'Comptes nous',

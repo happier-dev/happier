@@ -9351,6 +9351,7 @@ const fr: typeof en = {
         gatewayDescription: 'Ce qu’elle vérifie, et ce qu’elle envoie à ce Home.',
         recogniseTitle: 'Reconnaître les gens par',
         recogniseDescription: 'Quel champ du certificat indique qui est la personne.',
+        confirmRecognise: 'Si des personnes utilisent déjà des certificats ici, personne d’autre ne peut rejoindre ce Home avec un certificat tant que vous n’avez pas confirmé ce choix.',
         openingTitle: 'Quand les gens ouvrent Happier',
         openingDescription: 'Si Happier essaie le certificat tout seul.',
         newAccountsTitle: 'Nouveaux comptes',

@@ -836,6 +836,32 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
         }
     });
 
+    it("reports an unmatched certificate as ineligible until the inherited mapping is reviewed", async () => {
+        vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", "127.0.0.1");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS", "1");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION", "1");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "plaintext_only");
+        vi.stubEnv("HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED", "1");
+        try {
+            const owner = await createAccount("owner");
+            await db.accountIdentity.create({ data: {
+                accountId: owner.accountId, provider: "mtls", providerUserId: "bob@example.test",
+                profile: { email: "bob@example.test" },
+            } });
+            const result = await createTestApp("certificate_gateway").inject({
+                method: "POST",
+                url: "/v1/home/mtls/test",
+                headers: { authorization: `Bearer ${owner.token}`, "x-happier-client-cert-email": "alice@example.test" },
+                payload: {},
+                remoteAddress: "127.0.0.1",
+            });
+            expect(result.statusCode).toBe(200);
+            expect(result.json()).toEqual({ status: "unavailable", reason: "not_eligible" });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it("says what a good certificate still lacks: an account, or the key of an encrypted one", async () => {
         vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", "127.0.0.1");
         try {

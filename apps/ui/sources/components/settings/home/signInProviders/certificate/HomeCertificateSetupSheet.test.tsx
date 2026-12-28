@@ -165,6 +165,27 @@ describe('Certificate first setup', () => {
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.testRestartFirst');
     });
 
+    it('records the way it recognises people even when nobody changed it', async () => {
+        const { serverId, screen } = await openSetup('https://harbor-certificate-setup-default.example', 4);
+        harness.answer(serverId, '/v1/home/settings/set', { body: homeSettingsProjectionFixture({ revision: 5, entries: notSetUp() }) });
+        await screen.pressByTestIdAsync(`${SHEET}.continue`);
+        await screen.pressByTestIdAsync(`${SHEET}.trust.proxies.add`);
+        await act(async () => { screen.changeTextByTestId(`${SHEET}.trust.proxies.item.0`, '10.20.0.4'); });
+        await screen.pressByTestIdAsync(`${SHEET}.continue`);
+        // Nothing to confirm on the way: Save does it.
+        expect(screen.findByTestId(`${SHEET}.recognise.confirm`)).toBeNull();
+        await screen.pressByTestIdAsync(`${SHEET}.continue`);
+        await screen.pressByTestIdAsync(`${SHEET}.save`);
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/home/settings/set').map((request) => request.input)).toEqual([{
+            expectedRevision: 4,
+            values: {
+                HAPPIER_SERVER_TRUST_PROXY: '10.20.0.4',
+                [`${MTLS}IDENTITY_SOURCE`]: 'san_email',
+                [`${MTLS}TRUST_FORWARDED_HEADERS`]: true,
+            },
+        }]));
+    });
+
     it('explains why a fixed certificate method cannot be tested until its saved proxy change applies', async () => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-fixed-certificate.example', accountId: 'owner-1' });
         const projection = governanceWithCertificate();

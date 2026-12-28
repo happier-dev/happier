@@ -9355,6 +9355,7 @@ const ru: typeof en = {
         gatewayDescription: 'Что он проверяет и что передаёт этому Home.',
         recogniseTitle: 'Узнавать людей по',
         recogniseDescription: 'Какое поле сертификата говорит, кто это.',
+        confirmRecognise: 'Если здесь уже пользуются сертификатами, новые люди не смогут присоединиться по сертификату, пока вы не подтвердите этот выбор.',
         openingTitle: 'Когда люди открывают Happier',
         openingDescription: 'Пробует ли Happier сертификат сам.',
         newAccountsTitle: 'Новые аккаунты',

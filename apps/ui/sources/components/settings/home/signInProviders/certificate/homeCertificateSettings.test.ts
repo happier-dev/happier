@@ -22,6 +22,7 @@ const {
     stageHomeCertificateAutomatic,
     stageTrustedProxies,
 } = await import('./homeCertificateSettings');
+const { buildHomeSettingWrite } = await import('../../governance/homeSettingDraft');
 const { homeCertificateHeaderTemplate, homeCertificateIdentityOptions, homeCertificateSectionValue, homeCertificateStateLine } = await import('./homeCertificatePresentation');
 
 const MTLS = 'HAPPIER_FEATURE_AUTH_MTLS__';
@@ -108,12 +109,48 @@ describe('Certificate state line', () => {
 });
 
 describe('Certificate Save', () => {
+    const CHOICES = [
+        { key: `${MTLS}IDENTITY_SOURCE`, byDefault: 'san_email', other: 'san_upn' },
+        { key: `${MTLS}FORWARDED_FORMAT`, byDefault: 'legacy_headers', other: 'nginx_escaped_pem' },
+    ] as const;
+    const choice = (key: string, byDefault: string, overrides: Partial<HomeSettingEntryV1>) => entry(key, {
+        declaration: { type: 'enum', section: 'features', group: 'mtls', default: byDefault }, ...overrides,
+    });
+
+    it.each(CHOICES)('keeps $key recorded when it goes back to the default', ({ key, byDefault, other }) => {
+        const saved = choice(key, byDefault, { value: other, source: 'home' });
+        expect(buildHomeSettingWrite([saved], { [key]: { kind: 'value', value: byDefault } })).toEqual({ ok: true, values: { [key]: byDefault }, changed: true });
+    });
+
+    it.each(CHOICES)('records $key as it is, once, also under a deployment lock', ({ key, byDefault, other }) => {
+        const write = (overrides: Partial<HomeSettingEntryV1>, value: string) =>
+            buildHomeSettingWrite([choice(key, byDefault, overrides)], { [key]: { kind: 'value', value } });
+        const nothing = { ok: true, values: {}, changed: false };
+        const locked = { value: other, source: 'deployment', fixed: true } as const;
+        expect(write({ value: byDefault }, byDefault)).toEqual({ ok: true, values: { [key]: byDefault }, changed: true });
+        expect(write(locked, other)).toEqual({ ok: true, values: { [key]: other }, changed: true });
+        // The lock still refuses another value, and a recorded choice has nothing left to write.
+        expect(write(locked, byDefault)).toEqual(nothing);
+        expect(write({ ...locked, recordedMappingValue: other }, other)).toEqual(nothing);
+        expect(write({ value: byDefault, source: 'home' }, byDefault)).toEqual(nothing);
+    });
+
     it('counts the forwarded format as a gateway edit and as part of the setup a Test checked', () => {
         const key = `${MTLS}FORWARDED_FORMAT`;
         const { entries: headers } = certificateSettings({ [key]: { value: 'legacy_headers' } });
         const { entries: whole } = certificateSettings({ [key]: { value: 'rfc9440_client_cert' } });
         expect(homeCertificateSetupKey(whole)).not.toBe(homeCertificateSetupKey(headers));
         expect(homeCertificateDirtySections(headers, { [key]: { kind: 'value', value: 'rfc9440_client_cert' } })).toEqual(new Set(['gateway']));
+    });
+
+    it('records an unrecorded gateway format with a new identity field, and leaves a recorded one alone', () => {
+        const [source, format] = CHOICES;
+        const write = (overrides: Partial<HomeSettingEntryV1>) => buildHomeSettingWrite([
+            choice(source.key, source.byDefault, { value: source.byDefault }),
+            choice(format.key, format.byDefault, { value: format.other, source: 'deployment', fixed: true, ...overrides }),
+        ], { [source.key]: { kind: 'value', value: source.other } });
+        expect(write({})).toMatchObject({ values: { [source.key]: source.other, [format.key]: format.other } });
+        expect(write({ recordedMappingValue: format.other })).toEqual({ ok: true, values: { [source.key]: source.other }, changed: true });
     });
 
     it('stages nothing when the edited proxy list equals the saved one', () => {

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 
+import { finalizeMtlsAuthenticationInTx } from "@/app/auth/providers/mtls/finalizeMtlsAuthentication";
 import { linkIdentityInTx } from "@/app/auth/providers/accountIdentityLifecycle";
 import { projectMtlsIdentity } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -7,7 +8,7 @@ import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 
-import { readHomeConfigEnvInTx, readHomeSettingsInTx, setHomeSettings } from "./homeSettings";
+import { readHomeConfigEnvAndPolicyInTx, readHomeConfigEnvInTx, readHomeSettingsInTx, setHomeSettings } from "./homeSettings";
 import { mappingCertificateFormat, readMappingCertificateProfiles } from "./mtlsMappingEvidence.testkit";
 import { checkMtlsMappingQueryPlan, seedUnrelatedIdentityRowsForMappingPlan } from "./mtlsMappingQueryPlan.testkit";
 
@@ -15,7 +16,7 @@ let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
 beforeAll(async () => {
     if (!process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID) throw new Error("Run with the disposable DB-contract harness");
-    harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-mtls-mapping-", initEncrypt: true });
+    harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-mtls-mapping-", initAuth: true, initEncrypt: true });
 });
 
 afterAll(async () => await harness?.close());
@@ -25,6 +26,58 @@ function deferred() {
     const promise = new Promise<void>(done => { resolve = done; });
     return { promise, resolve };
 }
+
+it.each(["sequential", "concurrent"] as const)("records the default mapping once across two %s certificate enrollments", async order => {
+    const base = {
+        HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+        HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+        HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+        HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: "1",
+        HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1",
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+        HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+    };
+    const emails = ["first@example.test", "next@example.test"];
+    const bothReadSettings = deferred();
+    let initialReads = 0;
+    const enroll = (email: string) => inTx(async tx => {
+        const { env, homeGovernancePolicy } = await readHomeConfigEnvAndPolicyInTx(tx, base);
+        if (order === "concurrent" && ++initialReads <= 2) {
+            if (initialReads === 2) bothReadSettings.resolve();
+            await bothReadSettings.promise;
+        }
+        const identity = projectMtlsIdentity({
+            email, upn: null, subject: null, fingerprint: null, issuer: null,
+        }, readAuthMtlsFeatureEnv(env));
+        if (!identity) throw new Error("expected a certificate identity");
+        return await finalizeMtlsAuthenticationInTx(tx, { env, homeGovernancePolicy, identity, requestIp: "127.0.0.1" });
+    }, { isolationLevel: "Serializable" }).catch(error => {
+        bothReadSettings.resolve();
+        throw error;
+    });
+
+    try {
+        if (order === "concurrent") {
+            const results = await Promise.allSettled(emails.map(enroll));
+            for (const result of results) {
+                if (result.status === "rejected") throw result.reason;
+                expect(result.value).toHaveProperty("accountId");
+            }
+        } else {
+            expect(await enroll(emails[0]!)).toHaveProperty("accountId");
+            expect((await inTx(readHomeSettingsInTx)).revision).toBe(1);
+            expect(await enroll(emails[1]!)).toHaveProperty("accountId");
+        }
+        expect(await inTx(readHomeSettingsInTx)).toMatchObject({ revision: 1, values: {
+            HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: "san_email",
+            HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FORMAT: "legacy_headers",
+        } });
+        expect(await db.accountIdentity.count({ where: { provider: "mtls", providerUserId: { in: emails } } })).toBe(2);
+    } finally {
+        await db.accountIdentity.deleteMany({ where: { provider: "mtls", providerUserId: { in: emails } } });
+        await db.homeSettings.deleteMany();
+    }
+});
 
 it("keeps the active resolution rule consistent with stored bindings during concurrent certificate enrollment", async () => {
     const owner = await db.account.create({ data: { homeRole: "owner", encryptionMode: "plain" } });

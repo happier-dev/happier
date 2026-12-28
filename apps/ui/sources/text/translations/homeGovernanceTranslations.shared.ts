@@ -438,6 +438,7 @@ export const en = {
         gatewayDescription: 'What it checks, and what it sends to this Home.',
         recogniseTitle: 'Recognise people by',
         recogniseDescription: 'Which field in the certificate says who someone is.',
+        confirmRecognise: 'If people here already use certificates, nobody new can join with one until you confirm this choice.',
         openingTitle: 'When people open Happier',
         openingDescription: 'Whether Happier tries the certificate by itself.',
         newAccountsTitle: 'New accounts',

@@ -145,12 +145,17 @@ export async function ownsMtlsLinkUnderAnotherSourceInTx(
     });
 }
 
-/**
- * An inherited Home must explicitly establish its prior mapping before automatic enrollment.
- * The provider lookup is needed only without a recorded baseline. The default stays unrecorded, but links
- * that all disagree with it were made under another rule: a newcomer could be one of those people.
- * One agreeing link settles that for the Home, never for a person whose own link disagrees.
- */
+export async function resolveUnrecordedMtlsMappingInTx(
+    tx: Tx,
+    env: NodeJS.ProcessEnv,
+    mapping: "compatible" | "unrecorded",
+): Promise<"inherited" | "first_link" | null> {
+    if (mapping === "compatible" && readRecordedHomeCertificateMapping(env).source !== undefined) return null;
+    const existing = await tx.accountIdentity.findFirst({ where: { provider: "mtls" }, select: { id: true } });
+    return existing ? "inherited" : "first_link";
+}
+
+/** An inherited Home needs a reviewed baseline before admitting another certificate Account. */
 export async function resolveNewMtlsMappingAdmissionInTx(
     tx: Tx,
     env: NodeJS.ProcessEnv,
@@ -158,32 +163,10 @@ export async function resolveNewMtlsMappingAdmissionInTx(
     profile: MtlsIdentityProfile,
     mapping = readMtlsMappingAdmission(env, settings),
 ): Promise<"compatible" | "changed" | "inherited" | "first_link"> {
-    if (mapping === "compatible" && await ownsMtlsLinkUnderAnotherSourceInTx(tx, profile, settings)) return "inherited";
-    if (mapping === "compatible" && readRecordedHomeCertificateMapping(env).source === undefined) {
-        // One link that agrees settles it, and on most Homes the first one read does. The order is the unique index's.
-        const pageSize = 20;
-        let disagrees = false;
-        let after: string | undefined;
-        for (;;) {
-            const links = await tx.accountIdentity.findMany({
-                where: { provider: "mtls", ...(after === undefined ? {} : { providerUserId: { gt: after } }) },
-                select: { providerUserId: true, profile: true },
-                orderBy: { providerUserId: "asc" },
-                take: pageSize,
-            });
-            for (const { providerUserId, profile } of links) {
-                const evidence = MtlsIdentityProfileSchema.safeParse(profile);
-                if (!evidence.success) continue;
-                if (projectMtlsIdentity(evidence.data, settings)?.providerUserId === providerUserId) return "compatible";
-                disagrees = true;
-            }
-            if (links.length < pageSize) return disagrees ? "inherited" : "compatible";
-            after = links[links.length - 1].providerUserId;
-        }
-    }
-    if (mapping !== "unrecorded") return mapping;
-    const existing = await tx.accountIdentity.findFirst({ where: { provider: "mtls" }, select: { id: true } });
-    return existing ? "inherited" : "first_link";
+    if (mapping === "changed") return mapping;
+    const unrecorded = await resolveUnrecordedMtlsMappingInTx(tx, env, mapping);
+    if (unrecorded) return unrecorded;
+    return await ownsMtlsLinkUnderAnotherSourceInTx(tx, profile, settings) ? "inherited" : "compatible";
 }
 
 export function acceptsMtlsIdentityBinding(

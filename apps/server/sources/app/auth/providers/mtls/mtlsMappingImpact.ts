@@ -18,6 +18,7 @@ import { readMtlsMappingIdentitiesInTx, type MtlsIdentityChange } from "@/app/au
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import { readAuthMtlsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
+import { readRecordedHomeCertificateMapping } from "@/app/home/settings/homeConfigOverlay";
 import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { readTeamsUsingHomeIdentityMethodsInTx } from "@/app/teams/identity/teamIdentityConnectionProjection";
 import type { Tx } from "@/storage/inTx";
@@ -83,7 +84,11 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
     const runningMapping = normalizedMapping(input.proposedEnv);
     const proposedMapping = input.afterRestartEnv === undefined ? runningMapping : normalizedMapping(input.afterRestartEnv);
     const savedMapping = input.currentAfterRestartEnv === undefined ? currentMapping : normalizedMapping(input.currentAfterRestartEnv);
-    if (JSON.stringify(currentMapping) === JSON.stringify(runningMapping)
+    const currentRecorded = readRecordedHomeCertificateMapping(input.currentEnv);
+    const proposedRecorded = readRecordedHomeCertificateMapping(input.proposedEnv);
+    const recordingMapping = (currentRecorded.source === undefined && proposedRecorded.source !== undefined)
+        || (currentRecorded.format === undefined && proposedRecorded.format !== undefined);
+    if (!recordingMapping && JSON.stringify(currentMapping) === JSON.stringify(runningMapping)
         && JSON.stringify(savedMapping) === JSON.stringify(proposedMapping)) return { status: "unaffected" };
 
     const mapping = await readMtlsMappingIdentitiesInTx(tx, input.accountIds ?? []);
@@ -111,7 +116,7 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
         || JSON.stringify(currentMapping.domains) !== JSON.stringify(proposedMapping.domains);
     const inputChanged = JSON.stringify(currentMapping.legacyInput) !== JSON.stringify(proposedMapping.legacyInput);
     const gatewayChanged = JSON.stringify(currentMapping.gateway) !== JSON.stringify(proposedMapping.gateway);
-    const gatewayOnly = !evidenceChanged && !inputChanged
+    const gatewayOnly = !recordingMapping && !evidenceChanged && !inputChanged
         && currentMapping.mode === proposedMapping.mode && currentMapping.trust === proposedMapping.trust;
     for (const row of rows) {
         const profile = MtlsIdentityProfileSchema.safeParse(row.profile);
@@ -126,7 +131,7 @@ export async function planMtlsMappingChangeInTx(tx: Tx, input: Readonly<{
             || (mustMove && (!fitsCurrent || (sourceChanged && proposedMapping.source === "fingerprint")))
             || !hasProposedEvidenceClass
             || (inputChanged && currentMapping.format === "legacy_headers" && proposedMapping.format === "legacy_headers");
-        if (!evidenceChanged && !inputChanged) {
+        if (!evidenceChanged && !inputChanged && (!recordingMapping || !requiresRelink)) {
             impactByAccount.set(row.accountId, { accountId: row.accountId, status: "automatic", reason: null,
                 next: { providerUserId: row.providerUserId, providerLogin: row.providerLogin, profile: profile.success ? profile.data : {} },
             });
