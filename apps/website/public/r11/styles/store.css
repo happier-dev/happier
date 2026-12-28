@@ -269,7 +269,7 @@ mark { background: color-mix(in oklab, var(--sun) 24%, transparent); color: inhe
 .jobsheet .gap { margin: 0; padding: 12px 14px; color: var(--fg-3); font-size: 13.5px; background: var(--fill); box-shadow: 0 0 0 1px var(--line) inset; border-radius: var(--r-2); }
 
 /* ── Listing page: the standalone view, routed by #page-… ───────────────── */
-.store[data-mode="page"] > :not(.lp) { display: none; }
+.store[data-mode="page"] > :not(.lp, .add) { display: none; }
 .lp__crumb { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; font-size: 13px; color: var(--fg-3); }
 .lp__crumb a { color: var(--fg-2); transition: color .15s; }
 .lp__crumb a:hover { color: var(--fg); }

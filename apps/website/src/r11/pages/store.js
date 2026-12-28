@@ -63,6 +63,11 @@ const addAction = (slug) => ALPHA_MODE
   ? `<button class="btn btn--solid" type="button" data-open-waitlist="store-add">Join 0.3 Alpha</button>`
   : `<button class="btn btn--solid" type="button" data-add-slug="${esc(slug)}">Add to Happier ${ICON.arrow}</button>
      <span class="src" role="status"></span>`;
+function engagementActions(it) {
+  if (ALPHA_MODE || !it.reportItemId) return '';
+  const button = (action, label) => `<button class="btn btn--ghost" type="button" data-add-slug="${esc(it.slug)}" data-engagement="${action}">${label}</button><span class="src" role="status"></span>`;
+  return button('like', 'Like') + (it.publisher?.accountId ? button('follow', 'Follow creator') : '');
+}
 const GLYPH = {
   stGauge: '<path d="M4.5 16a8 8 0 1 1 15 0"/><path d="m12 13 3.5-4"/><circle cx="12" cy="13.5" r="1.2"/>',
   fcGlobe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.8 5.2 3.8 8.5s-1.2 6.1-3.8 8.5c-2.6-2.4-3.8-5.2-3.8-8.5s1.2-6.1 3.8-8.5Z"/>',
@@ -576,7 +581,7 @@ document.addEventListener('click', (e) => {
     storeData.detail(slug).then(item => {
       if (!item || location.hash !== hash) return;
       if (item.status) showListingRefusal(item, slug, hash.startsWith('#page-'));
-      else openAdd(item, t);
+      else openAdd(item, t, t.dataset.engagement);
     }).catch(() => {
       if (location.hash === hash && t.isConnected) status.textContent = listingRefreshFailure;
     });
@@ -824,6 +829,7 @@ function itemHTML(it) {
     <p class="ls__lede">${esc(headline)}</p>
     <div class="ls__act">
       ${addAction(it.slug)}
+      ${engagementActions(it)}
       ${site ? `<a class="btn btn--ghost" href="${site}" target="_blank" rel="noopener">${esc(shortUrl(site).split('/')[0])} ${ICON.out}</a>` : ''}
     </div>
     ${strip.length ? `<dl class="ls__strip" style="--n:${strip.length}">${strip.map(([a, b]) => `<div><dt>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join('')}</dl>` : ''}
@@ -1147,6 +1153,7 @@ function pageHTML(it) {
         <p class="lp__sub"><span>${esc(k.one)} by ${publisherByline(it, 'an unstated publisher')}</span>${verified ? `<span class="v">${ICON.check}${esc(verified)}</span>` : ''}${n ? `<span class="mono tnum">${fmtN(i + 1)} of ${fmtN(n)}</span>` : ''}</p>
         <div class="lp__actions">
           ${addAction(it.slug)}
+          ${engagementActions(it)}
           ${site ? `<a class="btn btn--ghost" href="${site}" target="_blank" rel="noopener">${esc(shortUrl(site).split('/')[0])} ${ICON.out}</a>` : ''}
         </div>
       </div>
@@ -1179,11 +1186,18 @@ const custom = (it) => `${ring}://${addPath(it)}`;
 // installed app; without it the same link shows the listing in the web app). Desktop browsers have no such link, so the
 // desktop opens the app's own scheme directly and, when nothing takes over the window, says so and offers the download.
 const onPhone = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
-function addHTML(it) {
+function addHTML(it, engagement) {
   const phone = onPhone();
+  const heading = {
+    like: `Like ${esc(it.title)} in Happier`,
+    follow: 'Follow the creator in Happier',
+  }[engagement] || `Add ${esc(it.title)} to Happier`;
+  const lede = engagement
+    ? `Open ${esc(it.title)} in Happier to ${engagement === 'like' ? 'like this listing' : 'follow its creator'} with your Account.`
+    : `This opens Happier with ${esc(it.title)} ready to review. Nothing is installed until you confirm it in the app.`;
   return `<button class="icon-btn add__close" type="button" aria-label="Close" data-add-close>${ICON.close}</button>
-    <div class="add__body"><div class="add__head">${markHTML(it)}<h2 id="add-title">Add ${esc(it.title)} to Happier</h2></div>
-    <p class="add__lede">This opens Happier with ${esc(it.title)} ready to review. Nothing is installed until you confirm it in the app.</p>
+    <div class="add__body"><div class="add__head">${markHTML(it)}<h2 id="add-title">${heading}</h2></div>
+    <p class="add__lede">${lede}</p>
     ${phone
       ? `<a class="btn btn--solid add__primary" href="${universal(it)}">Open in Happier ${ICON.out}</a>
     <p class="add__hint">Opens the Happier app if it is installed on this phone; otherwise the listing opens in the web app. <button class="linkbtn" type="button" data-copy="${esc(universal(it))}"><span class="label">Copy link</span></button></p>`
@@ -1194,15 +1208,15 @@ function addHTML(it) {
       <div class="qr" data-qr aria-hidden="true"></div>
       <div><h3>Continue on your phone</h3><p>Scan with the camera. The link opens Happier on your phone if it is installed.</p></div>
     </div>`}
-    ${it.cli ? `<div class="add__part"><h3>From a terminal</h3>
+    ${!engagement && it.cli ? `<div class="add__part"><h3>From a terminal</h3>
       <p>${it.kind === 'skill' ? 'Lists what the repository holds before you add anything.' : 'Adds the server with the Happier CLI.'}</p>
       <div class="cmd"><span>${esc(it.cli)}</span><button type="button" data-copy="${esc(it.cli)}" aria-label="Copy command"><span class="label">Copy</span></button></div></div>` : ''}
     </div>`;
 }
-function openAdd(it, from) {
+function openAdd(it, from, engagement) {
   if (!it) return;
   addReturn = from || document.activeElement;
-  addCard.innerHTML = addHTML(it);
+  addCard.innerHTML = addHTML(it, engagement);
   addCard.dataset.slug = it.slug;
   add.setAttribute('data-open', '');
   armCopy(addCard);
