@@ -24346,7 +24346,7 @@ const de: WorkflowTriggersCopy = {
         offState: "Aus",
         offStateDescription: "Solange die Auslöser aus sind, verwahrt nichts den Zugriff dieses Workflows, also läuft er nicht von selbst. Schalte einen Auslöser ein und speichere, um ihn wieder einzurichten.",
         stepCannotRun: ({ step }: { step: string }) => `Dieser Auslöser lässt sich hier wegen des Schritts „${step}“ nicht einschalten.`,
-        olderVersion: "Führt eine ältere Version dieses Workflows oder eines darin enthaltenen aus oder verwendet frühere Einstellungen für seine Aktionen. Speichere diesen Auslöser erneut, um den neuesten Stand zu verwenden.",
+        olderVersion: "Läufe verwenden eine ältere Version dieses Workflows. Speichere, um die neueste zu verwenden.",
         roleChanged: "Eine Rolle in diesem Zeitplan hat sich geändert. Er läuft mit der alten Version, bis du ihn erneut speicherst.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps}: Die Rolle kann auf diesem Computer nicht verwendet werden.`,
         olderAccounts: "Einige KI-Konten oder eigene Agenten dieses Auslösers haben sich seit dem Speichern geändert. Speichere ihn erneut, um sie in ihrem jetzigen Stand zu verwenden.",

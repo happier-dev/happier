@@ -86,6 +86,22 @@ it.each(['library', 'sharedWithYou'] as const)('shows that the first trigger is 
     expect(summarize(false, 'needs-you-run')).toContain('workflows.triggers.row.off');
 });
 
+it('needs the person while an enabled trigger still starts an older version', () => {
+    const definitionId = '10000000-0000-4000-8000-000000000090';
+    const { definitions } = WorkflowDefinitionListResultV1Schema.parse({ definitions: [{
+        kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 2 }, metadata: { title: 'Nightly check' },
+        contentStatus: 'available', stepCount: 1, nextRunAt: null, triggers: [],
+    }] });
+    const read = (patch: Partial<WorkflowTriggerSetV1>, previous?: ReturnType<typeof projectWorkflowLibraryRecords>) => projectWorkflowLibraryRecords({
+        definitions: { library: definitions, sharedWithYou: [] }, summaries: null, automationSummaries: null, previous,
+        accountTriggers: [set('nightly', { target: { kind: 'workflow', ref: definitionId }, triggers: [schedule('timer', 9)], ...patch })] });
+    const current = read({});
+    expect(current).toMatchObject([{ key: definitionId, state: null }]);
+    expect(read({ armedWorkflowOutdated: true }, current)).toMatchObject([{ key: definitionId, state: 'needsYou' }]);
+    // Off, it starts nothing.
+    expect(read({ armedWorkflowOutdated: true, enabled: false })).toMatchObject([{ state: null }]);
+});
+
 describe('retained triggers whose Workflow is gone', () => {
     it('presents deployment observer identity names as Events while retaining each distinct enrollment', () => {
         // Account C/#164: each Environment has separate failed/succeeded observation-only definitions.

@@ -50,7 +50,7 @@ afterEach(async () => {
 });
 
 describe('trigger Runs on', () => {
-    it('says to save again in the Canvas schedule and its details when the kept Role changed', async () => {
+    it('says to save again in the Canvas schedule and its details when the kept Role or Workflow is older', async () => {
         if (!home) throw new Error('Expected a bound Home');
         const shared = createMachineFixture({ id: 'studio', accessClass: 'full', access: {
             custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
@@ -77,13 +77,23 @@ describe('trigger Runs on', () => {
         const detail = screen.findHostByTestId('role-schedule-sentence-trigger:saved:timer-detail-step-io');
         expect(detail?.findAll(node => node.children.includes(warning)).length ?? 0).toBeGreaterThan(0);
         // Both places show the same line, with the save that brings the new Role in.
-        for (const testID of ['role-schedule-trigger-role-changed', 'role-schedule-trigger:saved:timer-role-changed']) {
+        const places = ['role-schedule-trigger-saved-older', 'role-schedule-trigger:saved:timer-saved-older'];
+        for (const testID of places) {
             expect(screen.findHostByTestId(testID)).not.toBeNull();
             expect(screen.findHostByTestId(`${testID}-action`)).not.toBeNull();
         }
 
         await screen.update(render({ ...set, armedRolesOutdated: undefined }));
         expect(screen.getTextContent()).not.toContain(warning);
+        // Its start still holds the Workflow as it was: the reopened schedule says so in the same two places.
+        const older = t('workflows.triggers.custody.olderVersion');
+        for (const testID of places) {
+            const line = screen.findHostByTestId(testID);
+            expect(line?.findAll(node => node.children.includes(older)).length ?? 0).toBeGreaterThan(0);
+            expect(screen.findHostByTestId(`${testID}-action`)).not.toBeNull();
+        }
+        await screen.update(render({ ...set, armedRolesOutdated: undefined, armedWorkflowOutdated: undefined }));
+        for (const testID of places) expect(screen.findHostByTestId(testID)).toBeNull();
     });
     it('offers Happier Cloud beside Machine for a supported source schedule', async () => {
         const target = { machineId: 'studio', directory: '/repo' };
@@ -198,7 +208,7 @@ describe('trigger Runs on', () => {
                 return null;
             }
             await (await renderScreen(<Probe />)).unmount();
-            return custody.current ? custody.current.description || custody.current.roleChange?.notice : null;
+            return custody.current ? custody.current.description || custody.current.savedOlder?.notice : null;
         };
         expect(await read('studio', { outdated: true })).toBe(t('workflows.triggers.custody.olderVersion'));
         expect(await read('studio', {})).toBeNull();

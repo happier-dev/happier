@@ -24707,7 +24707,7 @@ const zhHans: WorkflowTriggersCopy = {
         offState: "已关闭",
         offStateDescription: "触发器关闭期间，没有任何地方保管此工作流的访问权限，因此它不会自行运行。打开一个触发器并保存即可重新设置。",
         stepCannotRun: ({ step }: { step: string }) => `由于步骤“${step}”，无法在此处开启此触发器。`,
-        olderVersion: "当前运行的是此工作流或其中某个工作流的旧版本，或使用了其操作的旧设置。再次保存此触发器即可使用最新内容。",
+        olderVersion: "运行使用的是此工作流的旧版本。保存即可使用最新版本。",
         roleChanged: "此排期中的一个角色已更改。在你重新保存之前，运行仍使用旧版本。",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps}：无法在此计算机上使用该角色。`,
         olderAccounts: "自保存此触发器以来，它使用的部分 AI 账户或自定义智能体已发生变化。再次保存即可使用它们的当前状态。",

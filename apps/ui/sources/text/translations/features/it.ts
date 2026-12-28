@@ -24831,7 +24831,7 @@ const it: WorkflowTriggersCopy = {
         offState: "Disattivato",
         offStateDescription: "Niente conserva l’accesso di questo workflow mentre i suoi trigger sono disattivati, quindi non viene eseguito da solo. Attiva un trigger e salva per configurarlo di nuovo.",
         stepCannotRun: ({ step }: { step: string }) => `Questo trigger non può essere attivato qui a causa del passaggio “${step}”.`,
-        olderVersion: "Esegue una versione precedente di questo workflow o di uno al suo interno, oppure usa le impostazioni precedenti delle sue azioni. Salva di nuovo questo trigger per usare le più recenti.",
+        olderVersion: "Le esecuzioni usano una versione precedente di questo workflow. Salva per usare la più recente.",
         roleChanged: "Un ruolo in questa pianificazione è cambiato. Viene eseguita con la versione precedente finché non la salvi di nuovo.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps}: il ruolo non può essere usato su questo computer.`,
         olderAccounts: "Alcuni account IA o agenti personalizzati di questo trigger sono cambiati da quando è stato salvato. Salvalo di nuovo per usarli come sono ora.",

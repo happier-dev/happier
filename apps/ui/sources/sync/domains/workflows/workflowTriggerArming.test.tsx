@@ -779,7 +779,7 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         }
     });
 
-    it('saves a schedule again from its changed-Role notice, with nothing else changed', async () => {
+    it.each([['armedRolesOutdated', 'roleChanged'], ['armedWorkflowOutdated', 'olderVersion']] as const)('saves a schedule again from its %s notice, with nothing else changed', async (fact, notice) => {
         const home = await createArmingHome();
         serveSavedWorkflows(home.serverId);
         const definitionId = randomUUID();
@@ -789,10 +789,10 @@ describe('letting this Home read and keep encrypted Workflows', () => {
             readHeld(home)(definitionId);
             home.rows.set(definitionId, { ...home.rows.get(definitionId)!, arming: { kind: 'hosted', scope: 'own' } });
             const [set] = await listWorkflowTriggerSets({ workflow: definitionId });
-            const page = await renderScreen(triggerSection({ ...set!, armedRolesOutdated: true }));
-            await vi.waitFor(() => expect(page.getTextContent()).toContain(t('workflows.triggers.custody.roleChanged')));
+            const page = await renderScreen(triggerSection({ ...set!, [fact]: true }));
+            await vi.waitFor(() => expect(page.getTextContent()).toContain(t(`workflows.triggers.custody.${notice}`)));
             const writes = home.writes.length;
-            await page.pressByTestIdAsync('editor-trigger-role-changed-action');
+            await page.pressByTestIdAsync('editor-trigger-saved-older-action');
             await vi.waitFor(() => expect(home.writes).toHaveLength(writes + 1));
             expect(home.writes[writes]).toMatchObject({ method: 'PUT', input: { restrictedArmingGrant: expect.anything() } });
             expect(home.rows.get(definitionId)).toMatchObject({ enabled: true, triggers: [{ enabled: true }] });

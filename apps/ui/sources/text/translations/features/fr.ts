@@ -24908,7 +24908,7 @@ const fr: WorkflowTriggersCopy = {
         offState: "Désactivé",
         offStateDescription: "Rien ne conserve l’accès de ce workflow tant que ses déclencheurs sont désactivés, il ne s’exécute donc pas seul. Activez un déclencheur et enregistrez pour le reconfigurer.",
         stepCannotRun: ({ step }: { step: string }) => `Ce déclencheur ne peut pas être activé ici à cause de l’étape « ${step} ».`,
-        olderVersion: "Exécute une ancienne version de ce workflow ou d’un workflow qu’il contient, ou utilise les anciens réglages de ses actions. Enregistrez à nouveau ce déclencheur pour utiliser les plus récents.",
+        olderVersion: "Les exécutions utilisent une ancienne version de ce workflow. Enregistrez pour utiliser la plus récente.",
         roleChanged: "Un rôle de cette planification a changé. Elle s’exécute avec l’ancienne version tant que vous ne l’enregistrez pas de nouveau.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps} : le rôle ne peut pas être utilisé sur cet ordinateur.`,
         olderAccounts: "Certains comptes IA ou agents personnalisés de ce déclencheur ont changé depuis son enregistrement. Enregistrez-le à nouveau pour les utiliser tels qu’ils sont maintenant.",

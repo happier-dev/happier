@@ -34,6 +34,7 @@ import {
   isAccountWorkflowReviewRequired,
 } from './AccountWorkflowRowAnchor';
 import type { WorkflowLibraryRow } from './useWorkflowLibraryView';
+import { startsOlderWorkflowVersion } from './workflowLibraryCollection';
 import {
   readWorkflowLibraryActiveRunState,
   projectWorkflowRunStrip,
@@ -114,10 +115,11 @@ export function readWorkflowLibraryRowFacts(
     const inline = row.accountTrigger.context?.inlineDefinition;
     const lastRun = row.lastRunSummary?.lastRun ?? null;
     const reviewRequired = isAccountWorkflowReviewRequired(row);
-    const needsYou =
-      reviewRequired ||
+    const lastRunNeedsYou =
       lastRun?.attentionRequired === true ||
       lastRun?.invocationAttentionRequired === true;
+    const needsYou =
+      reviewRequired || lastRunNeedsYou || startsOlderWorkflowVersion(row.accountTrigger);
     return {
       triggers: row.accountTrigger.triggers,
       agents: inline ? workflowDefinitionPreviewAgentsV1(inline) : EMPTY_AGENTS,
@@ -136,7 +138,7 @@ export function readWorkflowLibraryRowFacts(
             ?? (isAccountWorkflowOff(row) ? 'off' : null),
       needsYouRunId: reviewRequired
         ? null
-        : needsYou
+        : lastRunNeedsYou
           ? (lastRun?.id ?? null)
           : null,
       queuedRunId: lastRun?.state === 'queued' ? lastRun.id : null,

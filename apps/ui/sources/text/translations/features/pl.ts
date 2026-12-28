@@ -24859,7 +24859,7 @@ const pl: WorkflowTriggersCopy = {
         offState: "Wyłączone",
         offStateDescription: "Gdy wyzwalacze są wyłączone, nic nie przechowuje dostępu tego workflow, więc nie uruchamia się sam. Włącz wyzwalacz i zapisz, aby skonfigurować go ponownie.",
         stepCannotRun: ({ step }: { step: string }) => `Tego wyzwalacza nie można tu włączyć z powodu kroku „${step}”.`,
-        olderVersion: "Uruchamia starszą wersję tego przepływu pracy lub przepływu, który on zawiera, albo używa wcześniejszych ustawień jego akcji. Zapisz ten wyzwalacz ponownie, aby używać najnowszych.",
+        olderVersion: "Uruchomienia używają starszej wersji tego przepływu pracy. Zapisz, aby używać najnowszej.",
         roleChanged: "Rola w tym harmonogramie się zmieniła. Uruchomienia używają starej wersji, dopóki nie zapiszesz go ponownie.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps}: nie można użyć tej roli na tym komputerze.`,
         olderAccounts: "Niektóre konta AI lub własni agenci tego wyzwalacza zmienili się od czasu jego zapisania. Zapisz go ponownie, aby używać ich w obecnej postaci.",

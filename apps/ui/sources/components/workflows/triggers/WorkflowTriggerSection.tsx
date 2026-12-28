@@ -58,7 +58,7 @@ import type { TriggerPluginEventRows } from './TriggerPluginEventRows';
 import { PluginTriggerSourceLine, PluginTriggersNeedComputerLine } from './PluginTriggerSourceLine';
 import { TriggerSetOffCard } from './TriggerSetOffCard';
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
-import { TriggerCustodyAction, TriggerCustodyItem, TriggerRoleChangeLine, useTriggerPresetCustody, type TriggerCustody } from './TriggerArmCustodyRow';
+import { TriggerCustodyAction, TriggerCustodyItem, TriggerSavedOlderLine, useTriggerPresetCustody, type TriggerCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
@@ -785,8 +785,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     renderOutput: () => renderHistory(row),
                     historyHref,
                     renderRows: () => <>
-                        {row.enabled && row.kind === 'saved' && row.trigger.kind === 'schedule' && shownCustody?.roleChange
-                            ? <TriggerRoleChangeLine testID={`${props.testIDPrefix}-trigger:${row.key}-role-changed`} change={shownCustody.roleChange} /> : null}
+                        {row.enabled && row.kind === 'saved' && row.trigger.kind === 'schedule' && shownCustody?.savedOlder
+                            ? <TriggerSavedOlderLine testID={`${props.testIDPrefix}-trigger:${row.key}-saved-older`} change={shownCustody.savedOlder} /> : null}
                         {blocks[index]}
                         {when?.kind === 'schedule' && row.kind === 'new' && usesAttachedScheduleSettings
                             ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
@@ -1059,13 +1059,13 @@ type WorkflowTriggerCustodyProps = Readonly<{ testIDPrefix: string; custody: Tri
 
 /**
  * Under the sentence's "on ⟨Machine⟩" line: why that Machine can't watch yet (R15), the custody row only while it
- * holds a choice for the person or a step can't run there, and the warning of a changed Role.
+ * holds a choice for the person or a step can't run there, and the warning that runs use an older save.
  * The card states the custody in every case.
  */
 function WorkflowTriggerSentenceStatus(props: WorkflowTriggerCustodyProps & Readonly<{ pendingReason: string; pendingWait: React.ReactElement | null }>) {
     const custody = props.custody?.action || props.custody?.cannotStart ? props.custody : null;
-    const roleChange = props.custody?.roleChange;
-    if (!props.pendingReason && !props.pendingWait && !custody && !roleChange) return null;
+    const savedOlder = props.custody?.savedOlder;
+    if (!props.pendingReason && !props.pendingWait && !custody && !savedOlder) return null;
     return (
         <WorkflowSentenceWhereStatusPlace>
             {props.pendingWait ?? (props.pendingReason ? <Text testID={`${props.testIDPrefix}-triggers-pending-reason`} style={styles.pendingReason}>{props.pendingReason}</Text> : null)}
@@ -1073,7 +1073,7 @@ function WorkflowTriggerSentenceStatus(props: WorkflowTriggerCustodyProps & Read
             {custody ? <ListPresentationProvider value="page" pageInsets="contained"><ItemGroup header="none" surface="none">
                 <TriggerCustodyItem testID={`${props.testIDPrefix}-trigger-custody`} custody={custody} />
             </ItemGroup></ListPresentationProvider> : null}
-            {roleChange ? <TriggerRoleChangeLine testID={`${props.testIDPrefix}-trigger-role-changed`} change={roleChange} /> : null}
+            {savedOlder ? <TriggerSavedOlderLine testID={`${props.testIDPrefix}-trigger-saved-older`} change={savedOlder} /> : null}
         </WorkflowSentenceWhereStatusPlace>
     );
 }
@@ -1098,7 +1098,7 @@ function WorkflowTriggerCustodyField(props: WorkflowTriggerCustodyProps) {
                 </View>
             </WorkflowFieldPair>
         </View>
-        {custody.roleChange ? <TriggerRoleChangeLine testID={`${props.testIDPrefix}-trigger-role-changed`} change={custody.roleChange} /> : null}
+        {custody.savedOlder ? <TriggerSavedOlderLine testID={`${props.testIDPrefix}-trigger-saved-older`} change={custody.savedOlder} /> : null}
     </>);
 }
 

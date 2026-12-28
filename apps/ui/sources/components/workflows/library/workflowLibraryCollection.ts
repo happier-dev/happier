@@ -48,9 +48,14 @@ export function isWorkflowLibraryTriggerSetOff(set: WorkflowTriggerSetV1): boole
     return !set.enabled || (set.triggers.length > 0 && set.triggers.every(trigger => !trigger.enabled));
 }
 
-function readWorkflowLibraryDefinitionState(definition: WorkflowLibraryDefinition, summary: WorkflowLibraryRunSummary | undefined) {
+/** It is on, but starts an older version until the person saves it again. */
+export function startsOlderWorkflowVersion(set: WorkflowTriggerSetV1): boolean {
+    return (set.armedWorkflowOutdated || set.armedRolesOutdated) === true && !isWorkflowLibraryTriggerSetOff(set);
+}
+
+function readWorkflowLibraryDefinitionState(definition: WorkflowLibraryDefinition, summary: WorkflowLibraryRunSummary | undefined, startsOlder: boolean) {
     if (definition.contentStatus !== 'available') return 'unavailable';
-    if (summary?.needsYouRunId) return 'needsYou';
+    if (summary?.needsYouRunId || startsOlder) return 'needsYou';
     return readWorkflowLibraryActiveRunState(summary)
         ?? (definition.triggers.length > 0 && definition.triggers.every(trigger => trigger.enabled === false) ? 'off' : null);
 }
@@ -122,6 +127,7 @@ export function projectWorkflowLibraryRecords(input: Readonly<{
             }
         }
     }
+    const startingOlder = new Set(input.accountTriggers.flatMap(set => set.target?.kind === 'workflow' && startsOlderWorkflowVersion(set) ? [set.target.ref] : []));
     const summarizeDefinitionTriggers = (definition: WorkflowLibraryDefinition, offSaidElsewhere: boolean) => {
         if (definition.triggerSummaryErrorCode !== undefined) return t('common.unavailable');
         const first = definition.triggers[0];
@@ -135,7 +141,7 @@ export function projectWorkflowLibraryRecords(input: Readonly<{
     };
     const projectDefinition = (definition: WorkflowLibraryDefinition, group: 'library' | 'sharedWithYou'): WorkflowLibraryRecordRow => {
         const lastRunSummary = input.summaries?.get(definition.definitionId);
-        const state = readWorkflowLibraryDefinitionState(definition, lastRunSummary);
+        const state = readWorkflowLibraryDefinitionState(definition, lastRunSummary, startingOlder.has(definition.definitionId));
         return {
             key: definition.definitionId,
             group,
@@ -185,7 +191,7 @@ export function projectWorkflowLibraryRecords(input: Readonly<{
         if (!previous || previous.group !== row.group || previous.lastRunSummary !== row.lastRunSummary
             || previous.name !== row.name || previous.triggerSummary !== row.triggerSummary || previous.updatedAt !== row.updatedAt) return row;
         const unchangedRecord = 'definition' in row
-            ? 'definition' in previous && previous.definition === row.definition
+            ? 'definition' in previous && previous.definition === row.definition && previous.state === row.state
             : 'accountTrigger' in previous && previous.accountTrigger === row.accountTrigger;
         return unchangedRecord ? previous : row;
     }).sort((left, right) => right.updatedAt - left.updatedAt || right.key.localeCompare(left.key));

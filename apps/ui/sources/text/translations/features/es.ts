@@ -24770,7 +24770,7 @@ const es: WorkflowTriggersCopy = {
         offState: "Desactivado",
         offStateDescription: "Nada conserva el acceso de este workflow mientras sus disparadores están desactivados, así que no se ejecuta solo. Activa un disparador y guarda para volver a configurarlo.",
         stepCannotRun: ({ step }: { step: string }) => `Este disparador no se puede activar aquí por el paso «${step}».`,
-        olderVersion: "Ejecuta una versión anterior de este flujo de trabajo o de uno que contiene, o usa los ajustes anteriores de sus acciones. Guarda de nuevo este activador para usar lo más reciente.",
+        olderVersion: "Las ejecuciones usan una versión anterior de este flujo de trabajo. Guarda para usar la más reciente.",
         roleChanged: "Ha cambiado un rol de esta programación. Se ejecuta con la versión anterior hasta que vuelvas a guardarla.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps}: el rol no se puede usar en este equipo.`,
         olderAccounts: "Algunas cuentas de IA o agentes personalizados de este activador han cambiado desde que se guardó. Guárdalo de nuevo para usarlos como están ahora.",

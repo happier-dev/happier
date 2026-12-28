@@ -24816,7 +24816,7 @@ const pt: WorkflowTriggersCopy = {
         offState: "Desativado",
         offStateDescription: "Nada guarda o acesso deste workflow enquanto os gatilhos estão desativados, por isso ele não é executado sozinho. Ative um gatilho e salve para configurá-lo de novo.",
         stepCannotRun: ({ step }: { step: string }) => `Este gatilho não pode ser ativado aqui por causa do passo “${step}”.`,
-        olderVersion: "Executa uma versão anterior deste fluxo de trabalho ou de um que ele contém, ou usa as definições anteriores das suas ações. Guarde novamente este acionador para usar as mais recentes.",
+        olderVersion: "As execuções usam uma versão anterior deste fluxo de trabalho. Guarde para usar a mais recente.",
         roleChanged: "Uma função nesta programação mudou. As execuções usam a versão antiga até a guardar de novo.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps}: não é possível usar a função neste computador.`,
         olderAccounts: "Algumas contas de IA ou agentes personalizados deste acionador mudaram desde que foi guardado. Guarde-o novamente para os usar como estão agora.",

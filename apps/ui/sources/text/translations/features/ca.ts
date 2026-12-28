@@ -24848,7 +24848,7 @@ const ca: WorkflowTriggersCopy = {
         offState: "Desactivat",
         offStateDescription: "Res no conserva l’accés d’aquest workflow mentre els seus activadors estan desactivats, així que no s’executa sol. Activa un activador i desa per tornar-lo a configurar.",
         stepCannotRun: ({ step }: { step: string }) => `Aquest activador no es pot activar aquí a causa del pas «${step}».`,
-        olderVersion: "Executa una versió anterior d’aquest flux de treball o d’un que conté, o fa servir la configuració anterior de les seves accions. Torna a desar aquest activador per fer servir el més nou.",
+        olderVersion: "Les execucions fan servir una versió anterior d’aquest flux de treball. Desa per fer servir la més nova.",
         roleChanged: "Ha canviat un rol d’aquesta programació. Les execucions fan servir la versió antiga fins que la tornis a desar.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps}: el rol no es pot fer servir en aquest ordinador.`,
         olderAccounts: "Alguns comptes d’IA o agents personalitzats d’aquest activador han canviat des que es va desar. Torna’l a desar per fer-los servir tal com són ara.",

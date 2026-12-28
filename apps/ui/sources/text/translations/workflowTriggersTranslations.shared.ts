@@ -611,7 +611,7 @@ export const en = {
         offState: "Off",
         offStateDescription: "Nothing keeps this workflow’s access while its triggers are off, so it doesn’t run on its own. Turn a trigger on and save to set it up again.",
         stepCannotRun: ({ step }: { step: string }) => `This trigger can’t be turned on here because of the step “${step}”.`,
-        olderVersion: "Runs an older version of this workflow or of one inside it, or uses earlier choices for its actions. Save this trigger again to use the newest.",
+        olderVersion: "Runs use an older version of this workflow. Save to use the newest.",
         roleChanged: "A Role in this schedule changed. It runs with the old version until you save it again.",
         roleUnavailable: ({ steps }: { steps: string }) => `${steps}: the Role can’t be used on this computer.`,
         olderAccounts: "Some of this trigger's AI accounts or custom agents have changed since it was saved. Save it again to use them as they are now.",
