@@ -7,6 +7,11 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
+import { Text } from '@/components/ui/text/Text';
+import { useHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
+import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
+import { getServerProfileById, listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { t } from '@/text';
 import { USAGE_SETTINGS } from './usageSettings';
@@ -17,6 +22,11 @@ const MODEL_MODES = ['off', 'suggest_with_estimates', 'complete_only'] as const;
 
 /** The rows of Coach's Configure checks disclosure, which names them. Mounted only while it is open; the Account declaration owns all persistence/approval. */
 export function UsageCoachSettingsGroup(props: Readonly<{ serverId: string; testID: string }>) {
+    useServerProfilesGeneration();
+    const home = useHomeSentenceLabel(getServerProfileById(props.serverId));
+    const scope = listServerProfiles().length > 1
+        ? t('usage.board.coach.accountScopeHome', { home })
+        : t('usage.board.coach.accountScope');
     const accountLifetime = React.useContext(UsageWidgetPageAuthorityContext);
     const { shown: preferences, status, retry } = useUsageAccountSettingRead('usageCoachPreferencesV1');
     const { setSetting, isCurrent } = useSettingActionFeedback({ serverId: props.serverId, accountLifetime });
@@ -54,6 +64,7 @@ export function UsageCoachSettingsGroup(props: Readonly<{ serverId: string; test
     </ItemGroup>;
     return <SettingAnchor setting={USAGE_SETTINGS.settings.coachPreferences}>
         <ItemGroup header="none" surface="none" accessibilityLabel={t('usage.board.coach.configure')}>
+            <SectionContentRow><Text variant="meta">{scope}</Text></SectionContentRow>
             {checks.map(id => {
                 const enabled = !preferences.disabledChecks.includes(id);
                 const choose = (value: boolean) => { void commands.invoke(`check:${id}`, value); };

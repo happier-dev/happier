@@ -554,6 +554,8 @@ export type TeamCredentialUsageProjection = Readonly<{
      * flips to `error` while the old numbers are still on screen.
      */
     resultIsCurrentQuery: boolean;
+    resultPeriod: UsagePeriod;
+    resultCostMode: TeamCredentialUsageSelection['costMode'];
     hasMore: boolean;
     loadingMore: boolean;
     error: HomeDomainFailure | null;
@@ -579,7 +581,7 @@ export function useTeamCredentialUsage(params: Readonly<{
         continuityKey: string;
         lifetime: ServerAccountScopeLifetime | null;
         /** The query identity `result` actually came from. */
-        resultKey: string;
+        resultRead: Readonly<{ key: string; period: UsagePeriod; costMode: TeamCredentialUsageSelection['costMode'] }> | null;
         result: TeamCredentialUsageQueryResultV1 | null;
         status: TeamCredentialUsageProjection['status'];
         partial: boolean;
@@ -587,7 +589,7 @@ export function useTeamCredentialUsage(params: Readonly<{
         nextCursor: string | null;
         loadingMore: boolean;
         error: HomeDomainFailure | null;
-    }>>({ key: '', continuityKey: '', lifetime: null, resultKey: '', result: null, status: 'loading', partial: false, failedContinuation: false, nextCursor: null, loadingMore: false, error: null });
+    }>>({ key: '', continuityKey: '', lifetime: null, resultRead: null, result: null, status: 'loading', partial: false, failedContinuation: false, nextCursor: null, loadingMore: false, error: null });
     const { scope, resourceRevision } = params;
     const targetKey = JSON.stringify(params.target);
     const target = React.useMemo(() => params.target, [targetKey]);
@@ -645,7 +647,7 @@ export function useTeamCredentialUsage(params: Readonly<{
                 key,
                 continuityKey,
                 lifetime,
-                resultKey: keepPrevious ? previous.resultKey : '',
+                resultRead: keepPrevious ? previous.resultRead : { key: '', period: filter.period, costMode: filter.costMode },
                 result: keepPrevious ? previous.result : teamCredentialUsageObservations.get(observationKey) ?? null,
                 status: 'loading',
                 partial: false, failedContinuation: recovery?.failedContinuation ?? false,
@@ -680,7 +682,7 @@ export function useTeamCredentialUsage(params: Readonly<{
                 key,
                 continuityKey,
                 lifetime,
-                resultKey: key,
+                resultRead: { key, period: filter.period, costMode: filter.costMode },
                 result,
                 status: 'ready',
                 partial: false, failedContinuation: false,
@@ -695,7 +697,7 @@ export function useTeamCredentialUsage(params: Readonly<{
                 ? previous
                 : {
                     ...previous,
-                    ...(outcome.failure.retryable ? {} : { result: null, resultKey: '', nextCursor: null }),
+                    ...(outcome.failure.retryable ? {} : { result: null, resultRead: null, nextCursor: null }),
                     status: 'error',
                     partial: outcome.failure.retryable && continuing && previous.result !== null,
                     failedContinuation: continuing,
@@ -720,7 +722,7 @@ export function useTeamCredentialUsage(params: Readonly<{
         : null;
     const current = active && state.lifetime?.isCurrent() && (state.key === key || state.continuityKey === continuityKey)
         ? state
-        : { resultKey: '', result: retained, status: 'loading' as const, partial: false, failedContinuation: false, nextCursor: null, loadingMore: false, error: null };
+        : { resultRead: null, result: retained, status: 'loading' as const, partial: false, failedContinuation: false, nextCursor: null, loadingMore: false, error: null };
     return React.useMemo(() => Object.freeze({
         input,
         selection,
@@ -729,13 +731,15 @@ export function useTeamCredentialUsage(params: Readonly<{
         status: current.status,
         partial: current.partial,
         failedContinuation: current.failedContinuation,
-        resultIsCurrentQuery: current.result !== null && current.resultKey === key,
+        resultIsCurrentQuery: current.result !== null && current.resultRead?.key === key,
+        resultPeriod: current.resultRead?.period ?? selection.period,
+        resultCostMode: current.resultRead?.costMode ?? selection.costMode,
         hasMore: current.nextCursor !== null,
         loadingMore: current.loadingMore,
         error: current.error,
         recover,
         loadMore,
-    }), [current.error, current.failedContinuation, current.loadingMore, current.nextCursor, current.partial, current.result, current.resultKey, current.status, input, key, loadMore, recover, select, selection]);
+    }), [current.error, current.failedContinuation, current.loadingMore, current.nextCursor, current.partial, current.result, current.resultRead, current.status, input, key, loadMore, recover, select, selection]);
 }
 
 /**

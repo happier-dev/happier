@@ -1250,18 +1250,25 @@ export function isUsagePeriodUnwitnessed(accounting: UsageQueryResultSlice['acco
   return accounting?.totals.eventCount === 0 && accounting.coverage?.status === 'unknown';
 }
 
-/**
- * A body whose period nothing witnessed has no figure: no headline slot, no stat row and no dash are kept for it
- * (unknown is never shown as 0; C93-3, D308-1). It is one line: why, where the host has no Sources detail (Home, a
- * Board); the quiet "Nothing yet" where the page header already says what was not read. Period summary and the
- * Session's own figures say this one state the same way.
- */
+/** An unwitnessed period has no figure. Say whether its read is pending, failed, or found nothing. */
 export function UsageBodyUnwitnessed(props: Readonly<{ slice: UsageQueryResultSlice; sources: readonly string[];
-  onRetry?: UsageRetryRead; testID: string }>) {
+  onRetry: UsageRetryRead; testID: string }>) {
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
-  return pageHasDetail ? <UsageBodyNothingYet testID={props.testID} />
-    : <UsageCoverageLine slice={props.slice} sources={props.sources} {...(props.onRetry ? { onRetry: props.onRetry } : {})}
-      testID={`${props.testID}.coverage`} />;
+  if (isUsageReadOutstanding(props.slice, props.sources)) {
+    return <SurfaceFreshnessLine testID={`${props.testID}.loading`} busy reason={t('usage.board.page.loading')} />;
+  }
+  if (readUsageCoverageGaps(props.slice, props.sources).some(isUsageCoverageFailure)) {
+    return <UsageBodyReadFailed {...props} />;
+  }
+  if (pageHasDetail) return <UsageBodyNothingYet testID={props.testID} />;
+  if (isUsageNothingToMiss(props.slice.accounting)) {
+    return <UsageBodyPageLine testID={props.testID} title={t('usage.board.page.noUsageTitle')} />;
+  }
+  if (isUsageNothingFoundYet(props.slice.accounting)) {
+    return <UsageBodyNoUsageLine slice={props.slice} testID={props.testID} />;
+  }
+  return <UsageBodyInsufficient title={t('usage.board.page.nothingYetTitle')}
+    reason={usageCoverageSummary(props.slice, props.sources)} testID={props.testID} />;
 }
 
 /** A card's one quiet closing note (a qualifier said once for every figure above it, never under each). */

@@ -37,6 +37,7 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
 import { useTeamCredentialUsage, useTeamCredentialUsageWriteRefresh, type TeamCredentialUsageReadOrigin } from '@/hooks/teams/useTeamCredentialResources';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
 import { useTeamGroupDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
@@ -277,6 +278,21 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
     const recoveryMode = recoveryAction?.onPress === retryFromUi ? retryMode
         : recoveryAction?.onPress === reloadFromUi ? 'reload' : null;
     const showRecoveryCard = showUsageRefusal && usage.status !== 'loading' && !usage.loadingMore;
+    const summaryFailure = usageFailure && !usage.partial && showRecoveryCard ? (
+        <SurfaceStateCard
+            testID="team-credential-usage-error"
+            kind={usageFailure.kind === 'forbidden' || usageFailure.kind === 'unauthorized' ? 'denied' : 'error'}
+            size="line"
+            title={usageRefusal.message}
+            reason={(usageFailure.code === 'not_found_or_not_visible' || usageFailure.code === 'forbidden') && target.subject
+                ? target.subject.kind === 'home'
+                    ? t('teams.credentials.usage.homeAdminRequired')
+                    : t('teams.credentials.usage.teamCredentialManagerRequired')
+                : undefined}
+            action={usageRefusal.action}
+            accessibilitySemantics="alert"
+        />
+    ) : null;
 
     const result = usage.result;
     // The Home already admitted an administration read for this resource.
@@ -292,7 +308,7 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
         && (coverage.requestCountCoverage === 'complete' || coverage.requestAdmissionCount > 0);
     const tokenChartAvailable = result !== null
         && resolveUsageMeasuredTokens(result.totals.tokens).total !== null;
-    const resolvedCost = result === null ? null : resolveAnalyticsCost(result.totals.cost, costMode);
+    const resolvedCost = result === null ? null : resolveAnalyticsCost(result.totals.cost, usage.resultCostMode);
     const costChartAvailable = resolvedCost !== null;
     const chartMetrics: readonly UsageVolumeMetric[] = coverage === null
         ? ['tokens', 'cost']
@@ -430,7 +446,8 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                 </ItemGroup>
             ) : null}
 
-            <TeamCredentialUsageSummary result={result} period={period} costMode={costMode}
+            <TeamCredentialUsageSummary result={result} period={usage.resultPeriod} costMode={usage.resultCostMode}
+                failure={summaryFailure} retainedPeriod={result !== null && !usage.resultIsCurrentQuery && usage.resultPeriod !== period}
                 showRequests={showRequests} completeness={completeness} costUsd={costUsd} series={series}
                 chartMetrics={chartMetrics} selectedMetric={selectedMetric}
                 seriesMotion={seriesMotion}
@@ -599,24 +616,6 @@ const CredentialUsage = React.memo(function CredentialUsage(props: Readonly<{
                 </ItemGroup>
             ) : null}
 
-            {usageFailure && !usage.partial && showRecoveryCard ? (
-                <ItemGroup>
-                    <SurfaceStateCard
-                        testID="team-credential-usage-error"
-                        kind={usageFailure.kind === 'forbidden' || usageFailure.kind === 'unauthorized' ? 'denied' : 'error'}
-                        size="line"
-                        title={usageRefusal.message}
-                        reason={(usageFailure.code === 'not_found_or_not_visible' || usageFailure.code === 'forbidden') && target.subject
-                            ? target.subject.kind === 'home'
-                                ? t('teams.credentials.usage.homeAdminRequired')
-                                : t('teams.credentials.usage.teamCredentialManagerRequired')
-                            : undefined}
-                        action={usageRefusal.action}
-                        accessibilitySemantics="alert"
-                    />
-                </ItemGroup>
-            ) : null}
-
             {refusalLine}
         </>
     );
@@ -671,6 +670,8 @@ export function TeamCredentialUsageSummary(props: Readonly<{
     result: ReturnType<typeof useTeamCredentialUsage>['result'];
     period: UsagePeriod;
     costMode: UsageCostMode;
+    failure: React.ReactNode;
+    retainedPeriod: boolean;
     showRequests: boolean;
     completeness: string;
     costUsd: number | null;
@@ -707,13 +708,13 @@ export function TeamCredentialUsageSummary(props: Readonly<{
     const lens = useUsageSeriesLens({ series: chartSeries, format: formatChartValue, accentColor: theme.colors.text.primary,
         testID: 'team-credential-usage-series.lens' });
     return <>
-            {result !== null ? (
+            {result !== null || props.failure ? (
                 <ItemGroup
                     // The page is "Usage"; this section is the period's figures, named as on the account page.
                     title={t('usage.widgets.usage_period_summary')}
                     description={completeness || undefined}
                     // Usage follows new writes by itself; this brings the period's end up to now.
-                    action={(
+                    action={result !== null && !props.failure ? (
                         <SectionActionButton
                             testID="team-credential-usage-refresh"
                             icon="arrow-clockwise"
@@ -721,17 +722,22 @@ export function TeamCredentialUsageSummary(props: Readonly<{
                             loading={refreshing}
                             onPress={onRefresh}
                         />
-                    )}
+                    ) : undefined}
                 >
-                    {/* The headline figures, as on the account Usage page: one stat each, unknown as a dash with why. */}
-                    <SectionContentRow>
+                    {props.failure}
+                    {props.retainedPeriod && (
+                        <SectionContentRow>
+                            <Text variant="meta">{t(getUsagePeriodDefinition(period).translationKey)}</Text>
+                        </SectionContentRow>
+                    )}
+                    {result !== null && <SectionContentRow>
                         <UsagePeriodSummaryBody
                             testID="team-credential-usage"
                             theme={projectPluginUiTheme(theme)}
                             spacing={{ body: theme.space.s20, statColumns: theme.space.s24, statRows: theme.space.s16 }}
                             stats={teamCredentialUsageStats({ result, coverage, showRequests, costUsd, costMode })}
                         />
-                    </SectionContentRow>
+                    </SectionContentRow>}
                 </ItemGroup>
             ) : null}
 

@@ -2150,7 +2150,8 @@ describe('Work and Coach widget bodies', () => {
     expect(text).toContain('Turn 1');
     // The row for usage with no turn opens like every other row title (acceptance 1122 Session page).
     expect(text).toContain(`${t('usage.board.work.reason_missing_turn').charAt(0).toLocaleUpperCase()}${t('usage.board.work.reason_missing_turn').slice(1)}`);
-    expect(text.toLowerCase()).toContain('waiting for your approval');
+    expect(text).toMatch(/Waited .+ for your approval/);
+    expect(text.toLowerCase()).not.toContain('waiting for your approval');
     expect(text).not.toContain('["s1","t1"]');
     expect(text).not.toContain('b'.repeat(40));
     expect(screen.findByTestId('value.autopsy.summary')).toBeTruthy();

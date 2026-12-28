@@ -1419,7 +1419,8 @@ describe('TeamCredentialUsageScreen', () => {
 
         expect.soft(screen.findAllByType(StackedSeriesChart)).toHaveLength(0);
         expect(screen.findAllByTestId('team-credential-usage-export')[0]?.props.disabled).toBe(true);
-        expect(screen.getTextContent()).toContain('4,200');
+        const failureText = screen.getTextContent();
+        expect(failureText).toMatch(/teams\.unavailable\.retry[\s\S]*usage\.last30Days[\s\S]*4,200/);
 
         const hour = day + 3_600_000;
         harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult({ totalTokens: 180, series: [

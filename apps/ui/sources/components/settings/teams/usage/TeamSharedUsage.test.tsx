@@ -401,6 +401,26 @@ describe('Team usage on a Home without plans', () => {
     await screen.unmount();
   });
 
+  it('shows an empty chart state for unmeasured cost and plots measured zero', async () => {
+    const serverId = await home(ADMIN);
+    harness.answer(serverId, SHARED_PATH, { body: { members: [
+      member({ accountId: 'account-nora', days: [4], unpricedAgents: ['codex'] }),
+    ] } });
+    const missing = await usagePage(serverId);
+    await vi.waitFor(() => expect(ids(missing)).toContain('team-shared-usage.summary'));
+    expect.soft(ids(missing)).not.toContain('team-shared-usage-days.chart');
+    expect.soft(missing.getTextContent()).toContain('usage.board.page.noDailyCost');
+    await missing.unmount();
+
+    harness.answer(serverId, SHARED_PATH, { body: { members: [
+      member({ accountId: 'account-nora', days: [0] }),
+    ] } });
+    const zero = await usagePage(serverId);
+    await vi.waitFor(() => expect(ids(zero)).toContain('team-shared-usage-days.chart'));
+    expect(text(zero)).toContain('$0.00');
+    await zero.unmount();
+  });
+
   it('tells no use, an unknown amount and a partial one apart, person by person', async () => {
     const serverId = await home(ADMIN);
     harness.answer(serverId, SHARED_PATH, { body: { members: [

@@ -50,6 +50,7 @@ import { findModelOptionForEffectiveModelId, getModelOptionsForSession } from '@
 import { summarizeUsageWorkSession, type UsageWorkMoneyBasis, type UsageWorkTurnRow } from './usageWorkPresentation';
 import {
   formatUsageDuration,
+  formatUsageCompletedWait,
   readUsageWorkSessionId,
   readUsageWorkTurnId,
 } from './usageHowYouWorkPresentation';
@@ -67,11 +68,6 @@ import {
 
 const PLOT_MIN_WIDTH_PX = 360;
 
-const WAIT_LABELS = {
-  permission_wait: 'usage.board.howYouWork.waitApproval',
-  child_wait: 'usage.board.howYouWork.waitChild',
-  user_wait: 'usage.board.howYouWork.waitReply',
-} as const;
 const PHASE_LABELS = {
   read: 'usage.board.work.phase_read', change: 'usage.board.work.phase_change', execute: 'usage.board.work.phase_execute',
   delegate: 'usage.board.work.phase_delegate', compaction: 'usage.board.work.phase_compaction', unknown: 'usage.board.work.phase_unknown',
@@ -222,12 +218,12 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
           })),
           ...lane.waits.map((span) => ({
             id: `${lane.workId}:${span.evidenceId}`,
-            label: t(WAIT_LABELS[span.kind]),
+            label: formatUsageCompletedWait(span),
             start: span.startMs,
             end: span.endMs,
             color: quiet,
             pattern: 'hatched' as const,
-            annotation: `${label} · ${t('usage.board.work.phaseWaited', { duration: formatUsageDuration(span.endMs - span.startMs) })}`,
+            annotation: label,
           })),
         ];
       }),

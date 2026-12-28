@@ -137,22 +137,29 @@ export function teamSharedUsageSeries(input: Readonly<{
   otherColor: string;
 }>): readonly HappierSeries[] {
   const { range, metric } = input;
+  let hasDailyValues = false;
   const rows = input.members.filter(isSharingMember).map(({ accountId, usage }) => {
     // The Home answers days; a long period draws them as weeks, as every Usage chart does.
     const buckets = new Map<number, UsageCalendarTrendPoint>();
     for (const day of usage.days) {
       const { bucketStartMs } = resolveUsageBucketBounds(range.granularity, day.bucketStartMs, range.timeZoneOffsetMinutes);
       const earlier = buckets.get(bucketStartMs);
+      const tokens = day.eventCount > 0 ? resolveUsageMeasuredTokens(day.tokens).total : null;
+      const hasCost = hasTeamSharedUsageCostV1(day);
+      const cost = hasCost ? projectUsageCostBucket(day.cost, 'auto').amountUsd : null;
+      hasDailyValues ||= (metric === 'cost' ? cost : tokens) !== null;
       buckets.set(bucketStartMs, {
         timestamp: bucketStartMs / 1000,
-        tokens: addUsageMeasurements(earlier?.tokens ?? null, day.eventCount === 0 ? 0 : resolveUsageMeasuredTokens(day.tokens).total),
-        cost: addUsageMeasurements(earlier?.cost ?? null, hasTeamSharedUsageCostV1(day) ? projectUsageCostBucket(day.cost, 'auto').amountUsd : 0),
+        tokens: addUsageMeasurements(earlier?.tokens ?? null, day.eventCount === 0 ? 0 : tokens),
+        cost: addUsageMeasurements(earlier?.cost ?? null, hasCost ? cost : 0),
         reportCount: (earlier?.reportCount ?? 0) + day.eventCount,
       });
     }
     const points = fillUsageTrendCalendar([...buckets.values()], range, usage.coverage).map((point) => ({ startMs: point.timestamp * 1000, value: point[metric] }));
     return { key: accountId, points, total: readTeamSharedUsageFigure([usage], metric).value };
   });
+  // A calendar filled from coverage can prove quiet days, but cannot supply a measured amount.
+  if (!hasDailyValues) return [];
   const ranked = rankUsageTimelineSeries(rows);
   // One person alone is named, not "Other".
   const leaders = ranked.other.length === 1 ? [...ranked.leaders, ...ranked.other] : ranked.leaders;

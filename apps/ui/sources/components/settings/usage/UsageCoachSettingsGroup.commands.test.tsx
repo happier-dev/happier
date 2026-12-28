@@ -14,6 +14,8 @@ import { UsageCoachSettingsGroup } from './UsageCoachSettingsGroup';
 import { t } from '@/text';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
+import { listServerProfiles, removeServerProfile } from '@/sync/domains/server/serverProfiles';
+import { upsertServerProfileOnly } from '@/sync/domains/server/serverRuntime';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     pathname: '/settings/usage', segments: ['(app)', 'settings', 'usage'],
@@ -33,11 +35,23 @@ function emptyHomeRoute(request: ServedHomeRequest) {
 }
 
 it('opens Coach model choices through the mounted agent command and closes through the same dropdown control', async () => {
-    home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-coach-controls.test', accountId: 'account-a',
+    const serverUrl = 'https://usage-coach-controls.test';
+    await upsertServerProfileOnly({ serverUrl, name: 'Build Home' });
+    home = await serveActionHomes({ homes: [{ key: 'a', serverUrl, accountId: 'account-a',
         currentAccount: true }], route: emptyHomeRoute });
     const server = home.homes.a!;
     expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
     const screen = await renderMountedCurrentUiContext(<UsageCoachSettingsGroup serverId={server.id} testID="coach.preferences" />);
+    await act(async () => {
+        for (const profile of listServerProfiles()) {
+            if (profile.id !== server.profileId) await removeServerProfile(profile.id);
+        }
+    });
+    expect(screen.getTextContent()).toContain('Applies to all Sessions in this Account.');
+    await act(async () => {
+        await upsertServerProfileOnly({ serverUrl: 'https://other-coach-home.test', name: 'Other Home' });
+    });
+    expect(screen.getTextContent()).toContain('Applies to all Sessions in this Account on Build Home.');
     const read = await executeCurrentUiContextAction({ actionId: 'ui.current_context.read', input: {}, context: { surface: 'agent' } });
     if (!read.ok) throw new Error(read.errorCode);
     const snapshot = CurrentUiContextSnapshotV1Schema.parse(read.result);
