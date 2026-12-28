@@ -63,7 +63,8 @@ export const BotFaceRasterView = React.memo(function BotFaceRasterView(
     };
   }, [image]);
   const skImage = loaded?.source === image ? loaded.handle : null;
-  if (!skImage) return <View style={canvasStyle} pointerEvents="none" />;
+  // Once a picture has loaded, the canvas stays mounted while the next one replaces it.
+  if (!loaded) return <View style={canvasStyle} pointerEvents="none" />;
 
   return (
     <Canvas
@@ -74,15 +75,17 @@ export const BotFaceRasterView = React.memo(function BotFaceRasterView(
       testID={props.testID}
       style={canvasStyle}
     >
-      <Image
-        image={skImage}
-        x={0}
-        y={0}
-        width={size}
-        height={size}
-        fit="fill"
-        sampling={botFaceSampling(image.smooth)}
-      />
+      {skImage ? (
+        <Image
+          image={skImage}
+          x={0}
+          y={0}
+          width={size}
+          height={size}
+          fit="fill"
+          sampling={botFaceSampling(image.smooth)}
+        />
+      ) : null}
     </Canvas>
   );
 });

@@ -18,6 +18,7 @@ type NativeImage = {
 };
 
 const paints = vi.hoisted(() => [] as Array<{ image: NativeImage; disposed: boolean }>);
+const canvases = vi.hoisted(() => ({ mounted: 0, removed: 0 }));
 
 // The Canvas publishes its scene in a layout effect. A disposed JSI handle is unreadable there.
 vi.mock('@shopify/react-native-skia', async () => {
@@ -25,6 +26,13 @@ vi.mock('@shopify/react-native-skia', async () => {
   const boundary = createReactNativeSkiaMock();
   return {
     ...boundary,
+    Canvas: function NativeCanvas(props: React.PropsWithChildren) {
+      React.useLayoutEffect(() => {
+        canvases.mounted++;
+        return () => { canvases.removed++; };
+      }, []);
+      return React.createElement(boundary.Canvas, props);
+    },
     Image: function NativePaint(props: { image: NativeImage }) {
       React.useLayoutEffect(() => {
         paints.push({ image: props.image, disposed: props.image.disposals > 0 });
@@ -51,6 +59,26 @@ afterEach(() => {
   standardCleanup();
   vi.restoreAllMocks();
   paints.length = 0;
+  canvases.mounted = 0;
+  canvases.removed = 0;
+});
+
+it('keeps one native canvas while a face changes its picture', async () => {
+  const identity = resolveBotFaceIdentity('native-face-in-motion');
+  const face = (mood: 'quiet' | 'needsYou') => {
+    const image = drawBotFaceRaster({ style: 'pixel', identity, size: 24, dpr: 2, theme: 'dark', mood });
+    return <>
+      <BotFaceRasterView image={image} size={24} />
+      <BotFaceLoopPlayer seed={identity.seed} size={24} raster={() => ({ image, pad: 0 })}
+        loop={{ periodMs: 200, drawings: [BOT_FACE_LOOK_REST], frames: [{ atMs: 0, drawing: 0 }] }}>
+        {() => null}
+      </BotFaceLoopPlayer>
+    </>;
+  };
+  const screen = await renderScreen(face('quiet'));
+  for (const mood of ['needsYou', 'quiet'] as const) await screen.update(face(mood));
+  expect(canvases).toEqual({ mounted: 2, removed: 0 });
+  expect(new Set(paints.map(paint => paint.image)).size).toBe(6);
 });
 
 it('paints opaque raster pixels through Skia with their original buffer and sampling', async () => {
