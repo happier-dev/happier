@@ -72,7 +72,9 @@ Session leaves the list as soon as the token can't open it any more. A token lim
 computers may also use **List machines**, and gets exactly those computers. Other lists and searches
 that cover your whole Account stay closed to it, such as your Workflows, Runs, triggers, secrets,
 connected accounts, roles, boards and usage. A Memory search has to stay in one Session it can reach,
-and what it asks the open app for has to name one of its Sessions or computers. It can still read one item by its ID where an allowed
+and what it asks the open app for has to name one of its Sessions or computers. Memory search and
+**Search Session transcript** (`transcript.search`) run on a computer, so a token limited to Sessions
+alone can't use them; it needs that computer too. It can still read one item by its ID where an allowed
 Action does that. It changes only the Sessions and computers it was given: Actions that change
 something else in your Account, such as your name, a Tag, a secret or a Workflow trigger, are refused,
 also when you picked them for the token. So are changes to a managed computer that a chosen computer

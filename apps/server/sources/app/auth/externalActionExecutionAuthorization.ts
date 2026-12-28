@@ -4628,6 +4628,19 @@ function isExactSessionDetailHttpRead(proof: ExternalActionExecutionRequestProof
     return proof.path === path || proof.path === `${path}?accessProjectionVersion=1`;
 }
 
+/**
+ * A token limited to chosen targets names a Session; its computer learns where that Session runs before the grant decides.
+ * The Session was already matched against the grant, and the route keeps its own access. No transcript, list or write.
+ */
+function isLimitedTokenSessionPlacementHttpRead(verified: VerifiedExternalActionExecutionRequest,
+    proof: ExternalActionExecutionRequestProof): boolean {
+    if (!isTargetRestrictedTokenBinding(verified.binding) || !isRequesterOwnMachineRequest(verified)
+        || verified.effectActionId !== verified.binding.actionId || findActionSpec(verified.binding.actionId)?.sideEffectClass !== 'read'
+        || verified.binding.target.kind !== 'machine' || verified.target.kind !== 'machine') return false;
+    return isAccountEncryptionCurrentnessHttpRead(proof)
+        || proof.sessionRouteTarget !== undefined && isExactSessionDetailHttpRead(proof, proof.sessionRouteTarget.sessionId);
+}
+
 /** A Discussion operation admits only its resource-codec preparation phases. */
 function isDiscussionActionHttpPreparation(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): boolean {
@@ -7746,6 +7759,8 @@ export async function verifyExternalActionDomainExecutionRequest(
         onRefusal: (phase, failure) => { accountHttpRefusal = phase; accountHttpFailure = failure; } }, snapshotBatch)) !== null) {
         // A specialized refusal is terminal before generic Session reads.
         if (!accountHttpPurpose) return refuse(accountHttpRefusal ?? 'verification_purpose', accountHttpFailure);
+    } else if (isLimitedTokenSessionPlacementHttpRead(verified, proof)) {
+        // The grant check above decided the Session; the reply goes to the requester's own computer.
     } else if (!snapshotBatch && proof.sessionRouteTarget
         && (proof.method.toUpperCase() === 'GET' && proof.body === undefined
             || proof.sessionRouteTarget.actionId !== undefined

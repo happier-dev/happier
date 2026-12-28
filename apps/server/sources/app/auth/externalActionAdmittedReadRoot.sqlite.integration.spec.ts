@@ -26,13 +26,16 @@ import {
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
+import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
 import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { registerSessionMessageRoutes } from '@/app/api/routes/session/registerSessionMessageRoutes';
+import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
 import { registerSessionSystemRecordRoutes } from '@/app/api/routes/session/registerSessionSystemRecordRoutes';
 import { registerSessionTurnMutationRoute } from '@/app/api/routes/session/registerSessionTurnMutationRoute';
+import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
@@ -538,6 +541,93 @@ describe('admitted read-root requester reads', () => {
             const foreignResult = await verifyPatPost({
                 machineId: host.id, installationId: host.installationId!, privateKey: hostKeys.secretKey });
             expect(foreignResult, 'RT7 unrestricted PAT read root POST on foreign-custodian Machine must be refused').toBeNull();
+        } finally { await app.close(); }
+    });
+
+    it.each(['memory.search', 'memory.get_window', 'transcript.search'])(
+        'lets %s of a token limited to a computer read only the detail of a Session on that computer', async actionId => {
+        const fixture = await createFixture();
+        const homeId = await getOrCreateServerIdentityId();
+        const accountId = fixture.account.id;
+        const otherMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId,
+            metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
+        const sessionOn = async (machine: Readonly<{ id: string; installationId: string | null }>) => {
+            const session = await db.session.create({ data: { accountId, tag: crypto.randomUUID(), encryptionMode: 'plain',
+                metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }), ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }) } });
+            await db.accessKey.create({ data: { accountId, machineId: machine.id, sessionId: session.id, data: 'session-key' } });
+            return db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
+                homeId, accountId, sessionId: session.id, machineId: machine.id, installationId: machine.installationId! } } });
+        };
+        const held = await sessionOn(fixture.machine);
+        const withheld = await sessionOn(otherMachine);
+        const app = createApp(async () => fixture.machine.id);
+        registerSessionListingRoutes(app);
+        registerSessionMessageRoutes(app);
+        registerSessionTurnMutationRoute(app);
+        registerSessionPatchRoute(app);
+        sessionPendingRoutes(app);
+        registerSessionSystemRecordRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        featuresRoutes(app);
+        try {
+            const limitTo = (ids: string[], targets = { sessions: [] as string[], machines: [fixture.machine.id] }) =>
+                db.accountApiToken.update({ where: { id: fixture.pat.tokenId }, data: { accessGrant: {
+                    ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids }, targets } } });
+            const mint = () => app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${fixture.pat.token}` }, payload: { v: 1, machineId: fixture.machine.id,
+                    envelope: { ...fixture.envelope, requestId: crypto.randomUUID() } } });
+            await limitTo([actionId]);
+            const minted = await mint();
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            const target = authorization.binding.target;
+            const send = (method: 'GET' | 'POST' | 'PATCH', path: string, body?: object, privateKey = fixture.keyPair.secretKey) => app.inject({ method, url: path,
+                ...(body ? { payload: body } : {}), headers: {
+                    ...currentAccountStoredContentCompatibilityHeaders,
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                        effectActionId: actionId, target, installationId: fixture.machine.installationId!,
+                        requestId: authorization.binding.requestId, method, path, body, privateKey }) } });
+
+            // What the computer reads to learn where the Session runs.
+            const detail = `/v2/sessions/${held.id}`;
+            for (const path of ['/v1/features/authenticated', '/v1/account/encryption/currentness', detail, `${detail}?accessProjectionVersion=1`]) {
+                const read = await send('GET', path);
+                expect.soft(read.statusCode, `${path}: ${read.body}`).toBe(200);
+                // The owner's part of the Session names its computer.
+                if (path.startsWith(detail)) expect.soft(read.json().session, path).toMatchObject({ id: held.id, ownerMetadata: expect.anything() });
+            }
+            // Whoever holds the token gets none of it: the request needs the computer's own signature.
+            const otherSigner = await send('GET', detail, undefined, tweetnacl.sign.keyPair().secretKey);
+            expect.soft(otherSigner.statusCode, otherSigner.body).toBe(401);
+            const holder = await app.inject({ method: 'GET', url: detail, headers: {
+                ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${fixture.pat.token}` } });
+            expect.soft(holder.statusCode, holder.body).toBe(403);
+            const elsewhere = await send('GET', `/v2/sessions/${withheld.id}`);
+            expect.soft(elsewhere.statusCode, elsewhere.body).toBe(401);
+            expect.soft(elsewhere.json()).toMatchObject({ authorizationRefusal: 'resolved_target' });
+            for (const [method, path, body] of [
+                ['GET', `/v1/sessions/${held.id}/messages`], ['GET', `/v1/sessions/${held.id}/turns`],
+                ['GET', `${detail}/pending`], ['GET', `${detail}/system-records`], ['GET', `${detail}?projection=status`],
+                ['GET', '/v2/sessions'], ['PATCH', detail, {}], ['POST', '/v2/sessions/query', { v: 1, storage: 'active',
+                    includeInactive: true, scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] },
+                    tagIds: { include: [], exclude: [] } }],
+            ] as const) {
+                const refused = await send(method, path, body);
+                expect.soft(refused.statusCode, `${method} ${path}: ${refused.body}`).toBe(401);
+                expect.soft(refused.json(), `${method} ${path}`).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+            }
+
+            // Neither another Action nor a Session alone opens the computer that answers.
+            for (const limit of [() => limitTo(['machines.list']), () => limitTo([actionId], { sessions: [held.id], machines: [] })]) {
+                await limit();
+                const notAllowed = await mint();
+                expect.soft(notAllowed.statusCode, notAllowed.body).toBe(403);
+                expect.soft(notAllowed.json()).toMatchObject({ error: 'credential_scope_denied' });
+            }
         } finally { await app.close(); }
     });
 });
