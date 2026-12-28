@@ -3340,6 +3340,26 @@ describe('PendingMessagesTranscriptBlock', () => {
         }
     });
 
+    it('names the missing model for a blocked input even when delivery reports provider unavailable', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = { active: true };
+        const blocked: PendingMessage = {
+            ...queuedMessage('retired-model', 0), source: 'server_pending', pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance',
+            pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                code: 'agent_session_error', occurredAt: 2, inputRejected: true,
+                failureCause: { phase: 'turn', code: 'agent_session_error', providerErrorCode: 'model_not_found' },
+            },
+        };
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', pendingMessages: [blocked, queuedMessage('later', 1)], discardedMessages: [],
+        }));
+
+        expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:retired-model')?.props.children)
+            .toBe(t('session.startFailure.modelUnavailable'));
+    });
+
     it('shows the recorded startup cause for its blocked input and keeps the reason for a Provider failure', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = { active: true };

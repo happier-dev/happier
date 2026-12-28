@@ -13,7 +13,7 @@ import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputCausa
 import { readSessionInputForgeEvidenceV1, resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { readSessionMessageChoices, type SessionMessageChoices } from '@happier-dev/agents/session/state/metadataWriters';
 import { fitHappierReplaySeedWithinTotalBudget } from '@happier-dev/agents/sessions/replay/happierReplayPrompt';
-import { areConnectedAccountSessionModelRefsEqual } from '@happier-dev/protocol/providers/selection/v2';
+import { areConnectedAccountSessionModelRefsEqual, isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
 import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isModelRefGrantedV1, isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -389,12 +389,15 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       if (!modelOverride || modelOverride.kind === 'invalid_structured') return null;
       if (modelOverride.kind === 'structured') {
         const requested = modelOverride.selection;
-        if (message.sentAgainAfterRefusal === true && 'source' in requested && requested.source === 'connected_account'
+        if (message.sentAgainAfterRefusal === true
           && receipt.success && receipt.data.sessionRelationship === 'owner' && !receipt.data.sentByEmbedVisitor
           && !message.callerInputConstraints && !receipt.data.callerInputConstraints
           && authority && !authority.sourceSession && isTypedByPerson(authority, receipt.data)) {
           const current = opts.inFlightSteer?.readArmedModelSelection?.() ?? opts.inFlightSteer?.readActiveModelSelection?.();
-          if (current && 'source' in current && current.source === 'connected_account'
+          if (current && current.agentTargetKey === requested.agentTargetKey
+            && !isSessionModelRefSourceBound(requested) && !isSessionModelRefSourceBound(current)) return current;
+          if (current && 'source' in requested && requested.source === 'connected_account'
+            && 'source' in current && current.source === 'connected_account'
             && areConnectedAccountSessionModelRefsEqual({ ...requested, modelId: current.modelId }, current)) return current;
         }
         return requested;

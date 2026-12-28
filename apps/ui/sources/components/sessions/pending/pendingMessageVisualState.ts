@@ -392,9 +392,12 @@ export function getPendingDeliveryBlockedReasonPresentation(
     const requesterSignIn = reason === 'provider_unavailable_before_acceptance'
         ? presentProjectRequesterSignInFailure(message.pendingDeliveryRuntimeIssue?.code, message.pendingDeliveryRuntimeIssue?.failureCause)
         : null;
-    const providerRefusal = reason === 'provider_rejected_before_acceptance' || runnerAuthorityUnavailable
+    const providerRefusal = reason === 'provider_rejected_before_acceptance' || reason === 'provider_unavailable_before_acceptance'
         ? presentSessionRuntimeIssue(message.pendingDeliveryRuntimeIssue) : null;
-    const providerMessage = runnerAuthorityUnavailable ? providerRefusal?.cause : providerRefusal?.transcriptSummary ?? providerRefusal?.cause;
+    const modelRefusal = reason === 'provider_unavailable_before_acceptance' && !startupIssue && !requesterSignIn
+        && providerRefusal?.recoveryAction === 'choose_model' ? providerRefusal.summary : null;
+    const providerMessage = modelRefusal ?? (runnerAuthorityUnavailable ? providerRefusal?.cause
+        : reason === 'provider_rejected_before_acceptance' ? providerRefusal?.transcriptSummary ?? providerRefusal?.cause : null);
     // A claim the Machine check refused after the withdrawal: say the Session's own withdrawal words, as its banner
     // and a held queued row do, instead of the generic block.
     const cause = machineAccessRemoved && (reason === 'runtime_config_blocked'
@@ -406,7 +409,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
     // A message no start took, because the conversation is gone, waits for the same Continue as one the Agent refused.
     const neverTaken = reason === 'session_input_target_unavailable' && !message.pendingDeliveryRuntimeIssue && session?.active === false
         && readConversationGoneIssue(session.lastRuntimeIssue) !== null;
-    const startFailure = !startupIssue && !cause && !runnerAuthorityUnavailable && !requesterSignIn
+    const startFailure = !startupIssue && !cause && !runnerAuthorityUnavailable && !requesterSignIn && !modelRefusal
         && (reason === 'provider_unavailable_before_acceptance' || conversationGoneIssue || neverTaken) && session
         ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true, session,
             queuedInputDeliverable: true, conversationGoneIssue }) : null;
@@ -439,7 +442,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
             ...(requesterSignIn ? { message: requesterSignIn } : {}),
             ...(providerMessage ? { message: providerMessage } : {}),
             ...(startupIssue && !runnerAuthorityUnavailable && !requesterSignIn ? {
-                message: startupDiagnosticText || presentSessionRuntimeIssue(startupIssue).cause || t('session.startFailure.phase.client_start'),
+                message: startupDiagnosticText || providerRefusal?.cause || t('session.startFailure.phase.client_start'),
             } : {}),
             ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
             ...(endedRun ? { message: [endedRun.summary, endedRun.reset].filter(Boolean).join(' · ') } : {}),

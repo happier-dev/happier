@@ -800,6 +800,53 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     ]);
   });
 
+  it.each([1, 2] as const)('delivers an explicitly retried native ACP V%i input with the newly chosen model before the next queued input', async (version) => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => JSON.stringify(mode), {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const harness = createSessionHarness();
+    const refused = {
+      agentTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:qa-fixture',
+      providerConnectionId: null,
+      modelId: 'retired',
+    } as const;
+    const chosen = { ...refused, modelId: 'local' };
+    registerPermissionModeMessageQueueBinding({
+      session: harness.session, agentTargetKey: refused.agentTargetKey, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        readActiveModelSelection: () => refused, readArmedModelSelection: () => chosen,
+        isTurnInFlight: () => false, supportsInFlightSteer: () => false,
+        steerText: async () => {}, registerProviderAcceptedEffect: () => {},
+      },
+    });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner',
+    });
+    const authority = settleSessionInputRequestV1({
+      request: buildTrustedHostSessionInputAdmissionV1('ui').request,
+      currentSessionPermissionCeiling: 'default', inputAdmissionReceipt,
+    });
+    const next = { ...refused, modelId: 'another-queued-model' };
+    const nativeSelection = (ref: typeof refused | typeof next) => version === 1
+      ? { v: 1 as const, updatedAt: 42, ref }
+      : { v: 2 as const, updatedAt: 42, ref: { source: 'native' as const, agentTargetKey: ref.agentTargetKey, modelId: ref.modelId } };
+    for (const [localId, ref, retried] of [['held', refused, true], ['later', next, false]] as const) {
+      harness.emit({
+        role: 'user', content: { type: 'text', text: localId }, localId, inputAdmissionReceipt,
+        meta: withSessionInputAuthorityV1(withSessionMessageModelSelectionV1({}, nativeSelection(ref)), authority),
+        ...(retried ? { sentAgainAfterRefusal: true } : {}),
+      });
+    }
+
+    expect((await queue.waitForMessagesAndGetAsString())).toMatchObject({
+      message: { localIds: ['held'] }, mode: { modelSelection: chosen },
+    });
+    expect((await queue.waitForMessagesAndGetAsString())).toMatchObject({
+      message: { localIds: ['later'] }, mode: { modelSelection: nativeSelection(next).ref },
+    });
+  });
+
   it('queues regular messages with the current permission mode', () => {
     const harness = createHarness();
 
