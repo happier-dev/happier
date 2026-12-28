@@ -210,6 +210,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ...(authoring.access !== undefined ? { access: authoring.access } : {}),
         ...(authoring.initialTriggers !== undefined ? { initialTriggers: authoring.initialTriggers } : {}),
         ...(authoring.primaryTeamId !== undefined ? { primaryTeamId: authoring.primaryTeamId } : {}),
+        ...(authoring.projectContext !== undefined ? { projectContext: authoring.projectContext } : {}),
         ...(authoring.organizationPlacement !== undefined
             ? { organizationPlacement: authoring.organizationPlacement }
             : {}),

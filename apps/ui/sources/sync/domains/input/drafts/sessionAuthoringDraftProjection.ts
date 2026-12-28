@@ -136,6 +136,7 @@ export function projectNewSessionDraftSyncedAuthoringFields(params: Readonly<{
         ...(draft.access !== undefined ? { access: draft.access } : {}),
         ...(draft.initialTriggers !== undefined ? { initialTriggers: draft.initialTriggers } : {}),
         ...(draft.primaryTeamId !== undefined ? { primaryTeamId: draft.primaryTeamId } : {}),
+        ...(draft.projectContext !== undefined ? { projectContext: draft.projectContext } : {}),
         ...(draft.organizationPlacement ? { organizationPlacement: draft.organizationPlacement } : {}),
         agentTarget: draft.agentTarget !== undefined
             ? draft.agentTarget

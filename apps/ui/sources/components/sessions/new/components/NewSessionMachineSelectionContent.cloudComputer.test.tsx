@@ -24,12 +24,13 @@ const { NewSessionMachineSelectionContent } = await import('./NewSessionMachineS
 beforeEach(async () => { await harness.reset(); resetScopedHomeActionExecutorsForTests(); });
 afterEach(async () => { standardCleanup(); await harness.reset(); });
 
-it('makes the preset for a source of hours once, starts on it, and uses it again next time', async () => {
+it('shows the Project’s payer first, lets the user choose another, and reuses the exact payer’s preset', async () => {
     const serverId = await harness.addHome({ name: 'Studio', serverUrl: 'https://studio.example', serverIdentityId: 'srv_studio', accountId: 'owner', currentAccount: true });
     const saved: ManagedMachinePresetV1[] = [];
     const created: { id: string; funding: unknown }[] = [];
     harness.answer(serverId, `GET ${CLOUD_COMPUTER_OFFER_PATH_V1}`, { body: { sizes: ['small', 'standard'], sources: [
         { includedMillicredits: 30_000, availableMillicredits: 30_000 },
+        { team: { id: 'team-b', name: 'Foundry' }, includedMillicredits: 30_000, availableMillicredits: 8_000 },
         { team: { id: 'team-a', name: 'Atelier' }, includedMillicredits: 60_000, availableMillicredits: 12_000 },
     ] } });
     harness.answer(serverId, '/v1/machines/presets/list', { select: () => ({ body: { kind: 'listed', presets: saved } }) });
@@ -52,23 +53,31 @@ it('makes the preset for a source of hours once, starts on it, and uses it again
     const { ModalProvider } = await import('@/modal');
     const { invalidateMachinePresets } = await import('@/sync/engine/machines/machinePresetsResource');
 
-    const pick = async (row: string) => {
+    const pick = async (row: string, projectRow: string) => {
+        const before = created.length;
         const use = vi.fn();
         const screen = await renderScreen(<ModalProvider><NewSessionMachineSelectionContent groups={[]} selectedMachine={null}
             selectedServerId={serverId} project={{ selection: { sourceRef: { serverId, sourceId: 'source-app' } } }} recentMachines={[]} favoriteMachines={[]} onSelectMachine={vi.fn()}
             onSelectScopedMachine={vi.fn()} onSelectManagedMachine={use} testIdPrefix="pick" showSearch={false} /></ModalProvider>);
         await waitForHomeGovernance(() => expect(screen.findByTestId(`pick-managed-machine:srv_studio:${row}`)).not.toBeNull());
+        const project = screen.findByTestId(`pick-managed-machine:srv_studio:${projectRow}`);
+        const personal = screen.findByTestId('pick-managed-machine:srv_studio:cloud:own');
+        const other = screen.findByTestId('pick-managed-machine:srv_studio:cloud:team-b');
+        expect(project && screen.getTextContent(project)).toContain('Atelier');
+        expect(personal && screen.getTextContent(personal)).toContain('30\u00a0h');
+        expect(other && screen.getTextContent(other)).toContain('Foundry');
         const text = screen.getTextContent();
-        // The Project's Team stands first, each source beside its own hours.
         expect(text.indexOf('Atelier'), text).toBeLessThan(text.indexOf('30\u00a0h'));
-        expect(text).toContain('Atelier');
+        expect(text.indexOf('30\u00a0h'), text).toBeLessThan(text.indexOf('Foundry'));
+        expect(use).not.toHaveBeenCalled();
+        expect(created).toHaveLength(before);
         await act(async () => screen.pressByTestId(`pick-managed-machine:srv_studio:${row}`));
         await waitForHomeGovernance(() => expect(use).toHaveBeenCalledTimes(1));
         await screen.unmount();
         return use.mock.calls[0]?.[0];
     };
 
-    const first = await pick('cloud:team-a');
+    const first = await pick('cloud:team-a', 'cloud:team-a');
     expect(created).toHaveLength(1);
     expect(created[0]?.funding).toEqual({ kind: 'home', size: 'small', teamId: 'team-a' });
     expect(first).toMatchObject({ deferredAuthorPreset: true, selection: { kind: 'preset', homeId: 'srv_studio', id: created[0]?.id, revision: 1 } });
@@ -76,9 +85,15 @@ it('makes the preset for a source of hours once, starts on it, and uses it again
     expect(first).not.toHaveProperty('receipt');
 
     invalidateMachinePresets(serverId);
-    const second = await pick(`preset:${created[0]?.id}:1`);
+    const projectPreset = `preset:${created[0]?.id}:1`;
+    const second = await pick(projectPreset, projectPreset);
     expect(created).toHaveLength(1);
     expect(second.selection.id).toBe(first.selection.id);
+
+    const other = await pick('cloud:team-b', projectPreset);
+    expect(created).toHaveLength(2);
+    expect(created[1]?.funding).toEqual({ kind: 'home', size: 'small', teamId: 'team-b' });
+    expect(other.selection.id).toBe(created[1]?.id);
 });
 
 it('holds the place of the first read, offers Retry when it fails, and shows the last answer at once the next time', async () => {
