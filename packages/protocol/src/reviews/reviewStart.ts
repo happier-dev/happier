@@ -171,6 +171,10 @@ export function reviewReviewerIdsForStartV1(input: Pick<ReviewStartInput, 'revie
   return reviewExecutableRosterForStartV1(input).map(({ id }) => id);
 }
 
+export function reviewTranscriptReviewerIdsForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>): string[] {
+  return reviewExecutableRosterForStartV1(input).flatMap(({ reviewer, id }) => reviewer.includeSessionTranscript === true ? [id] : []);
+}
+
 /** Projects the admitted roster with display facts from the Session and Agent catalog owners. */
 export function reviewReviewerIdentitiesForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>,
   readEngineLabel?: (reviewer: ReviewEngineReviewerSelectionV1, id: string) => string | undefined,

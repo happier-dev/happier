@@ -24,6 +24,35 @@ import type { ActionExecutorContext, ActionExecutorDeps } from './executor/types
 const changedFile = { path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
   evidence: { state: 'available' as const, unifiedDiff: '' }, occurrences: [] };
 
+it('reopens a direct reviewer as partial when its admitted transcript was cut off', async () => {
+  const records = createInMemoryReviewRecordPortV1();
+  const transcript = vi.fn<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>(async ({ sessionId }) => ({
+    ok: true, sessionId, items: [], nextCursor: null, hasMore: false,
+    diagnostics: { rawRowsScanned: 1, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 1 },
+  }));
+  const executor = createActionExecutor({
+    reviewRecords: () => records,
+    reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex', capabilities: { structuredNarration: false, sessionTranscript: true } }] }),
+    sessionTranscriptGet: transcript,
+    executionRunStart: async () => ({ runId: 'native-review', callId: 'call', sidechainId: 'call' }),
+  });
+  const result = await executor.execute('review.start', {
+    sessionId: 'source', cwd: '/repo', scope: 'repository', instructions: 'Review the transcript.',
+    sourceSession: { serverId: 'home', sessionId: 'source' },
+    reviewers: [{ kind: 'engine', engineId: 'codex', includeSessionTranscript: true }],
+  }, { surface: 'ui', serverId: 'home', authority: 'present_user', defaultSessionId: 'source' });
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 1 } } });
+  if (!result.ok) throw new Error('Review admission failed');
+  const { reviewRound } = result.result as { reviewRound: { reviewId: string; roundOrdinal: number } };
+  await records.settle({ ...reviewRound, outcome: 'completed', finishedAt: Date.now(), runs: [],
+    reviewerOutcomes: [{ key: 'step-1-reviewer-1', outcome: 'completed', reviewOutcome: 'complete',
+      materialization: { kind: 'complete' } }] });
+  expect(transcript).toHaveBeenCalledTimes(1);
+  expect((await records.read(reviewRound.reviewId))?.rounds[0]?.reviewerOutcomes).toMatchObject([
+    { reviewerId: 'step-1-reviewer-1', outcome: 'partial' },
+  ]);
+});
+
 describe('committed Review source admission', () => {
   it.each(['start', 'rerun'] as const)('uses the retained index for explicit paths on %s', async mode => {
     const records = createInMemoryReviewRecordPortV1();

@@ -2813,6 +2813,31 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.sessionTargets).toEqual(['model-session']);
     expect(h.aggregateReads).toEqual([]);
   });
+  it('reopens only the Workflow reviewer that used the truncated transcript as partial', async () => {
+    const transcript = vi.fn<NonNullable<ActionExecutorDeps['sessionTranscriptGet']>>(async ({ sessionId }) => ({
+      ok: true, sessionId, items: [], nextCursor: null, hasMore: false,
+      diagnostics: { rawRowsScanned: 1, pagesFetched: 1, scanLimitReached: false, payloadTruncations: 1 },
+    }));
+    const h = harness({ sessionTranscriptGet: transcript });
+    const result = await h.executeAction('review.start', {
+      sessionId: 'origin', cwd: workspace.directory, scope: 'repository', instructions: 'Review the repository.',
+      sourceSession: { serverId: 'home', sessionId: 'origin' },
+      reviewers: [{ kind: 'engine', engineId: engine, includeSessionTranscript: true },
+        { kind: 'engine', engineId: otherEngine }],
+    }, { surface: 'ui', serverId: 'home', authority: 'present_user', callerPermissionMode: 'read-only',
+      defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+      externalActionTarget: { kind: 'session', sessionId: 'origin' } });
+    expect(result).toMatchObject({ ok: true, result: { admission: 'created' } });
+    if (!result.ok) throw new Error('Review admission failed');
+    const { run, reviewRound } = result.result as { run: { id: string }; reviewRound: { reviewId: string } };
+    await expect(h.runRetained(run.id)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(transcript).toHaveBeenCalledTimes(1);
+    expect((await h.readReview(reviewRound.reviewId))?.rounds[0]?.reviewerOutcomes).toMatchObject([
+      { reviewerId: 'step-1-reviewer-1', outcome: 'partial' },
+      { reviewerId: 'step-1-reviewer-2', outcome: 'completed' },
+    ]);
+  });
+
   it('runs a Review Workflow again in a fresh round and preserves settled evidence', async () => {
     const published: { roundOrdinal: number; summary: string }[] = [];
     let answer: unknown = 'not a review';

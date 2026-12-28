@@ -19,7 +19,7 @@ import { resolveDetachedRunTargetMachineId, resolveSessionIdFromInput, resolveSe
 import { readOtherPersonRecordRefusal } from '../sessionListAccess.js';
 import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, normalizeExecutionBackendOptionValue, readReviewRunActionPayload, readFanoutStartError, fanoutStarts, readFanoutPlace, classifyExecutionRunStartFailure } from '../executionRuns.js';
 import { readRecord, hasOwn } from '../../../inputs/inputRecords.js';
-import { deriveAdmittedDetachedReviewIdV1, mergeReviewSessionConfigOptionsV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
+import { deriveAdmittedDetachedReviewIdV1, mergeReviewSessionConfigOptionsV1, requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1, reviewTranscriptReviewerIdsForStartV1, ReviewEngineReviewerSelectionV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../../reviews/reviewStart.js';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, SessionTranscriptGetResultSchema } from '../../specs/session/transcript.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
@@ -132,7 +132,7 @@ async function readOtherPersonReviewCommentRefusal(
 
 async function readReviewTranscriptInput(sourceSession: NonNullable<ReviewStartInput['sourceSession']>,
   execute: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>,
-  context: ActionExecutorContext): Promise<Readonly<{ ok: true; instructions: string }> | Extract<ActionExecuteResult, { ok: false }>> {
+  context: ActionExecutorContext): Promise<Readonly<{ ok: true; instructions: string; partial: boolean }> | Extract<ActionExecuteResult, { ok: false }>> {
   const items: import('../../specs/session/transcript.js').SessionTranscriptGetItem[] = [];
   let cursor: string | null = null;
   let partial = false;
@@ -157,7 +157,7 @@ async function readReviewTranscriptInput(sourceSession: NonNullable<ReviewStartI
     }
     cursor = page.nextCursor;
   }
-  return { ok: true, instructions: `Session transcript (${partial ? 'partial' : 'complete'} coverage):\n${JSON.stringify({ sourceSession, items })}` };
+  return { ok: true, partial, instructions: `Session transcript (${partial ? 'partial' : 'complete'} coverage):\n${JSON.stringify({ sourceSession, items })}` };
 }
 
 export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionId' | 'deps' | 'ctx' | 'parsed' | 'data'> & Readonly<{
@@ -598,6 +598,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         if ('refused' in transcriptAdmission) return transcriptAdmission.refused;
         const { transcript } = transcriptAdmission;
         if (transcript && !transcript.ok) return transcript;
+        const transcriptCoverage = transcript?.partial
+          ? { partialTranscriptReviewerIds: reviewTranscriptReviewerIdsForStartV1(reviewInput) } : {};
         // Reviewers that start apart from the Session name its setup here; an attached one takes it from its host.
         if (sourceSessionId && !importInput && !reviewInput.reviewRound && (workflowComposition || detached)) {
           const taken = await takeReviewSessionSetupV1({ reviewInput, deps, context: ctx, sessionId: sourceSessionId, serverId });
@@ -670,6 +672,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
               ...(comparisonCapture ? { comparisonCapture } : {}),
               ...(sourceSessionId ? { sourceSessionId } : {}),
               reviewerIds: executableReviewerIds,
+              ...transcriptCoverage,
               ...(executableReviewerIds.length === 0 ? { initialState: 'completed' } : {}),
               ...reviewerIdentities,
           };
@@ -896,6 +899,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             ...(comparisonCapture ? { comparisonCapture } : {}),
             ...(sourceSessionId ? { sourceSessionId } : {}),
             reviewerIds: reviewReviewerIdsForStartV1(reviewInput),
+            ...transcriptCoverage,
             ...await readReviewReviewerIdentitiesV1(reviewInput, ctx, executeHostChild, id => selectedReviewEngineItems.get(id)?.label),
           },
         }, { reviewRecords: reviewRecords!, ...(comparisonCwd ? { cwd: comparisonCwd } : {}), startedAt: Date.now(), signal: ctx.signal,

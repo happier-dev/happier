@@ -138,6 +138,7 @@ export const ReviewArtifactBodyV1Schema = z.strictObject({ v: z.literal(1), roun
   reviewedHead: z.optional(z.string().check(z.minLength(1))),
   state: ReviewRoundStateV1Schema, startedAt: z.number(), finishedAt: z.nullable(z.number()),
   reviewerIds: z.array(z.string()), runs: z.array(ReviewRunReferenceV1Schema),
+  partialTranscriptReviewerIds: z.optional(z.array(z.string())),
   reviewerDisplayNames: z.optional(z.record(z.string(), z.string().check(z.minLength(1)))),
   reviewerAgentIds: z.optional(z.record(z.string(), ReviewerAgentIdSchema)),
   reviewerEngineIds: z.optional(z.record(z.string(), ReviewEngineIdSchema)),
@@ -245,6 +246,8 @@ export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; sub
   reviewerIds: readonly string[]; reviewerDisplayNames?: Readonly<Record<string, string>>;
   reviewerAgentIds?: Readonly<Record<string, string>>; reviewerEngineIds?: Readonly<Record<string, ReviewEngineId>>;
   startedAt: number; initialState?: 'running' | 'completed'; newRound?: boolean;
+  partialTranscriptReviewerIds?: readonly string[];
+  replayOfRoundOrdinal?: number;
   retryWorkflowRunId?: string; signal?: AbortSignal }>;
 export type ReviewRoundSettlementV1 = Readonly<ReviewRoundBindingV1 & {
   outcome: Exclude<ReviewRoundStateV1, 'running'>; finishedAt: number; runs: readonly ReviewRunReferenceV1[];
@@ -344,6 +347,10 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         const retryFromRuns = retrySource && Object.fromEntries((retrySource.reviewerOutcomes ?? [])
           .flatMap(outcome => outcome.runId && outcome.outcome !== 'completed' && input.reviewerIds.includes(outcome.reviewerId)
             ? [[outcome.reviewerId, outcome.runId]] : []));
+        const replaySource = input.replayOfRoundOrdinal === undefined ? undefined
+          : previous?.rounds.find(round => round.ordinal === input.replayOfRoundOrdinal);
+        const partialTranscriptReviewerIds = (input.partialTranscriptReviewerIds ?? replaySource?.partialTranscriptReviewerIds)
+          ?.filter(id => input.reviewerIds.includes(id));
         const lastOrdinal = previous?.rounds.at(-1)?.ordinal ?? 0;
         const ordinal = lastOrdinal + 1;
         // A selected retry omits other slots; their admitted identities still belong to
@@ -397,6 +404,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             ...(input.reviewedHead ? { reviewedHead: input.reviewedHead } : {}),
             ...(input.comparisonCapture ? { comparisonCapture: input.comparisonCapture } : {}), state: reviewMetadata.state, startedAt: input.startedAt,
             finishedAt: reviewMetadata.finishedAt, reviewerIds: [...input.reviewerIds],
+            ...(partialTranscriptReviewerIds?.length ? { partialTranscriptReviewerIds } : {}),
             runs: workflowRunId ? [{ kind: 'workflow', runId: workflowRunId }] : [],
             ...(Object.keys(reviewerDisplayNames).length ? { reviewerDisplayNames } : {}),
             ...(Object.keys(reviewerAgentIds).length ? { reviewerAgentIds } : {}),
@@ -528,7 +536,14 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           && !round.reviewerOutcomes?.some(reviewer => reviewer.runId)
           && input.reviewerOutcomes?.some(reviewer => reviewer.runId) === true
           && (round.runs.length === 0 || input.runs.some(({ runId }) => round.runs.some(run => run.runId === runId)));
-        const reviewerCoverage = projectReviewRoundOutcomeV1(round.reviewerIds, input.reviewerOutcomes ?? []);
+        const receipts = input.reviewerOutcomes ?? [];
+        // A reviewer can report on the text it received, but cannot recover the portion omitted at admission.
+        const partialTranscriptReviewers = new Set(round.partialTranscriptReviewerIds);
+        const coverageReceipts = partialTranscriptReviewers.size === 0 ? receipts : receipts.map(receipt =>
+          partialTranscriptReviewers.has(receipt.key) && receipt.outcome === 'completed'
+            && (receipt.reviewOutcome === undefined || receipt.reviewOutcome === 'complete')
+            ? { ...receipt, reviewOutcome: 'partial' as const } : receipt);
+        const reviewerCoverage = projectReviewRoundOutcomeV1(round.reviewerIds, coverageReceipts);
         // A resumed Run can replace a failed round when it brings review coverage.
         const resumedResult = round.state === 'failed' && round === current.rounds.at(-1)
           && input.outcome === 'completed' && matchesLinkedExecution(round.runs) && reviewerCoverage !== 'failed';
@@ -546,7 +561,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
           return quality ? [{ reviewerId, ...(displayName ? { displayName } : {}), ...quality }] : [];
         });
         const reviewerOutcomes = round.reviewerIds.map(reviewerId =>
-          projectReviewRoundReviewerOutcomeV1(reviewerId, round, input));
+          projectReviewRoundReviewerOutcomeV1(reviewerId, round, { outcome: input.outcome, reviewerOutcomes: coverageReceipts }));
         // Reviewer receipts own coverage even when the containing Workflow failed.
         // With no executable reviewers, the lifecycle owner supplies the result.
         const outcome = reviewerOutcomes.length === 0 ? input.outcome
