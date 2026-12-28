@@ -9226,10 +9226,7 @@ export function useSessionComposerController({
                                         messageLocalId: attachmentSendDestination.kind === 'armedAgentContinuation'
                                             ? attachmentSendDestination.localId : sentMessage.localId,
                                         config: attachmentsUploadConfig,
-                                        applyDraftPatch: (id, patch) => {
-                                            const submitted = submittedAttachmentDrafts.find((draft) => draft.id === id);
-                                            if (submitted) applyAttachmentDraftPatch(id, patch, submitted.source);
-                                        },
+                                        applyDraftPatch: applyAttachmentDraftPatch,
                                     }).finally(sendUpload.finish);
                                     uploaded = attachmentUpload.uploaded;
                                     if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };

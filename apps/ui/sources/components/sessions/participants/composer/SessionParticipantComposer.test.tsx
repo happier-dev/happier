@@ -13,6 +13,7 @@ import {
     applyComposerPresentationTransaction,
     createComposerPresentationHostHandlers,
     createComposerPresentationTransactionApplier,
+    readMountedComposerPickedAttachments,
     readComposerPresentationSnapshot,
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import {
@@ -618,6 +619,60 @@ describe('SessionParticipantComposer', () => {
                 recipient: { kind: 'execution_run', runId: 'run_1' },
             }),
         );
+    });
+
+    it('keeps a replacement picture after the original upload is accepted', async () => {
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const { replaceComposerPicture } = await import('@/components/sessions/composer/replaceComposerPicture');
+        const scope = { serverId: 'server-1', accountId: 'account-1' };
+        const draftScope = { ...scope, sessionId: 's1', occurrenceId: 'marked-picture' };
+        activeScopeState.value = scope;
+        const upload = createDeferred<{
+            success: true;
+            path: string;
+            sizeBytes: number;
+            sha256: string;
+            attachmentHandle: { v: 1; sessionId: string; id: string };
+        }>();
+        sessionAttachmentsUploadFileSpy.mockReturnValueOnce(upload.promise);
+        const replacement = { kind: 'memory', name: 'marked.png', mimeType: 'image/png', bytes: new Uint8Array([9, 8, 7]) } as const;
+        const readAttachments = () => readMountedComposerPickedAttachments({ scope, ref: participantComposerRef, editable: false });
+        const submitted = vi.fn(async (submission: ParticipantComposerPreparedSubmission) => {
+            expect.soft(readAttachments()?.getDraftsSnapshot()).toEqual([{
+                id: pictureId, source: replacement, status: 'pending',
+            }]);
+            submission.onOutboundHandoff();
+        });
+        const composer = () => <SessionParticipantComposer sessionId="s1" serverId="server-1" canSendMessages
+            recipient={null} initialLocalId="marked-picture" draftOccurrenceId="marked-picture" submitPreparedMessage={submitted} />;
+        const screen = await renderScreen(composer());
+        const input = agentInputSpy.mock.lastCall?.[0] as {
+            onAttachmentsAdded(files: readonly File[]): void;
+            onSend(): Promise<void>;
+        };
+        const original = new File(['picture'], 'original.png', { type: 'image/png' });
+        await act(async () => { input.onAttachmentsAdded([original]); });
+        const attachments = readAttachments()!;
+        const pictureId = attachments.getDraftsSnapshot()[0]!.id;
+        await act(async () => { void input.onSend(); await flushHookEffects({ cycles: 4, turns: 2 }); });
+        expect(sessionAttachmentsUploadFileSpy).toHaveBeenCalledWith(expect.objectContaining({
+            file: expect.objectContaining({ kind: 'web', file: original }),
+        }));
+        await act(async () => {
+            expect(replaceComposerPicture({ ...attachments, kind: 'picked', attachmentId: pictureId }, { source: replacement })).toBe(true);
+        });
+        await act(async () => {
+            upload.resolve({ success: true, path: '.happier/uploads/messages/marked-picture/original.png',
+                sizeBytes: original.size, sha256: 'original-sha', attachmentHandle: { v: 1, sessionId: 's1', id: 'original-handle' } });
+            await flushHookEffects({ cycles: 4, turns: 2 });
+        });
+        expect(submitted).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+        const reopened = await renderScreen(composer());
+        expect(readAttachments()?.getDraftsSnapshot()).toMatchObject([{ id: pictureId, source: replacement, status: 'pending' }]);
+        await reopened.unmount();
+        activeScopeState.value = null;
+        clearSessionAttachmentDrafts(draftScope);
     });
 
     it('settles a scoped upload silently when its composer is withdrawn', async () => {

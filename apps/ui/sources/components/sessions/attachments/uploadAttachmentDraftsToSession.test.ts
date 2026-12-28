@@ -85,8 +85,9 @@ describe('uploadAttachmentDraftsToSession', () => {
         if (mode === 'response') sessionAttachmentsUploadFileSpy.mockResolvedValue({ success: false, error: raw, errorCode: 'EADDRINUSE' });
         else sessionAttachmentsUploadFileSpy.mockRejectedValue(Object.assign(new Error(raw), { errorCode: 'EADDRINUSE' }));
         const applyDraftPatch = vi.fn();
+        const source = { kind: 'memory', name: 'screen.png', bytes: new Uint8Array([1]), mimeType: 'image/png' } as const;
         const failure = await uploadAttachmentDraftsToSession({ sessionId: 's1', messageLocalId: 'm1',
-            drafts: [{ id: 'image', status: 'pending', source: { kind: 'memory', name: 'screen.png', bytes: new Uint8Array([1]), mimeType: 'image/png' } }],
+            drafts: [{ id: 'image', status: 'pending', source }],
             config: { uploadLocation: 'workspace', workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none',
                 vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 }, applyDraftPatch,
         }).catch((error: unknown) => error);
@@ -94,7 +95,7 @@ describe('uploadAttachmentDraftsToSession', () => {
         expect(failure).toBeInstanceOf(Error);
         expect((failure as Error).message).toBe(humanReason);
         expect(failure).toMatchObject({ rpcErrorCode: 'EADDRINUSE' });
-        expect(applyDraftPatch).toHaveBeenLastCalledWith('image', { status: 'error', error: humanReason, errorCode: 'EADDRINUSE' });
+        expect(applyDraftPatch).toHaveBeenLastCalledWith('image', { status: 'error', error: humanReason, errorCode: 'EADDRINUSE' }, source);
     });
 
     it.each([

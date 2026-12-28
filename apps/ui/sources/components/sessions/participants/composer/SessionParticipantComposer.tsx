@@ -61,9 +61,7 @@ import {
     takeAttachmentPhoto,
 } from '@/components/sessions/attachments/attachmentFilePickerActions';
 import {
-    clearSessionAttachmentDrafts,
     readSessionAttachmentDrafts,
-    writeSessionAttachmentDrafts,
     sessionAttachmentDraftKey,
     type SessionAttachmentDraftScope,
 } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
@@ -778,17 +776,6 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             throw error;
         });
         const submittedTransferDraftIds = new Set(submittedTransferDrafts.map((draft) => draft.id));
-        const clearSubmittedTransferDrafts = () => {
-            if (submittedTransferDraftIds.size === 0) return;
-            const next = transferDraftManager
-                .getDraftsSnapshot()
-                .filter((draft) => !submittedTransferDraftIds.has(draft.id));
-            transferDraftManager.replaceDrafts(next);
-            if (transferDraftScope) {
-                if (next.length === 0) clearSessionAttachmentDrafts(transferDraftScope);
-                else writeSessionAttachmentDrafts(transferDraftScope, next);
-            }
-        };
         // A separate expression is its own send occurrence.
         const submissionLocalId = (preserveDraft ? null : draftIdentity.pendingLocalId) ?? randomUUID();
         if (!preserveDraft) draftIdentity.pendingLocalId = submissionLocalId;
@@ -826,7 +813,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                             }
                         }
                         handoff.accept();
-                        clearSubmittedTransferDrafts();
+                        transferDraftManager.removeSubmittedDrafts(submittedTransferDrafts);
                         return readParticipantDocument();
                     };
                     const text = submittedSnapshot.text.trim();
@@ -1084,8 +1071,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         transferDraftManager.applyDraftPatch,
         transferDraftManager.getDraftsSnapshot,
         transferDraftManager.hasSendableAttachments,
+        transferDraftManager.removeSubmittedDrafts,
         transferDraftManager.replaceDrafts,
-        transferDraftScope,
         updateParticipantComposerDocument,
     ]);
     participantSendRef.current = handleParticipantSend;

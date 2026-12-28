@@ -170,7 +170,7 @@ async function uploadAndRecoverDraft(args: DraftUploadArguments, draft: Attachme
             ...(args.transferContext ? { transferContext: args.transferContext } : {}),
             file: draft.source, attachmentId: draft.id, messageLocalId, config: args.config,
             signal: args.signal ?? undefined,
-            onProgress: progress => args.applyDraftPatch(draft.id, { uploadProgress: progress }),
+            onProgress: progress => args.applyDraftPatch(draft.id, { uploadProgress: progress }, draft.source),
         });
         if (isTransferFinalizeRecoveryFailure<SessionAttachmentsUploadFinalizeResponse>(result)) {
             const recovery = await runTransferFinalizeRecovery({ recovery: result.recovery, signal: args.signal,
@@ -211,7 +211,7 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
     transferContext?: SessionAttachmentTransferContext;
     drafts: readonly AttachmentDraft[];
     config: AttachmentsUploadConfig;
-    applyDraftPatch: (id: string, patch: Partial<Omit<AttachmentDraft, 'id' | 'source'>>) => void;
+    applyDraftPatch: (id: string, patch: Partial<Omit<AttachmentDraft, 'id' | 'source'>>, source: AttachmentUploadSource) => void;
     /**
      * Optional owner-level durability checkpoint. It is awaited before the next
      * file starts so a partial batch retry can reuse the verified remote path.
@@ -255,10 +255,10 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
             typeof described.sizeBytes === 'number' && Number.isFinite(described.sizeBytes) && described.sizeBytes >= 0
                 ? { uploadedBytes: 0, totalBytes: described.sizeBytes }
                 : undefined;
-        args.applyDraftPatch(stillPresent.id, { status: 'uploading', error: undefined, errorCode: undefined, uploadProgress: initialProgress });
+        args.applyDraftPatch(stillPresent.id, { status: 'uploading', error: undefined, errorCode: undefined, uploadProgress: initialProgress }, stillPresent.source);
         // A stopped upload leaves the file attached and ready to be sent again.
         const settleIfCancelled = () => {
-            if (args.signal?.aborted) args.applyDraftPatch(stillPresent.id, { status: 'pending', uploadProgress: undefined });
+            if (args.signal?.aborted) args.applyDraftPatch(stillPresent.id, { status: 'pending', uploadProgress: undefined }, stillPresent.source);
             throwIfAttachmentUploadCancelled(args.signal);
         };
         let uploadRes: DraftUploadResult;
@@ -267,13 +267,13 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
         } catch (error) {
             settleIfCancelled();
             const failure = createAttachmentUploadFailureError({ errorCode: readRpcErrorCode(error) ?? readTransferFailureCode(error), thrown: error });
-            args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) });
+            args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) }, stillPresent.source);
             throw failure;
         }
         settleIfCancelled();
         if (!uploadRes.success) {
             const failure = createAttachmentUploadFailureError(uploadRes);
-            args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) });
+            args.applyDraftPatch(stillPresent.id, { status: 'error', error: failure.message, errorCode: readRpcErrorCode(failure) }, stillPresent.source);
             throw failure;
         }
 
@@ -288,7 +288,7 @@ export async function uploadAttachmentDraftsToSession(args: Readonly<{
             errorCode: undefined,
             uploadProgress: { uploadedBytes: uploadRes.sizeBytes, totalBytes: uploadRes.sizeBytes },
         } satisfies Partial<Omit<AttachmentDraft, 'id' | 'source'>>;
-        args.applyDraftPatch(stillPresent.id, uploadedPatch);
+        args.applyDraftPatch(stillPresent.id, uploadedPatch, stillPresent.source);
         await args.onUploadedDraftCheckpoint?.({
             id: stillPresent.id,
             uploadedPath: uploadRes.path,
