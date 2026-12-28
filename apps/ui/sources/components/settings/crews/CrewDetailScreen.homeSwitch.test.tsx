@@ -209,6 +209,43 @@ it('rereads an open Crew after its own or a coarse wake, and skips a different C
     });
 });
 
+it.each([
+    { reason: 'its share was withdrawn', refusal: { status: 403, body: { error: 'artifact_access_forbidden' } } },
+    { reason: 'its Team asks for another sign-in', refusal: { status: 404, body: { error: 'Artifact not found', signInTeamId: 'delivery-team' } } },
+])('closes an open shared Crew once $reason', async ({ refusal }) => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const crewId = 'delivery';
+    const crew = { name: 'Delivery', members: [] };
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => 'colleague', encryptionMode: 'plain' });
+    boundary.replaceStoredRow({
+        id: crewId, ownerAccountId: 'crew-owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, kindHint: deriveArtifactStoredKindV1({ kind: CREW_ARTIFACT_KIND_V1 }),
+        header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(crew)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }),
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    boundary.seedAccountGrant(crewId, 'colleague', 'edit');
+    let refused = false;
+    const served = await serveActionHomes({
+        homes: [{ key: 'current', serverUrl: 'https://crew-share-withdrawn.test', accountId: 'colleague', currentAccount: true }],
+        route: request => refused && request.path === `/v1/artifacts/${crewId}`
+            ? Response.json(refusal.body, { status: refusal.status })
+            : boundary.handle(request.path, {
+                method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
+            }) ?? undefined,
+    });
+    onTestFinished(served.dispose);
+    const { id: serverId } = served.homes.current!;
+    const screen = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={crewId} />);
+    await vi.waitFor(() => expect(screen.findByTestId('crew.name')?.props.value).toBe('Delivery'));
+
+    refused = true;
+    await act(async () => { publishHomeAccountChange(serverId, [crewId], { changeKinds: ['artifact'] }); });
+    await vi.waitFor(() => expect(screen.findByTestId('settings.crews.detail.state')).toBeTruthy());
+    expect(screen.findByTestId('crew.name')).toBeNull();
+    expect(screen.getTextContent()).not.toContain('Delivery');
+});
+
 it('says why an Account with Home-managed storage cannot open a Team Crew, and opens it when the Home serves it', async () => {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const accountId = 'new-member';

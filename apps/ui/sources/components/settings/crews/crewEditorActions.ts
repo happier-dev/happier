@@ -17,6 +17,11 @@ type CrewUpdateInput = Extract<CrewActionRequestV1, { actionId: typeof CREW_UPDA
 type CrewExecute = (id: CrewActionIdV1, input: unknown, operation?: Readonly<{ confirmed: true }>) => Promise<ActionExecuteResult>;
 export type CrewActionFailure = Extract<ActionExecuteResult, { ok: false }>;
 
+/** The Crew was removed or is no longer shared with this person: reading it again gives the same answer. */
+export function isCrewGone({ errorCode }: Pick<CrewActionFailure, 'errorCode'>): boolean {
+    return errorCode === 'crew_not_found' || errorCode === 'artifact_not_found' || errorCode === 'artifact_access_forbidden';
+}
+
 function read<T>(result: ActionExecuteResult, parse: (value: unknown) => T) {
     return result.ok ? { ok: true as const, value: parse(result.result) } : result;
 }

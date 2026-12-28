@@ -6,7 +6,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { CREW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { isArtifactOnlyHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { createCrewEditorActions, type CrewEditorActions, type CrewSummary } from './crewEditorActions';
+import { createCrewEditorActions, isCrewGone, type CrewEditorActions, type CrewSummary } from './crewEditorActions';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
 import { crewRowTitle } from './crewRowPresentation';
 import { useCrewLeadProblem } from './useCrewLeadProblem';
@@ -111,10 +111,11 @@ export function useCrewDetail(api: Pick<CrewEditorActions, 'get'>, crewId: strin
     React.useEffect(() => {
         if (crewId === null || !enabled) return;
         let active = true;
-        // Keep an open Crew on screen through transient refresh failures.
+        // An open Crew stays through a failed refresh, but not once this person may no longer read it.
+        const isRefused = (failure: Extract<Result, { ok: false }>) => isCrewGone(failure) || failure.errorCode === 'team_authentication_required';
         const isOpen = (previous: typeof opened) => previous?.api === api && previous.crewId === crewId && previous.result.ok;
         const settle = (result: Result) => {
-            if (active) setOpened(previous => !result.ok && result.errorCode !== 'crew_not_found' && isOpen(previous) ? previous : { api, crewId, result });
+            if (active) setOpened(previous => !result.ok && !isRefused(result) && isOpen(previous) ? previous : { api, crewId, result });
         };
         setOpened(previous => isOpen(previous) ? previous : null);
         void api.get(crewId).then(settle, error => settle({ ok: false, errorCode: 'action_failed', error: String(error) }));

@@ -7,7 +7,7 @@ import { CrewEditor } from '@/components/settings/crews/CrewEditor';
 import { CrewRowSetupField } from '@/components/settings/crews/CrewRowSetupField';
 import { crewRoute } from '@/components/settings/crews/crewCollectionRoutes';
 import { useCrewRowEngines } from '@/components/settings/crews/useCrewRowEngines';
-import type { CrewActionFailure, CrewEditorActions } from '@/components/settings/crews/crewEditorActions';
+import { isCrewGone, type CrewActionFailure, type CrewEditorActions } from '@/components/settings/crews/crewEditorActions';
 import { useCrewCollection, useCrewDetail, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
 import type { CrewEditorInitial } from '@/components/settings/crews/useCrewEditor';
 import { roleRoute } from '@/components/settings/roles/roleCollectionRoutes';
@@ -51,7 +51,7 @@ function ScopedDefaultSubagentsSection({ api, scope, ready }: Readonly<{
     const result = opened.result;
     const failure = result && !result.ok ? result : null;
     const detail = result?.ok ? result.value : null;
-    const unshared = failure?.errorCode === 'crew_not_found' || failure?.errorCode === 'artifact_not_found';
+    const unshared = failure !== null && isCrewGone(failure);
     const title = t('subAgentGuidance.settings.defaults.title');
 
     function bindCreatedCrew(next: string) {

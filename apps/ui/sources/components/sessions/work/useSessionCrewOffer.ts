@@ -6,7 +6,7 @@ import type { SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/session
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ExistingSessionAuthoringSnapshotSession } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
-import { createCrewEditorActions } from '@/components/settings/crews/crewEditorActions';
+import { createCrewEditorActions, isCrewGone } from '@/components/settings/crews/crewEditorActions';
 import { crewRoute, crewSettingsHref } from '@/components/settings/crews/crewCollectionRoutes';
 import { readCrewOwnership } from '@/components/settings/crews/crewOwnerGroups';
 import { useCrewDetail } from '@/components/settings/crews/useCrewCollection';
@@ -90,8 +90,7 @@ export function useSessionCrewOffer(input: Readonly<{
 
     // The saved result stays until the list is edited again, also while its saved edits are still listed here.
     const showUpdated = updated !== null && (changes === 0 || JSON.stringify(roster) === updated.roster);
-    const missing = result?.ok === false && (result.errorCode === 'crew_not_found' || result.errorCode === 'artifact_not_found'
-        || result.errorCode === 'artifact_access_forbidden');
+    const missing = result?.ok === false && isCrewGone(result);
     const readOnly = opened !== null && !hasResourceAccessLevelV1(opened.access, 'edit');
     const crewName = opened?.crew.name ?? source?.crewName;
     const hasScope = scope !== null;
