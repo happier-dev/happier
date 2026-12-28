@@ -400,7 +400,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     accountState?: HeadlessActionAccountState;
     dispatch: ExternalActionDaemonDispatcher | undefined;
     signal: AbortSignal;
-}>) {
+}>): Promise<ReturnType<typeof formatMcpToolSuccess> | ReturnType<typeof formatMcpToolError>> {
     const { app, request, actionId, args, machineId: requestedMachineId, generic, dispatch, signal } = params;
 
     const principal = readExternalActionRequestPrincipal(request, actionId);
