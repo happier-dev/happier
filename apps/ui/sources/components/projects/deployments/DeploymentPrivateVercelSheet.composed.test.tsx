@@ -279,7 +279,7 @@ it.each(['available', 'already linked', 'different branch', 'saved branch', 'pai
             grant: {
                 projectSourceId, environmentId: linked.environmentId, targetLinkId: linked.targetLinkId,
                 providerIdentity: { providerAccountId, providerResourceId: providerProjectId, providerEnvironment: 'production' },
-                repository: { kind: 'github', repository: 'example/app' }, branch: vercelBranch, operations: ['deploy'],
+                repository: { kind: 'github', repository: 'example/app' }, branch: changesBranch ? 'topic' : vercelBranch, operations: ['deploy'],
             },
         });
         expect(await verifyDeploymentBrokerGrantMutationV1(signed, request.signingPublicKey)).toBe(true);
@@ -350,7 +350,6 @@ it.each(['available', 'already linked', 'different branch', 'saved branch', 'pai
                 expect(associations).toHaveLength(0);
                 await act(async () => topicCheck.resolve());
                 await waitForHomeGovernance(() => expect(frame()?.primary.disabled, screen.getTextContent()).toBe(false));
-                return;
             }
             await act(async () => { void frame()?.press(); });
         } else {
