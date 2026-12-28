@@ -86,6 +86,27 @@ describe('Linear native writes', () => {
     } finally { await kit.dispose(); }
   });
 
+  it('clears priority in one update and confirms Linear’s no-priority value', async () => {
+    let priority = issue.priority;
+    const h = host(({ operationName, variables }) => {
+      if (operationName === 'LinearViewer') return { viewer: { id: 'viewer-1' } };
+      if (operationName === 'LinearUpdate') {
+        expect(variables.input).toEqual({ priority: 0 });
+        priority = 0;
+        return { issueUpdate: { success: true, issue: { id: issue.id } } };
+      }
+      return { issue: { ...issue, priority, priorityLabel: priority === 0 ? 'No priority' : issue.priorityLabel } };
+    });
+    const kit = await createPluginTestkit({ manifest: LINEAR_PLUGIN.manifest,
+      module: { activate: LINEAR_PLUGIN.activate, activateAccount }, services: h.context.services });
+    try {
+      expect(await kit.invokeAction(LINEAR_ACTIONS.edit, { v: 1, instance, localRef, fields: { priority: null } }))
+        .toMatchObject({ kind: 'applied' });
+      expect(priority).toBe(0);
+      expect(h.request.mock.calls.filter(([request]) => new TextDecoder().decode(request.body).includes('mutation LinearUpdate'))).toHaveLength(1);
+    } finally { await kit.dispose(); }
+  });
+
   it('edits through issueUpdate and refuses to claim applied if Linear ignores a requested field', async () => {
     const h = host(({ operationName }) => operationName === 'LinearViewer' ? { viewer: { id: 'viewer-1' } }
       : operationName === 'LinearUpdate' ? { issueUpdate: { success: true, issue: { id: issue.id } } }
