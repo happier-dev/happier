@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
+import { createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { Text } from '@/components/ui/text/Text';
 
@@ -81,6 +83,33 @@ describe('RunReportCard', () => {
       expect(text).toContain('Rounded the cart totals');
       expect(text).toContain('Cart tests');
       expect(text).toContain('Review the pull request.');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('reads the report when its Session is only in the Home list', async () => {
+    const lead = createSessionFixture({ id: 'lead', serverId, seq: 3, encryptionMode: 'plain' });
+    storage.setState({ sessions: {} });
+    storage.getState().mergeSessionListRowsForServerScope(serverId, [buildSessionListRenderableFromSession(lead)]);
+    account.home.answer(serverId, '/v2/sessions/lead', {
+      body: createPlainSessionByIdResponseFixture(lead),
+    });
+    account.home.answer(serverId, '/v1/sessions/lead/messages', {
+      body: {
+        messages: [{ id: 'report-1', seq: 3, localId: null, createdAt: 30, updatedAt: 30,
+          content: { t: 'plain', v: { role: 'agent', content: { type: 'event', id: 'report',
+            data: { type: 'worker-update', update: REPORT } } } } }],
+        hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+      },
+    });
+
+    const screen = await renderScreen(
+      <RunReportCard serverId={serverId} run={{ sessionId: 'lead', runId: 'run-7' }} fallback={<Text>Plain report</Text>} />,
+    );
+    try {
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('Rounded the cart totals'));
+      expect(screen.getTextContent()).not.toContain('Plain report');
     } finally {
       await screen.unmount();
     }
