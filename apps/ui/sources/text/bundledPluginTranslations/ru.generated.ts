@@ -11470,6 +11470,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.order.after": "Переместить после",
   "plugins.triage.tasks.order.before": "Переместить перед",
   "plugins.triage.tasks.order.external": "Внешние задачи сохраняют порядок источника.",
+  "plugins.triage.tasks.order.sorted": "Чтобы расставлять задачи вручную, выберите «Сначала новые», «Сначала старые» или «Умный».",
   "plugins.triage.tasks.order.unavailable": "Порядок задач недоступен. Обновите и повторите попытку.",
   "plugins.triage.tasks.order.unfinished": "Можно менять порядок только незавершённых личных задач в одной группе.",
   "plugins.triage.tasks.origin.label": "Из ошибки: {title}",

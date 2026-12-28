@@ -11470,6 +11470,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.order.after": "Mou després de",
   "plugins.triage.tasks.order.before": "Mou abans de",
   "plugins.triage.tasks.order.external": "Les tasques externes conserven l’ordre de l’origen.",
+  "plugins.triage.tasks.order.sorted": "Tria Més recents, Més antics o Intel·ligent per organitzar les tasques a mà.",
   "plugins.triage.tasks.order.unavailable": "L’ordre de les tasques no està disponible. Actualitza i torna-ho a provar.",
   "plugins.triage.tasks.order.unfinished": "Només es poden reordenar tasques personals pendents del mateix grup.",
   "plugins.triage.tasks.origin.label": "De l’error: {title}",

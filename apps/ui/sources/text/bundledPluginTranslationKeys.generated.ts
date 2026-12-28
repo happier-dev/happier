@@ -11468,6 +11468,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.order.after'
     | 'plugins.triage.tasks.order.before'
     | 'plugins.triage.tasks.order.external'
+    | 'plugins.triage.tasks.order.sorted'
     | 'plugins.triage.tasks.order.unavailable'
     | 'plugins.triage.tasks.order.unfinished'
     | 'plugins.triage.tasks.origin.label'
@@ -23290,6 +23291,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.order.after",
   "plugins.triage.tasks.order.before",
   "plugins.triage.tasks.order.external",
+  "plugins.triage.tasks.order.sorted",
   "plugins.triage.tasks.order.unavailable",
   "plugins.triage.tasks.order.unfinished",
   "plugins.triage.tasks.origin.label",

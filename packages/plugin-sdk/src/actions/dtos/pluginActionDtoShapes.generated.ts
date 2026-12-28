@@ -5414,6 +5414,9 @@ export type ActionDtoShape_14dd446a8ec7c7ba = [
         own?: true;
     }
 ][0];
+export type ActionDtoShape_14e1b89a6d8a736b = [
+    undefined | ActionDtoShape_f6d476511ad04b0e
+][0];
 export type ActionDtoShape_14e1c0a858e777f7 = [
     {
         ready: false;
@@ -13509,9 +13512,6 @@ export type ActionDtoShape_35d3d06fc1f088a8 = [
 ][0];
 export type ActionDtoShape_35d68d9e2b51a9d1 = [
     ActionDtoShape_c43d3b442bda2814 & Readonly<ActionDtoShape_08c6785568de2631> & Readonly<ActionDtoShape_671b7ed4cfb35b7e>
-][0];
-export type ActionDtoShape_35dbca9b1a7aae24 = [
-    undefined | ActionDtoShape_8296133dcb33aaad
 ][0];
 export type ActionDtoShape_35e92ee22845f27a = [
     {
@@ -32059,12 +32059,6 @@ export type ActionDtoShape_828807550d70f709 = [
         events: true;
         manual?: true | undefined;
         idle?: ActionDtoShape_5dba5b64f53c317d;
-    }
-][0];
-export type ActionDtoShape_8296133dcb33aaad = [
-    {
-        voiceHotPath?: boolean | undefined;
-        agentGuidance?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_829af50c2f0c9311 = [
@@ -60366,6 +60360,13 @@ export type ActionDtoShape_f6c9c0c33aa82e30 = [
         id: string;
         name: string;
         parentId: null | string;
+    }
+][0];
+export type ActionDtoShape_f6d476511ad04b0e = [
+    {
+        voiceHotPath?: boolean | undefined;
+        voiceToolSchema?: 'inline' | undefined;
+        agentGuidance?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_f6d56869f26b70c1 = [

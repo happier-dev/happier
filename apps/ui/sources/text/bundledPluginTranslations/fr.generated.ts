@@ -11470,6 +11470,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.order.after": "Déplacer après",
   "plugins.triage.tasks.order.before": "Déplacer avant",
   "plugins.triage.tasks.order.external": "Les tâches externes conservent l’ordre de leur source.",
+  "plugins.triage.tasks.order.sorted": "Choisis Plus récents, Plus anciens ou Intelligent pour ranger tes tâches à la main.",
   "plugins.triage.tasks.order.unavailable": "L’ordre des tâches est indisponible. Actualisez et réessayez.",
   "plugins.triage.tasks.order.unfinished": "Seules les tâches personnelles inachevées du même groupe peuvent être réordonnées.",
   "plugins.triage.tasks.origin.label": "Depuis l’erreur : {title}",

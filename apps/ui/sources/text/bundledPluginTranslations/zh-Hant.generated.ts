@@ -11470,6 +11470,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.order.after": "移到之後",
   "plugins.triage.tasks.order.before": "移到之前",
   "plugins.triage.tasks.order.external": "外部任務保留其來源順序。",
+  "plugins.triage.tasks.order.sorted": "選擇「最新優先」、「最舊優先」或「智慧」後，即可手動排列任務。",
   "plugins.triage.tasks.order.unavailable": "任務順序無法使用。請重新整理後重試。",
   "plugins.triage.tasks.order.unfinished": "只能重新排列同一組中尚未完成的個人任務。",
   "plugins.triage.tasks.origin.label": "來自錯誤：{title}",
