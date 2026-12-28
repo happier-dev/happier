@@ -2,7 +2,8 @@ import { z } from 'zod/mini';
 import { createPersistentUiState, usePersistentUiStateValue } from './persistentUiState';
 
 const BannerCollapseRecordSchema = z.record(z.string(), z.boolean());
-const state = createPersistentUiState('composer-banner-collapse-v1', value => BannerCollapseRecordSchema.parse(value));
+const state = createPersistentUiState('composer-banner-collapse-v1', value => BannerCollapseRecordSchema.parse(value),
+    { syncWebKeys: true });
 const EMPTY: Readonly<Record<string, boolean>> = {};
 const KEY = 'collapsed';
 

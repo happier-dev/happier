@@ -9,7 +9,7 @@ const EMPTY_RECENTS: readonly BrowserRecentTarget[] = [];
 
 /** Device-local history, partitioned by Home/Account; never synchronized preferences. */
 export const browserRecentsState = createPersistentUiState<readonly BrowserRecentTarget[]>(
-    'browser-recents-v1', value => z.catch(schema, []).parse(value),
+    'browser-recents-v1', value => z.catch(schema, []).parse(value), { syncWebKeys: true },
 );
 
 export function useBrowserRecentTargets(scope: ServerAccountScope | null): readonly BrowserRecentTarget[] {

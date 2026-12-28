@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clearPersistenceStorage, getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { clearPersistenceStorage, getPersistenceStorage, getPersistenceStorageWebKey } from '@/sync/domains/state/persistenceStorage';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -11,14 +11,16 @@ import {
     ComposerBannerCollapseProvider,
     useComposerBannerCollapse,
 } from './ComposerBannerCollapseProvider';
+import { toggleComposerBannerCollapsedInRecord } from './composerBannerCollapse';
+import type { SessionComposerBannerKind } from './composerBannerKinds';
 
 type ReactActEnvironmentGlobal = typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
 (globalThis as ReactActEnvironmentGlobal).IS_REACT_ACT_ENVIRONMENT = true;
 
 const initialState = storage.getState();
 
-function CollapseProbe(props: Readonly<{ surface: string }>) {
-    const { collapsed, toggle } = useComposerBannerCollapse('usageLimitRecovery');
+function CollapseProbe(props: Readonly<{ surface: string; kind?: SessionComposerBannerKind }>) {
+    const { collapsed, toggle } = useComposerBannerCollapse(props.kind ?? 'usageLimitRecovery');
     return React.createElement('probe', {
         probeId: props.surface,
         collapsed,
@@ -60,6 +62,48 @@ describe('ComposerBannerCollapseProvider', () => {
         writeComposerBannerCollapse({});
     });
     afterEach(() => { standardCleanup(); storage.setState(initialState, true); vi.restoreAllMocks(); clearPersistenceStorage(); });
+
+    it('keeps remembered sibling-tab choices through another toggle and keeps ephemeral collapse local', async () => {
+        const tab = Object.assign(new EventTarget(), { localStorage: {} });
+        vi.stubGlobal('window', tab);
+        vi.stubGlobal('document', {});
+        storage.getState().applySettingsLocal({ sessionComposerRememberBannerVisibility: true });
+        const { tree } = await renderScreen(
+            React.createElement(ComposerBannerCollapseProvider, null,
+                React.createElement(CollapseProbe, { surface: 'usage-limit' }),
+                React.createElement(CollapseProbe, { surface: 'stale-runner', kind: 'staleSessionRunner' }),
+                React.createElement(EphemeralCollapseProbe),
+            ),
+        );
+        toggleFrom(tree, 'draft-conflict');
+
+        // Give the sibling its own module-local cache over the same backing storage.
+        vi.stubGlobal('window', Object.assign(new EventTarget(), { localStorage: tab.localStorage }));
+        vi.resetModules();
+        const sibling = await import('@/sync/domains/state/composerBannerUiState');
+        sibling.writeComposerBannerCollapse(
+            toggleComposerBannerCollapsedInRecord(sibling.readComposerBannerCollapse(), 'staleSessionRunner'),
+        );
+
+        vi.stubGlobal('window', tab);
+        const key = 'ui-state:composer-banner-collapse-v1:collapsed';
+        act(() => {
+            tab.dispatchEvent(Object.assign(new Event('storage'), {
+                key: getPersistenceStorageWebKey(key), storageArea: tab.localStorage,
+            }));
+        });
+        const siblingChoiceArrived = readCollapsed(tree, 'stale-runner');
+        toggleFrom(tree, 'usage-limit');
+        expect({
+            siblingChoiceArrived,
+            persisted: JSON.parse(getPersistenceStorage().getString(key)!),
+            ephemeral: readCollapsed(tree, 'draft-conflict'),
+        }).toEqual({
+            siblingChoiceArrived: true,
+            persisted: { staleSessionRunner: true, usageLimitRecovery: true },
+            ephemeral: true,
+        });
+    });
 
     it('shares collapse across sibling subtrees so the badge and its banner never disagree', async () => {
         const tree = await renderSurface();
