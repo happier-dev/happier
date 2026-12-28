@@ -190,7 +190,7 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
   );
   expect(refusalCode).toEqual(expect.any(String));
   const grantRosterPath = `/v1/machines/${machine.target.machineId}/access`;
-  function expectScopedRequesterLabelRead() {
+  const expectScopedRequesterLabelRead = () => {
     const reads = requestProxy.entries().filter(({ method, path, statusCode }) =>
       method === 'GET' && new URL(path, actionServerApiUrl).pathname === grantRosterPath && statusCode === 200);
     expect(reads.filter(read => read.path === grantRosterPath), 'Showing the member’s label must not fetch the full Machine grant roster').toHaveLength(0);
@@ -203,7 +203,7 @@ it.skipIf(process.platform === 'win32')('L12.J20.J53 shares work counts while ke
       expect(access.currentRequesterDisplayIdentities).toEqual([{ accountId: memberId, displayName: 'privacy_member' }]);
     }
     requestProxy.clear();
-  }
+  };
   expectScopedRequesterLabelRead();
   // Session Resources on these post-quantum Accounts (SR7 encrypted leg): the custodian's own Session, read through the
   // scoped watch and the finite summary. A granted non-custodian and an outsider get no processes or totals from it.
