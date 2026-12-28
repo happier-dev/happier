@@ -1011,7 +1011,8 @@ Anthropic API keys do not provide this OAuth operation.
 
 The account controls and session recovery use the same reset owner. Refresh reads
 current inventory; applying a reset checks the provider again and sends one
-redemption request. For subscription pools, automatic reset use must be explicitly
+redemption request. After a successful reset, the approval names the limits Claude
+reports it cleared. For subscription pools, automatic reset use must be explicitly
 enabled and the grant must clear a limit that stops the work. The separate limit of
 one model counts only when a Session of the pool is known to use that model. If another limit
 of the account is used up too and the grant does not clear it, Happier spends the

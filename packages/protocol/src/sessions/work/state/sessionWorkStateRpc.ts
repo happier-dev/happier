@@ -119,6 +119,7 @@ export const ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1Schema = lazyZod
     idempotencyKey: ConnectedServiceQuotaRecoveryCreditIdempotencyKeyV1Schema,
     providerCreditId: z.optional(ConnectedServiceQuotaRecoveryCreditProviderCreditIdV1Schema),
     status: ConnectedServiceQuotaRecoveryCreditConsumeReceiptStatusV1Schema,
+    clearedProviderLimitIds: z.optional(z.readonly(z.array(z.string()))),
   }));
 export type ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1 =
   z.infer<typeof ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1Schema>;

@@ -49,11 +49,13 @@ async function readResetLimits(reference: Extract<ApprovalUsageReference, { kind
     const read = await readQualifiedConnectedAccountQuota({ credentials: account.credentials, serverBasis,
         ref: { service, accountId: reference.accountId } });
     account.assertCurrent();
-    const credit = read?.snapshot?.recoveryCreditDetails?.[reference.id];
-    if (!read?.snapshot || read.snapshot.state === 'not_loaded') return null;
-    if (!credit) return t(reference.used ? 'approvals.usageReview.limitsNoLongerListed' : 'approvals.usageReview.resetNotListed');
-    return credit.appliesToProviderLimitIds.length === 0 ? t('approvals.usageReview.unstated')
-        : resolveResetLimitLabels(credit.appliesToProviderLimitIds, read.snapshot.meters, {
+    const snapshot = read?.snapshot;
+    const credit = snapshot?.recoveryCreditDetails?.[reference.id];
+    const limitIds = reference.clearedProviderLimitIds ?? credit?.appliesToProviderLimitIds;
+    if (!reference.clearedProviderLimitIds && (!snapshot || snapshot.state === 'not_loaded')) return null;
+    if (!limitIds) return t(reference.used ? 'approvals.usageReview.limitsNoLongerListed' : 'approvals.usageReview.resetNotListed');
+    return limitIds.length === 0 ? t('approvals.usageReview.unstated')
+        : resolveResetLimitLabels(limitIds, snapshot?.meters ?? [], {
             fiveHour: t('connectedServices.account.resets.fiveHourLimit'), weekly: t('connectedServices.account.resets.weeklyLimit'),
         }).join(' · ');
 }

@@ -753,11 +753,10 @@ export function createClaudeSubscriptionConnectedAccountRuntime(
         readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options),
         readCredential(context.credentials, ORGANIZATION_UUID_KEY, options),
       ]);
-      const status = await quotaClient.consume({ ...request, accessToken, now: Date.now(),
+      return await quotaClient.consume({ ...request, accessToken, now: Date.now(),
         signal,
         expectedProviderAccountId: providerAccountId || null,
         expectedProviderOrganizationId: organizationUuid || null });
-      return { status };
     },
   },
   async materialize(request, context, options) {

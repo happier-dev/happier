@@ -4471,7 +4471,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
             ${recoveryMode === 'aggregate_network' ? "throw new Error('response lost after debit');" : ''}
             ${recoveryMode === 'aggregate_timeout' ? "await new Promise((resolve, reject) => { options.signal.addEventListener('abort', () => reject(new Error('provider result unknown')), { once: true }); });" : ''}
             ${recoveryMode === 'not_available' || recoveryMode === 'nothing_to_reset' || recoveryMode === 'already_consumed' || recoveryMode === 'manual_not_available' ? `return { status: '${recoveryMode === 'manual_not_available' ? 'not_available' : recoveryMode}' };` : ''}
-            return { status: 'consumed' };
+            return { status: 'consumed'${recoveryMode === 'manual_selected' ? ", clearedProviderLimitIds: ['five_hour', 'seven_day_opus']" : ''} };
           }
         },
         ${recoveryMode === 'settlement_init_no_quota' || recoveryMode === 'completion_observation_no_quota' || (recoveryMode.startsWith('deadline_no_quota') && recoveryMode !== 'deadline_no_quota_needs_reauth' && !summaryRefusal) ? '' : `async quota(context, options) {
@@ -6303,6 +6303,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
         expect(repeated).toEqual(first);
       }
       if (manual) expect(first.receipt).toMatchObject({ idempotencyKey: 'manual-selected-reset', providerCreditId: recoveryMode === 'manual_missing' ? 'missing' : expectedProviderCreditId });
+      if (recoveryMode === 'manual_selected') expect(first.receipt?.clearedProviderLimitIds).toEqual(['five_hour', 'seven_day_opus']);
       if (manual) expect(accountUsageStore.resolveBySource({ serviceId: request.serviceId, profileId: request.profileId, bindingKind: 'profile' })).toMatchObject({
         meters: [expect.objectContaining(recoveryMode === 'manual_missing' || recoveryMode === 'manual_not_available'
           ? { used: 25, remaining: 75 } : { used: 0, remaining: 100 })],

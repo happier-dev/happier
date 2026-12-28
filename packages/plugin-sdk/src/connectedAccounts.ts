@@ -477,6 +477,8 @@ export interface ConnectedAccountRuntime {
             options?: Readonly<{ signal?: AbortSignal }>,
         ): Promise<Readonly<{
             status: 'consumed' | 'already_consumed' | 'not_available' | 'nothing_to_reset';
+            /** The limit ids confirmed cleared by the provider for this debit. */
+            clearedProviderLimitIds?: readonly string[];
         }>>;
     }>;
     /** Optional metadata-only credential enrichment; never substitutes a token refresh. */

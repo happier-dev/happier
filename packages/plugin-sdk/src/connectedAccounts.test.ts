@@ -818,6 +818,7 @@ describe('Connected Accounts final package-local projection', () => {
         expectTypeOf<Awaited<ReturnType<PublicRecoveryCredits['consume']>>>()
             .toEqualTypeOf<Readonly<{
                 status: Exclude<ProtocolConnectedServiceQuotaRecoveryCreditConsumeReceiptStatusV1, 'unknown_after_timeout'>;
+                clearedProviderLimitIds?: readonly string[];
             }>>();
         expectTypeOf<SdkConnectedAccountHttpHeadersRequest>()
             .toEqualTypeOf<ProtocolConnectedAccountHttpHeadersRequest>();

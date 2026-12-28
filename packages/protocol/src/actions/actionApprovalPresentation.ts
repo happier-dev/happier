@@ -354,7 +354,8 @@ export type ApprovalActionReference =
   /** A usage source, named live by its Machine. Its folder path never travels in the request. */
   | Readonly<{ kind: 'usageSource'; id: string; machineId: string }>
   /** Every limit one named reset credit clears, read live from that account's usage. `used`: this request's own receipt says it spent the credit. */
-  | Readonly<{ kind: 'usageResetLimits'; id: string; service: string; accountId: string; used?: true }>
+  | Readonly<{ kind: 'usageResetLimits'; id: string; service: string; accountId: string; used?: true;
+      clearedProviderLimitIds?: readonly string[] }>
   /** A saved, built-in or plugin Workflow (its canonical definition reference), read by its title. */
   | Readonly<{ kind: 'workflow'; id: string }>
   /** An existing Workflow Run, read by its Workflow's title and when it started. */
@@ -2306,13 +2307,28 @@ function presentUsageResetOutcome(request: Readonly<{ actionId: string; executio
     ?? (account && execution.errorCode === 'connected_service_quota_recovery_credit_nothing_to_reset' ? 'nothing_to_reset' : undefined);
   const outcome = status && status in USAGE_RESET_OUTCOMES
     ? USAGE_RESET_OUTCOMES[status as keyof typeof USAGE_RESET_OUTCOMES] : null;
+  const receipt = result?.receipt;
+  const clearedProviderLimitIds = status === 'consumed' && receipt?.clearedProviderLimitIds?.length
+    ? receipt.clearedProviderLimitIds : undefined;
+  const accountReference = clearedProviderLimitIds
+    ? rows.find(row => row.kind === 'value' && row.path === 'profileId') : undefined;
+  const accountRef = accountReference?.kind === 'value' && accountReference.reference?.kind === 'connectedAccount'
+    ? accountReference.reference : undefined;
   return rows.flatMap((row): readonly ApprovalActionFieldRow[] => {
     if (row.kind !== 'value') return [row];
     if (row.path === 'spends') return outcome ? [{ kind: 'value', path: row.path, title: 'Usage reset',
       value: outcome.label, selectedOptions: [outcome] }] : [];
     if (outcome && outcome.value !== 'used' && (row.path === 'limit' || row.path === 'limitCreditId')) return [];
-    return outcome?.value === 'used' && row.reference?.kind === 'usageResetLimits'
-      ? [{ ...row, reference: { ...row.reference, used: true } }] : [row];
+    if (outcome?.value === 'used' && row.reference?.kind === 'usageResetLimits') {
+      return [{ ...row, reference: { ...row.reference, used: true, ...(clearedProviderLimitIds ? { clearedProviderLimitIds } : {}) } }];
+    }
+    if (row.path === 'limit' && receipt && clearedProviderLimitIds && accountRef) {
+      return [{ kind: 'value', path: row.path, title: row.title, value: '', reference: {
+        kind: 'usageResetLimits', id: receipt.providerCreditId ?? receipt.idempotencyKey, service: accountRef.service,
+        accountId: accountRef.id, used: true, clearedProviderLimitIds,
+      } }];
+    }
+    return [row];
   });
 }
 

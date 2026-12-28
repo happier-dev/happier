@@ -1597,9 +1597,10 @@ export class ConnectedServiceQuotasCoordinator {
             operation: { kind: 'recoveryCredits.consume', request: {
               ...request,
               ...(!input.consumeRequest ? { providerLimitIds: input.automaticResetContext?.providerLimitIds ?? [] } : {}),
-            }, onLateResult: (status: ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1['status']) => {
+            }, onLateResult: (status: ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1['status'], clearedProviderLimitIds) => {
               if (status === 'unknown_after_timeout') return;
-              lateResult = this.settledRecoveryCreditConsumeResult({ ...request, status });
+              lateResult = this.settledRecoveryCreditConsumeResult({ ...request, status,
+                ...(clearedProviderLimitIds ? { clearedProviderLimitIds } : {}) });
               const stored = this.recoveryCreditConsumeResultsByKey.get(ledgerKey)?.result;
               if (stored?.receipt?.status === 'unknown_after_timeout') {
                 this.recoveryCreditConsumeResultsByKey.set(ledgerKey, { result: lateResult });
@@ -1618,7 +1619,8 @@ export class ConnectedServiceQuotasCoordinator {
           }).finally(() => { attempt.providerRequestEnded = true; });
           controller.signal.throwIfAborted();
           if (!consumed.result) return unavailable('unavailable');
-          receipt = { ...request, status: consumed.result.status };
+          const { status, clearedProviderLimitIds } = consumed.result;
+          receipt = { ...request, status, ...(clearedProviderLimitIds ? { clearedProviderLimitIds } : {}) };
           pendingReceipt = receipt;
           if (receipt.status === 'consumed' && input.automaticResetContext && this.onAutomaticQuotaResetConsumed) {
             const notification = { ...input.automaticResetContext, serviceId: input.serviceId, profileId, receipt };

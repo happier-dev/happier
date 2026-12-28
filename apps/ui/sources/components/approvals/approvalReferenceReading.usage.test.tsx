@@ -55,6 +55,17 @@ describe('usage approvals', () => {
             actionId: 'connectedServices.quota.reset', status, execution, actionArgs: settleApprovalRequestActionArgs(
                 { v: 1, status: 'open', actionId: 'connectedServices.quota.reset', actionArgs: reset } as never) } as never)} />);
 
+    it('shows the receipt’s cleared limits even after the spent credit leaves the inventory', async () => {
+        harness = await createQualifiedQuotaTestHarness({ snapshot: spent });
+        const execution = receipt('consumed');
+        const card = await renderSettled({ ...execution, result: { ...execution.result, receipt: {
+            ...execution.result.receipt, clearedProviderLimitIds: ['five_hour', 'seven_day_opus'],
+        } } });
+        await settled(() => expect(card.getTextContent()).toContain('5-hour limit · Weekly Opus'));
+        expect(card.getTextContent()).toContain(USED);
+        expect(card.getTextContent()).not.toContain(GONE);
+    });
+
     it('says a spent reset was used once the account no longer lists it', async () => {
         harness = await createQualifiedQuotaTestHarness({ snapshot: spent });
         const card = await renderSettled(receipt('consumed'));
