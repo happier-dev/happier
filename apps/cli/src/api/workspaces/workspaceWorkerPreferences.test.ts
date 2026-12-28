@@ -14,6 +14,7 @@ import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secret
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { createExternalActionHeaderRefusalError, refuseExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import { assertActionOutputContract } from '@/testkit/actionOutputContract';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -82,6 +83,41 @@ describe('captured Account workspace preference carrier', () => {
     const requestsBeforeRetirement = request.mock.calls.length;
     expect(await client!.get({ workspace })).toEqual({ status: 'unavailable' });
     expect(request.mock.calls.length).toBe(requestsBeforeRetirement);
+  });
+
+  it.each([
+    { operation: 'read', source: 'home', status: 401, code: 'invalid_token' },
+    { operation: 'mutate', source: 'home', status: 403, code: 'credential_scope_denied' },
+    { operation: 'read', source: 'headers', status: null, code: 'signing_key_missing' },
+    { operation: 'mutate', source: 'headers', status: null, code: 'signing_key_missing' },
+  ] as const)('preserves a $source refusal of $operation without recovering an acknowledgement', async ({ operation, source, status, code }) => {
+    const rowRequests: string[] = [];
+    vi.spyOn(axios, 'request').mockImplementation(async (config) => {
+      if (config.url?.endsWith('/encryption/currentness')) return response(createAccountEncryptionCurrentnessFixture());
+      const requestOperation = config.url!.endsWith('/mutate') ? 'mutate' : 'read';
+      rowRequests.push(requestOperation);
+      if (requestOperation === operation && status !== null) return response({ error: code }, status);
+      return response({ status: 'absent' });
+    });
+    const client = await createAccountServerWorkspaceWorkerPreferenceClient({
+      ...input,
+      resolveRequestHeaders(request) {
+        if (source === 'headers' && request.path === `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/${operation}`) {
+          throw createExternalActionHeaderRefusalError(refuseExternalActionHeaders(code));
+        }
+        return input.resolveRequestHeaders();
+      },
+    });
+    expect(client).not.toBeNull();
+    const result = operation === 'read' ? client!.get({ workspace }) : client!.set({
+      workspace, expectedRevision: 'absent', expected: { kind: 'absent' }, next: { ...preference, allowAdHoc: true },
+    });
+    await expect(result).rejects.toMatchObject(source === 'home' ? { errorCode: code, effectAttempted: false }
+      : { failureCause: { errorCode: code }, effectAttempted: false });
+    expect(rowRequests).toEqual([
+      ...(operation === 'mutate' ? ['read'] : []),
+      ...(source === 'home' ? [operation] : []),
+    ]);
   });
 
   it('keeps Plain keyless, addresses the exact checkout and observes a committed lost acknowledgement once', async () => {

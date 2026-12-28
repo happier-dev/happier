@@ -1,6 +1,7 @@
 import axios from '@/api/client/credentialAxios';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
@@ -79,6 +80,12 @@ export async function createAccountServerWorkspaceWorkerPreferenceClient(input: 
   if (!await isCurrent()) return null;
   const rowRequest = async (path: string, body: unknown) => {
     const response = await request(path, body);
+    if (response.status === 401 || response.status === 403) {
+      const refusal = ExternalActionHttpErrorSchema.safeParse(response.data);
+      if (refusal.success) {
+        throw createActionExecuteFailureError({ ...projectExternalActionHttpFailureV1(refusal.data), effectAttempted: false });
+      }
+    }
     if (response.status < 200 || (response.status >= 300 && response.status !== 409)) throw new Error(`workspace_execution_config_http_${response.status}`);
     return response.data;
   };
