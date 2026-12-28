@@ -411,10 +411,10 @@ async function usesSessionOnlyPatTargets(params: Readonly<{
   try {
     const { grant } = await client.apiTokens.self(params.signal ? { signal: params.signal } : undefined);
     return grant.targets !== null && grant.targets.sessions.length > 0 && grant.targets.machines.length === 0;
-  } catch (error) {
+  } catch {
+    // This only chooses the target: the Action itself reports a bad token, an unreachable Home or a cancel.
     // Older endpoints and the daemon's local Action API may omit token introspection.
-    if (error instanceof sdk.HappierTransportError && error.status === 404) return Boolean(credential?.permissionPublicKey);
-    throw error;
+    return Boolean(credential?.permissionPublicKey);
   } finally {
     if (!params.sdkClient) await client.close();
   }

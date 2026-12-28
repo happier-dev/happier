@@ -42,6 +42,7 @@ import type { ActionExecuteResult, ActionExecutorDeps } from '@happier-dev/proto
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { createMachineInstallationIdentityFixture } from '../../../../../packages/tests/src/testkit/machineIdentity';
 import * as installationStore from '@/daemon/identity/store';
@@ -319,6 +320,18 @@ function apiSuccess(actionId: string, result: unknown): MockActionResponse {
     statusCode: 200,
     body: { v: 1, actionId, execution: { ok: true, result } },
   };
+}
+
+function isTokenSelfRead(input: Parameters<FetchLike>[0]): boolean {
+  return new URL(String(input)).pathname === ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1;
+}
+
+/** What Home says about an ordinary token that names no Session or Machine. */
+function unlimitedTokenSelf(): MockActionResponse {
+  return { statusCode: 200, body: {
+    accountId: 'account-1', accountEncryptionMode: 'plain', credentialId: '11111111-1111-4111-8111-111111111111',
+    parentTokenId: null, expiresAt: null, grant: API_TOKEN_FULL_GRANT_V1, embedConfig: null,
+  } };
 }
 
 function apiFailure(actionId: string, errorCode: string, details?: unknown): MockActionResponse {
@@ -982,12 +995,15 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     });
   });
 
-  it('routes persisted transcript reads for an exact inactive Session through the selected machine', async () => {
+  it.each([
+    ['Home describes the token', unlimitedTokenSelf()],
+    ['Home can\'t describe the token right now', { statusCode: 503, body: { error: 'unavailable' } }],
+  ])('routes persisted transcript reads for an exact inactive Session through the selected machine when %s', async (_name, self) => {
     resolveCurrentAccountMachineTarget.mockResolvedValue({
       kind: 'selected',
       target: { machineId: 'machine-remote', machineLabel: 'machine-remote' },
     });
-    const fetch = vi.fn<FetchLike>(() => apiSuccess('session.transcript.get', {
+    const fetch = vi.fn<FetchLike>((input) => isTokenSelfRead(input) ? self : apiSuccess('session.transcript.get', {
       ok: true,
       sessionId: exactSessionId,
       items: [],
@@ -1021,7 +1037,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       token: SYNTHETIC_API_TOKEN,
       requestedMachineId: 'machine-remote',
     });
-    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({
       v: 1,
       target: { kind: 'machine', machineId: 'machine-remote' },
       input: { sessionId: exactSessionId, limit: 10 },
@@ -1618,6 +1634,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     });
     const fetch = vi.fn<FetchLike>((input) => {
       const pathname = new URL(String(input)).pathname;
+      if (isTokenSelfRead(input)) return unlimitedTokenSelf();
       if (pathname.endsWith('/v1/actions/session.list')) {
         return apiSuccess('session.list', {
           sessions: [sessionListItem(exactSessionId, 'active-work')],
@@ -1686,14 +1703,14 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       result: { results: [{ key: 'agent:com.acme.agent/acme' }] },
     });
 
-    expect(fetch).toHaveBeenCalledTimes(4);
-    expect(fetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+    const actionCalls = fetch.mock.calls.filter(([url]) => !isTokenSelfRead(url));
+    expect(actionCalls.map(([url]) => new URL(String(url)).pathname)).toEqual([
       '/v1/actions/session.list',
       '/v1/actions/session.list',
       '/v1/actions/action.options.resolve',
       '/v1/actions/subagents.delegate.start',
     ]);
-    expect(JSON.parse(String(fetch.mock.calls[2]?.[1]?.body))).toEqual({
+    expect(JSON.parse(String(actionCalls[2]?.[1]?.body))).toEqual({
       v: 1,
       target: { kind: 'machine', machineId: 'machine-selected' },
       input: {
@@ -1704,7 +1721,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
         includeDisabled: true,
       },
     });
-    expect(JSON.parse(String(fetch.mock.calls[3]?.[1]?.body))).toEqual({
+    expect(JSON.parse(String(actionCalls[3]?.[1]?.body))).toEqual({
       v: 1,
       requestId: expect.any(String),
       target: { kind: 'machine', machineId: 'machine-selected' },
@@ -1725,7 +1742,7 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
     'subagents.plan.start',
     'voice_agent.start',
   ] as const)('binds the selected machine and exact parent Session for PAT-backed %s', async (actionId) => {
-    const fetch = vi.fn<FetchLike>(() => apiSuccess(actionId, { results: [] }));
+    const fetch = vi.fn<FetchLike>((input) => isTokenSelfRead(input) ? unlimitedTokenSelf() : apiSuccess(actionId, { results: [] }));
     installPatActionTransportMock(fetch);
 
     const executor = createCliActionExecutorFromCredentials({
@@ -1746,8 +1763,8 @@ describe('createCliActionExecutorFromCredentials API Token transport', () => {
       { surface: 'cli', defaultSessionId: exactSessionId },
     )).resolves.toEqual({ ok: true, result: { results: [] } });
 
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body))).toEqual({
+    expect(fetch.mock.calls.filter(([url]) => !isTokenSelfRead(url))).toHaveLength(1);
+    expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1]?.body))).toEqual({
       v: 1,
       requestId: expect.any(String),
       target: { kind: 'machine', machineId: 'machine-selected' },
