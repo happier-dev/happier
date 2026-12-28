@@ -2749,10 +2749,14 @@ describe('ProjectScriptsBody setup review on a phone', () => {
     setupReview: { kind: 'pendingApproval' as const, code: 'project_setup_consent_required',
       reviewedEffectDigest: hash, reviewedEffect: { commands: [{ source: literal }] } },
   });
-  const present = () => {
+  const present = (hasProjectFile = true) => {
     shared.device = 'phone';
+    const manifest: ProjectManifestV1 = { version: 1, toolchain: devenv, scripts: { verify: { source: literal } } };
     shared.inspection = {
-      definition: presentDefinition({ version: 1, toolchain: devenv, scripts: { verify: { source: literal } } }),
+      definition: hasProjectFile ? presentDefinition(manifest) : { basis: { kind: 'absent' }, document: null },
+      ...(!hasProjectFile && {
+        effectiveDefinition: resolveProjectDefinitionV1({ repositoryManifest: null, setupOverrides: manifest }),
+      }),
       detection,
       importCandidates: [],
     };
@@ -2782,8 +2786,8 @@ describe('ProjectScriptsBody setup review on a phone', () => {
     expect(screen.findByTestId('scripts.setup.reviewPage')).toBeNull();
   });
 
-  it('keeps the Setup card to the waiting state and pushes the review as its own page with a pinned footer', async () => {
-    present();
+  it.each([true, false])('opens the held Setup review with a pinned footer (project file=%s)', async (hasProjectFile) => {
+    present(hasProjectFile);
     let back: (() => void) | null = null;
     const screen = await render('page', 'scripts.setup.reviewEntry', { registerPageBack: (next) => { back = next; } });
     expect(textOf(screen, 'scripts.setup')).toContain('projects.scripts.toolchain.pending');
@@ -2794,6 +2798,7 @@ describe('ProjectScriptsBody setup review on a phone', () => {
     await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.reviewPage')).toBeTruthy());
     expect(textOf(screen, 'scripts.setup.reviewPage.title')).toContain('projects.scripts.setup.review');
     expect(screen.findByTestId('scripts.setup.reviewPage.effect:step:0')).toBeTruthy();
+    expect(Boolean(screen.findByTestId('scripts.setup.reviewPage.viewFile'))).toBe(hasProjectFile);
     const footer = screen.findByTestId('scripts.setup.reviewPage.actions');
     expect(footer?.findAllByProps({ testID: 'scripts.setup.reviewPage.run' }).length).toBeGreaterThan(0);
     expect(footer?.findAllByProps({ testID: 'scripts.setup.reviewPage.notNow' }).length).toBeGreaterThan(0);

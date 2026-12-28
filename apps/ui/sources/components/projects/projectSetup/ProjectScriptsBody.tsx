@@ -287,16 +287,19 @@ export function ProjectScriptsBody({
     );
   } else if (!('value' in read)) {
     content = inspectionFailure;
-  } else if (page && phone && reviewPageOpen && setupReview.reviewing && read.value.definition.document?.status === 'valid') {
+  } else if (page && phone && reviewPageOpen && setupReview.reviewing && inspectedManifest) {
     ownsScroll = true;
     content = (
       <PhoneSetupReviewPage
         testID={`${testID}.setup.reviewPage`}
-        inspection={read.value}
+        manifest={inspectedManifest}
+        definition={inspectedEffective?.kind === 'available' ? inspectedEffective.value : null}
         binding={binding}
         review={setupReview}
         onBack={closeReviewPage}
-        onViewFile={() => { closeReviewPage(); setEditor({ key, seed: false, mode: 'raw' }); }}
+        onViewFile={read.value.definition.document?.status === 'valid'
+          ? () => { closeReviewPage(); setEditor({ key, seed: false, mode: 'raw' }); }
+          : null}
         viewFileContextKey={key}
       />
     );
@@ -1646,7 +1649,8 @@ function useSetupOpening(
 function PhoneSetupReviewPage(
   props: Readonly<{
     testID: string;
-    inspection: ProjectDefinitionInspection;
+    manifest: ProjectManifestV1;
+    definition: ProjectEffectiveDefinitionV1 | null;
     binding: ServerCredentialAccountScopeBinding | null;
     review: React.ComponentProps<typeof ProjectSetupReviewPage>['review'];
     onBack: () => void;
@@ -1654,17 +1658,13 @@ function PhoneSetupReviewPage(
     viewFileContextKey: string;
   }>,
 ) {
-  const effective = readProjectEffectiveDefinition(props.inspection);
-  const definition = effective.kind === 'available' ? effective.value : null;
+  const { definition } = props;
   const sharedName = useProjectSourceName(props.binding, definition?.sharedBasis?.sourceId ?? null);
   const layers = React.useMemo(() => readProjectSetupLayers(definition, sharedName), [definition, sharedName]);
-  const document = props.inspection.definition.document;
-  const manifest = definition?.effectiveManifest ?? (document?.status === 'valid' ? document.manifest : null);
-  if (!manifest) return null;
   return (
     <ProjectSetupReviewPage
       testID={props.testID}
-      manifest={manifest}
+      manifest={props.manifest}
       review={props.review}
       onBack={props.onBack}
       onViewFile={props.onViewFile}
