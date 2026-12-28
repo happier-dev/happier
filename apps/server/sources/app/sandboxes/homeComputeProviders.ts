@@ -1,6 +1,7 @@
 import { INVALID_COMPUTE_PROVIDER_ENTRY } from '@happier-dev/protocol/home/governance';
 import type { HomeComputeProviderV1, HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { invalidateManagedMachineInTx, ManagedMachineError, readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch,
     type StoredManagedMachine } from '@/app/machines/managed/managedRows';
@@ -39,7 +40,7 @@ export async function readHomeComputerProvisioners(keys: readonly string[] = Obj
         const target = hostedMachineProvisionerTargets[key]!;
         const { PLUGIN } = await target.load();
         const provisioner = PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === target.localId);
-        if (!provisioner) return [];
+        if (provisioner?.schemaVersion === undefined) return [];
         return [[key, { schemaVersion: provisioner.schemaVersion,
             encryptedStartReady: provisioner.bootstrapTransport?.kind === 'native' }] as const];
     }));
@@ -215,7 +216,7 @@ export async function readHomeComputerLeaseTargetInTx(tx: Tx, managedMachineId: 
         select: { provider: true, teamId: true, resource: true, resourceTier: true } });
     if (!lease) return null;
     const { entry } = await readComputeLeaseEntryInTx(tx, lease, await readHomeEffectiveEnv({ tx }));
-    return entry && { entry, provider: entry.provider, resource: lease.resource ?? undefined,
+    return entry && { entry, provider: entry.provider, resource: (lease.resource ?? undefined) as JsonValue | undefined,
         size: hostedComputeSizeForTier(lease.resourceTier) };
 }
 

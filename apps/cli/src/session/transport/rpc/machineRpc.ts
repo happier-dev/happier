@@ -1123,7 +1123,7 @@ export async function callMachineRpc({ historicalSession, ...call }: Parameters<
       if (params.externalAction || params.machineId !== replacement.predecessorMachineId
         || !(error instanceof RpcError) || readRpcErrorCode(error) !== RPC_ERROR_CODES.FORBIDDEN
         || Reflect.get(error, 'effectAttempted') !== false || error.failureCause?.phase !== 'rpc.admission.machine'
-        || error.failureCause.errorCode !== 'machine_unavailable' || Reflect.get(error, 'details')?.reason !== 'machine_replaced') throw error;
+        || error.failureCause.errorCode !== 'machine_unavailable' || Reflect.get(Reflect.get(error, 'details') ?? {}, 'reason') !== 'machine_replaced') throw error;
       historicalSession?.onFollow?.(replacement);
       return await callExactMachineRpc({ ...params, machineId: replacement.machineId,
         expectedInstallationId: replacement.installationId, requireCurrentMachine: true, requiredMachineKind: 'persistent' });

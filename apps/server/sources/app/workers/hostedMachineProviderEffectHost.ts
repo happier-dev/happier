@@ -390,13 +390,14 @@ function createNativeExecutor(invoke: OpenedProvisioner['invoke'], execAction: s
     argvFor: (args: readonly string[]) => string[]): HappierJsonExecutor {
     return createHappierJsonExecutorFromTextRunner(async (args, options) => {
         options?.signal?.throwIfAborted();
-        const { success, data } = MachineProvisionerNativeExecResultV1Schema.safeParse(await invoke(execAction, {
+        const parsed = MachineProvisionerNativeExecResultV1Schema.safeParse(await invoke(execAction, {
             resource: nativeResource, argv: argvFor(args), allowWake: false,
             ...(options?.input === undefined ? {} : { inputBase64: encodeBase64(Buffer.from(options.input)) }),
             ...(options?.timeoutMs == null ? {} : { timeoutMs: options.timeoutMs }),
         }));
         options?.signal?.throwIfAborted();
-        if (!success || 'kind' in data) throw new ManagedMachineNativeRefusal('provider_unavailable');
+        if (!parsed.success || 'kind' in parsed.data) throw new ManagedMachineNativeRefusal('provider_unavailable');
+        const { data } = parsed;
         const { observed, requestedBy } = data.termination;
         if (options?.timeoutMs != null && requestedBy.kind === 'timeout') {
             throw new SystemTaskExecutionError('native_command_timeout', 'The native provider ended the guest command at its execution limit.');
@@ -476,7 +477,7 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
 }
 
 async function acquireHostedSandbox(input: SandboxProvisionInput, { context, provisioner, invoke }: OpenedProvisioner,
-    choices: SandboxProvisionInput['choices'], allowContinuation: boolean, execution?: ManagedMachinePresetPreparationExecutionV1) {
+    choices: SandboxProvisionInput['choices'] | ManagedMachinePresetPreparationExecutionV1['launch']['choices'], allowContinuation: boolean, execution?: ManagedMachinePresetPreparationExecutionV1) {
     const server = input.guest?.server;
     const report = async (value: unknown, previous?: AcquireResultV1) => {
         const result = AcquireResultV1Schema.parse(value);

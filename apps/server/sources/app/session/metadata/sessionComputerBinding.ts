@@ -51,12 +51,12 @@ export async function readSessionComputerBindingsInTx(tx: Tx, params: Readonly<{
 
 /** Home's owner-detail decision for continuing a stopped Session through its recorded Machine replacement. */
 export async function readSessionReplacementContinuationsInTx(tx: Tx, accountId: string, sessions: readonly Readonly<{
-    id: string; accountId: string; active: boolean; archivedAt: Date | null; runtimeMachineTarget: unknown;
+    id: string; accountId: string; active: boolean; archivedAt: Date | null; runtimeMachineTarget?: unknown;
 }>[]) {
     const continuations = new Map<string, NonNullable<V2SessionRecord['replacementContinuation']>>();
     const targets = sessions.flatMap(session => {
         if (session.accountId !== accountId || session.active || session.archivedAt !== null) return [];
-        const target = readRetainedSessionMachineBinding(session);
+        const target = readRetainedSessionMachineBinding({ ...session, runtimeMachineTarget: session.runtimeMachineTarget });
         return target ? [target] : [];
     });
     if (!targets.length) return continuations;
