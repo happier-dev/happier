@@ -1617,6 +1617,7 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'このトークンを保存できませんでした',
     homeTokensFailed: '保存済みのトークンを読み込めませんでした',
     onPlatformBodyHome: 'トークンを選び、次に既存のプロジェクトを選びます。',
+    needsMachine: ({ platform }) => `この Home では、${platform} はあなたの Machine のいずれかからデプロイします。この環境の設定で Machine を選択してください。`,
     grantWithdraw: 'アクセスを取り消す',
     grantWithdrawBody: ({ platform }) => `紛失したデバイスを含むすべてのデバイスで、この${platform}へのアクセスを無効にします。${platform}を再接続するまでデプロイは停止します。`,
     grantWithdrawFailed: 'アクセスを取り消せませんでした',

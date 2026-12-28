@@ -1648,6 +1648,7 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'Impossible d’enregistrer ce jeton',
     homeTokensFailed: 'Impossible de lire vos jetons enregistrés',
     onPlatformBodyHome: 'Choisissez le jeton, puis un projet qui existe déjà.',
+    needsMachine: ({ platform }) => `Sur ce Home, ${platform} déploie depuis l’une de vos Machines. Choisissez la Machine dans les réglages de cet environnement.`,
     grantWithdraw: 'Retirer l’accès',
     grantWithdrawBody: ({ platform }) => `Désactive cet accès ${platform} sur tous les appareils, y compris un appareil perdu. Les déploiements s’arrêtent jusqu’à ce que vous reconnectiez ${platform}.`,
     grantWithdrawFailed: 'Impossible de retirer l’accès',

@@ -1619,6 +1619,7 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'Nie udało się zapisać tego tokenu',
     homeTokensFailed: 'Nie udało się odczytać zapisanych tokenów',
     onPlatformBodyHome: 'Wybierz token, a potem istniejący projekt.',
+    needsMachine: ({ platform }) => `Na tym Home ${platform} wdraża z jednej z twoich Machines. Wybierz Machine w ustawieniach tego środowiska.`,
     grantWithdraw: 'Wycofaj dostęp',
     grantWithdrawBody: ({ platform }) => `Wyłącza ten dostęp do ${platform} na wszystkich urządzeniach, także na zgubionym. Wdrożenia zatrzymają się, dopóki ponownie nie połączysz ${platform}.`,
     grantWithdrawFailed: 'Nie udało się wycofać dostępu',

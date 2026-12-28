@@ -148,6 +148,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { DeploymentPlatformEnrollmentRefusal, DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import type { InstalledVercelEnrollmentRefusal } from '@/sync/api/deployments/installedVercelGrant';
 import { DeploymentPlatformTargetEditor, showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
+import { deploymentNeedsMachine, useDeploymentCustody } from './useDeploymentCustody';
 import { DeploymentWhereFooter, DeploymentAccountPlanCost, DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount } from './DeploymentTargetPlans';
 import { ContainedPageScopeProvider, FieldCardRowsContext, useContainedPageGutterPx } from '@/components/ui/lists/listPresentation';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -893,7 +894,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const backupChoicePending = requestedBackupServices.some(service => !(service in nativeRestores));
     // The Home can also send a platform's deploys itself, with a token the person lets it read: offered on the active
     // Home for the requester's own repository Project (what the Home admits), for the platform's Git integration.
-    const platformHomeDeployEligible = onPlatform && !props.copyFrom
+    const { brokerOnly } = useDeploymentCustody(props.lifetime?.scope.serverId ?? '', onPlatform && Boolean(props.lifetime));
+    const platformHomeDeployEligible = onPlatform && !props.copyFrom && !deploymentNeedsMachine(brokerOnly, platformTarget)
       && Boolean(props.actions?.createHosted)
       && (hostedNewProject !== null || (source?.repository != null && source.owner?.kind === 'account'
         && source.owner.accountId === props.lifetime?.scope.accountId))

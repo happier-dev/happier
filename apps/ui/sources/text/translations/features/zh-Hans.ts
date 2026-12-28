@@ -1606,6 +1606,7 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: '无法保存此令牌',
     homeTokensFailed: '无法读取已保存的令牌',
     onPlatformBodyHome: '先选择令牌，再选择一个已存在的项目。',
+    needsMachine: ({ platform }) => `在此 Home 上，${platform} 从你的某台 Machine 部署。请在此环境的设置中选择 Machine。`,
     grantWithdraw: '撤销访问权限',
     grantWithdrawBody: ({ platform }) => `在所有设备上关闭此 ${platform} 访问权限，包括你丢失的设备。在你重新连接 ${platform} 之前，部署将停止。`,
     grantWithdrawFailed: '无法撤销访问权限',

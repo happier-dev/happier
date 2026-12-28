@@ -1623,6 +1623,7 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'Dieser Token konnte nicht gespeichert werden',
     homeTokensFailed: 'Deine gespeicherten Tokens konnten nicht gelesen werden',
     onPlatformBodyHome: 'Wähle den Token, dann ein bereits vorhandenes Projekt.',
+    needsMachine: ({ platform }) => `${platform} deployt auf diesem Home von einem deiner Rechner aus. Wähle den Rechner in den Einstellungen dieser Umgebung.`,
     grantWithdraw: 'Zugriff entziehen',
     grantWithdrawBody: ({ platform }) => `Schaltet diesen ${platform}-Zugriff auf allen Geräten ab, auch auf einem verlorenen. Deployments stoppen, bis du ${platform} wieder verbindest.`,
     grantWithdrawFailed: 'Zugriff konnte nicht entzogen werden',

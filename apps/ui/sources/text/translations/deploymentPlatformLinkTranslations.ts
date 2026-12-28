@@ -154,6 +154,8 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   homeTokenSaveFailed: string;
   homeTokensFailed: string;
   onPlatformBodyHome: string;
+  /** An Environment without a Machine on a Home whose Broker doesn't take this platform. */
+  needsMachine: (params: { platform: string }) => string;
   /** A hosted grant Link's withdrawal from any signed-in device (Permissions → Platform access). */
   grantWithdraw: string;
   grantWithdrawBody: (params: { platform: string }) => string;
@@ -317,6 +319,7 @@ export const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'Couldn’t save this token',
     homeTokensFailed: 'Couldn’t read your saved tokens',
     onPlatformBodyHome: 'Pick the token, then a project that already exists.',
+    needsMachine: ({ platform }) => `On this Home, ${platform} deploys from one of your Machines. Choose the Machine in this environment’s settings.`,
     grantWithdraw: 'Withdraw access',
     grantWithdrawBody: ({ platform }) => `Turns off this ${platform} access on every device, including one you lost. Deploys stop until you connect ${platform} again.`,
     grantWithdrawFailed: 'Couldn’t withdraw access',

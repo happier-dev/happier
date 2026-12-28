@@ -1627,6 +1627,7 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: '無法儲存此權杖',
     homeTokensFailed: '無法讀取已儲存的權杖',
     onPlatformBodyHome: '先選擇權杖，再選擇一個已存在的專案。',
+    needsMachine: ({ platform }) => `在此 Home 上，${platform} 從你的某台 Machine 部署。請在此環境的設定中選擇 Machine。`,
     grantWithdraw: '撤銷存取權',
     grantWithdrawBody: ({ platform }) => `在所有裝置上關閉此 ${platform} 存取權，包括你遺失的裝置。在你重新連接 ${platform} 之前，部署將停止。`,
     grantWithdrawFailed: '無法撤銷存取權',

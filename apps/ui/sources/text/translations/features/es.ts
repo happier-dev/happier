@@ -1627,6 +1627,7 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'No se pudo guardar este token',
     homeTokensFailed: 'No se pudieron leer tus tokens guardados',
     onPlatformBodyHome: 'Elige el token y luego un proyecto que ya exista.',
+    needsMachine: ({ platform }) => `En este Home, ${platform} despliega desde una de tus Machines. Elige la Machine en los ajustes de este entorno.`,
     grantWithdraw: 'Retirar acceso',
     grantWithdrawBody: ({ platform }) => `Desactiva este acceso a ${platform} en todos los dispositivos, incluido uno que hayas perdido. Los despliegues se detienen hasta que vuelvas a conectar ${platform}.`,
     grantWithdrawFailed: 'No se pudo retirar el acceso',

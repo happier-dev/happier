@@ -1629,6 +1629,7 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'No s’ha pogut desar aquest token',
     homeTokensFailed: 'No s’han pogut llegir els teus tokens desats',
     onPlatformBodyHome: 'Tria el token i després un projecte que ja existeixi.',
+    needsMachine: ({ platform }) => `En aquest Home, ${platform} desplega des d’una de les teves Machines. Tria la Machine a la configuració d’aquest entorn.`,
     grantWithdraw: 'Retira l’accés',
     grantWithdrawBody: ({ platform }) => `Desactiva aquest accés a ${platform} a tots els dispositius, inclòs un que hagis perdut. Els desplegaments s’aturen fins que tornis a connectar ${platform}.`,
     grantWithdrawFailed: 'No s’ha pogut retirar l’accés',

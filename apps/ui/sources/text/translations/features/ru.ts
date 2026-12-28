@@ -1628,6 +1628,7 @@ const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'Не удалось сохранить этот токен',
     homeTokensFailed: 'Не удалось прочитать сохранённые токены',
     onPlatformBodyHome: 'Выберите токен, затем уже существующий проект.',
+    needsMachine: ({ platform }) => `На этом Home ${platform} развёртывает с одной из ваших Machines. Выберите Machine в настройках этого окружения.`,
     grantWithdraw: 'Отозвать доступ',
     grantWithdrawBody: ({ platform }) => `Отключает этот доступ к ${platform} на всех устройствах, включая потерянное. Развёртывания остановятся, пока вы снова не подключите ${platform}.`,
     grantWithdrawFailed: 'Не удалось отозвать доступ',

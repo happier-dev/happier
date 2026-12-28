@@ -80,9 +80,6 @@ import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
-import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
-import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { readPluginAccountAvailability, usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -99,6 +96,7 @@ import type { createDeploymentActions, DeploymentUiInspectPlatformTargetResult }
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { DeploymentPrivateVercelSheet } from './DeploymentPrivateVercelSheet';
+import { deploymentNeedsMachine, useDeploymentCustody } from './useDeploymentCustody';
 import { DeploymentPlatformEnrollmentRefusal, DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import {
   buildPlatformTargetDraft,
@@ -127,7 +125,6 @@ import { prepareInstalledVercelGrant, type InstalledVercelEnrollmentRefusal, typ
 import { loadAppConfig } from '@/sync/runtime/appConfig';
 import { DeploymentHostedCredentialField } from './DeploymentHostedCredentialField';
 
-const selectDeploymentCredentialCustody = (entry: AccountPlanEntry) => entry.data?.offers?.deploymentCredentialCustody ?? entry.deploymentCredentialCustody;
 
 type Actions = ReturnType<typeof createDeploymentActions>;
 type TargetMode = 'existing' | 'create' | 'createParent';
@@ -425,13 +422,7 @@ export function DeploymentPlatformTargetEditor(
     : targets.find((entry) => entry.key === targetKey) ?? targets[0] ?? null;
   const hosted = props.environment.controllerMachineId === null;
   const serverId = props.lifetime.scope.serverId;
-  const activeServer = getActiveServerSnapshot();
-  const activeHome = areServerProfileIdentifiersEquivalent(activeServer.serverId, serverId);
-  const profile = getServerProfileById(serverId);
-  const configuredHomeUrls = [profile?.canonicalServerUrl, profile?.serverUrl,
-    ...(activeHome ? [activeServer.serverUrl, activeServer.runtimeOrigin] : []),
-  ];
-  const cloudHome = configuredHomeUrls.some(url => typeof url === 'string' && isHappierCloudHomeOrigin(url));
+  const { activeHome, configuredHomeUrls, cloudHome, custody, brokerOnly } = useDeploymentCustody(serverId, hosted);
   const installedPin = React.useMemo(() => (cloudHome ? loadAppConfig().happierCloudBrokerPin : undefined), [cloudHome]);
   const grantPin = installedPin && configuredHomeUrls.some(url => {
     if (!url || !isHappierCloudHomeOrigin(url)) return false;
@@ -439,11 +430,9 @@ export function DeploymentPlatformTargetEditor(
   }) ? installedPin : null;
   const [installedGrant, setInstalledGrant] = React.useState<InstalledVercelGrant | null>(null);
   React.useEffect(() => () => installedGrant?.dispose(), [installedGrant]);
-  const custody = useAccountPlan(selectDeploymentCredentialCustody, { enabled: hosted && activeHome && !cloudHome });
   const brokerTarget = target !== null && requiresPrivateBrokerDeploymentCustodyV1(target.pluginId, target.targetKind);
-  // The client identifies Cloud by the configured endpoint, independently of the Home's offer.
-  const privateCustody = hosted && !installedGrant && (cloudHome || custody === 'broker'
-    || (brokerTarget && (!activeHome || custody !== 'home')));
+  const privateCustody = hosted && !installedGrant && (brokerOnly || (brokerTarget && (!activeHome || custody !== 'home')));
+  const needsMachine = hosted && deploymentNeedsMachine(brokerOnly, target);
   const { projectSourceId, newProject, id: environmentId } = props.environment;
   const privateDraftRefusal = privateCustody && newProject ? t('projects.widgets.sourceRequired') : null;
   // Create new makes the resource for an existing Environment here, or for the draft's Environment once it exists. The
@@ -1362,7 +1351,10 @@ export function DeploymentPlatformTargetEditor(
     setCursors({});
     resetFrom();
   });
-  const accountChooser = installedGrant || connectionNeeded || !target || (privateCustody && (!brokerTarget || !projectSourceId)) ? null : privateCustody && projectSourceId ? (
+  const accountChooser = needsMachine && target ? (
+    <SurfaceStateCard testID="project-deployments.platform.needsMachine" size="line" kind="unavailable"
+      title={t('projects.deployments.platformLink.needsMachine', { platform: target.title })} />
+  ) : installedGrant || connectionNeeded || !target || (privateCustody && (!brokerTarget || !projectSourceId)) ? null : privateCustody && projectSourceId ? (
       privateCheckUnavailable === null ? (
         <SectionActionButton testID="project-deployments.platform.private-inspection" icon="lock"
           disabled={busy !== null} title={privateCheck} onPress={() => {

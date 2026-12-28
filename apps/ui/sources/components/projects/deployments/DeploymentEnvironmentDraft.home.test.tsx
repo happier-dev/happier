@@ -70,8 +70,8 @@ const REPOSITORY = {
   protocol: 'https',
 } as const;
 
-async function openDraft(machines: readonly string[], options: Readonly<{ create?: boolean; pasted?: boolean; fresh?: boolean; discard?: Promise<void> }> = {}) {
-  const suffix = options.discard ? 'discard' : options.fresh ? 'fresh' : options.pasted ? 'pasted' : String(machines.length);
+async function openDraft(machines: readonly string[], options: Readonly<{ create?: boolean; pasted?: boolean; fresh?: boolean; discard?: Promise<void>; custody?: 'broker' }> = {}) {
+  const suffix = options.custody ? `broker-${machines.length}` : options.discard ? 'discard' : options.fresh ? 'fresh' : options.pasted ? 'pasted' : String(machines.length);
   const serverId = await homes.addHome({ name: 'Deploy from Home', serverUrl: `https://deploy-from-home-${suffix}.test`,
     accountId: 'alice', serverIdentityId: `srv_${'7'.repeat(32)}`, currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
@@ -81,7 +81,8 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest,
     activate: api => plugin.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
     accountLifetime: account.accountLifetime, publishProjection: true });
-  homes.answer(serverId, '/v1/account/plan', { body: PLAN });
+  homes.answer(serverId, '/v1/account/plan', { body: options.custody
+    ? { ...PLAN, offers: { ...PLAN.offers!, deploymentCredentialCustody: options.custody } } : PLAN });
   const sourceWrites: unknown[] = [];
   for (const route of ['POST /v1/projects/sources', 'PATCH /v1/projects/sources/source-app']) {
     homes.answer(serverId, route, { select: input => {
@@ -278,6 +279,26 @@ it.each([
     expect(view.sourceWrites).toHaveLength(0);
     if (pasted) expect(view.sourceReads).toBeGreaterThan(0);
     expect(machineRpc.call).not.toHaveBeenCalled();
+  } finally {
+    await view.dispose();
+  }
+});
+
+it.each([{ machines: [] }, { machines: ['runtime'] }])('deploys a platform the Broker does not take from a Machine only ($machines)', async ({ machines }) => {
+  machineRpc.call.mockReset();
+  const view = await openDraft(machines, { custody: 'broker' });
+  try {
+    if (machines.length === 0) {
+      await view.settle(() => expect(view.screen.findByTestId('project-deployments.draft.platformNeedsMachine')).not.toBeNull());
+      expect(view.frame().primary.disabled).toBe(true);
+    } else {
+      await view.settle(() => expect(view.editor()?.props.environment.controllerMachineId).toBe('runtime'));
+      expect(view.screen.findByTestId('project-deployments.draft.platformNeedsMachine')).toBeNull();
+      // The Home isn't offered as the place it deploys from.
+      expect(view.screen.getTextContent()).not.toContain('Fathom Cloud');
+    }
+    expect(view.screen.findAllByType(DeploymentHostedCredentialField)).toHaveLength(0);
+    expect(view.created).toHaveLength(0);
   } finally {
     await view.dispose();
   }

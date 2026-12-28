@@ -149,6 +149,8 @@ it.each(['ios', 'web'] as const)('keeps Cloud deploy credentials off Home on %s 
     try {
       // Wait until target declarations are onscreen, so an empty loading sheet cannot satisfy the refusal.
       await view.settle(() => expect(view.screen.getTextContent()).toContain('Beta runtime'));
+      // Only Vercel goes through the Broker: another platform says that it needs a Machine.
+      expect(view.screen.findByTestId('project-deployments.platform.needsMachine')).not.toBeNull();
       expect(view.screen.root.findAllByType(DeploymentHostedCredentialField)).toHaveLength(0);
       expect(homes.requests.filter(request => request.path.startsWith('/v1/account/saved-secrets/resources'))).toHaveLength(0);
       expect(view.optionReads).toHaveLength(0);
