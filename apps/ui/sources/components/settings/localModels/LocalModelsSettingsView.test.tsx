@@ -535,6 +535,7 @@ describe('LocalModelsSettingsView', () => {
 
     it.each([
         { name: 'failed', installState: 'error', lastError: 'Download interrupted', action: 'common.discard' },
+        { name: 'failed update', installState: 'installed', lastError: 'Download interrupted', action: 'common.remove' },
         { name: 'canceled', installState: 'error', lastError: DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR, action: 'common.discard' },
         { name: 'evicted', installState: 'installed', runtimeState: 'evicted', lastError: null, action: 'common.remove' },
     ] as const)('offers confirmed $action for a $name model on the chosen Machine', async ({

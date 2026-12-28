@@ -70,7 +70,7 @@ export type ModelCatalogRow = Readonly<{
   /** Whether an install, retry or update action is offered for this row. */
   canInstall: boolean;
   /** Whether a remove action is offered for this row. */
-  canRemove: boolean;
+  removal: 'common.remove' | 'common.discard' | null;
   /** Whether this installed pack can serve its conversation role (STT requires streaming). */
   canSetDefault: boolean;
   /** Exact daemon-projected consent review for an external plugin pack. */
@@ -236,8 +236,9 @@ export function buildModelCatalogRowsForKind(
         && (actionFailed
           ? actionError?.operation === 'install'
           : installed || state === 'not_installed' || isUnfinishedInstall(state)),
-      canRemove: installedByDaemon
-        || ((!actionFailed || actionError?.operation === 'install') && isUnfinishedInstall(resolved.state)),
+      removal: installedByDaemon ? 'common.remove'
+        : ((!actionFailed || actionError?.operation === 'install') && isUnfinishedInstall(resolved.state))
+          ? 'common.discard' : null,
       canSetDefault: !statusUnavailable && runtimeSupported && installed
         && (entry.kind === 'tts_sherpa' || entry.streamingCapable),
       licenseReview: status?.licenseReview ?? null,

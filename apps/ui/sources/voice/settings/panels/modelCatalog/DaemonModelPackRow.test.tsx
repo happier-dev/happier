@@ -130,7 +130,7 @@ describe('DaemonModelPackRow', () => {
             state: 'unknown', progress: null, lastError: null, loadedArtifactBytes: null,
             languages: null, archiveBytes: null, inUse: null,
             canSetDefault: false,
-            isDefault: false, canInstall: false, canRemove: false, licenseReview: null, sourcePluginId: null,
+            isDefault: false, canInstall: false, removal: null, licenseReview: null, sourcePluginId: null,
         };
         const screen = await renderScreen(
             <DaemonModelPackRow row={row} actionInFlight={false}
@@ -147,7 +147,7 @@ describe('DaemonModelPackRow', () => {
             packId: 'pack-missing', kind: 'stt_sherpa', displayName: 'Parakeet', model: 'parakeet',
             state: 'not_installed', progress: null, lastError: null, loadedArtifactBytes: null,
             languages: ['en'], archiveBytes: 487_170_055, inUse: null, canSetDefault: false,
-            isDefault: false, canInstall: true, canRemove: false, licenseReview: null, sourcePluginId: null,
+            isDefault: false, canInstall: true, removal: null, licenseReview: null, sourcePluginId: null,
         };
         const detailOf = async (row: ModelCatalogRow) => {
             const screen = await renderScreen(
@@ -185,13 +185,33 @@ describe('DaemonModelPackRow', () => {
         expect(tree.root.findAllByProps({ testID: `voice-model-install-${entry.packId}` }).length).toBeGreaterThan(0);
     });
 
+    it('offers Remove beside Retry when an update fails and the model is still installed', async () => {
+        const entry = listModelPackCatalogEntries('stt_sherpa')[0]!;
+        const row = buildModelCatalogRows({
+            statuses: [DaemonVoiceInferenceModelStatusSchema.parse({
+                packId: entry.packId, kind: entry.kind, model: entry.model, executionSupport: ['daemon'],
+                runtimeFamily: entry.runtimeFamily, runtimeSupported: true, installState: 'installed',
+                lastError: 'Download interrupted', updatedAtMs: 0,
+            })],
+            selectedSttPackId: null,
+            selectedTtsPackId: null,
+        }).stt.find((candidate) => candidate.packId === entry.packId)!;
+        const screen = await renderScreen(<DaemonModelPackRow row={row} actionInFlight={false}
+            onSetDefault={() => undefined} onInstall={() => undefined} onRemove={() => undefined} />);
+
+        expect(screen.findByTestId(`voice-model-remove-${entry.packId}`)?.props.accessibilityLabel)
+            .toBe(`${t('common.remove')}: ${row.displayName}`);
+        expect(screen.findByTestId(`voice-model-install-${entry.packId}`)?.props.accessibilityLabel)
+            .toBe(`${t('common.retry')}: ${row.displayName}`);
+    });
+
     it('keeps an accessible, enabled cancel action for the active install while other rows wait', async () => {
         const row: ModelCatalogRow = {
             packId: 'pack-active', kind: 'tts_sherpa', displayName: 'Active Pack', model: 'kokoro',
             state: 'downloading', progress: 0.5, lastError: null, loadedArtifactBytes: null,
             languages: null, archiveBytes: null, inUse: null,
             canSetDefault: false,
-            isDefault: false, canInstall: false, canRemove: false, licenseReview: null, sourcePluginId: null,
+            isDefault: false, canInstall: false, removal: null, licenseReview: null, sourcePluginId: null,
         };
         const waiting: ModelCatalogRow = { ...row, packId: 'pack-waiting', displayName: 'Waiting Pack', state: 'not_installed',
             progress: null, canInstall: true };
@@ -231,7 +251,7 @@ describe('DaemonModelPackRow', () => {
             isDefault: false,
             canSetDefault: true,
             canInstall: false,
-            canRemove: true,
+            removal: 'common.remove',
             licenseReview: null,
             sourcePluginId: null,
         };
@@ -288,7 +308,7 @@ describe('DaemonModelPackRow', () => {
             isDefault: true,
             canSetDefault: true,
             canInstall: false,
-            canRemove: true,
+            removal: 'common.remove',
             licenseReview: null,
             sourcePluginId: null,
         };

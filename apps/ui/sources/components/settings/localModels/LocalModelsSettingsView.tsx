@@ -456,7 +456,7 @@ function LocalModelItem(props: Readonly<{
     ) : undefined;
 
     const install = () => fireAndForget(props.onInstall(props.model), { tag: 'LocalModelItem.install' });
-    const download = !downloading && row.canInstall && (retrying || !row.canRemove) ? (
+    const download = !downloading && row.canInstall && (retrying || !row.removal) ? (
         <RoundButton
             testID={`${testID}-download`}
             size="small"
@@ -467,7 +467,7 @@ function LocalModelItem(props: Readonly<{
             onPress={install}
         />
     ) : undefined;
-    const more = !downloading && row.canRemove ? (
+    const more = !downloading && row.removal ? (
         <ItemRowActions
             title={t('localModels.more', { name: row.displayName })}
             overflowTriggerAccessibilityLabel={t('common.moreActionsFor', { title: row.displayName })}
@@ -489,7 +489,7 @@ function LocalModelItem(props: Readonly<{
                 }] : []),
                 {
                     id: 'remove',
-                    title: t(retrying ? 'common.discard' : 'common.remove'),
+                    title: t(row.removal),
                     icon: 'trash',
                     disabled: props.actionsDisabled,
                     onPress: () => fireAndForget(props.onRemove(props.model), { tag: 'LocalModelItem.remove' }),

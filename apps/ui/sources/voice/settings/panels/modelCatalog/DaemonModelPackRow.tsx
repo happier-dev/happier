@@ -33,11 +33,9 @@ export function DaemonModelPackRow(props: Readonly<{
     const { row } = props;
     const canPromoteToDefault = row.canSetDefault && !row.isDefault;
     const isUnsupported = row.state === 'unsupported';
-    const showRemove = row.canRemove;
     const installed = row.state === 'installed' || row.state === 'ready' || row.state === 'warming' || row.state === 'evicted';
-    const isDiscard = isUnfinishedInstall(row.state);
-    const actionLabel = isDiscard ? t('common.discard') : t('common.remove');
-    const installLabel = isDiscard ? t('common.retry')
+    const actionLabel = row.removal ? t(row.removal) : null;
+    const installLabel = isUnfinishedInstall(row.state) ? t('common.retry')
         : installed ? t('common.update') : t('settingsVoice.local.models.download');
 
     const install = (event?: { stopPropagation?: () => void }) => {
@@ -45,7 +43,7 @@ export function DaemonModelPackRow(props: Readonly<{
         if (props.actionsDisabled || props.actionInFlight) return;
         props.onInstall(row.packId);
     };
-    const removeButton = showRemove ? (
+    const removeButton = actionLabel ? (
         <IconButton
             testID={`voice-model-remove-${row.packId}`}
             accessibilityLabel={`${actionLabel}: ${row.displayName}`}
@@ -129,7 +127,7 @@ export function DaemonModelPackRow(props: Readonly<{
             subtitleLines={0}
             detail={value}
             rightElement={isUnknown ? undefined : rightElement}
-            rightElementOutsidePressable={showRemove || row.canInstall || props.actionInFlight}
+            rightElementOutsidePressable={row.removal !== null || row.canInstall || props.actionInFlight}
             onPress={onPress}
             // While another row's action holds the catalog this row waits; the active row keeps its Cancel live.
             disabled={props.actionsDisabled === true && !props.actionInFlight}

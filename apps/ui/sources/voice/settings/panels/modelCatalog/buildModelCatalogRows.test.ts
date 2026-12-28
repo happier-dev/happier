@@ -75,8 +75,8 @@ describe('buildModelCatalogRows', () => {
       status(batchId, { installState: 'installed' }),
       status(streamingId, { installState: 'installed' }),
     ], selectedSttPackId: null, selectedTtsPackId: null }).stt;
-    expect(rows.find(row => row.packId === batchId)).toMatchObject({ canRemove: true, canSetDefault: false });
-    expect(rows.find(row => row.packId === streamingId)).toMatchObject({ canRemove: true, canSetDefault: true });
+    expect(rows.find(row => row.packId === batchId)).toMatchObject({ removal: 'common.remove', canSetDefault: false });
+    expect(rows.find(row => row.packId === streamingId)).toMatchObject({ removal: 'common.remove', canSetDefault: true });
   });
 
   it('omits uninstalled packs whose runtime family the daemon does not support', () => {
@@ -105,7 +105,7 @@ describe('buildModelCatalogRows', () => {
     expect(installed).toMatchObject({
       state: 'unsupported',
       canInstall: false,
-      canRemove: true,
+      removal: 'common.remove',
     });
 
     const selected = buildModelCatalogRows({
@@ -117,7 +117,7 @@ describe('buildModelCatalogRows', () => {
       state: 'unsupported',
       isDefault: true,
       canInstall: false,
-      canRemove: false,
+      removal: null,
     });
   });
 
@@ -150,7 +150,7 @@ describe('buildModelCatalogRows', () => {
     expect(installed).toMatchObject({
       state: 'unsupported',
       canInstall: false,
-      canRemove: true,
+      removal: 'common.remove',
       isDefault: false,
     });
 
@@ -165,7 +165,7 @@ describe('buildModelCatalogRows', () => {
     expect(selected).toMatchObject({
       state: 'unsupported',
       canInstall: false,
-      canRemove: false,
+      removal: null,
       isDefault: true,
     });
   });
@@ -216,7 +216,7 @@ describe('buildModelCatalogRows', () => {
     for (const row of [...result.stt, ...result.tts]) {
       expect(row.state).toBe('not_installed');
       expect(row.canInstall).toBe(true);
-      expect(row.canRemove).toBe(false);
+      expect(row.removal).toBeNull();
     }
   });
 
@@ -236,7 +236,7 @@ describe('buildModelCatalogRows', () => {
     expect(row.state).toBe('downloading');
     expect(row.progress).toBe(0.42);
     expect(row.canInstall).toBe(false);
-    expect(row.canRemove).toBe(false);
+    expect(row.removal).toBeNull();
   });
 
   it('prefers readiness runtimeState over installed when the pack is loaded', () => {
@@ -252,7 +252,7 @@ describe('buildModelCatalogRows', () => {
     }).stt.find((candidate) => candidate.packId === sttPack)!;
     expect(ready.state).toBe('ready');
     expect(ready.loadedArtifactBytes).toBe(2048);
-    expect(ready.canRemove).toBe(true);
+    expect(ready.removal).toBe('common.remove');
 
     const warming = buildModelCatalogRows({
       statuses: [status(sttPack, { installState: 'installed', runtimeState: 'warming' })],
@@ -289,7 +289,7 @@ describe('buildModelCatalogRows', () => {
     expect(row.state).toBe('error');
     expect(row.lastError).toBe('boom');
     expect(row.canInstall).toBe(true);
-    expect(row.canRemove).toBe(true);
+    expect(row.removal).toBe('common.discard');
   });
 
   it('maps a requester-cancelled install to a stopped row that can be resumed or discarded', () => {
@@ -299,7 +299,7 @@ describe('buildModelCatalogRows', () => {
       selectedSttPackId: null,
       selectedTtsPackId: null,
     }).stt.find((candidate) => candidate.packId === sttPack)!;
-    expect(row).toMatchObject({ state: 'stopped', canInstall: true, canRemove: true });
+    expect(row).toMatchObject({ state: 'stopped', canInstall: true, removal: 'common.discard' });
   });
 
   it('keeps retry and remove available after a failed reinstall retains live bytes', () => {
@@ -318,7 +318,7 @@ describe('buildModelCatalogRows', () => {
       lastError: 'model_pack_sha256_mismatch',
       isDefault: true,
       canInstall: true,
-      canRemove: true,
+      removal: 'common.remove',
     });
   });
 
@@ -346,21 +346,21 @@ describe('buildModelCatalogRows', () => {
       lastError: 'previous_reinstall_failed',
       isDefault: false,
       canInstall: false,
-      canRemove: true,
+      removal: 'common.remove',
     });
     expect(neighbor).toMatchObject({
       isDefault: true,
       canInstall: true,
-      canRemove: false,
+      removal: null,
     });
   });
 
   it.each([
-    { installState: 'not_installed', lastError: null, canRemove: false },
-    { installState: 'error', lastError: 'inference_install_interrupted', canRemove: true },
-    { installState: 'installed', lastError: null, canRemove: true },
+    { installState: 'not_installed', lastError: null, removal: null },
+    { installState: 'error', lastError: 'inference_install_interrupted', removal: 'common.discard' },
+    { installState: 'installed', lastError: null, removal: 'common.remove' },
   ] as const)('keeps Retry after a failed install and offers removal only where useful ($installState)', ({
-    installState, lastError, canRemove,
+    installState, lastError, removal,
   }) => {
     const sttPack = listModelPackCatalogEntries('stt_sherpa')[0]!.packId;
     const row = buildModelCatalogRows({
@@ -373,7 +373,7 @@ describe('buildModelCatalogRows', () => {
     expect(row.state).toBe('error');
     expect(row.lastError).toBe('model loader failed');
     expect(row.canInstall).toBe(true);
-    expect(row.canRemove).toBe(canRemove);
+    expect(row.removal).toBe(removal);
   });
 
   it('maps every row to an uninstallable unknown state when the daemon status is unavailable', () => {
@@ -389,7 +389,7 @@ describe('buildModelCatalogRows', () => {
     for (const row of [...result.stt, ...result.tts]) {
       expect(row.state).toBe('unknown');
       expect(row.canInstall).toBe(false);
-      expect(row.canRemove).toBe(false);
+      expect(row.removal).toBeNull();
     }
   });
 
