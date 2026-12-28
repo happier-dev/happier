@@ -114,6 +114,9 @@ it.each(['vercel', 'cloudflare', 'cloudflare-denied', 'railway'] as const)('reso
             { status: platform === 'cloudflare-denied' ? 403 : 200 });
         if (parsed.pathname === '/v2/user') return Response.json({ user: { id: 'user-selected', username: 'Selected user' } });
         if (parsed.pathname === '/v2/teams') return Response.json({ teams: [{ id: 'team-selected', name: 'Selected team' }], pagination: { next: null } });
+        if (platform === 'vercel' && parsed.pathname === '/v10/projects') {
+            return Response.json({ error: { message: 'provider-private-detail' } }, { status: 403 });
+        }
         throw new Error('Unexpected provider endpoint');
     });
     await app.ready();
@@ -139,12 +142,12 @@ it.each(['vercel', 'cloudflare', 'cloudflare-denied', 'railway'] as const)('reso
         const purpose = selectedPlugin.manifest.contributes.actions?.find(action => action.id === localId)
             ?.connectedAccountPurposeBindings?.find(binding => binding.path === 'credentialRef')?.purpose;
         if (!purpose) throw new Error('Expected the Inspect Action to declare its Connected Account purpose');
+        const credentialPrincipal = { kind: 'account', accountId,
+            purpose: { consumer: { pluginId: selectedPlugin.manifest.id, localId }, purpose },
+            target: { kind: 'account', account } };
+        const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/project' };
         const draftInput = projectInputOptionsDependencies({ v: 1, serverId, environmentId: 'environment-options', expectedRevision: 1,
-            credentialRef: account, credentialPrincipal: { kind: 'account', accountId,
-                purpose: { consumer: { pluginId: selectedPlugin.manifest.id, localId }, purpose },
-                target: { kind: 'account', account } },
-            repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/project' },
-            machineId: 'machine-options' }, undefined, actionId);
+            credentialRef: account, credentialPrincipal, repository, machineId: 'machine-options' }, undefined, actionId);
         const context = { surface: 'ui' as const, serverId, serverIdentityId: serverId, runtimeAccountId: accountId, signal: lifetime.signal };
         const request = { actionId, fieldPath: platform === 'vercel' || railwayTarget ? 'providerAccountId' : 'providerIdentity.providerAccountId', draftInput };
         const result = await executor.execute('action.options.resolve', request, context);
@@ -190,6 +193,20 @@ it.each(['vercel', 'cloudflare', 'cloudflare-denied', 'railway'] as const)('reso
         expect(await executor.execute('action.options.resolve', { ...request, fieldPath: 'foreignField' }, context))
             .toMatchObject({ ok: false, errorCode: 'unavailable' });
         expect(requests).toHaveLength(readsBeforeMissingCredential);
+        const inspected = await mounted.registry.targetActionInvocations.invoke({
+            pluginId: selectedPlugin.manifest.id, localId, surface: 'plugin', approvalContext: context,
+            input: { v: 1, serverId, credentialRef: account, credentialPrincipal, repository,
+                providerAccountId: 'team-selected', projectId: 'project-selected',
+                providerEnvironment: { kind: 'native', selection: { kind: 'production' } } },
+        });
+        expect(requests.map(path => path.split('?')[0]), JSON.stringify(inspected)).toEqual(['/v10/projects']);
+        expect(inspected, JSON.stringify(inspected)).toMatchObject({
+            status: 'unavailable', code: 'deployment_access_denied', message: 'deployment_access_denied',
+            actionHandlerInvocation: 'notStarted',
+            data: { failureCause: { phase: 'deployment.provider', errorClass: 'Error', errorCode: null, httpStatus: 403 } },
+        });
+        expect(JSON.stringify(inspected)).not.toContain('provider-private-detail');
+        expect(JSON.stringify(inspected)).not.toContain('options-fixture-secret');
     } finally { lifetime.abort(); await mounted.dispose(); restoreHttp(); await app.close(); }
 });
 

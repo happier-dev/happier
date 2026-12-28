@@ -3147,9 +3147,13 @@ describe('buildTargetActionInvocationRegistry', () => {
         const contributes = registry({ pluginManifest });
         let invoked = 0;
         let options = [{ value: 'one', label: 'One' }];
+        let resourceFailure: PluginError | undefined;
         const target = buildRegistry({ contributes,
-            readRuntimeRegistry: () => ({ contributes, readUiResource: async () => ({ kind: 'config', digest: 'resource-fixture', contentType: 'application/json',
-                bytes: new TextEncoder().encode(JSON.stringify(options)) }) }),
+            readRuntimeRegistry: () => ({ contributes, readUiResource: async () => {
+                if (resourceFailure) throw resourceFailure;
+                return { kind: 'config', digest: 'resource-fixture', contentType: 'application/json',
+                    bytes: new TextEncoder().encode(JSON.stringify(options)) };
+            } }),
             targetRegistrations: [{ pluginId: 'acme.alpha', occurrenceId: '7',
                 registration: { family: 'actions', localId: 'run', value: async () => { invoked++; return { accepted: true }; } } }],
             targetActivationFacts: [fact()],
@@ -3164,6 +3168,17 @@ describe('buildTargetActionInvocationRegistry', () => {
         options = [];
         expect(await target.invoke({ pluginId: 'acme.alpha', localId: 'run', input: { repository: 'one' }, surface: 'cli' }))
             .toMatchObject({ status: 'invalid', code: 'input_type_option_invalid' });
+        expect(invoked).toBe(1);
+        const failureCause = { phase: 'repositories.list', errorClass: 'HttpStatusError', errorCode: null, httpStatus: 403 };
+        resourceFailure = new PluginError({
+            code: 'deployment_access_denied', message: 'Reconnect the selected account',
+            details: { repository: 'one' }, failureCause,
+        });
+        expect(await target.invoke({ pluginId: 'acme.alpha', localId: 'run', input: { repository: 'one' }, surface: 'cli' }))
+            .toMatchObject({
+                status: 'unavailable', code: 'deployment_access_denied', message: 'Reconnect the selected account',
+                data: { details: { repository: 'one' }, failureCause }, actionHandlerInvocation: 'notStarted',
+            });
         expect(invoked).toBe(1);
     });
 

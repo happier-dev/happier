@@ -498,7 +498,8 @@ export function createRegistryInputTypeDeps(runtime: Pick<ResolvedExecutablePlug
         } catch (error) {
           if (!isPluginError(error)) throw error;
           return { ok: false, errorCode: error.code, error: error.message,
-            ...(error.details === undefined ? {} : { details: error.details }) };
+            ...(error.details === undefined ? {} : { details: error.details }),
+            ...(error.data.failureCause === undefined ? {} : { failureCause: error.data.failureCause }) };
         }
         if (result.contentType !== 'application/json') {
           return { ok: false, errorCode: 'input_type_options_invalid', error: 'input_type_options_invalid' };

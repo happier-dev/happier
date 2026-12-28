@@ -654,7 +654,16 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                                 return parsed.success ? parsed.data : null;
                             },
                         });
-                        if (!resolved.ok) return { status: 'unavailable', code: resolved.errorCode, message: 'Input choices are unavailable' };
+                        if (!resolved.ok) {
+                            const details = StrictJsonValueSchema.safeParse(resolved.details);
+                            return {
+                                status: 'unavailable', code: resolved.errorCode, message: resolved.error,
+                                ...(details.success || resolved.failureCause !== undefined ? { data: {
+                                    ...(details.success ? { details: details.data } : {}),
+                                    ...(resolved.failureCause === undefined ? {} : { failureCause: resolved.failureCause }),
+                                } } : {}),
+                            };
+                        }
                         pages.push(...resolved.result);
                         cursor = resolved.nextCursor;
                         // A selected value may live beyond the first provider page. Stop once
