@@ -423,6 +423,7 @@ export function createGitHostingRepositoryPublishOperation(
                             cwd: request.cwd,
                             name: remoteName.remoteName,
                             fetchUrl: remoteUrl,
+                            pushUrl: null,
                         },
                     })
                     : await remoteAdd({

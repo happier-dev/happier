@@ -945,56 +945,76 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
                 cwd: '/workspace',
                 name: 'origin',
                 fetchUrl: repository.cloneUrl,
+                pushUrl: null,
             },
         });
         expect(remoteAdd).not.toHaveBeenCalled();
         expect(remotePublish).not.toHaveBeenCalled();
     });
 
-    it('sets an existing remote URL through real Git only when explicitly requested', async () => {
-        const workspace = mkdtempSync(join(tmpdir(), 'happier-git-hosting-publish-set-url-'));
-        const oldRemote = mkdtempSync(join(tmpdir(), 'happier-git-hosting-publish-old-remote-'));
-        const newRemote = mkdtempSync(join(tmpdir(), 'happier-git-hosting-publish-new-remote-'));
-        git(oldRemote, ['init', '--bare']);
-        git(newRemote, ['init', '--bare']);
-        git(workspace, ['init', '-b', 'main']);
-        git(workspace, ['remote', 'add', 'origin', oldRemote]);
+    it.each([
+        { scenario: 'one old push URL', oldPushRepositories: ['old.git'] },
+        { scenario: 'several old push URLs', oldPushRepositories: ['old.git', 'other.git'] },
+        { scenario: 'a pushInsteadOf rule', oldPushRepositories: ['old.git'], rewrite: true },
+        { scenario: 'no old push URL', oldPushRepositories: [] },
+    ])('publishes after replacing a remote with $scenario', async ({ oldPushRepositories, rewrite }) => {
+        const root = mkdtempSync(join(tmpdir(), 'happier-git-hosting-publish-destination-'));
+        const workspace = join(root, 'workspace');
+        const oldRemote = join(root, 'old.git');
+        const otherRemote = join(root, 'other.git');
+        const newRemote = join(root, 'selected.git');
+        const fetchUrl = rewrite ? join(root, 'fetch-only.git') : newRemote;
+        try {
+            for (const remote of new Set([oldRemote, otherRemote, newRemote, fetchUrl])) {
+                git(root, ['init', '--bare', remote]);
+            }
+            git(root, ['init', '-b', 'main', workspace]);
+            git(workspace, ['-c', 'user.name=Test User', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', 'Initial commit']);
+            git(workspace, ['remote', 'add', 'origin', oldRemote]);
+            for (const oldPushRepository of oldPushRepositories) {
+                git(workspace, ['config', '--add', 'remote.origin.pushurl', join(root, oldPushRepository)]);
+            }
+            const pushUrl = rewrite ? pathToFileURL(newRemote).href : newRemote;
+            if (rewrite) {
+                git(workspace, ['config', `url.${pushUrl}.pushInsteadOf`, fetchUrl]);
+            }
+            git(workspace, ['remote', 'add', 'other', oldRemote]);
+            git(workspace, ['config', 'remote.other.pushurl', otherRemote]);
+            const oldRefs = git(oldRemote, ['for-each-ref']);
+            const otherRefs = git(otherRemote, ['for-each-ref']);
 
-        const repositoryWithLocalRemote: ScmHostingRepositorySummary = {
-            ...repository,
-            cloneUrl: newRemote,
-        };
-        const operation = createGitHostingRepositoryPublishOperation({
-            registry: createRegistry({
-                createRepository: vi.fn(async () => repositoryWithLocalRemote),
-            }),
-        });
+            const operation = createGitHostingRepositoryPublishOperation({
+                registry: createRegistry({
+                    createRepository: async () => ({ ...repository, cloneUrl: fetchUrl }),
+                }),
+            });
+            const result = await publishWithRealGitRuntime(operation, {
+                context: makeContext(workspace),
+                request: publishRequest({
+                    cwd: '.',
+                    pushCurrentBranch: true,
+                    remoteConflictStrategy: 'set-url',
+                }),
+            });
 
-        const result = await publishWithRealGitRuntime(operation, {
-            context: {
-                cwd: workspace,
-                projectKey: `test:${workspace}`,
-                detection: {
-                    isRepo: true,
-                    rootPath: workspace,
-                    mode: '.git',
-                },
-            },
-            request: publishRequest({
-                cwd: '.',
-                remoteConflictStrategy: 'set-url',
-            }),
-        });
-
-        expect(result).toMatchObject({
-            success: true,
-            remote: {
-                name: 'origin',
-                fetchUrl: newRemote,
-            },
-            pushed: false,
-        });
-        expect(git(workspace, ['remote', 'get-url', 'origin'])).toBe(newRemote);
+            expect(git(oldRemote, ['for-each-ref'])).toBe(oldRefs);
+            expect(git(otherRemote, ['for-each-ref'])).toBe(otherRefs);
+            expect(result).toMatchObject({
+                success: true,
+                repository: { cloneUrl: fetchUrl },
+                remote: { name: 'origin', fetchUrl, pushUrl },
+                pushed: true,
+            });
+            expect(git(newRemote, ['rev-parse', 'refs/heads/main'])).toBe(git(workspace, ['rev-parse', 'HEAD']));
+            if (rewrite) {
+                expect(git(fetchUrl, ['for-each-ref'])).toBe('');
+            }
+            expect(git(workspace, ['remote', 'get-url', '--push', '--all', 'origin'])).toBe(pushUrl);
+            expect(gitExitStatus(workspace, ['config', '--get-all', 'remote.origin.pushurl'])).toBe(1);
+            expect(git(workspace, ['config', '--get', 'remote.other.pushurl'])).toBe(otherRemote);
+        } finally {
+            rmSync(root, { force: true, recursive: true });
+        }
     });
 
     it('fails a real Git existing remote conflict by default without rewriting the remote', async () => {
