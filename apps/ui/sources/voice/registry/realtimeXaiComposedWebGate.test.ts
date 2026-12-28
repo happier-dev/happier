@@ -345,6 +345,26 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     }
   });
 
+  it.each([
+    ['NotFoundError', 'mic_unavailable', 'retry'],
+    ['NotAllowedError', 'mic_permission_denied', 'open_settings'],
+  ] as const)('presents the PCM microphone recovery for %s', async (name, errorCode, errorRecoveryAction) => {
+    await environment.installSettings(false);
+    const composed = await environment.createRuntime();
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(new DOMException('Microphone unavailable', name));
+    try {
+      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null }).catch(error => {
+        expect(error).toMatchObject({ code: errorCode });
+      });
+      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({
+        status: 'error', errorCode, errorRecoveryAction,
+      });
+    } finally {
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
+    }
+  });
+
   it('runs approved SavedSecret through public activation, host PCM/WebSocket, and the canonical history carrier', async () => {
     await environment.installSettings(false);
     const patchSessionMetadata = vi.spyOn(sync, 'patchSessionMetadataWithRetry');

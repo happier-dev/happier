@@ -2900,6 +2900,27 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it.each([
+    ['NotFoundError', 'mic_unavailable', 'retry'],
+    ['NotAllowedError', 'mic_permission_denied', 'open_settings'],
+  ] as const)('presents the WebRTC microphone recovery for %s', async (name, errorCode, errorRecoveryAction) => {
+    const browser = installVoiceWebRtcBrowserBoundary();
+    const composed = await environment.createRuntime(browser);
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(new DOMException('Microphone unavailable', name));
+    try {
+      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null }).catch(error => {
+        expect(error).toMatchObject({ code: errorCode });
+      });
+      expect(composed.runtime.adapter.getSnapshot()).toMatchObject({
+        status: 'error', errorCode, errorRecoveryAction,
+      });
+    } finally {
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
+      browser.restore();
+    }
+  });
+
   it('declines a missing SavedSecret before microphone or WebRTC admission', async () => {
     removeOpenAiSavedSecret();
     const browser = installVoiceWebRtcBrowserBoundary();
