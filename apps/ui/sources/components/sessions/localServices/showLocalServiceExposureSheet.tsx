@@ -15,7 +15,8 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { t } from '@/text';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
-import { useActiveServerAccountScope, useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
+import { useMachine, useServerScopedMachine } from '@/sync/domains/state/storage';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { LocalServiceTemporaryAddressOffer } from '@/sync/domains/local/services/publicPreview/store';
 import {
     temporaryAddressProviderLabel,
@@ -141,6 +142,7 @@ type ExposureSheetProps = CustomModalInjectedProps & Readonly<{
     testIDPrefix: string;
     /** The Home whose people directory a people share picks from. */
     serverId?: string;
+    accountScope?: ServerAccountScope;
     onResolve: (decision: LocalServiceExposureDecision | null) => void;
 }>;
 
@@ -207,7 +209,7 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
     const [audience, setAudience] = React.useState<NonNullable<LocalServiceExposureDecision['audience']>>([]);
     const [ttlMs, setTtlMs] = React.useState<number>(() => ttlChoices[0]?.ttlMs ?? 0);
     const ttlChoice = ttlChoices.find((choice) => choice.ttlMs === ttlMs) ?? ttlChoices[0];
-    const scope = useActiveServerAccountScope(props.serverId);
+    const scope = props.accountScope;
     const machineName = useSheetMachineName(props.serverId, props.machineId);
 
     const canCommit = route === 'tailnet' ? tailnetOffer?.availability === 'available'
@@ -344,6 +346,7 @@ export async function showLocalServiceExposureSheet(params: Readonly<{
     homeRoute?: LocalServiceExposureHomeRoute;
     testIDPrefix?: string;
     serverId?: string;
+    accountScope?: ServerAccountScope;
 }>): Promise<LocalServiceExposureDecision | null> {
     const testIDPrefix = params.testIDPrefix ?? 'local-service-exposure-sheet';
     const deferred = createDeferredOnce<LocalServiceExposureDecision | null>();
@@ -361,6 +364,7 @@ export async function showLocalServiceExposureSheet(params: Readonly<{
             ...(params.homeRoute ? { homeRoute: params.homeRoute } : {}),
             testIDPrefix,
             ...(params.serverId ? { serverId: params.serverId } : {}),
+            ...(params.accountScope ? { accountScope: params.accountScope } : {}),
             onResolve: deferred.resolve,
         },
         onRequestClose: () => deferred.resolve(null),

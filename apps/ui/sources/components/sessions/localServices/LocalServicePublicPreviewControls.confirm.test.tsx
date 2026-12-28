@@ -13,7 +13,11 @@ import type {
 } from '@happier-dev/protocol/local/services/public/v1';
 
 import { pressTestInstanceAsync, renderScreen, renderWithAppProviders } from '@/dev/testkit';
-import type { IModal } from '@/modal/types';
+import type { CustomModalChromeConfig, IModal } from '@/modal/types';
+import { ShareSheet } from '@happier-dev/plugin-ui/components';
+import { act } from 'react-test-renderer';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     applyLocalServicePublicPreviewSnapshot,
     createLocalServicePublicPreviewState,
@@ -507,6 +511,63 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
             ]);
             expect(create).toHaveBeenCalledWith(target, { mode: 'secret_link', ttlMs: 600_000 });
         } finally { await result.unmount(); }
+    });
+
+    it('shares with a person from the background Service Home without switching Homes', async () => {
+        const home = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(home);
+        const focused = await home.addHome({ name: 'Focused', serverUrl: 'https://focused-preview.test',
+            accountId: 'owner-a', currentAccount: true });
+        const background = await home.addHome({ name: 'Services', serverUrl: 'https://background-preview.test',
+            accountId: 'owner-b', currentAccount: true, active: false });
+        const recipient = { kind: 'account', accountId: 'reader-b' } as const;
+        home.answer(background, 'GET /v1/user/search', { body: { users: [{
+            id: recipient.accountId, firstName: 'Reader B', lastName: null, username: 'reader_b',
+            avatar: null, bio: null, badges: [], status: 'none', publicKey: null,
+        }], nextCursor: null } });
+        const execute = vi.fn<FrontDoorRuntimeActionExecute>(async () => undefined);
+        const actions = createLocalServicePublicPreviewActions({ serverId: background, expectedAccountId: 'owner-b',
+            runtimeActionExecute: execute, copyToClipboard: async () => true });
+        const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            ...snapshot, policy: { ...snapshot.policy, allowedModes: ['people'] },
+        });
+        try {
+            const controls = await renderWithAppProviders(
+                <LocalServicePublicPreviewControls launchTargets={[target]} state={state} actions={actions} />,
+            );
+            try {
+                await findCreatePressable(controls).props.onPress();
+                const config = modalSpies.show.mock.calls.at(-1)?.[0];
+                if (!config) throw new Error('expected the Service exposure sheet');
+                const Sheet = config.component as React.ComponentType<Record<string, unknown>>;
+                const closeSheet = () => {};
+                function SheetWithChrome() {
+                    const [chrome, setChrome] = React.useState<CustomModalChromeConfig | null>(null);
+                    return <><Sheet {...config!.props} onClose={closeSheet} setChrome={setChrome} />
+                        {chrome?.kind === 'card' ? chrome.footer : null}</>;
+                }
+                const sheet = await renderScreen(<SheetWithChrome />);
+                try {
+                    const picker = sheet.tree.root.findAllByType(ShareSheet)[0];
+                    expect(picker).toBeDefined();
+                    const people = picker!.props.model.directory.sections.find(
+                        (section: { kind: string }) => section.kind === 'account');
+                    const rows = await people.resolveCandidates('reader_b', new AbortController().signal);
+                    expect(rows).toEqual([expect.objectContaining({ principal: expect.objectContaining({ ref: recipient }) })]);
+                    await act(async () => { picker!.props.actions.addPrincipal(rows[0].principal.ref); });
+                    await pressTestInstanceAsync(sheet.findByTestId(`local-service-exposure-sheet:${target.browserTarget.targetId}-commit`), 'Share');
+                    await vi.waitFor(() => expect(execute).toHaveBeenCalledWith(expect.objectContaining({
+                        actionId: 'localServices.publicPreview.create',
+                        input: expect.objectContaining({ mode: 'people', audience: [recipient] }),
+                        context: expect.objectContaining({ serverId: background, expectedAccountId: 'owner-b' }),
+                    })));
+                    expect(getActiveServerSnapshot().serverId).toBe(focused);
+                } finally {
+                    await sheet.unmount();
+                    config.onRequestClose?.();
+                }
+            } finally { await controls.unmount(); }
+        } finally { await home.reset(); }
     });
 
     it.each([

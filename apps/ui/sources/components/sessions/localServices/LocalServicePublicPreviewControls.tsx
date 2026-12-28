@@ -387,6 +387,7 @@ async function requestPublicLink(input: Readonly<{
         ...(input.homeRoute ? { homeRoute: input.homeRoute } : {}),
         testIDPrefix: `local-service-exposure-sheet:${target.targetKey}`,
         ...(input.actions.serverId ? { serverId: input.actions.serverId } : {}),
+        ...(input.actions.accountScope ? { accountScope: input.actions.accountScope } : {}),
     });
     if (!decision) return;
     await input.run({

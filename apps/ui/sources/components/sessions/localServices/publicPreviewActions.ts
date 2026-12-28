@@ -14,6 +14,7 @@ import {
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
 import { writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveLocalServiceBrowserTarget, type LocalServiceBrowserTargetResult } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 import { executeLocalServiceActionWithAdmission, type LocalServiceActionAdmission } from './localServiceActionAdmission';
 
@@ -30,6 +31,7 @@ export type LocalServicePublicPreviewCreateOptions = Readonly<Pick<DaemonLocalSe
 export type LocalServicePublicPreviewActions = Readonly<{
     /** Same Home used by the Action executor, including background-Home controls. */
     serverId?: string;
+    accountScope?: ServerAccountScope;
     /** Resolve the private preview through the same admitted registration used by Open. */
     preparePreview?: (target: LocalServiceLaunchTargetV1) => Promise<LocalServiceBrowserTargetResult>;
     create: (
@@ -140,6 +142,7 @@ export function createLocalServicePublicPreviewActions(
 
     return {
         serverId: normalizeNonEmptyString(input.serverId),
+        accountScope: createServerAccountScope(input.serverId, input.expectedAccountId) ?? undefined,
         async preparePreview(target) {
             if (!runtimeActionExecute || !isTargetInHome(target, input))
                 return { status: 'denied', reasonCode: 'browser_target_unavailable' };
