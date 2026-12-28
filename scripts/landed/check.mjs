@@ -371,7 +371,9 @@ export default async function* nodeReport(events) {
       if (!data.file) {
         yield JSON.stringify({ numTotalTestSuites: testResults.length, testResults, numFailedTests: data.counts.failed }) + '\n';
       } else if (!data.counts.cancelled) {
-        testResults.push({ name: data.file, status: data.success ? 'passed' : 'failed', assertionResults: cases.get(data.file) ?? [] });
+        const assertionResults = cases.get(data.file) ?? [];
+        testResults.push({ name: data.file, status: data.success ? 'passed' : 'failed', assertionResults });
+        if (data.success && assertionResults.length && assertionResults.every(({ status }) => status === 'passed')) yield ` ✓ ${data.file} (${assertionResults.length} tests) \n`; // as Vitest does
       }
       continue;
     }
@@ -570,9 +572,10 @@ export async function tests({ entry, sha, tell, quick }) {
     if (!report) {
       // The report comes at the end, but each file has its line: `✓ file (3 tests) 5ms`, with more in the brackets when a case failed or was skipped.
       const plain = output.replace(/\u001b\[[\d;]*m/gu, '');
-      const passed = new Set([...plain.matchAll(/^ *✓ (?:\|[^|]*\| )?(\S+) \(\d+ tests?\) /gmu)].map(([, file]) => posix.join(folder, file)));
-      for (const file of group) if (passed.has(file)) { seen.add(file); if (same(file)) delete entry.open[file]; }
-      group = group.filter(file => !passed.has(file));
+      const passed = new Set([...plain.matchAll(/^ *✓ (?:\|[^|]*\| )?(\S+) \(\d+ tests?\) /gmu)].map(([, file]) => file));
+      const passes = file => passed.has(posix.relative(folder, file)) || passed.values().some(path => path.endsWith(`/${file}`));
+      for (const file of group) if (passes(file)) { seen.add(file); if (same(file)) delete entry.open[file]; }
+      group = group.filter(file => !passes(file));
       const ended = Map.groupBy(group, file => plain.includes(` ${posix.relative(folder, file)} `));
       leave(ended.get(false) ?? [], reason, 'round');
       leave(ended.get(true) ?? [], `finished, but their run did not: ${reason}`, 'round');
