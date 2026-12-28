@@ -453,6 +453,11 @@ export type AgentAcpRuntimeDefinition = Readonly<{
       /** The host is running this turn on an Execution Run and owns its empty-answer decision. */
       isExecutionRun?: boolean;
     }>): PluginDiagnosticData | null;
+    /**
+     * Recognize one assistant chunk without a native message identifier as the Agent program's own notice.
+     * The host keeps it out of the answer and shows it as a separate message in a Session.
+     */
+    isOutputNotice?(text: string): boolean;
     /** Recognize one native error chunk that the host consumes as a failure when it is the entire final assistant segment of an end_turn answer. */
     projectOutputFailureNotice?(text: string): PluginDiagnosticData | null;
     /**

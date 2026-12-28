@@ -1520,6 +1520,12 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     switch (message.type) {
       case 'model-output': {
         const text = message.textDelta ?? message.fullText ?? '';
+        if (!message.messageId && sessionUpdates?.isOutputNotice?.(text)) {
+          if (!isRunInteraction) {
+            await dependencies.transcripts?.publishSessionEvent({ type: 'message', message: redactBugReportSensitiveText(text.trim()) });
+          }
+          return;
+        }
         if (text.trim()) turn.hasVisibleOutput = true;
         const notice = outputFailureCodec && text && !turn.assistantSegment.text
           ? projectAcpOutputFailureNotice(outputFailureCodec, text) : null;

@@ -6637,6 +6637,11 @@ Antigravity classifies a quota `refusal` in `projectOutputDiagnostic`, which
 receives the stop reason and assistant output together. The quota warning can
 supply a reset time even when the Agent has no local error record.
 
+`sessionUpdates.isOutputNotice` recognizes an assistant chunk without a native
+message identifier as the Agent program's own notice, for example Copilot's retry
+and warning lines. The host keeps it out of the answer that Runs and Workflows
+read, and a Session shows it as a separate message.
+
 ### Native ACP background replies (0.3 development)
 
 Grok names background reply chunks by native prompt ID. The optional

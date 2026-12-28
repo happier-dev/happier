@@ -10,7 +10,7 @@ import {
   presentExecutionRunResultFailure,
 } from '../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { withRecordedCopilotEngine } from './acp';
-import { createRunParentSession, startRun } from './host';
+import { createRunParentSession, openSession, startRun } from './host';
 
 const refusal = 'Error: Could not connect to local model provider at http://127.0.0.1:48862/v1. Check that the service is running and the port is correct.';
 const secret = 'fixture-provider-credential';
@@ -106,5 +106,37 @@ describe('Copilot terminal provider notices', () => {
         expect(observation).toMatchObject({ kind });
         if (kind === 'failed') expect(observation).not.toHaveProperty('result');
       } finally { await run.dispose(); }
+    }));
+
+  const estimate = 'Warning: No token count multiplier is known for Anthropic model "example-model". Token estimates will use the 1.0 fallback.';
+  const quoted = `${estimate} That is what it printed.`;
+
+  it.each([
+    { title: 'its own warning before the answer', chunks: [chunk(estimate), chunk('SLATE', 'native-model-answer')], answer: 'SLATE' },
+    { title: 'a recovered retry', chunks: [chunk(retry), chunk('SLATE', 'native-model-answer')], answer: 'SLATE' },
+    { title: 'an answer that quotes the warning', chunks: [chunk(quoted, 'native-model-answer')], answer: quoted },
+  ])('returns only the answer of a Run after $title', ({ chunks, answer }) =>
+    withRecordedCopilotEngine(() => [...chunks, { stopReason: 'end_turn' }])(async engine => {
+      const run = await startRun(engine, 'Name the stone.', { workflowRunId: 'workflow-copilot-notice' });
+      try {
+        await run.outcome();
+        const publicRun = run.readRun()!;
+        const observation = await observeWorkflowDetachedExecutionRunInput({
+          runId: publicRun.runId, localInputId: publicRun.inputTurns!.last!.inputIds[0]!, get: run.readRunResponse,
+        });
+        expect(observation).toMatchObject({ kind: 'completed', result: answer });
+      } finally { await run.dispose(); }
+    }));
+
+  it('keeps the warning beside the answer in a Session', () =>
+    withRecordedCopilotEngine(() => [chunk(estimate), chunk('SLATE', 'native-model-answer'), { stopReason: 'end_turn' }])(async engine => {
+      const conversation = await openSession(engine, 'Name the stone.');
+      try {
+        expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+        const texts = conversation.readTranscriptSources().rows.flatMap(row =>
+          row.role === 'agent' ? row.content.flatMap(item => item.type === 'text' ? [item.text] : []) : []);
+        expect(texts).toContain('SLATE');
+        expect(conversation.shown()).toContain(JSON.stringify(estimate).slice(1, -1));
+      } finally { await conversation.dispose(); }
     }));
 });

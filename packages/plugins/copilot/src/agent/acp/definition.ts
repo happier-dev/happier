@@ -112,6 +112,8 @@ export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
         || typeof description !== 'string' || typeof prompt !== 'string') return null;
       return { toolMetadata: { nativeSubagent: { kind: 'launch' } } };
     },
+    // Copilot tags model answers and prints its own progress and warnings as one untagged chunk each.
+    isOutputNotice: text => /^(?:Info|Warning): [^ \t\r\n]/.test(text),
     projectOutputDiagnostic(text, turn) {
       return projectCopilotOutputDiagnostic(text, undefined, turn?.hasNativeMessageId);
     },
