@@ -237,7 +237,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         {...(peopleComposition && rootStep.inputPlaceholder !== undefined ? { inputPlacement: 'field' as const, inputAside: <host.Button emphasis="secondary"
             label={host.text('shareSheet.invite')} testID={`${idPrefix}${adapter.namespace}-invite`} onPress={invite}
             loading={inviting} disabled={inviting} /> } : {})}
-        autoFocusInputOnWeb={presentation === 'compact'} autoFocusInputOnNative={false}
+        autoFocusInputOnWeb={!phone && presentation !== 'inline' && tab === 'people'} autoFocusInputOnNative={false}
         surface={presentation === 'inline' ? 'none' : undefined}
         bodyFooter={help || summary ? <>{help}{summary}</> : undefined}
         // A popover has no footer beside Done: its list keeps the note in view below the rows.
