@@ -484,8 +484,9 @@ function useAccountPopoverHomeRows(props: React.ComponentProps<typeof AccountPop
         };
 
         return props.targets.map((target): ActionListItem => {
+            // One view is chosen: a group, or the connected Home alone.
             const selected = target.kind === 'server'
-                ? areServerProfileIdentifiersEquivalent(target.serverId, props.activeServerId)
+                ? props.activeGroupId === null && areServerProfileIdentifiersEquivalent(target.serverId, props.activeServerId)
                 : target.groupId === props.activeGroupId;
             const label = labelFor(target);
             const profile = target.kind === 'server' ? serverById.get(target.serverId) ?? null : null;
