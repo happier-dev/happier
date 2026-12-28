@@ -704,27 +704,29 @@ async function exerciseGuestSecretQuestion(mode: 'plain' | 'e2ee', restoresAcces
       const {
         ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema, OTHER_COMPUTER_SIGN_IN_METHOD_V1,
       } = await import('@happier-dev/protocol/auth/accountSignIns');
-      const hasHomeSignIn = async () => {
+      const readHomeSignIn = async () => {
         const response = await fetchJson(new URL(ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, baseUrl).href, {
           method: 'POST', headers: { Authorization: `Bearer ${guest.auth.token}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({}),
         });
         expect(response.status).toBe(200);
-        return AccountSignInsListOutputSchema.parse(response.data).signIns.some(signIn =>
+        return AccountSignInsListOutputSchema.parse(response.data).signIns.find(signIn =>
           signIn.method === OTHER_COMPUTER_SIGN_IN_METHOD_V1 && signIn.machineId === machine.target.machineId);
       };
       const hasLocalSignIn = async () => (await readdir(join(machine.homeDir, 'requester-session-credentials'), { recursive: true }).catch(() => []))
         .some(name => name.endsWith(`session-${encodeURIComponent(sessionId)}.json`));
+      const originalHomeSignIn = mode === 'e2ee' ? await readHomeSignIn() : undefined;
       if (mode === 'e2ee') {
         expect(await hasLocalSignIn()).toBe(true);
-        expect(await hasHomeSignIn()).toBe(true);
+        expect(originalHomeSignIn).toBeDefined();
       }
       await setAccess('restricted');
       await waitFor(async () => !(await fetchSessionV2(baseUrl, guest.auth.token, sessionId)).active,
         { timeoutMs: 65_000, context: 'the original runner ends after its last answer' });
       if (mode === 'e2ee') {
-        await waitFor(async () => !(await hasLocalSignIn()) && !(await hasHomeSignIn()),
-          { timeoutMs: 90_000, context: 'the original guest sign-in is gone from the computer and Home' });
+        await waitFor(async () => !(await hasLocalSignIn()),
+          { timeoutMs: 90_000, context: 'the original guest credential is gone from the computer' });
+        expect((await readHomeSignIn())?.id).toBe(originalHomeSignIn?.id);
         // Keep the computer offline so the messages are still waiting when Full returns.
         await machine.daemon.stop();
       }

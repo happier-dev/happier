@@ -68,8 +68,8 @@ afterAll(async () => { await harness?.close(); });
 async function createGuestJourney(accessClass: 'full' | 'restricted', options: Readonly<{ shared?: false; starter?: 'guest' | 'owner' }> = {}) {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const guest = options.starter === 'owner' ? owner : await db.account.create({ data: { encryptionMode: 'plain' } });
-    const keys = nacl.sign.keyPair();
-    const installationId = randomUUID();
+    let keys = nacl.sign.keyPair();
+    let installationId = randomUUID();
     const machineId = randomUUID();
     await db.machine.create({ data: { id: machineId, accountId: owner.id, accessClass, active: true, lastActiveAt: new Date(),
         installationId, installationPublicKey: keys.publicKey, installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey),
@@ -170,7 +170,14 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
             machineSignature: signExternalActionMachineRpcRequestV1({ ...effect, ...request, authorizationToken: signed.token,
                 event: SOCKET_RPC_EVENTS.CALL, privateKey: keys.secretKey }) }, request);
     };
-    return { app, hand, spend, owner, guest, machineId, received, createKey, start, installed, sign, machineBearer, readGrants, bear, signedStart };
+    const replaceInstallation = async () => {
+        keys = nacl.sign.keyPair();
+        installationId = randomUUID();
+        await db.machine.update({ where: { id: machineId }, data: { installationId, installationPublicKey: keys.publicKey,
+            installationXWingPublicKey: installationXWingPublicKeyFixture(keys.publicKey) } });
+    };
+    return { app, hand, spend, owner, guest, machineId, received, createKey, start, installed, sign, machineBearer, readGrants, bear,
+        signedStart, replaceInstallation };
 }
 
 it.each(['full', 'restricted'] as const)("starts a person's Session on a %s computer shared with them by their own API key", async accessClass => {
@@ -757,7 +764,8 @@ it.each([
     } finally { await j.app.close(); }
 });
 
-it('reopens the exact plain guest Session born under Restricted after Full is lowered again', async () => {
+it.each(['grant changes', 'older work sign-in', 'new publisher generation', 'replacement installation'] as const)(
+    'reads the exact signed guest Session with %s', async change => {
     const j = await createGuestJourney('full');
     try {
         const grant = { actorAccountId: j.owner.id, machineId: j.machineId,
@@ -769,15 +777,19 @@ it('reopens the exact plain guest Session born under Restricted after Full is lo
         await setAccess('restricted');
         const bearer = await auth.createToken(j.guest.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const machineBearer = await j.machineBearer();
-        const minted = await j.app.inject({
+        const mint = async () => j.app.inject({
             method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
             headers: { authorization: `Bearer ${bearer}` },
             payload: { v: 1, machineId: j.machineId, envelope: { v: 1, requestId: randomUUID(),
                 target: { kind: 'machine', machineId: j.machineId }, input: { directory: { kind: 'path', path: '/workspace' },
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } },
         });
-        expect(minted.statusCode, minted.body).toBe(200);
-        const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, ...minted.json() });
+        const readProof = async () => {
+            const minted = await mint();
+            expect(minted.statusCode, minted.body).toBe(200);
+            return ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, ...minted.json() });
+        };
+        const signed = await readProof();
         expect(signed.binding).toMatchObject({ accountEncryptionMode: 'plain', authentication: { kind: 'account' }, restrictedTarget: true });
         expect(signed.binding.sealsRequesterSignIn).toBeUndefined();
         const workSignInId = (await auth.verifyExternalActionExecutionAuthorizationClaims(signed.token))?.requesterSignInId;
@@ -799,13 +811,41 @@ it('reopens the exact plain guest Session born under Restricted after Full is lo
             });
             expect(published.statusCode, published.body).toBe(200);
         }
-        const read = (id: string) => {
+        const read = (id: string, proof = signed, headers?: ReturnType<typeof j.sign>) => {
             const url = `/v2/sessions/${id}`;
             return j.app.inject({ method: 'GET', url, headers: { ...currentAccountStoredContentCompatibilityHeaders,
-                authorization: `Bearer ${machineBearer}`, ...j.sign(signed, 'GET', url) } });
+                authorization: `Bearer ${machineBearer}`, ...(headers ?? j.sign(proof, 'GET', url)) } });
         };
         const initial = await read(sessionId);
         expect(initial.statusCode, initial.body).toBe(200);
+
+        if (change === 'older work sign-in') {
+            await db.accountSignIn.update({ where: { id: workSignInId }, data: {
+                createdAt: new Date(Date.now() - 3 * 60_000),
+            } });
+            expect((await read(sessionId)).statusCode).toBe(200);
+            const nextProof = await readProof();
+            const nextBirth = await j.bear(nextProof);
+            expect(nextBirth.statusCode, nextBirth.body).toBe(200);
+            expect((await read(nextBirth.json().session.id, nextProof)).statusCode).toBe(200);
+            return;
+        }
+        if (change === 'new publisher generation') {
+            // The publisher owns this persisted generation. Vary only that fact at the signed HTTP boundary.
+            await db.session.update({ where: { id: sessionId }, data: { publisherGeneration: { increment: 1 } } });
+            expect((await read(sessionId)).statusCode).toBe(200);
+            return;
+        }
+        if (change === 'replacement installation') {
+            const oldRequest = j.sign(signed, 'GET', `/v2/sessions/${sessionId}`);
+            await j.replaceInstallation();
+            expect((await read(sessionId, signed, oldRequest)).statusCode).toBe(403);
+            const nextProof = await readProof();
+            const nextBirth = await j.bear(nextProof);
+            expect(nextBirth.statusCode, nextBirth.body).toBe(200);
+            expect((await read(nextBirth.json().session.id, nextProof)).statusCode).toBe(200);
+            return;
+        }
 
         await setAccess('full');
         await setAccess('restricted');

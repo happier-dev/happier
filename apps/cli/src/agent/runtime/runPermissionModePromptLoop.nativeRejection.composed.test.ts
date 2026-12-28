@@ -38,6 +38,8 @@ import { createSessionModelTransitionCoordinator, mapRuntimeConfigUpdateOutcomeT
     type AuthorizedSessionModelTransitionTarget } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import { createSessionProviderInputConsumer } from './session/input/sessionProviderInputConsumer';
 import { createSessionProviderInputConsumerSessionAdapter } from './waitForNextPermissionModeMessage';
+import { createSessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
+import { WITHHELD_SESSION_ACCOUNT } from './lifecycle/withheldSessionAccount';
 
 function createReplacementProviderHandoff(
     selection: Readonly<{ agentTargetKey: string; providerConnectionId: string; modelId: string }>,
@@ -348,17 +350,56 @@ describe('native prompt loop non-admission recovery', () => {
         }
     });
 
-    it.each(['typed_open', 'uncoded_open', 'dispose'] as const)('settles a failed native replacement and reopens only when the next input arrives (%s)', async failure => {
+    it.each(['typed_open', 'uncoded_open', 'dispose', 'restarted_daemon_owner', 'restarted_daemon_guest'] as const)(
+        'settles a failed native replacement and reopens only when the next input arrives (%s)', failure => runInHostedSessionScope({
+            environment: failure === 'restarted_daemon_guest'
+                ? { HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: WITHHELD_SESSION_ACCOUNT } : {},
+        }, async () => {
+        const restartedDaemon = failure === 'restarted_daemon_owner' || failure === 'restarted_daemon_guest';
+        const guest = failure === 'restarted_daemon_guest';
         const abort = new AbortController();
         const agentId = 'acme-replacement-recovery';
         const contributions = createExternalContributionFixtures(agentId);
-        const queue = new MessageQueue2<{ permissionMode: PermissionMode }, PermissionModeQueuedPrompt>(mode => mode.permissionMode,
+        const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(mode => mode.permissionMode,
             { batcher: combinePermissionModeQueuedPrompts });
         const session = createMutableApiSessionClientFixture({ sessionId: 'replacement-recovery',
             metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }), overrides: {
+                getProjectKey: () => null,
                 enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: false }),
                 enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: false }),
             } });
+        const credentials = guest ? sessionKeyCredentials(session.sessionId)
+            : { token: 'synthetic', encryption: { type: 'legacy' as const, secret: new Uint8Array([1, 2, 3]) } };
+        let daemonAvailable = true;
+        const unavailable = new PluginError({ code: 'context_source_unavailable', retryable: true });
+        const rejectUnexpectedDaemonCall = async (): Promise<never> => { throw new Error('Unexpected daemon operation'); };
+        const preparePlan = createSessionPromptPlanResolver({
+            opts: { credentials, agentSessionStartupInstructionsV1: {
+                v: 1, id: 'happier.coding_session_plan', revision: 1, instructions: 'INITIAL_PLAN',
+            } },
+            session, agentId, machineId: 'machine', directory: '/tmp/replacement-recovery',
+            readNativeSessionId: () => 'retained-native-conversation', memoryRecallGuidanceEnabled: false,
+            accountWithheld: guest,
+            // Only the daemon IPC peer changes. The coding plan and the surviving native host are real.
+            daemonBridge: {
+                resolvePrompt: async () => {
+                    if (!daemonAvailable) throw unavailable;
+                    return { kind: 'prompt', promptAssetBlocks: [], toolPromptContributions: [] };
+                },
+                readAdmittedFacts: async demand => {
+                    if (!daemonAvailable || demand.kind !== 'session_prompt_sources') throw unavailable;
+                    return { kind: 'session_prompt_sources', project: null,
+                        sources: { status: 'ready', inheritedBlocks: [], sessionBlocks: [], incomplete: false } };
+                },
+                resolveAgentComposition: rejectUnexpectedDaemonCall,
+                resolveComposerReference: rejectUnexpectedDaemonCall,
+                resolveComposerAttachment: rejectUnexpectedDaemonCall,
+                afterComposerAttachmentMessageAccepted: rejectUnexpectedDaemonCall,
+                transformAgentContext: rejectUnexpectedDaemonCall,
+                transformSessionInput: rejectUnexpectedDaemonCall,
+                transformAgentRequest: rejectUnexpectedDaemonCall,
+            },
+        });
         const permissionHandler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[ReplacementRecovery]' });
         const completed: string[] = [];
         const failures: unknown[] = [];
@@ -371,13 +412,14 @@ describe('native prompt loop non-admission recovery', () => {
                 startupInstructions: { versions: [1], revisionChanges: 'resume' } },
             // External native Agent boundary. The replacement's first open
             // refuses; no prompt or host lifecycle owner is substituted.
-            runtime: { sessions: { open: async (_request, context) => {
-                if (++opens === 2 && failure !== 'dispose') {
+            runtime: { sessions: { open: async (request, context) => {
+                if (++opens === 2 && failure !== 'dispose' && !restartedDaemon) {
                     if (failure === 'uncoded_open') throw new Error('Native replacement open failed');
                     throw new PluginError({ code: 'agent_startup_failed', retryable: false,
                         details: { failureCause: { phase: 'client_start', providerErrorCode: 'native_reopen_refused' } },
                     });
                 }
+                if (restartedDaemon && opens > 1) expect(request).toMatchObject({ kind: 'resume' });
                 let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
                 let sequence = 0;
                 return {
@@ -401,7 +443,7 @@ describe('native prompt loop non-admission recovery', () => {
                 };
             } } },
             sessionInput: buildPluginSessionBindingInput({
-                credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+                credentials,
                 directory: '/tmp/replacement-recovery',
             }),
         });
@@ -409,7 +451,7 @@ describe('native prompt loop non-admission recovery', () => {
         const created = await plan.config.createSessionRuntime({ directory: '/tmp/replacement-recovery', metadata: {}, machineId: 'machine',
             session, transcriptSession: session, messageBuffer: {}, mcpServers: {}, permissionHandler, getPermissionMode: () => 'default',
             setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
-            resolveFreshSessionSystemPrompt: async () => 'INITIAL_PLAN',
+            resolveFreshSessionSystemPrompt: restartedDaemon ? preparePlan : async () => 'INITIAL_PLAN',
         } as never);
         const initialPlan = created.operations.readSessionStartupInstructions?.()?.instructions;
         expect(initialPlan).toBeTruthy();
@@ -431,11 +473,14 @@ describe('native prompt loop non-admission recovery', () => {
                 keepAlive() {}, setThinking() {}, sendReady() {
                     if (++ready === 1) {
                         requestedPlan = 'CHANGED_PLAN';
-                        queue.push({ text: 'failed', localId: 'failed' }, { permissionMode: 'default' });
+                        if (restartedDaemon) daemonAvailable = false;
+                        queue.push({ text: 'failed', localId: 'failed' }, { permissionMode: 'default',
+                            ...(restartedDaemon ? { appendSystemPrompt: 'CHANGED_PLAN' } : {}) });
                     } else if (ready === 2) {
                         // The original input has settled visibly. No automatic
                         // retry occurs before this independently submitted input.
-                        expect(opens).toBe(failure === 'dispose' ? 1 : 2);
+                        expect(opens).toBe(failure === 'dispose' || restartedDaemon ? 1 : 2);
+                        daemonAvailable = true;
                         expect(failures).toHaveLength(1);
                         requestedPlan = initialPlan;
                         queue.push({ text: 'later', localId: 'later' }, { permissionMode: 'default' });
@@ -443,10 +488,16 @@ describe('native prompt loop non-admission recovery', () => {
                 },
                 currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
                 formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
-                resolveFreshSessionSystemPrompt: async () => requestedPlan,
+                resolveFreshSessionSystemPrompt: restartedDaemon ? preparePlan : async () => requestedPlan,
                 readSessionPromptPlanDeliveryState: () => ({ startupInstructionsSupported: true, revisionChanges: 'resume' }),
                 onPromptFailure: async error => { failures.push(error); },
             });
+            if (restartedDaemon) {
+                expect(failures).toEqual([expect.objectContaining({ code: 'context_source_unavailable' })]);
+                expect(completed).toEqual(['first', 'later']);
+                expect(opens).toBe(2);
+                return;
+            }
             expect(completed).toEqual(['first', 'later']);
             expect(failures).toEqual([expect.objectContaining({ code: 'agent_startup_failed',
                 details: expect.objectContaining({ failureCause: expect.objectContaining({
@@ -455,7 +506,7 @@ describe('native prompt loop non-admission recovery', () => {
                 }) }) })]);
             expect(opens).toBe(failure === 'dispose' ? 2 : 3);
         } finally { abort.abort(); await created.operations.resetOrDisposeRuntime(); }
-    });
+    }));
 
     it.each([
         { selection: 'armed', failure: 'open', proofPublication: 'available' },

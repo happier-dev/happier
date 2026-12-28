@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
+import { AgentSessionStartupInstructionsV1Schema, type AgentSessionStartupInstructionsV1 } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import { validatePluginHookPayloadV1 } from '@happier-dev/protocol/plugins/hooks';
 import { ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
 import { formatSessionModelTransitionFailureCode } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
@@ -1015,8 +1015,10 @@ export async function runPermissionModePromptLoop(opts: {
     runtimeNeedsBindingRecovery = false;
   };
 
-  const reopenRuntimeForRecovery = async (admittedPermissionMode: PermissionMode): Promise<void> => {
-    const startupInstructions = opts.runtime.readSessionStartupInstructions?.();
+  const reopenRuntimeForRecovery = async (
+    admittedPermissionMode: PermissionMode,
+    startupInstructions?: AgentSessionStartupInstructionsV1 | null,
+  ): Promise<void> => {
     const intent = readReopenIntent();
     await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode,
       ...(intent.kind === 'resume' && startupInstructions ? { startupInstructions } : {}) }, 'runtime_recovery');
@@ -1417,7 +1419,7 @@ export async function runPermissionModePromptLoop(opts: {
       if (refusedPreparation) throw refusedPreparation.error;
       if (reopensRuntimeForRecovery()) {
         // A failed replacement can leave the previous native lifetime closed.
-        // Reopen for new input with fresh Provider binding admission.
+        // Reopen for the new input with current startup instructions and Provider binding admission.
         await reopenRuntimeForRecovery(message.mode.permissionMode);
         pendingSessionSystemPromptDelivery = null;
       }
@@ -2115,7 +2117,7 @@ export async function runPermissionModePromptLoop(opts: {
           stopActiveTurnPendingPump();
           beganTurn = false;
           inputAbortSignal.throwIfAborted();
-          await reopenRuntimeForRecovery(message.mode.permissionMode);
+          await reopenRuntimeForRecovery(message.mode.permissionMode, opts.runtime.readSessionStartupInstructions?.());
           inputAbortSignal.throwIfAborted();
           await applyMessagePermissionMode();
           opts.runtime.beginTurnLifecycle();
