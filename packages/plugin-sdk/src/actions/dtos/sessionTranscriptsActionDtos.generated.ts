@@ -369,7 +369,7 @@ export type SessionTranscriptsActionResultById = {
                 sessionTurnProgressV1?: undefined | {
                     turnId: string;
                     phase: 'retrying';
-                    reason: 'connection_failed' | 'rate_limited' | 'server_error' | 'unknown';
+                    reason: 'authentication_required' | 'connection_failed' | 'rate_limited' | 'server_error' | 'unknown';
                     attempt?: number | undefined;
                 };
                 teamShareStatementV1?: undefined | {
