@@ -655,8 +655,15 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     ? overallPeak : undefined;
   // The peak's figure, when one stands on its bar; the scale's top never says the same figure beside it (R7).
   const peakText = props.showPeakValue && labelPeak && labelPeak.total > 0 ? format(labelPeak.total) : null;
-  const barGap = props.barGap ?? HAPPIER_DATA_METRICS.barGapPx;
-  const barSlotWidth = props.barSlotWidth ?? Math.max(0, plotWidth - (props.barLeadingInset ?? 0) * 2 - barGap * Math.max(0, geometry.buckets.length - 1)) / Math.max(1, geometry.buckets.length);
+  const barWidth = Math.max(0, plotWidth - (props.barLeadingInset ?? 0) * 2);
+  const barCount = geometry.buckets.length;
+  const barGaps = Math.max(0, barCount - 1);
+  const preferredBarGap = props.barGap ?? HAPPIER_DATA_METRICS.barGapPx;
+  // Shrink the gaps before shrinking a bucket below one layout pixel.
+  const barGap = props.barSlotWidth === undefined && barGaps > 0
+    ? Math.min(preferredBarGap, Math.max(0, barWidth - barCount) / barGaps)
+    : preferredBarGap;
+  const barSlotWidth = props.barSlotWidth ?? Math.max(0, barWidth - barGap * barGaps) / Math.max(1, barCount);
   const nativeDense = !props.renderBucket && !inline && nativeTarget !== undefined && geometry.buckets.length > 0
     && (height < nativeTarget || geometry.buckets.some((_, index) => (props.variant === 'bar' ? barSlotWidth : geometry.hitRangeAt(index).width) < nativeTarget));
   const selectByKey = (index: number, key: string) => {

@@ -35,9 +35,49 @@ installWebLayoutBridge();
 
 const { ProductAnalyticsSpecimen } =
   await import('@/components/dev/deployments/ProductAnalyticsSpecimen');
+const { ProductTrendChart } = await import('./ProductTrendChart');
 const { ModalProvider } = await import('@/modal');
 const { PRODUCT_ANALYTICS_NOW } = await import('@/dev/testkit/fixtures/productAnalyticsFixtures');
 const { AppPresentationPlatformProvider } = await import('@/components/ui/presentation/AppPresentationPlatformProvider');
+
+it.each([
+  { width: 324, vsPrevious: false },
+  { width: 324, vsPrevious: true },
+  { width: 784, vsPrevious: false },
+  { width: 784, vsPrevious: true },
+])('fits 168 visible current bars at $width px (comparison $vsPrevious)', async ({ width, vsPrevious }) => {
+  const hour = 3_600_000;
+  const now = Math.floor(PRODUCT_ANALYTICS_NOW / hour) * hour;
+  const values = { visitors: 4, visits: 4, pageviews: 4, bounceRate: 0.25, conversionRate: 0.25 };
+  const trend = Array.from({ length: 168 }, (_, index) => ({
+    at: now - (168 - index) * hour,
+    values,
+    previous: values,
+  }));
+  const host = document.createElement('div');
+  host.style.width = `${width}px`;
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(
+      <AppPresentationPlatformProvider><ModalProvider>
+        <ProductTrendChart metric="visitors" trend={trend} reading={false} bucketMs={hour}
+          markers={[]} form="bar" onFormChange={() => {}} vsPrevious={vsPrevious}
+          onVsPreviousChange={() => {}} impact={null} onPressRelease={() => {}} onCloseImpact={() => {}}
+          offlineSince={null} now={now} locale="en" phone={width === 324} testID="dense" />
+      </ModalProvider></AppPresentationPlatformProvider>,
+    ));
+    const layout = await measureWebLayout(host, {
+      viewport: { width, height: 600 }, settle: (replay) => act(replay),
+    });
+    const bars = trend.map((_, index) => layout.rect(`dense.chart-bar-${index}-0`));
+    expect(Math.min(...bars.map(bar => bar.width))).toBeGreaterThan(0);
+    expect(bars.at(-1)!.right).toBeLessThanOrEqual(layout.rect('dense.chart').right);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
 
 /** `PRODUCT_ANALYTICS_SHOTS=<dir>` keeps each measured frame as visual evidence beside the lab's. */
 const shot = (name: string) =>
