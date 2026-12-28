@@ -1,5 +1,6 @@
 import { lazyZodSchema, lazyDefinition } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { readRecord } from '../inputs/inputRecords.js';
 
 import { SecretStringV1Schema } from '../crypto/settingsSecretStringSchemasV1.js';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1 } from '../generated/agents/bundledAgentIdentitiesV1.js';
@@ -338,6 +339,21 @@ export const MemorySettingsV1Schema = lazyZodSchema(() => (<I extends z.core.$Zo
 
 export type MemorySettingsV1 = z.infer<typeof MemorySettingsV1Schema>;
 
+// Validate replacement input before the stored-settings reader can fall back to defaults.
+export const MemorySettingsReplacementV1Schema = lazyZodSchema(() => z.pipe(
+  z.transform((raw, ctx) => {
+    const { custom } = readRecord(readRecord(raw).embeddings);
+    if (custom != null) {
+      const provider = MemoryEmbeddingsCustomConfigSchema.safeParse(custom);
+      for (const issue of provider.error?.issues ?? []) {
+        ctx.issues.push({ code: 'custom', input: custom, path: ['embeddings', 'custom', ...issue.path], message: issue.message });
+      }
+    }
+    return raw;
+  }),
+  MemorySettingsV1Schema,
+));
+
 // The patch omits the full document's required `v`, so earlier daemons refuse it
 // without treating it as a replacement. `inherit` is an explicit removal on the wire.
 export const MemoryHintRunnerPatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -349,7 +365,7 @@ export const MemoryHintRunnerPatchRequestV1Schema = lazyZodSchema(() => z.strict
 }));
 export type MemoryHintRunnerPatchRequestV1 = z.infer<typeof MemoryHintRunnerPatchRequestV1Schema>;
 export const MemorySettingsWriteRequestV1Schema = lazyZodSchema(() => z.union([
-  MemorySettingsV1Schema,
+  MemorySettingsReplacementV1Schema,
   MemoryHintRunnerPatchRequestV1Schema,
 ]));
 export type MemorySettingsWriteRequestV1 = z.infer<typeof MemorySettingsWriteRequestV1Schema>;

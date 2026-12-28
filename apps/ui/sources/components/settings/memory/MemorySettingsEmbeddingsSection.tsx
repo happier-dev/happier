@@ -37,21 +37,13 @@ function getEmbeddingsModeOptionId(settings: MemorySettingsV1['embeddings']): Em
     return `preset:${settings.presetId}` as EmbeddingsModeOptionId;
 }
 
-function parseOptionalInteger(value: string | null): number | null {
-    if (value === null) return null;
-    const trimmed = value.trim();
-    if (!trimmed) return null;
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) return null;
-    return Math.max(1, Math.floor(parsed));
-}
-
 export const MemorySettingsEmbeddingsSection = React.memo(function MemorySettingsEmbeddingsSection(props: Readonly<{
     settings: MemorySettingsV1;
     writeSettings: MachineMemorySettingsWriter;
 }>) {
     const { settings } = props;
     const [modeMenuOpen, setModeMenuOpen] = React.useState(false);
+    const [invalidDimensions, setInvalidDimensions] = React.useState(false);
 
     if (settings.indexMode !== 'deep') return null;
 
@@ -285,7 +277,19 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                             kind="integer"
                             allowEmpty
                             value={customProvider.dimensions == null ? '' : String(customProvider.dimensions)}
-                            onCommit={draft => updateRemote({ dimensions: parseOptionalInteger(draft) })}
+                            error={invalidDimensions ? t('settingsAgents.invalidNumber') : undefined}
+                            onDraftChange={() => setInvalidDimensions(false)}
+                            onCommit={draft => {
+                                const dimensions = MemoryEmbeddingsOpenAiCompatibleConfigSchema.shape.dimensions.safeParse(
+                                    draft === '' ? null : Number(draft),
+                                );
+                                if (!dimensions.success) {
+                                    setInvalidDimensions(true);
+                                    return false;
+                                }
+                                setInvalidDimensions(false);
+                                return updateRemote({ dimensions: dimensions.data });
+                            }}
                         />
                     </SettingAnchor>
                 </>

@@ -509,6 +509,28 @@ describe('MemorySettingsView', () => {
         expect(call?.[0]?.payload?.embeddings?.presetId).toBe('long_context');
     });
 
+    it('saves dimensions at the upper bound and keeps a refused draft visible', async () => {
+        const custom = {
+            kind: 'openai_compatible', baseUrl: 'https://embeddings.example.test/v1',
+            model: 'embedding-model', apiKey: { _isSecretValue: true, value: 'test-secret' }, dimensions: 256,
+        };
+        let persisted = { v: 1, indexMode: 'deep', embeddings: { mode: 'custom', custom } };
+        installMemoryRpc({
+            settingsGet: () => persisted,
+            settingsSet: ({ payload }) => { persisted = payload; return persisted; },
+        });
+
+        const screen = await renderSettledMemorySettingsView();
+        const field = 'memory-settings-embeddings-openai-dimensions';
+        await typeIntoFieldRow(screen, field, '30720');
+        expect(persisted.embeddings.custom).toEqual({ ...custom, dimensions: 30720 });
+
+        await typeIntoFieldRow(screen, field, '30721');
+        expect(persisted.embeddings.custom).toEqual({ ...custom, dimensions: 30720 });
+        expect(findTypedField(screen, field)?.props.value).toBe('30721');
+        expect(screen.findHostByTestId(`${field}-field.error`)).not.toBeNull();
+    });
+
     it('writes custom remote embeddings api keys as secret containers', async () => {
         installMemoryRpc({
             settingsGet: () => ({

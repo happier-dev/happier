@@ -232,7 +232,8 @@ an empty Agent list selects none, including Agents installed later.
 Both settings pages read the latest machine settings before applying an edit
 and send the complete V1 record through the existing settings RPC. Edits from
 the same screen save in order. Separate clients can still write between the
-read and replacement.
+read and replacement. Invalid remote embeddings dimensions are refused on replacement.
+Older settings files still use the tolerant embeddings fallback when read.
 
 Search settings get/set (`search.settings.get/set`), index status (`memory.status`), clearing
 (`memory.clear_index`), and client-placed cross-machine conversation search
