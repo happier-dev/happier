@@ -57,6 +57,7 @@ export async function checkRunnerBrokerNonInferenceReadiness(input: Readonly<{
     }, input.target);
     const response = await fetchWithCredentialRedirectRefusal(`http://127.0.0.1:${tunnel.localPort}/readiness`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'content-type': 'application/json',
         [MACHINE_HTTP_LOCAL_CAPABILITY_HEADER]: tunnel.localCapability,

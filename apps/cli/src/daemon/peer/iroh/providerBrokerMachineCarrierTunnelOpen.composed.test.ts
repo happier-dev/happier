@@ -918,6 +918,24 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
     expect(order).toEqual(['transport-close', 'retire-ack', 'transport-close']);
   });
 
+  it('sends the private close once and only to its own tunnel', async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      new Response(null, { status: 302, headers: { location: 'http://elsewhere.test/next' } }));
+    const openHttpTunnel = vi.fn<DaemonMachineIrohRuntime['openHttpTunnel']>(async () => ({
+      localPort: 41_001, localCapability: 'c'.repeat(64), remoteEndpointId: targetEndpoint,
+      observedPath: 'relay' as const, close: async () => undefined,
+    }));
+    const open = createProviderBrokerMachineCarrierTunnelOpen({
+      accountId: 'account-worker', localMachineId: 'machine-worker',
+      runtime: { endpoint: { endpointId: initiatorEndpoint }, openHttpTunnel } as never,
+      resolveTrustRoots: () => [root], nowMs: () => 200, fetchImpl,
+    });
+    const tunnel = await open({ brokerOpen: brokerOpen() });
+    await tunnel.retire();
+    await tunnel.close();
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([`http://127.0.0.1:41001${PROVIDER_BROKER_PRIVATE_CLOSE_PATH}`]);
+  });
+
   it('releases its own claim on the retained authority, without a fresh Home admission and after cancellation', async () => {
     const binding = new AbortController();
     const close = vi.fn(async () => undefined);

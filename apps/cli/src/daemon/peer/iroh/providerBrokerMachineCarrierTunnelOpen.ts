@@ -432,6 +432,7 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
             `http://127.0.0.1:${control.localPort}${PROVIDER_BROKER_PRIVATE_CLOSE_PATH}`,
             {
               method: 'DELETE',
+              redirect: 'error',
               headers: {
                 authorization: `Bearer ${authority.payload.v === 2
                   ? encodeProviderBrokerAuthorityV2(SignedProviderBrokerRouteGrantV2Schema.parse(authority))

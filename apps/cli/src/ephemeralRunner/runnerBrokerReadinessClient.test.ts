@@ -111,11 +111,10 @@ describe('Runner broker readiness client', () => {
         target: { endpointId: request.target.endpointId }, happyHomeDir: '/runner-home',
         signal: new AbortController().signal, createRuntime: h.createRuntime, fetchImpl: h.fetchImpl });
       if (status === 200) await expect(result).resolves.toEqual({ kind: 'available' });
-      else if (status === 302) await expect(result).resolves.toEqual({ kind: 'broker_unavailable' });
       else await expect(result).rejects.toMatchObject({ code: 'credential_request_redirect_refused', retryable: false, status });
       expect(requests).toBe(1);
       expect(initialCredential).toBe(true);
-      expect(redirectedRequests).toBe(status === 302 ? 1 : 0);
+      expect(redirectedRequests).toBe(0);
       expect(redirectedCredential).toBe(false);
       expect(h.close).toHaveBeenCalledOnce();
       expect(h.shutdown).toHaveBeenCalledOnce();
