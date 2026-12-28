@@ -362,11 +362,20 @@ export function createPeerTcpTunnelStreamSession(input: Readonly<{
         if (drainingOutboundQueue) return;
         drainingOutboundQueue = true;
         try {
-            while (!closed && !outboundHalfClosed && pendingOutboundChunks.length > 0) {
-                const next = pendingOutboundChunks[0]!;
+            while (!closed && !outboundHalfClosed) {
+                const next = pendingOutboundChunks[0];
+                if (!next) {
+                    if (outboundEndRequested) break;
+                    await resumeOutboundReads();
+                    // A socket can deliver data or EOF before its asynchronous resume settles.
+                    if (pendingOutboundChunks.length > 0 || outboundEndRequested) continue;
+                    return;
+                }
                 if (next.bytes.byteLength > availableSendWindow(outboundDirection)) {
                     await pauseOutboundReads();
-                    return;
+                    // An ACK that arrives while the pause settles leaves its drain to this one.
+                    if (next.bytes.byteLength > availableSendWindow(outboundDirection)) return;
+                    continue;
                 }
                 outboundChunkBeingHandedOff = next;
                 const sent = await sendOutboundDataFrame(next.bytes, (completedSynchronously) => {
@@ -397,23 +406,20 @@ export function createPeerTcpTunnelStreamSession(input: Readonly<{
                     outboundHalfCloseSent = true;
                     await finishClosedDirections();
                 }
-                return;
             }
-            await resumeOutboundReads();
         } finally {
             drainingOutboundQueue = false;
-            // `endWrite()` can arrive while the final data frame is waiting on
-            // an asynchronous read-resume. Give that newly requested close a
-            // fresh drain pass after releasing the single-drainer guard.
-            if (!closed && outboundEndRequested && !outboundHalfClosed && pendingOutboundChunks.length === 0) {
-                void drainOutboundQueue();
-            }
         }
     }
 
     async function enqueueOutboundData(bytes: Uint8Array): Promise<void> {
         if (closed || outboundEndRequested || outboundHalfClosed || bytes.byteLength === 0) return;
+        const backlogged = drainingOutboundQueue && pendingOutboundChunks.length > 0;
         queueOutboundData(bytes);
+        if (backlogged) {
+            await pauseOutboundReads();
+            return;
+        }
         await drainOutboundQueue();
     }
 
