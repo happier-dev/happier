@@ -833,7 +833,7 @@ describe('external-session follow lease actions', () => {
         ).not.toHaveBeenCalled();
         expect(reconcilePassiveFollowSession).toHaveBeenCalledExactlyOnceWith(
             'session-disable-agent-unavailable',
-            { state: 'disabled' },
+            { state: 'disabled', linkGeneration: 'link-1' },
         );
         await manager.dispose();
     });
@@ -1092,7 +1092,7 @@ describe('external-session follow lease actions', () => {
         await vi.waitFor(() => {
             expect(reconcilePassiveFollowSession).toHaveBeenCalledExactlyOnceWith(
                 'session-1',
-                { state: 'disabled' },
+                { state: 'disabled', linkGeneration: 'link-1' },
             );
         });
         expect(settled).toBe(false);
