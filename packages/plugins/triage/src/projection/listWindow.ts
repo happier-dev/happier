@@ -797,8 +797,11 @@ export function foldTriageListWindow(input: Readonly<{
                 if (preview !== undefined) {
                     const previousMember = previousWindow?.previewMembers?.[previewMembers.length];
                     previewMembers.push(previousMember?.entryRef === row.entryRef
-                        && sameTriagePreviewAddressV1(previousMember.address, preview) ? previousMember
-                        : { entryRef: row.entryRef, address: { key: preview.key, repository: preview.repository } });
+                        && sameTriagePreviewAddressV1(previousMember.address, preview)
+                        && previousMember.address.headSha === preview.headSha
+                        && previousMember.address.nativeHead?.headBranch === preview.nativeHead?.headBranch
+                        && previousMember.address.nativeHead?.pullRequestNumber === preview.nativeHead?.pullRequestNumber
+                        ? previousMember : { entryRef: row.entryRef, address: preview });
                 }
             }
             if (searchTerms === undefined || triageEntryMatchesSearch(searchText, searchTerms)) rows.push(row);

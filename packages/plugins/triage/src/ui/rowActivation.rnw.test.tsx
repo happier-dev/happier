@@ -16,7 +16,7 @@ import {
     type TriageConfiguredSourceInstanceV1,
     type TriageScanResultV1,
 } from '@happier-dev/triage-protocol/v1';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     listTriageEntries,
@@ -90,12 +90,15 @@ const repository = (name: string) => ({ kind: 'github' as const, deployment: 'ht
 
 function createHarness(options: Readonly<{ scanFails?: boolean; previewRepos?: number; homeDenied?: boolean; receiptSha?: string; nativePreviews?: boolean }> = {}) {
     const homeReads: unknown[] = [];
+    const homeWatches: unknown[] = [];
+    let secondHead = HEAD;
+    let secondUpdatedAtMs = 3_000;
     const previewRows = options.previewRepos === undefined ? [] : [
         { id: '18', repo: 'repository', title: 'A PR without a preview' },
         ...(options.previewRepos === 2 ? [{ id: '17', repo: 'another', title: 'Same PR number in another repository' }] : []),
     ];
     const previewSnapshot = (title: string, id: string) => ({
-        ...testkitSnapshot({ title, reviewRevision: { baseSha: 'b'.repeat(40), headSha: HEAD, nativeRevision: HEAD } }),
+        ...testkitSnapshot({ title, reviewRevision: { baseSha: 'b'.repeat(40), headSha: id === '18' ? secondHead : HEAD, nativeRevision: id === '18' ? secondHead : HEAD } }),
         previewKey: id,
         ...(options.nativePreviews ? { previewHead: { pullRequestNumber: Number(id), headBranch: `feature/${id}` } } : {}),
     });
@@ -155,7 +158,7 @@ function createHarness(options: Readonly<{ scanFails?: boolean; previewRepos?: n
                 snapshot: previewSnapshot(title, id),
                 repository: repository(repo),
                 viewer: testkitViewer(),
-                sourceUpdatedAtMs: 3_000,
+                sourceUpdatedAtMs: id === '18' ? secondUpdatedAtMs : 3_000,
             }))],
             evidence: { kind: 'walkFinished' },
         } satisfies TriageScanResultV1));
@@ -175,7 +178,9 @@ function createHarness(options: Readonly<{ scanFails?: boolean; previewRepos?: n
         });
     }
 
-    return { collections, executeAction, homeReads, receiptSha: options.receiptSha ?? HEAD,
+    return { collections, executeAction, homeReads, homeWatches,
+        changeSecondHead(head: string) { secondHead = head; secondUpdatedAtMs += 1; },
+        receiptSha: options.receiptSha ?? HEAD,
         homeDenied: options.homeDenied, nativePreviews: options.nativePreviews };
 }
 
@@ -186,12 +191,13 @@ const mounted: PluginUiTestkit[] = [];
 async function mountShell(harness: Harness): Promise<Readonly<{
     shell: PluginUiTestkit;
     locations: readonly string[];
+    refresh: () => Promise<void>;
 }>> {
     const locations: string[] = [];
     function homeResource(resource: PluginUiResourceReference, recordRead: boolean) {
         if (typeof resource === 'string' || !('hostRead' in resource) || resource.hostRead !== 'deployments.environments.list')
             throw new Error('Unexpected Resource');
-        if (recordRead) harness.homeReads.push(resource.input);
+        (recordRead ? harness.homeReads : harness.homeWatches).push(resource.input);
         const items = !harness.homeDenied && resource.input.previewRepository?.repository === 'example/repository' ? [{
             environment: createDeploymentEnvironmentHeaderV1({ purpose: 'preview', previewTemplateEnvironmentId: 'template',
                 previewTargetLinkId: 'template-link', previewRepositoryId: 'repository', previewPullRequestId: '17' }),
@@ -236,7 +242,8 @@ async function mountShell(harness: Harness): Promise<Readonly<{
     await act(async () => {
         await refreshTriageListWindow('view', fixture.context.hostApi, ephemeralSharedScope);
     });
-    return { shell: fixture, locations };
+    return { shell: fixture, locations,
+        refresh: async () => { await refreshTriageListWindow('view', fixture.context.hostApi, ephemeralSharedScope); } };
 }
 
 afterEach(async () => {
@@ -257,6 +264,36 @@ describe('PR preview list badges', () => {
             ] },
         })]);
     });
+    it('keeps the native preview lookup while searching and updates it when a PR head moves', async () => {
+        const harness = createHarness({ previewRepos: 1, nativePreviews: true });
+        const { shell, refresh } = await mountShell(harness);
+        await expect(shell.getByText('Hosted preview')).resolves.toBeDefined();
+        const watches = harness.homeWatches.length;
+        expect(watches).toBeGreaterThan(0);
+
+        const input = document.querySelector<HTMLInputElement>('input[placeholder="Search PRs & Issues"]');
+        if (input === null) throw new Error('expected the list search input');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'A PR without a preview');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await vi.waitFor(async () => {
+            await expect(shell.queryByText('Replace the duplicated normalizer')).resolves.toBeUndefined();
+        });
+        await expect(shell.getByText('Hosted preview')).resolves.toBeDefined();
+        expect(harness.homeReads).toHaveLength(1);
+        expect(harness.homeWatches).toHaveLength(watches);
+
+        const updatedHead = 'c'.repeat(40);
+        harness.changeSecondHead(updatedHead);
+        await act(refresh);
+        expect(harness.homeReads).toHaveLength(2);
+        expect(harness.homeReads[1]).toMatchObject({
+            findPreview: { pullRequests: [{ key: '17', headSha: HEAD }, { key: '18', headSha: updatedHead }] },
+        });
+        await expect(shell.getByText('Hosted preview')).resolves.toBeDefined();
+    });
+
     it.each([1, 2])('batches the mounted list by repository (%i)', async (previewRepos) => {
         const harness = createHarness({ previewRepos });
         await harness.executeAction({ action: 'entries/list-v1', input: { v: 1, sources: { kind: 'allConfigured' }, limit: 3, order: 'smart' } });

@@ -7,7 +7,7 @@ export type TriageListRowPreviewV1 = TriageListPreviewAddressV1 & Readonly<{
     headSha: string;
     nativeHead?: TriageSourceEntrySnapshotV1['previewHead'];
 }>;
-export type TriageListPreviewMemberV1 = Readonly<{ entryRef: TriageEntryRefV1; address: TriageListPreviewAddressV1 }>;
+export type TriageListPreviewMemberV1 = Readonly<{ entryRef: TriageEntryRefV1; address: TriageListRowPreviewV1 }>;
 
 export function projectTriageRowPreview(row: TriageListRowV1): TriageListRowPreviewV1 | undefined {
     const observed = row.presence.kind === 'present' ? row.content?.outcome : undefined;
