@@ -1,6 +1,6 @@
 import type { VoiceMachineErrorKind } from '@/voice/runtime/machine/voiceConversationRuntimeTypes';
 import type { VoiceAdapterConversationBinding } from '@/voice/session/types';
-import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 export type AgentRealtimeContributionRef = Readonly<{
   pluginId: string;
@@ -100,6 +100,10 @@ export async function resolveAgentRealtimeVoiceConversationBinding(input: Readon
     const conversationSessionAddress = input.requestedTargetSessionAddress;
     if (!conversationSessionAddress || conversationSessionAddress.sessionId !== input.controlSessionId) {
       throw agentRealtimeVoiceBindingDeclined('session_unavailable');
+    }
+    if (input.conversationSelection?.kind === 'continue'
+      && !areSessionAddressesEqual(input.conversationSelection.conversationSessionAddress, conversationSessionAddress)) {
+      throw agentRealtimeVoiceBindingDeclined('feature_unavailable');
     }
     input.onConversationSelection?.({ kind: 'continue', conversationSessionAddress });
     return settle(conversationSessionAddress, await input.inspect({
