@@ -9,13 +9,19 @@ export function resolveDirectoryFavoriteComparisonKey(
     return normalizeFileSystemPath(resolvedPath) ?? resolvedPath;
 }
 
+function readDirectoryFavoritePaths(
+    storedFavorites: ReadonlyArray<unknown> | null | undefined,
+): ReadonlyArray<string> {
+    return Array.isArray(storedFavorites)
+        ? storedFavorites.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+        : [];
+}
+
 export function normalizeDirectoryFavoritePaths(
     storedFavorites: ReadonlyArray<unknown> | null | undefined,
     homeDir: string | null | undefined,
 ): ReadonlyArray<string> {
-    const sanitized = Array.isArray(storedFavorites)
-        ? storedFavorites.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
-        : [];
+    const sanitized = readDirectoryFavoritePaths(storedFavorites);
     const seenKeys = new Set<string>();
     const normalized: string[] = [];
     for (const entry of sanitized) {
@@ -33,17 +39,9 @@ export function toggleHomeAwareDirectoryFavorite(
     homeDir: string | null | undefined,
 ): ReadonlyArray<string> {
     const targetKey = resolveDirectoryFavoriteComparisonKey(target, homeDir);
-    const sanitized = normalizeDirectoryFavoritePaths(storedFavorites, homeDir);
-
-    const hasFavorite = sanitized.some(
-        (entry) => resolveDirectoryFavoriteComparisonKey(entry, homeDir) === targetKey,
-    );
-
-    if (!hasFavorite) {
-        return [...sanitized, target];
-    }
-
-    return sanitized.filter(
+    const sanitized = readDirectoryFavoritePaths(storedFavorites);
+    const remaining = sanitized.filter(
         (entry) => resolveDirectoryFavoriteComparisonKey(entry, homeDir) !== targetKey,
     );
+    return remaining.length < sanitized.length ? remaining : [...sanitized, target];
 }

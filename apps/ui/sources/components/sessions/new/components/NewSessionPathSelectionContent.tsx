@@ -57,17 +57,17 @@ export function NewSessionPathSelectionContent(props: NewSessionPathSelectionCon
     const maxWidthStyle = useLayoutMaxWidthStyle();
     const machineId = props.machineBrowse?.enabled === true ? props.machineBrowse.machineId : null;
     const [optimisticFavoriteDirectories, setOptimisticFavoriteDirectories] = React.useState<ReadonlyArray<string>>(
-        () => normalizeDirectoryFavoritePaths(props.favoriteDirectories, props.machineHomeDir),
+        props.favoriteDirectories,
     );
     React.useEffect(() => {
         setOptimisticFavoriteDirectories((current) => {
-            const next = normalizeDirectoryFavoritePaths(props.favoriteDirectories, props.machineHomeDir);
+            const next = props.favoriteDirectories;
             if (current.length === next.length && current.every((entry, index) => entry === next[index])) {
                 return current;
             }
             return next;
         });
-    }, [props.favoriteDirectories, props.machineHomeDir]);
+    }, [props.favoriteDirectories]);
 
     const visibleFavoriteDirectories = React.useMemo(
         () => normalizeDirectoryFavoritePaths(optimisticFavoriteDirectories, props.machineHomeDir),
@@ -112,13 +112,13 @@ export function NewSessionPathSelectionContent(props: NewSessionPathSelectionCon
 
     const handleToggleFavorite = React.useCallback((path: string) => {
         const next = toggleHomeAwareDirectoryFavorite(
-            visibleFavoriteDirectories,
+            optimisticFavoriteDirectories,
             path,
             props.machineHomeDir,
         );
         setOptimisticFavoriteDirectories(next);
         props.onChangeFavoriteDirectories([...next]);
-    }, [props.machineHomeDir, props.onChangeFavoriteDirectories, visibleFavoriteDirectories]);
+    }, [optimisticFavoriteDirectories, props.machineHomeDir, props.onChangeFavoriteDirectories]);
 
     return (
         <View style={[styles.contentWrapper, maxWidthStyle]}>

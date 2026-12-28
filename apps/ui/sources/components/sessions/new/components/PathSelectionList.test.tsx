@@ -1301,6 +1301,35 @@ describe('PathSelectionList', () => {
             act(() => screen.tree.unmount());
         });
 
+        it('preserves both favorite spellings for another Machine when a person stars an unrelated row', async () => {
+            const { NewSessionPathSelectionContent } = await import('./NewSessionPathSelectionContent');
+            let persisted = ['~/work', '/home/alex/work'];
+            const props = {
+                selectedPath: '',
+                onChangeSelectedPath: vi.fn(),
+                recentPaths: ['/other'],
+                usePickerSearch: true,
+                searchQuery: '',
+                onChangeSearchQuery: vi.fn(),
+                onChangeFavoriteDirectories: (paths: string[]) => { persisted = paths; },
+            };
+            const screenA = await renderScreen(
+                <NewSessionPathSelectionContent {...props} machineHomeDir="/home/alex" favoriteDirectories={persisted} />,
+            );
+            expect(screenA.findByTestId('path-selection-list:path-root:option:favorite:/home/alex/work')).not.toBeNull();
+            await screenA.pressByTestIdAsync('path-selection-list:path-root:option:recent:/other:favorite-toggle');
+
+            expect(persisted).toEqual(['~/work', '/home/alex/work', '/other']);
+            act(() => screenA.tree.unmount());
+
+            const screenB = await renderScreen(
+                <NewSessionPathSelectionContent {...props} machineHomeDir="/home/blair" favoriteDirectories={persisted} />,
+            );
+            expect(screenB.findByTestId('path-selection-list:path-root:option:favorite:/home/alex/work')).not.toBeNull();
+            expect(screenB.findByTestId('path-selection-list:path-root:option:favorite:/home/blair/work')).not.toBeNull();
+            act(() => screenB.tree.unmount());
+        });
+
         it('updates an IN THIS FOLDER favorite-toggle immediately after press while the directory rows stay cached', async () => {
             const onCommit = vi.fn();
             listMachineFileBrowserDirectoryEntriesMock.mockResolvedValueOnce({

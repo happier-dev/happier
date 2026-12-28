@@ -13,6 +13,18 @@ describe('toggleHomeAwareDirectoryFavorite', () => {
         expect(next).toEqual(['/Users/alice/notes', '~/src/app']);
     });
 
+    it('preserves aliases of unrelated folders when adding or removing a favorite', () => {
+        const original = ['~/work', '/home/alex/work'];
+        const added = toggleHomeAwareDirectoryFavorite(original, '/other', '/home/alex');
+
+        expect(added).toEqual([...original, '/other']);
+        expect(toggleHomeAwareDirectoryFavorite([...original, '/other'], '/other', '/home/alex')).toEqual(original);
+        expect(toggleHomeAwareDirectoryFavorite(added, '/home/blair/work', '/home/blair')).toEqual([
+            '/home/alex/work',
+            '/other',
+        ]);
+    });
+
     it('removes all stored entries that resolve to the same directory', () => {
         const next = toggleHomeAwareDirectoryFavorite(
             ['~/src/app', '/Users/alice/src/app', '~/src/other'],
