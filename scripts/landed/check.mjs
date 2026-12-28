@@ -51,8 +51,8 @@ const TEST_PLACES = 2; // runs at the same time with the ordinary tests of a rou
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
 // Each kind has a loop of its own, so that one that waits long for its place, such as Docker, holds up no other. How many
-// files a round of it takes: new ones, a quarter of them the oldest, and repeated ones. A slow file runs alone.
-const KINDS = { ordinary: [160, 60], integration: [12, 3], slow: [2, 1], core: [4, 1], agents: [4, 1], stress: [2, 1], database: [4, 1], large: [2, 3] };
+// files a round of it takes: new ones, a quarter of them the oldest, and repeated ones.
+const KINDS = { ordinary: [160, 60], integration: [12, 3], core: [4, 1], agents: [4, 1], stress: [2, 1], database: [4, 1], large: [2, 3] };
 
 /** Runs a shell command and returns its output, also when it fails. The two streams come mixed, but only in whole lines. */
 function sh(command, { cwd = root, env, minutes = 15, onLine } = {}) {
@@ -188,6 +188,8 @@ const SOURCE = /\.[cm]?[jt]sx?$/u;
 const AGENT_CODE = /^(?:apps\/cli\/src\/agent|packages\/(?:agents|plugins))\//u;
 const ENGINE_TEST = /^apps\/cli\/src\/(?:testkit\/engines|agent\/runtime\/bridges\/executionRun)\//u;
 const TEST = /\.(?:test|spec)\.[cm]?tsx?$/u;
+// The browser journeys need Playwright, the slow ones a large place for up to half an hour each.
+const ON_GITHUB = /^packages\/tests\/suites\/(?:ui-e2e\/|core-e2e\/.*\.slow\.e2e\.test\.ts$)/u;
 const STACK_TEST = /^apps\/stack\/(?:scripts|tests)\/.*\.test\.mjs$/u;
 const NODE_TEST = /^(?:apps\/stack\/(?:scripts|tests)\/|scripts\/).*\.test\.mjs$/u;
 const TEXT = /\.(?:md|txt|css|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|mp[34]|wav)$/u;
@@ -480,8 +482,7 @@ export async function tests({ entry, sha, tell, only }) {
   const listed = revision => new Set(lines(git('ls-tree', '-r', '--name-only', revision, 'apps', 'packages', 'scripts')).filter(path => SOURCE.test(path)));
   const known = listed(sha);
   const read = file => revisionOf(sha).text(file);
-  // The browser journeys need Playwright and run on GitHub.
-  const isTest = file => !file.startsWith('packages/tests/suites/ui-e2e/') && (TEST.test(file) || NODE_TEST.test(file));
+  const isTest = file => !ON_GITHUB.test(file) && (TEST.test(file) || NODE_TEST.test(file));
   entry.open ??= {};
   entry.ran ??= {};
   entry.notRun ??= [];
@@ -527,7 +528,6 @@ export async function tests({ entry, sha, tell, only }) {
   const testScripts = git('ls-tree', sha, '--', testManifest)
     ? JSON.parse(git('show', `${sha}:${testManifest}`)).scripts : {};
   const configuredSuites = [
-    [/^suites\/core-e2e\/.*\.slow\.e2e\.test\.ts$/u, 'core:slow', 'slow'],
     [/^(?:suites\/(?:core-e2e|core-layer|contracts|runtime-unification)|src\/testkit)\//u, 'core:fast', 'core'],
     [/^suites\/agents\//u, 'agents', 'agents'],
     [/^suites\/stress\//u, 'stress', 'stress'],
@@ -557,7 +557,7 @@ export async function tests({ entry, sha, tell, only }) {
     const kind = kindOf(all[0]);
     const setups = kind === 'integration' ? setupsOf(folder) : configuredSuites.find(suite => suite.kind === kind)?.setups ?? [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
     const quickly = loopOf(all[0]) === 'ordinary';
-    const size = quickly ? TESTS_AT_ONCE : kind === 'slow' ? 1 : INTEGRATION_AT_ONCE;
+    const size = quickly ? TESTS_AT_ONCE : INTEGRATION_AT_ONCE;
     return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => ({ folder, kind, quickly, large: large(all[0]), setups, setup: 0, group: all.slice(i * size, (i + 1) * size) }));
   });
   const command = ({ folder, group, setups, setup, kind }) => {

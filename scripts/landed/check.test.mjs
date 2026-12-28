@@ -947,20 +947,18 @@ test('runs changed Stack and repository Node tests in the ordinary batch and ret
   for (const excluded of [tooling, integration]) assert.ok(!askedAgain.includes(excluded));
 });
 
-test('runs fast and slow core journeys with their own configurations', async t => {
+test('runs core journeys with their own configuration and leaves the slow ones to GitHub', async t => {
   const { write, commit, tests } = await repositoryWithTests(t);
   write('packages/tests/package.json', JSON.stringify({ name: '@happier-dev/tests', scripts: {
     'test:core:fast': 'node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.fast.config.ts',
-    'test:core:slow': 'node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts',
   } }));
   write('packages/tests/vitest.config.ts', "export default { test: { exclude: ['**/*'] } };");
-  write('packages/tests/vitest.core.slow.config.ts', "export default { test: { include: ['suites/core-e2e/**/*'] } };");
   write('packages/tests/vitest.core.fast.config.ts', "export default { test: { include: ['suites/core-layer/**/*'] } };");
   write('packages/tests/suites/core-layer/example.composed.test.ts', "import { it } from 'vitest'; it('runs', () => {});");
   write('packages/tests/suites/core-e2e/example.slow.e2e.test.ts', "import { it } from 'vitest'; it('runs', () => {});");
   commit('test: add fast and slow core journeys', 'TWO');
-  const { ran, sha, page } = await tests();
-  assert.equal(ran['packages/tests/suites/core-e2e/example.slow.e2e.test.ts'], sha, page);
+  const { ran, open, sha, page } = await tests();
+  assert.deepEqual([ran, open].map(list => list['packages/tests/suites/core-e2e/example.slow.e2e.test.ts']), [undefined, undefined], page);
   assert.equal(ran['packages/tests/suites/core-layer/example.composed.test.ts'], sha, page);
 });
 
