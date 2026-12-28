@@ -745,8 +745,11 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
     machineId, installationId: input.installationId, scopeId: runId, accountId, homeServerIdentityId,
     serverHttpBaseUrl: input.serverHttpBaseUrl, installedCredentials: input.installedCredentials, signal: input.signal });
   if (!retained) return null;
+  const releaseUnacquired = () => retained.release().catch(() => {
+    logger.warnLocalFile('[ExternalAction] Replay Workflow requester release failed');
+  });
   const { role, encryptionMode } = retained.machineAdmission ?? {};
-  if (!retained.machineAdmission || !role || !encryptionMode) { await retained.release(); return null; }
+  if (!retained.machineAdmission || !role || !encryptionMode) { await releaseUnacquired(); return null; }
   // Allowing an Ask is new admission, so the role Home names now counts. The Run's own steps keep the claimed one.
   const machineAdmission = { ...retained.machineAdmission, role: retained.currentRole, encryptionMode,
     machineId: retained.attribution.machineId, installationId: retained.attribution.installationId };
@@ -755,8 +758,8 @@ export async function acquireWorkflowApprovalRequester(input: Readonly<{
   const bootstrap = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: retained.credentials,
     attribution: retained.attribution, homeServerIdentityId, machineAdmission, verifyMachineAdmissionCurrent,
     boundary: { serverId, serverHttpBaseUrl: input.serverHttpBaseUrl, happyHomeDir: input.happyHomeDir },
-    ...(input.signal ? { signal: input.signal } : {}) }).catch(async error => { await retained.release(); throw error; });
-  if (!bootstrap) { await retained.release(); return null; }
+    ...(input.signal ? { signal: input.signal } : {}) }).catch(async error => { await releaseUnacquired(); throw error; });
+  if (!bootstrap) { await releaseUnacquired(); return null; }
   // The approval ends when its Start is answered. A Run it started keeps this custody until the Run ends.
   const lent = lendRequesterSessionBootstrap(bootstrap, () => retained.release());
   return { credentials: retained.credentials, context: { executionRunWorkflowRunId: runId, actionRequestId: requestId, machineAdmission,
