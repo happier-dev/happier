@@ -61,7 +61,7 @@ import { resolveWorkflowStepAgentId, useWorkflowStepEngineSummary } from '../Wor
 import { useWorkflowPinnedOutputs } from '../WorkflowOutputPinControl';
 import { useWorkflowStepOccurrences } from '../useWorkflowTestRunPresentation';
 import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '../WorkflowStepDataEditor';
-import { WorkflowStepIoInputPane } from './WorkflowStepIoInputPane';
+import { sameWorkflowCodeInputReference, WorkflowStepIoInputPane } from './WorkflowStepIoInputPane';
 import { WorkflowStepIoOutputPane, type WorkflowStepIoOutputFormat } from './WorkflowStepIoOutputPane';
 import { WorkflowStepIoPaneHeading } from './WorkflowStepIoPane';
 import {
@@ -223,9 +223,14 @@ export function WorkflowStepIoOverlay(
   const sourceEdited = useWorkflowEditorSelector(draftStore, draft => {
     if (authoredBlock?.kind !== 'step' && authoredBlock?.kind !== 'code') return false;
     const current = findWorkflowBlock(draft, blockId);
-    return authoredBlock.kind === 'step' && current?.kind === 'step'
-      ? !pluginJsonValuesEqual(authoredBlock.document, current.document)
-      : authoredBlock.kind === 'code' && current?.kind === 'code' && authoredBlock.code !== current.code;
+    if (authoredBlock.kind === 'step' && current?.kind === 'step') {
+      return !pluginJsonValuesEqual(authoredBlock.document, current.document);
+    }
+    return authoredBlock.kind === 'code' && current?.kind === 'code' && (
+      authoredBlock.code !== current.code
+      || authoredBlock.input.length !== current.input.length
+      || authoredBlock.input.some((reference, index) => !sameWorkflowCodeInputReference(reference, current.input[index]!))
+    );
   });
   const selectedDetail = props.runDetail?.run.id === props.runId ? props.runDetail : null;
   const historicalTest = selectedDetail?.testStep;
@@ -266,7 +271,7 @@ export function WorkflowStepIoOverlay(
         } else if (kind === 'code') {
           props.onChange(updateWorkflowBlock(draftStore.get(), blockId, block => {
             if (block.kind !== 'code') return block;
-            const matches = (reference: WorkflowValueReference) => sameStrictJsonValue(reference, option.reference);
+            const matches = (reference: WorkflowValueReference) => sameWorkflowCodeInputReference(reference, option.reference);
             const input = block.input.some(matches)
               ? block.input.filter(reference => !matches(reference))
               : [...block.input, option.reference];

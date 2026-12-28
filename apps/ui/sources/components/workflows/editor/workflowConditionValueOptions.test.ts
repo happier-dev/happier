@@ -243,7 +243,7 @@ describe('workflow prompt reference scope', () => {
 
 
 describe('Workflow observation reference scope', () => {
-    it('offers text, numbers and explicit paths without boolean, list or whole JSON selections', () => {
+    it('offers scalar observations and explicit paths without direct list or whole JSON selections', () => {
         const draft = { ...createWorkflowEditorDraft({ draftId: 'typed-observation', blocks: [
             { kind: 'code', id: 'check', input: [], code: 'return {};', output: buildWorkflowResultFieldsContract([
                 { name: 'revision', type: 'text', required: true },
@@ -270,11 +270,14 @@ describe('Workflow observation reference scope', () => {
         expect(direct).toEqual([
             { kind: 'input', name: 'revision' },
             { kind: 'input', name: 'attempt' },
+            { kind: 'input', name: 'enabled' },
             { kind: 'trigger_event', event, path: ['revision'] },
             { kind: 'trigger_event', event, path: ['attempt'] },
+            { kind: 'trigger_event', event, path: ['ready'] },
             { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['revision'] },
             { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['state'] },
             { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['count'] },
+            { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['ready'] },
             { kind: 'result', producer: { blockId: 'text-result', scope: { kind: 'current' } }, path: [] },
         ]);
         expect(options.filter(option => option.opensPath === true).map(option => option.reference)).toEqual([

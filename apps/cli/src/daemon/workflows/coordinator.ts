@@ -3,7 +3,7 @@ import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isTerminalWorkfl
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { prepareWorkflowExecutionSeed, WorkflowExecutionSeedError } from './executionSeed';
-import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
+import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { freezeWorkflowLoopLimitsV1, hasUnresolvedWorkflowValueV1, projectWorkflowFiniteActionInputV1, readWorkflowAcceptedActionStartDepthV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -3247,18 +3247,17 @@ async function executeCodeBlock(
   let committedOutput: WorkflowJsonValue = codeResult.output as WorkflowJsonValue;
   let validatedOk = true;
   let validationIssues: WorkflowProgressEnvelopeV1['validationIssues'];
-  let resultContract: WorkflowResultContract | undefined;
-  if (block.output?.kind === 'json') {
-    const outputSchema = block.output.schema;
-    if (!isWorkflowJsonObject(outputSchema)) {
-      await context.deps.store.commitFact({
-        key: admitted.key,
-        lifecycle: 'failed',
-        reason: 'schema_mismatch',
-      });
-      throw new WorkflowLeafFailure('failed', 'schema_mismatch', true);
-    }
-    resultContract = { kind: 'json', schema: outputSchema };
+  // A legacy Text declaration does not validate the object returned by Code.
+  const resultContract = block.output?.kind === 'text' ? undefined : block.output;
+  if (resultContract?.kind === 'json' && !isWorkflowJsonObject(resultContract.schema)) {
+    await context.deps.store.commitFact({
+      key: admitted.key,
+      lifecycle: 'failed',
+      reason: 'schema_mismatch',
+    });
+    throw new WorkflowLeafFailure('failed', 'schema_mismatch', true);
+  }
+  if (resultContract !== undefined) {
     const validated = validateExecutionRunProfileResult(committedOutput, resultContract);
     if (validated.ok) {
       committedOutput = validated.value;

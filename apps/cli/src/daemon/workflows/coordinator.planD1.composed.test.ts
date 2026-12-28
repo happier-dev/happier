@@ -11,7 +11,7 @@ import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/wor
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -632,54 +632,63 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(readsBeforeSettlement).toEqual(['inner-step', 'outer-step']);
   });
 
-  it('D1-R10: rejects kind: code output that violates its declared JSON output schema with schema_mismatch', async () => {
-    const store = createInMemoryWorkflowCoordinatorStore();
-    const coordinator = createTestWorkflowCoordinator({
-      store,
-      resolveWorkspace: async () => ({
-        ok: true,
-        workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
-      }),
-      executeStep: async () => ({ kind: 'completed', result: 'unused' }),
-    });
+  const decisionOutput = { kind: 'decision', decisions: ['continue', 'stop'] } satisfies WorkflowResultContract;
+  const jsonOutput = {
+    kind: 'json',
+    schema: {
+      type: 'object',
+      required: ['mustExist'],
+      additionalProperties: false,
+      properties: { mustExist: { type: 'string' } },
+    },
+  } satisfies WorkflowResultContract;
 
-    const outcome = await coordinator.run({
-      runId: 'd1-r10-schema-mismatch-run',
-      inputs: {},
-      definition: {
+  it.each([
+    { name: 'allowed decision', code: 'return { decision: "continue" };', output: decisionOutput, result: { decision: 'continue' } },
+    { name: 'unexpected decision', code: 'return { decision: "unexpected" };', output: decisionOutput, reason: 'schema_mismatch' },
+    { name: 'missing decision', code: 'return {};', output: decisionOutput, reason: 'schema_mismatch' },
+    { name: 'legacy Text declaration with object output', code: 'return { mustExist: "value" };', output: { kind: 'text' }, result: { mustExist: 'value' } },
+    { name: 'Text with JSON contract', code: 'return "value";', output: jsonOutput, reason: 'invalid_code_step_output' },
+    { name: 'matching JSON object', code: 'return { mustExist: "value" };', output: jsonOutput, result: { mustExist: 'value' } },
+    { name: 'mismatched JSON object', code: 'return { wrong: true };', output: jsonOutput, reason: 'schema_mismatch' },
+  ] as ReadonlyArray<{ name: string; code: string; output: WorkflowResultContract; result?: JsonValue; reason?: string }>)(
+    'handles the imported Code output contract for $name',
+    async ({ code, output, result, reason }) => {
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const coordinator = createTestWorkflowCoordinator({
+        store,
+        resolveWorkspace: async () => ({
+          ok: true,
+          workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() },
+        }),
+        executeStep: async () => ({ kind: 'completed', result: 'unused' }),
+      });
+
+      const definition = WorkflowDefinitionV1Schema.parse(JSON.parse(JSON.stringify({
         version: 1,
         inputs: [],
         defaults: { agentTarget },
-        blocks: [
-          {
-            kind: 'code',
-            id: 'check',
-            code: 'return { wrong: true };',
-            timeoutMs: 10_000,
-            input: [],
-            output: {
-              kind: 'json',
-              schema: {
-                type: 'object',
-                required: ['mustExist'],
-                additionalProperties: false,
-                properties: {
-                  mustExist: { type: 'string' },
-                },
-              },
-            },
-          },
-        ],
-      },
-      executionTarget: { kind: 'session' },
-      authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
-    });
+        blocks: [{ kind: 'code', id: 'check', code, timeoutMs: 10_000, input: [], output }],
+      })));
+      const outcome = await coordinator.run({
+        runId: 'code-output-contract',
+        inputs: {},
+        definition,
+        executionTarget: { kind: 'session' },
+        authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+      });
 
-    expect(outcome).toMatchObject({
-      state: 'failed',
-      reason: 'schema_mismatch',
-    });
-  });
+      const check = store.list().find(row => row.blockId === 'check');
+      if (reason) {
+        expect(outcome).toMatchObject({ state: 'failed', reason });
+        expect(check).toMatchObject({ lifecycle: 'failed', reason });
+        expect(check?.result).toBeUndefined();
+      } else {
+        expect(outcome).toMatchObject({ state: 'succeeded' });
+        expect(check).toMatchObject({ lifecycle: 'completed', result });
+      }
+    },
+  );
 
   it('D1-R2 & D1-R8: admits the Code step once, runs its calls through the requester-scoped Action broker and waits for the last nested approval', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();

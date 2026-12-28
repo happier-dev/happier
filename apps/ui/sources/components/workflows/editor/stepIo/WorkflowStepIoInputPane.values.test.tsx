@@ -14,7 +14,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRunGetResultV1Schema, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
@@ -222,6 +222,53 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       `editor-step-io-input-option-${JSON.stringify({ kind: 'iteration', field: 'count' })}`);
     expect(row?.props.detail).toBe('3');
     expect(home.requestsFor(route)).toEqual([]);
+  });
+
+  it.each(['draft', 'reopened'] as const)('marks reordered Code inputs as edited for the %s', async (source) => {
+    const { t } = await import('@/text');
+    const inputs = [
+      { name: 'first', valueType: 'string' as const, required: true },
+      { name: 'second', valueType: 'string' as const, required: true },
+    ];
+    const first = { kind: 'input' as const, name: 'first' };
+    const second = { kind: 'input' as const, name: 'second' };
+    const block = { kind: 'code' as const, id: 'check', code: 'return { first: input[0] };', input: [first, second] };
+    const definition = createWorkflowDefinitionFixture({ inputs, blocks: [block] });
+    const run = createWorkflowRunSummaryFixture({ id: runId, origin: { kind: 'direct' } });
+    const runDetail = WorkflowRunGetResultV1Schema.parse({
+      run, definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
+      acceptedContext: {
+        startedBy: 'user', source: { kind: 'inline' }, inputs: { first: 'alpha', second: 'beta' },
+        machineId: run.machineId, executionTarget: { kind: 'session' }, origin: { kind: 'direct' },
+        workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        materializedLeaves: [], frozenChildren: {},
+      },
+    });
+    const store = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId,
+      name: 'Ordered Code inputs', definition: source === 'draft' ? { ...definition, blocks: [block] } : definition }));
+    const screen = await renderScreen(<WorkflowStepIoOverlay draftStore={store} blockId={block.id}
+      editable compact initialTab="input" anchorRef={{ current: null }} onChange={store.set} onClose={() => {}}
+      onInsertPromptValue={() => {}} renderStepTab={() => null} settings={null}
+      runId={runId} runChoices={[]} onSelectRun={() => {}} runDefinition={definition} runDetail={runDetail}
+      runHistory={{ pending: false, failure: null, attempt: 1, retry: () => {}, reportFailure: () => {} }}
+      runLifetime={null} debugCut={{ fromOccurrencePath: { blockId: block.id, scope: [] }, sourceAttemptId: runId }}
+      canSeedRun={false} pinScope={null} testIDPrefix="editor" />);
+    const badge = t('workflows.run.stepIo.editedSinceRun');
+
+    const choose = (reference: typeof first) => screen.pressByTestIdAsync(
+      `editor-step-io-input-option-${JSON.stringify(reference)}`,
+    );
+    expect(screen.getTextContent()).not.toContain(badge);
+    await choose(first);
+    expect(store.get().blocks).toMatchObject([{ ...block, input: [second] }]);
+    await choose(first);
+    expect(store.get().blocks).toMatchObject([{ ...block, input: [second, first] }]);
+    expect(screen.getTextContent()).toContain(badge);
+
+    await choose(second);
+    await choose(second);
+    expect(store.get().blocks).toMatchObject([block]);
+    expect(screen.getTextContent()).not.toContain(badge);
   });
 
   it('marks a Group body result in Always without marking the previous Always step', async () => {

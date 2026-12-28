@@ -53,6 +53,13 @@ type InputMode = 'schema' | 'values';
 const ALL_INPUTS = 'all';
 const producerFilterId = (blockId: string): string => `step:${blockId}`;
 
+export function sameWorkflowCodeInputReference(left: WorkflowValueReference, right: WorkflowValueReference): boolean {
+  if (left.kind === 'input' && right.kind === 'input' && !left.path?.length && !right.path?.length) {
+    return left.name === right.name;
+  }
+  return sameStrictJsonValue(left, right);
+}
+
 function readLoopRepetitionInput(draft: WorkflowEditorDraft, blockId: string): Readonly<{
   kind: 'items' | 'count';
   reference: WorkflowValueReference;
@@ -423,7 +430,7 @@ export function WorkflowStepIoInputPane(
                         density="compact"
                         showChevron={false}
                         {...(codeInputs === undefined ? {} : {
-                          selected: codeInputs.some(reference => sameStrictJsonValue(reference, option.reference)),
+                          selected: codeInputs.some(reference => sameWorkflowCodeInputReference(reference, option.reference)),
                         })}
                         {...(insert === undefined ? {} : { onPress: () => insert(option) })}
                         {...(insert !== undefined && codeInputs === undefined
