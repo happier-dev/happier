@@ -114,7 +114,7 @@ import { useUnistyles } from "react-native-unistyles";
 import { useHappierMaterialColorResolver } from "@happier-dev/plugin-ui/presentation";
 import { useSessionAsksProjectSetup } from '@/components/projects/projectSetup/useSessionSetupReviews';
 import { shouldRenderChatTimelineForSession, shouldOfferLocalControlRelease } from "@/sync/domains/session/control/localControlSwitch";
-import { getActiveServerSnapshot } from "@/sync/domains/server/serverRuntime";
+import { useActiveServerSnapshot } from "@/hooks/server/useActiveServerSnapshot";
 import { shadowLevelStyle } from "@/shadowElevation";
 import { isVoiceConversationSystemSessionMetadata } from "@/voice/persistence/voiceConversationSystemSessionLookup";
 import { navigateWithBlurOnWeb } from "@/utils/platform/navigateWithBlurOnWeb";
@@ -156,7 +156,6 @@ import { SessionResumeProvider } from "@/components/sessions/model/SessionResume
 import { useExternalSessionRuntime } from "@/components/sessions/model/useExternalSessionRuntime";
 import { SessionExternalSessionRuntimeProvider } from "@/components/sessions/model/useSessionExternalSessionRuntime";
 import { useAuth } from "@/auth/context/AuthContext";
-import { selectSyncErrorForServer } from "@/sync/runtime/connectivity/syncErrorScope";
 import type { SessionParticipantTarget } from "@/sync/domains/session/participants/participantTargets";
 import type { PendingMessage } from "@/sync/domains/state/storageTypes";
 import { useSessionViewBootstrap } from "./view/useSessionViewBootstrap";
@@ -1265,11 +1264,12 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const hasAuthCredentials = Boolean(auth.credentials);
     const endpointConnectivity = useEndpointConnectivity();
     const syncError = useSyncError();
+    const { serverId: activeServerId } = useActiveServerSnapshot();
     const explicitRouteServerId = (routeHydrationState?.serverId ?? props.routeServerId ?? '').trim();
     const currentSessionRouteServerId =
         explicitRouteServerId
         || resolveServerIdForSessionIdFromLocalCache(sessionId)
-        || getActiveServerSnapshot().serverId;
+        || activeServerId;
     const destinationAccountBinding = useSessionDestinationAccountBinding(sessionId, currentSessionRouteServerId);
     const destinationOwnsAccountBinding = destinationAccountBinding !== undefined;
     const routeAccountBindingServerIds = React.useMemo(
@@ -1283,16 +1283,15 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
     const sessionAccountBinding = routeAccountBinding && (isEmbedWindowContext() || routeAccountBinding.isCurrent())
         ? routeAccountBinding
         : null;
-    const scopedSyncError = React.useMemo(() => {
-        return selectSyncErrorForServer(syncError, currentSessionRouteServerId);
-    }, [currentSessionRouteServerId, syncError]);
     const authSurfaceState = React.useMemo(() => {
         return resolveSessionAuthSurfaceState({
+            activeServerId,
+            targetServerId: currentSessionRouteServerId,
             endpointStatus: endpointConnectivity.status,
-            syncError: scopedSyncError,
+            syncError,
             routeHydrationState,
         });
-    }, [endpointConnectivity.status, routeHydrationState, scopedSyncError]);
+    }, [activeServerId, currentSessionRouteServerId, endpointConnectivity.status, routeHydrationState, syncError]);
     const sessionContentAvailability = session ? readSessionContentAvailability(session) : null;
     const blockedSurfaceState = React.useMemo(() => resolveSessionBlockedSurfaceState({
         authSurfaceState,

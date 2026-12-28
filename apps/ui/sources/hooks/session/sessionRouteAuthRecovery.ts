@@ -1,6 +1,5 @@
 import type { SessionAuthSurfaceState } from '@/components/sessions/shell/sessionAuthSurfaceState';
 import { resolveSessionAuthSurfaceState } from '@/components/sessions/shell/sessionAuthSurfaceState';
-import { selectSyncErrorForServer } from '@/sync/runtime/connectivity/syncErrorScope';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { createSessionRouteServerScope, type SessionRouteServerScope } from './sessionRouteServerScope';
 
@@ -41,18 +40,16 @@ export function resolveSessionRouteAuthRecoveryState(params: Readonly<{
     const routeScope = createSessionRouteServerScope(params.routeParams);
     const sessionId = normalizeSessionId(params.routeParams?.id);
     const currentRouteServerId = routeScope.serverId ?? normalizeServerId(params.activeServerId);
-    const scopedSyncError = selectSyncErrorForServer(params.syncError, currentRouteServerId);
-    const effectiveEndpointStatus = currentRouteServerId === normalizeServerId(params.activeServerId)
-        ? params.endpointStatus
-        : 'idle';
 
     return {
         sessionId,
         baseHref: sessionId ? routeScope.buildHref(sessionId) : null,
         currentRouteServerId,
         authSurfaceState: resolveSessionAuthSurfaceState({
-            endpointStatus: effectiveEndpointStatus,
-            syncError: scopedSyncError,
+            activeServerId: params.activeServerId,
+            targetServerId: currentRouteServerId,
+            endpointStatus: params.endpointStatus,
+            syncError: params.syncError,
         }),
     };
 }

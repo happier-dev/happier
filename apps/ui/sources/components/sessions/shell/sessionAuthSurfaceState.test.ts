@@ -7,6 +7,8 @@ describe('Session auth surface', () => {
         'shows Account recovery for a %s route even before endpoint state catches up',
         (cause) => {
             const input = {
+                activeServerId: 'home-a',
+                targetServerId: 'home-b',
                 endpointStatus: 'online',
                 syncError: null,
                 routeHydrationState: { kind: 'missing' as const, sessionId: 's1', cause },
@@ -20,7 +22,9 @@ describe('Session auth surface', () => {
         'does not reinterpret %s as an Account authentication failure',
         (cause) => {
             const input = {
-                endpointStatus: 'online',
+                activeServerId: 'home-a',
+                targetServerId: 'home-b',
+                endpointStatus: 'auth_failed',
                 syncError: null,
                 routeHydrationState: { kind: 'missing' as const, sessionId: 's1', cause },
             };
