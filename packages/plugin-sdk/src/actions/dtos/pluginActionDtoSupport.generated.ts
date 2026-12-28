@@ -870,6 +870,13 @@ export type PluginActionWorkflowValueReferenceV1<Input extends boolean = false> 
     path: (number | string)[];
     optional?: true | undefined;
 } | {
+    kind: "session";
+    producer: {
+        blockId: string;
+        scope: WorkflowReferenceScope<true>;
+    };
+    field?: "sessionId" | undefined;
+} | {
     kind: "workspace";
     producer: {
         blockId: string;
@@ -927,6 +934,13 @@ export type PluginActionWorkflowValueReferenceV1<Input extends boolean = false> 
     };
     path: (number | string)[];
     optional?: true | undefined;
+} | {
+    kind: "session";
+    producer: {
+        blockId: string;
+        scope: WorkflowReferenceScope;
+    };
+    field?: "sessionId" | undefined;
 } | {
     kind: "workspace";
     producer: {

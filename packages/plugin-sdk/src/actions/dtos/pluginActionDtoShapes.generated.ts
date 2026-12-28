@@ -19360,6 +19360,13 @@ export type ActionDtoShape_4e95f725f9fe4ba7 = [
         exitedAtMs?: number | undefined;
     }
 ][0];
+export type ActionDtoShape_4e9f67cc736da8e8 = [
+    {
+        kind: 'existing' | 'legacy';
+        selection: ActionDtoShape_fa873995dc991281;
+        label?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_4eab36f9b23371d6 = [
     undefined | ActionDtoShape_bc91e7b43cd3bc05
 ][0];
