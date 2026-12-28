@@ -52,15 +52,18 @@ function succeeded(result: PluginProcessResult): boolean {
     && result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0;
 }
 
-/** Native 0.8.4 ends the stderr of a failed command with `error: <reason>`. */
+/** Native 0.8.4 ends the stderr of a failed command with `error: <reason>`; a launch as another user puts its heading before it. */
 function readFailureReason(result: PluginProcessResult): string | undefined {
-  return Buffer.from(result.stderr).toString('utf8').match(/^error: .+$/gmu)?.at(-1)?.slice('error: '.length).trim();
+  return [...Buffer.from(result.stderr).toString('utf8').matchAll(/^(?:agent_launch_failed stage=child_exit [^:\n]*: )?error: (.+)$/gmu)]
+    .at(-1)?.[1]?.trim();
 }
 
 /** The failure a person reads: clawpatch's own reason, or where to look when it gave none. */
 export function clawpatchFailure(reason: string | undefined) {
   return { code: 'clawpatch_review_failed', severity: 'error', message: reason
-    ? `clawpatch could not finish: ${projectPluginFailureText(new Error(reason))}`
+    ? `clawpatch could not finish: ${projectPluginFailureText(new Error(reason))}${/EACCES|permission denied/iu.test(reason)
+      // Its state folder belongs to the user Happier runs as.
+      ? '\nIf this computer runs sessions as a separate user, Hunts with clawpatch do not work there yet.' : ''}`
     : 'clawpatch could not finish. Check the native installation and selected model access.' } as const;
 }
 

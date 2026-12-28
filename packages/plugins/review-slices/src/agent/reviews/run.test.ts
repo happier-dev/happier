@@ -165,6 +165,19 @@ describe('native clawpatch review', () => {
       expect(terminal).toMatchObject({ kind: 'run-failed', diagnostic });
     } finally { await runtime.dispose(); }
   });
+  it.each([
+    "error: EACCES: permission denied, mkdir '/home/owner/state'\n",
+    // Started as another user, the launcher puts its own words on the same line.
+    "agent_launch_failed stage=child_exit exitCode=1 signal=none: error: EACCES: permission denied, mkdir '/home/owner/state'\n",
+  ])('names the separate user when clawpatch may not open its state: %s', async stderr => {
+    const f = await fixture();
+    await expect(runClawpatchReview({ exec: { ...f.exec, run: async () => ({
+      termination: { observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } },
+      stdout: new Uint8Array(), stderr: Buffer.from(stderr),
+      stdoutTruncated: false, stderrTruncated: false,
+    }) } as unknown as typeof f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a', signal: f.controller.signal }))
+      .rejects.toMatchObject({ code: 'clawpatch_review_failed', message: expect.stringMatching(/finish: EACCES: permission denied.*separate user/s) });
+  });
   it('fails instead of completing when the native run failed and reviewed nothing', async () => {
     const f = await fixture('failed');
     const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId: 'reviewed-nothing', cwd: f.directory,
