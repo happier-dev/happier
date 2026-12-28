@@ -1,7 +1,10 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, createSessionFixture, renderHook, renderScreen, renderWithSessionTranscriptSource, createTestSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
+import { sync } from '@/sync/sync';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { t } from '@/text';
@@ -13,9 +16,11 @@ vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/ico
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
 const initial = storage.getState();
+beforeAll(loadSyncSingletonForTests);
 const address = { serverId: 'home-a', sessionId: 'private-session' };
 const title = 'Confidential acquisition';
 beforeEach(() => {
+    vi.spyOn(sync, 'hydrateSessionListRows').mockResolvedValue(undefined);
     const session = createSessionFixture({ id: address.sessionId, serverId: address.serverId,
         metadata: { ...createSessionFixture().metadata!, name: title } });
     storage.setState({ sessions: { [session.id]: session }, settings: { ...initial.settings,
@@ -25,7 +30,7 @@ beforeEach(() => {
         } });
     setScreenSharingPrivacyActive(true);
 });
-afterEach(async () => { await standardCleanup(); setScreenSharingPrivacyActive(false); storage.setState(initial, true); });
+afterEach(async () => { await standardCleanup(); vi.restoreAllMocks(); setScreenSharingPrivacyActive(false); storage.setState(initial, true); });
 
 describe('incidental Session identity during recording', () => {
     it('masks transcript provenance and restores it when sharing ends', async () => {
@@ -34,6 +39,23 @@ describe('incidental Session identity during recording', () => {
         expect(hook.getCurrent().name).toBe(t('message.provenanceSession'));
         await act(async () => setScreenSharingPrivacyActive(false));
         expect(hook.getCurrent().name).toBe(title);
+    });
+
+    it('asks for the title of a Session nobody has opened, but not while it is hidden', async () => {
+        const { useTranscriptSessionIdentity } = await import('./useTranscriptSessionIdentity');
+        const row = (summaryText?: string) => createSessionListRenderableSessionFixture({ id: address.sessionId, serverId: address.serverId,
+            encryptionMode: 'e2ee', encryptedContentAvailability: summaryText ? 'ready' : undefined,
+            metadata: summaryText ? { ...createSessionListRenderableSessionFixture({ id: address.sessionId }).metadata!, name: undefined, summaryText } : null });
+        storage.setState({ sessions: {}, sessionListRowsByServerId: { [address.serverId]: { [address.sessionId]: row() } } });
+        const hydrate = vi.mocked(sync.hydrateSessionListRows).mockImplementation(async () => storage.setState({
+            sessionListRowsByServerId: { [address.serverId]: { [address.sessionId]: row(title) } } }));
+        const hook = await renderHook(() => useTranscriptSessionIdentity(address.sessionId, address.serverId));
+        const askedWhileHidden = hydrate.mock.calls.length;
+        await act(async () => setScreenSharingPrivacyActive(false));
+        await vi.waitFor(() => expect(hook.getCurrent().name).toBe(title));
+        const asked = hydrate.mock.calls.map(([addresses]) => addresses);
+        expect(askedWhileHidden).toBe(0);
+        expect(asked).toEqual([[address]]);
     });
 
     it('keeps the exact Agent identity for a transcript reference after unmasking', async () => {

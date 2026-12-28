@@ -107,6 +107,10 @@ describe('PutUnderSessionModal captured scope', () => {
                 notes.push(body.content);
                 return Response.json({ requestedAction: body.requestedAction, pending: { localId: body.localId }, didWrite: true });
             }
+            if (path === '/v2/sessions/closed') {
+                return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'closed', serverId: account.home.id,
+                    metadata: { path: '~', host: 'work', summary: { text: 'Plan the refunds page', updatedAt: 1 } } })));
+            }
             if (path === '/v2/sessions/worker' || path === '/v2/sessions/next-lead') {
                 const stored = getStorage().getState().sessions[path.split('/').at(-1)!];
                 if (stored) return Response.json(createPlainSessionByIdResponseFixture(stored));
@@ -168,7 +172,16 @@ describe('PutUnderSessionModal captured scope', () => {
         expect(choices()).toContain('lead');
     });
 
-    it('uses the held sidebar identity for unopened candidates without reading Session content', async () => {
+    it('names a candidate no list has opened once its row is on screen', async () => {
+        const closed = buildSessionListRenderableFromSession(createSessionFixture({ id: 'closed', serverId: account.home.id }));
+        getStorage().setState({ sessions: { worker: getStorage().getState().sessions.worker! },
+            sessionListRowsByServerId: { [account.home.id]: { closed: { ...closed, metadata: null } } } });
+        const screen = await renderScreen(<PutUnderSessionModal sessionId="worker" serverId={account.home.id} onClose={vi.fn()} />);
+        await captureDisplayedChoice(screen, 'closed');
+        await vi.waitFor(async () => expect((await captureDisplayedChoice(screen, 'closed')).option.label).toBe('Plan the refunds page'));
+    });
+
+    it('uses the held sidebar identity for candidates and reads only the one nobody has opened', async () => {
         const source = createSessionFixture({ id: 'lead', serverId: account.home.id, encryptionMode: 'e2ee',
             encryptedContentAvailability: undefined, metadata: null, active: true, presence: undefined });
         const declared = createSessionFixture({ id: 'review', serverId: account.home.id, metadataLayoutVersion: 1,
@@ -186,7 +199,7 @@ describe('PutUnderSessionModal captured scope', () => {
         expect(React.isValidElement<{ agentId: string | null }>(review.icon) && review.icon.type === SessionAgentCatalogIdentityIcon
             ? review.icon.props.agentId : null).toBe('acme.reviewer');
         expect(relationWrites).toEqual([]);
-        expect(sessionContentReads).toEqual([]);
+        expect(sessionContentReads).toEqual(['/v2/sessions/lead']);
     });
 
     it('retires an open chooser when its Account lifetime ends', async () => {

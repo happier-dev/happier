@@ -7,6 +7,10 @@ import { t } from '@/text';
 import { act } from 'react-test-renderer';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 
+// A named row asks its Home for the title; the title's own suites cover that read.
+vi.mock('@/sync/sync', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/sync/sync')>()), sync: { hydrateSessionListRows: async () => {} } }));
+
 afterEach(standardCleanup);
 
 const row = (

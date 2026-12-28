@@ -16546,8 +16546,15 @@ describe('runHostSessionRuntime', () => {
     expect(harness.deps.resolveRunnerMcpServersFn).toHaveBeenCalledTimes(1);
   });
 
-  it("names another person's new Session after its first message, without an Account", async () => {
+  it.each([
+    { stored: undefined, expected: 'Fix the build on Linux' },
+    { stored: 'Release notes', expected: 'Release notes' },
+  ])("names another person's Session after its first message, without an Account (stored: $stored)", async ({ stored, expected }) => {
     const harness = createHarness();
+    // The requester's App creates the row before this process starts, so the process attaches to it.
+    const initialize = harness.deps.initializeBackendRunSessionFn!;
+    harness.deps.initializeBackendRunSessionFn = async params => ({ ...await initialize(params), attachedToExistingSession: true });
+    if (stored) await harness.session.updateMetadata(metadata => ({ ...metadata, summary: { text: stored, updatedAt: 1 } }));
     harness.config.runtimeAuthority = { scope: 'session',
       sessionCredentials: { token: '', encryption: null }, accountCredentials: null };
     harness.opts.accountSettingsContext = undefined;
@@ -16563,7 +16570,7 @@ describe('runHostSessionRuntime', () => {
 
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
 
-    expect(harness.session.getMetadataSnapshot()?.summary).toMatchObject({ text: 'Fix the build on Linux', source: 'background_task' });
+    expect(harness.session.getMetadataSnapshot()?.summary?.text).toBe(expected);
   });
 
   it('passes the scoped Session credential reader to native Agent services without the ambient Account reader', async () => {

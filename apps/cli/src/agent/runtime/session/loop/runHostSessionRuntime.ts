@@ -5028,7 +5028,8 @@ async function runHostedSessionRuntime(
         const target = session;
         if (!usesBackgroundSessionTitleV1(behavior, target.getMetadataSnapshot()?.createdAsBot === true)) return;
         const firstPromptOnly = behavior.sessionTitleUpdates === 'background';
-        if (firstPromptOnly && (!sessionIsNew || target.sessionId !== initialSessionId || firstBackgroundTitleInputAccepted)) return;
+        // Another person's Session is created before its process starts, so here it is never new; a title it has stays.
+        if (firstPromptOnly && ((credentials && !sessionIsNew) || target.sessionId !== initialSessionId || firstBackgroundTitleInputAccepted)) return;
         if (!credentials) {
           // Another person's Session: no Account to ask a model with, so its first message names it.
           if (!firstPromptOnly) return;

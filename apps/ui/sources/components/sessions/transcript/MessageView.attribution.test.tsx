@@ -19,7 +19,7 @@ const attributionBoundaries = vi.hoisted(() => ({
 vi.mock('@/sync/sync', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/sync/sync')>()),
     // The feed of people the viewer knows is a Home read as well.
-    sync: { ensureSessionVisibleForMessageRoute: attributionBoundaries.ensureSession, acquirePeripheralFeed: () => () => {} },
+    sync: { ensureSessionVisibleForMessageRoute: attributionBoundaries.ensureSession, hydrateSessionListRows: async () => {}, acquirePeripheralFeed: () => () => {} },
 }));
 // The native list draws only measured rows; the queue's own suites cover its scrolling.
 vi.mock('@legendapp/list/react-native', async () =>
