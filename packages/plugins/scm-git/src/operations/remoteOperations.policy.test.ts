@@ -5,14 +5,14 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 
-import { runWithRealGitScmRuntime, runWithGitScmCommandRunner, createRealGitScmBackendRuntimeServices, type GitScmCommandRunner } from '../testkit/scmRuntime.test-support.js';
+import { runWithRealGitScmRuntime, runWithGitScmCommandRunner, createRealGitScmBackendRuntimeServices, createScmHostingProviderRuntimeServicesForTest, type GitScmCommandRunner } from '../testkit/scmRuntime.test-support.js';
 import type { ScmBackendContext } from '../types.js';
 import { gitRemoteFetch, gitRemotePull, gitRemotePush } from './remoteOperations.js';
 import { gitRemotePublish } from './publishOperations.js';
 import { getGitSnapshot } from '../repository.js';
 import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 import { getActionSpec } from '@happier-dev/protocol/actions';
-import { ScmRemoteRequestSchema, ScmStatusSnapshotRequestSchema } from '@happier-dev/protocol/scm';
+import { ScmRemoteRequestSchema, ScmRemoteResponseSchema, ScmStatusSnapshotRequestSchema } from '@happier-dev/protocol/scm';
 import { prepareScmApproval } from '../../../../protocol/src/actions/specs/scmApproval.js';
 
 const execFile = promisify(execFileCallback);
@@ -429,6 +429,55 @@ describe('Git remote policy at the real repository boundary', { timeout: 30_000 
             expect(await readFile(join(cwd, 'a.txt'), 'utf8')).toBe('incoming\n');
             expect(await readFile(join(cwd, 'b.txt'), 'utf8')).toBe('local\n');
             expect(await git(cwd, 'stash', 'list', '--format=%H')).toContain(warning.outcome?.recoveryStash?.stashOid);
+        });
+    });
+
+    it('advances remote tracking during a merge conflict that Pull still reports', async () => {
+        await withRepository(async ({ cwd, writer, context }) => {
+            await writeFile(join(cwd, 'a.txt'), 'local commit\n');
+            await git(cwd, 'commit', '-am', 'local');
+            await incoming(writer);
+            const pull = await runWithRealGitScmRuntime(() => gitRemotePull({ context, request: { reconcile: 'merge' } }));
+            expect(pull).toMatchObject({ success: false, errorCode: 'CONFLICTING_WORKTREE',
+                outcome: { kind: 'conflicted', repositoryState: { hasConflicts: true } } });
+
+            const unmerged = await git(cwd, 'ls-files', '-u');
+            expect(unmerged).not.toBe('');
+            const previousRemoteTip = await git(cwd, 'rev-parse', 'origin/main');
+            await incoming(writer, 'b.txt');
+            const fetch = await runWithRealGitScmRuntime(() => gitRemoteFetch({ context, request: { remote: 'origin' } }));
+            const fetchedTip = await git(cwd, 'rev-parse', 'origin/main');
+            expect(fetchedTip).not.toBe(previousRemoteTip);
+            expect(fetchedTip).toBe(await git(writer, 'rev-parse', 'HEAD'));
+            expect(await git(cwd, 'ls-files', '-u')).toBe(unmerged);
+            expect(fetch).toMatchObject({ success: true, outcome: { kind: 'succeeded', repositoryState: { hasConflicts: true } } });
+        });
+    });
+
+    it('keeps the Fetch Action error and reports existing rebase conflicts alongside it', async () => {
+        const { executeScmActionOperation } = await import('../../../../../apps/cli/src/scm/actions/executeScmActionOperation');
+        const { createScmBackendRegistry } = await import('../../../../../apps/cli/src/scm/registry');
+        const { createRegisteredScmBackendAdapter } = await import('../../../../../apps/cli/src/scm/pluginBackends/registeredScmBackendAdapter');
+        const { createGitScmBackendRuntimeRegistration } = await import('../backend.js');
+        const registration = createGitScmBackendRuntimeRegistration();
+        const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.backend.git/git',
+            executableDefinition: registration.runtime!, registration,
+            hostingProviderRuntimeServices: createScmHostingProviderRuntimeServicesForTest(),
+        })]);
+        await withRepository(async ({ cwd, writer }) => {
+            await writeFile(join(cwd, 'a.txt'), 'local commit\n');
+            await git(cwd, 'commit', '-am', 'local');
+            await incoming(writer);
+            await git(cwd, 'fetch', 'origin');
+            await expect(git(cwd, 'rebase', 'origin/main')).rejects.toThrow();
+            expect(await git(cwd, 'ls-files', '-u')).not.toBe('');
+
+            const result = ScmRemoteResponseSchema.parse(await executeScmActionOperation({
+                actionId: 'scm.remote.fetch', input: { cwd, remote: 'missing' }, workingDirectory: cwd, registry,
+            }));
+            expect(result).toMatchObject({ success: false, errorCode: 'REMOTE_NOT_FOUND',
+                outcome: { kind: 'failed', repositoryState: { hasConflicts: true } } });
         });
     });
 

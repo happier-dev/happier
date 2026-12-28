@@ -102,7 +102,7 @@ export async function finalizeGitRemoteMutation(input: { context: ScmBackendCont
         const unknownCode = errorCode;
         return { success: false, stdout: command.stdout, stderr: command.stderr, errorCode: unknownCode, error, outcome: { ...common, kind: 'outcome_unknown', errorCode: unknownCode, message: error, reconciliation: input.kind === 'push' && target ? { kind: 'remote_ref', ...target } : { kind: 'repository_status', cwd: context.cwd }, nextActions: [{ kind: 'refresh' }] } };
     }
-    if (repositoryState?.hasConflicts) {
+    if (input.kind === 'pull' && repositoryState?.hasConflicts) {
         return { success: false, stdout: command.stdout, stderr: command.stderr, errorCode: SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE, error, outcome: { ...common, kind: 'conflicted', errorCode: SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE, repositoryState, nextActions: [{ kind: 'resolve_conflicts' }] } };
     }
     if (!command.success) {
