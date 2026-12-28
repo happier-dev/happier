@@ -4948,7 +4948,8 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
     }
     const retryOutcome = input.source.kind === 'providerObservation' && fullText.transport.kind === 'socket'
       ? 'socketCustodyDeferred' : 'unsettled';
-    if (result?.status === 'rejected' && result.code === 'session_input_cancelled') {
+    if (result?.status === 'rejected' && (result.code === 'session_input_cancelled'
+      || (result.code === 'session_input_storage_unavailable' && fullText.endpoint.kind !== 'thread'))) {
       await putIngressObligationLifecycle({
         context: input.context,
         obligation,

@@ -2460,6 +2460,37 @@ describe('Conversation provider observation ingress', () => {
     expect({ gets: gets.length, batches }).toEqual({ gets: 2, batches: [['attempting'], ['terminal']] });
   });
 
+  it('delivers the same direct message once after Session storage recovers', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = createIngressHarness({
+        sessionSendResults: [
+          { status: 'rejected', code: 'session_input_storage_unavailable' },
+          { status: 'accepted', localId: 'recovered-direct-input' },
+        ],
+      });
+      const input = observation({ messageRevision: 'direct-storage-recovery', messageText: 'Keep this question' });
+      const initialError = await ingestConversationProviderObservationForInvocation(input, harness.context).catch((error: unknown) => error);
+      expect(harness.send).toHaveBeenCalledOnce();
+
+      const pending = retainedIngressObligation(harness.rows);
+      const retryAt = record(record(pending.value.payload).lifecycle).dueAt;
+      if (typeof retryAt === 'number') vi.setSystemTime(retryAt);
+      await runConversationIngressDueWorkForInvocation({ now: Date.now() }, harness.context);
+      await ingestConversationProviderObservationForInvocation(input, harness.context);
+      expect(harness.send).toHaveBeenCalledTimes(2);
+      expect(initialError).toMatchObject({ code: 'channels_ingress_admission_unsettled' });
+      const first = sentUserTextRequest(harness.send.mock.calls[0]?.[0]);
+      const recovered = sentUserTextRequest(harness.send.mock.calls[1]?.[0]);
+      expect(recovered).toMatchObject({ text: 'Keep this question', idempotencyKey: first.idempotencyKey });
+      expect(retainedIngressObligation(harness.rows).value.payload).toMatchObject({
+        disposition: 'admitted', sessionInput: { localId: 'recovered-direct-input' },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('refuses immediate Session input from the old endpoint when a thread child moves after rejoin', async () => {
     let movedChildId: string | undefined;
     const harness = createIngressHarness({
