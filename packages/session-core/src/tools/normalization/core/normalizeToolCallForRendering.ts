@@ -2,6 +2,7 @@ import type { ToolCall } from "../../../messages/messageTypes.js";
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import { normalizeToolInputForRendering } from "../normalize/inputNormalization.js";
 import { canonicalizeToolNameForRendering } from "../normalize/nameInference.js";
+import { asRecord } from "../normalize/_shared.js";
 import { normalizeToolResultForRendering } from "../normalize/resultNormalization.js";
 import { projectHappierToolsRunForRendering } from "../parse/happierToolsShellBridge.js";
 
@@ -27,7 +28,14 @@ export function normalizeToolCallForRendering(tool: ToolCall): ToolCall {
         canonicalToolName: nextName,
         input: parsedInput,
     });
-    const nextResult = normalizeToolResultForRendering({ canonicalToolName: nextName, result: parsedResult });
+    const failedResult = tool.state === 'error' ? asRecord(parsedResult) : null;
+    const value = failedResult?.value;
+    // The CLI stores primitive results under value with underscore-prefixed metadata.
+    // Keep structured tool output intact when it carries additional payload fields.
+    const wrappedError = failedResult && typeof value === 'string' && value.trim()
+        && Object.keys(failedResult).every((key) => key === 'value' || key.startsWith('_'))
+        ? value : null;
+    const nextResult = wrappedError ?? normalizeToolResultForRendering({ canonicalToolName: nextName, result: parsedResult });
 
     const nameChanged = nextName !== tool.name;
     const descriptionChanged = nextDescription !== tool.description;

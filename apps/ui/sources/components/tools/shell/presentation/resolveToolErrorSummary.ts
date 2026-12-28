@@ -25,7 +25,7 @@ export function resolveToolErrorSummary(tool: ToolCall): string | null {
     if (actionFailure) return toolActionOutcomeLabel(actionFailure.outcome, actionFailure.code);
     const result = tool.result;
     const parsedError = parseToolUseError(result);
-    if (!parsedError.isToolUseError && parsedError.errorMessage) return firstLine(parsedError.errorMessage);
+    if (parsedError.errorMessage) return firstLine(parsedError.errorMessage);
 
     const record = asRecord(result);
     if (record) {

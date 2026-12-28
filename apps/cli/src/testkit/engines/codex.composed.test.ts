@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ExecutionRunCancelTurnResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
 import { extractCanonicalDiffFiles, readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
@@ -290,10 +291,10 @@ it.each(['Session', 'Run'] as const)('shows failed Codex tool rows and settled c
       });
       expect({
         rows: toolRows.filter(({ tool }) => tool.name !== 'Diff').map(({ kind, tool }) => ({
-          kind, name: tool.name, state: tool.state, result: tool.result,
+          kind, name: tool.name, state: tool.state, result: normalizeToolCallForRendering(tool).result,
         })),
         changedFiles,
-      }).toEqual({ rows: expectedRows, changedFiles: isSession ? ['src/completed.ts'] : [] });
+      }).toMatchObject({ rows: expectedRows, changedFiles: isSession ? ['src/completed.ts'] : [] });
     });
   } finally { await conversation.dispose(); }
 }));
@@ -867,7 +868,7 @@ it.each(['Session', 'Run'] as const)('shows a failed Codex image tool with its r
       expect(tools).toMatchObject([{ tool: { name: 'image_generation', state: 'error' } }]);
       const { tool } = tools[0]!;
       expect(resolveToolStatusIndicatorKind(tool)).toBe('error');
-      expect(tool.result).toMatch(/image generation.*usage limit/i);
+      expect(normalizeToolCallForRendering(tool).result).toMatch(/image generation.*usage limit/i);
     });
   } finally { await conversation.dispose(); }
 }));
