@@ -816,7 +816,11 @@ export function createDaemonSessionHost(params: Readonly<{
           const handingOver = await handOverLocalSessionHost({ hostPid: host.pid });
           logger.debug('[DAEMON RUN] Session host that is no longer current asked to hand over', { hostPid: host.pid, handingOver });
           // A host with running answers goes on and keeps its endpoint. One from before that rule ends at once, or hangs.
-          if (!await waitForHostExit(host)) await endHostWithoutEndpoint(host);
+          if (await waitForHostExit(host)) {
+            host.reportMissing();
+          } else {
+            await endHostWithoutEndpoint(host);
+          }
         }).catch((error: unknown) => {
           logger.warn('[DAEMON RUN] Session host reconciliation failed', {
             hostPid: host.pid, error: error instanceof Error ? error.message : String(error),

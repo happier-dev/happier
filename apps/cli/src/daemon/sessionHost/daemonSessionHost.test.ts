@@ -2521,12 +2521,18 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     // The old host stops admitting and exits without ending its Sessions; each Session's end is an
     // unexpected exit (the crash path: spare held Agents, respawn into the current host, adopt).
     await vi.waitFor(() => expect(oldHost.exit).toHaveBeenCalledWith(SESSION_HOST_HANDOVER_EXIT_CODE), { timeout: 20_000 });
-    // The test process stands in for the host, so the daemon's process census must
-    // deliver the disappearance after the real handover has closed the endpoint.
-    for (const session of reattached) session.hostedSession!.reportHostMissing();
-    await Promise.all(reattached.map(session => session.hostedSession!.observed));
-    expect(updated.exits.map(({ exit }) => [exit.trackingKey, exit.reason]).sort())
-      .toEqual(reattached.map(session => [session.trackingKey, 'process-missing']).sort());
+    const kill = process.kill.bind(process);
+    const processPresence = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === process.pid && signal === 0) throw Object.assign(new Error('Host process no longer exists'), { code: 'ESRCH' });
+      return kill(pid, signal);
+    });
+    try {
+      await vi.waitFor(() => expect(updated.exits.map(({ exit }) => [exit.trackingKey, exit.reason]).sort())
+        .toEqual(reattached.map(session => [session.trackingKey, 'process-missing']).sort()));
+      await Promise.all(reattached.map(session => session.hostedSession!.observed));
+    } finally {
+      processPresence.mockRestore();
+    }
 
     // A new Session starts a current host (the stale one is never reused).
     const c = await updated.spawnSession('session-c');
