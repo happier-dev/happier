@@ -1,12 +1,17 @@
 import { Linking, Platform } from 'react-native';
 import { desktopHostKind, invokeDesktopHost } from '@/utils/platform/desktopHost';
 
+export function normalizeExternalHttpUrl(url: string): string | null {
+  const normalized = String(url ?? '').trim();
+  return /^https?:\/\//i.test(normalized) ? normalized : null;
+}
+
 export async function openExternalUrl(
   url: string,
   opts?: Readonly<{ platformOS?: string }>,
 ): Promise<boolean> {
-  const normalized = String(url ?? '').trim();
-  if (!/^https?:\/\//i.test(normalized)) return false;
+  const normalized = normalizeExternalHttpUrl(url);
+  if (!normalized) return false;
 
   const platformOS = String(opts?.platformOS ?? Platform.OS ?? '').toLowerCase();
   if (platformOS === 'web' && desktopHostKind() === 'tauri') {

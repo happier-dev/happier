@@ -19,9 +19,8 @@ type PendingGitHubAppReturn = Readonly<{
 export type PendingGitHubAppManifestSetup = PendingGitHubAppManifestSetupRecord;
 
 /**
- * Both handoffs are held by the shared administration OAuth custody owner rather than module
- * state: GitHub is reached through `openExternalUrl`, which on web opens a new `noopener`
- * document, so the return route runs with an empty module registry.
+ * The shared administration OAuth store holds the return across navigation:
+ * browser manifest setup replaces the current document and verification can open a new one.
  */
 export function recordPendingGitHubAppVerification(value: PendingGitHubAppReturn): void {
     setPendingAdministrationOAuth({ kind: 'github_app_verification', verification: { ...value } });

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ManagedGitHubAppsListOutputV1Schema, MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/identity/githubApps';
 import { createDeferred } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -12,11 +13,12 @@ import { teamDirectoryPath } from '../../teams/teamsRoutes';
 
 const replaceMock = vi.hoisted(() => vi.fn());
 const pushMock = vi.hoisted(() => vi.fn());
-const openExternalUrlMock = vi.hoisted(() => vi.fn());
+const openPopup = vi.fn(() => null);
+const assignLocation = vi.fn();
+const previousPlatform = Platform.OS;
 const approvalPendingMock = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { replace: replaceMock, push: pushMock } }).module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
-vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl: openExternalUrlMock }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -29,6 +31,7 @@ const listPath = '/v1/identity/github-apps/list';
 const listReads = () => harness.requests.filter(request => request.path.split('?')[0] === listPath);
 const createPath = '/v1/identity/github-apps/create';
 const manifestPath = '/v1/identity/github-apps/manifest-setup/start';
+const manifestUrl = 'https://github-home.test/manifest/setup';
 const verifyPath = '/v1/identity/github-apps/verify-installation';
 const removePath = '/v1/identity/github-apps/remove';
 const apps = ManagedGitHubAppsListOutputV1Schema.parse({
@@ -95,15 +98,29 @@ async function changeText(screen: Awaited<ReturnType<typeof renderScreen>>, valu
 
 beforeEach(async () => {
     standardCleanup();
+    Platform.OS = 'web';
+    openPopup.mockClear();
+    assignLocation.mockReset();
+    vi.stubGlobal('open', openPopup);
+    vi.stubGlobal('window', Object.assign(new EventTarget(), globalThis.window, {
+        localStorage: globalThis.localStorage,
+        location: { assign: assignLocation },
+    }));
     await harness.reset();
     surface.scope.serverId = await harness.addHome({ name: 'GitHub Home', serverUrl: 'https://github-home.test', accountId: 'account-1' });
     surface.routes.signIn = homeAdministrationPoliciesPath(surface.scope.serverId);
     surface.routes.directory = teamDirectoryPath({ serverId: surface.scope.serverId, teamId: 'team-1' });
     surface.githubEnterpriseOriginPolicyPath = homeAdministrationSignInProvidersPath(surface.scope.serverId);
     harness.answer(surface.scope.serverId, listPath, { body: apps });
-    replaceMock.mockReset(); pushMock.mockReset(); openExternalUrlMock.mockReset(); approvalPendingMock.mockReset();
+    replaceMock.mockReset(); pushMock.mockReset(); approvalPendingMock.mockReset();
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
     consumePendingGitHubAppManifestSetup(); consumePendingGitHubAppVerification('registration-1');
+});
+
+afterEach(() => {
+    standardCleanup();
+    vi.unstubAllGlobals();
+    Platform.OS = previousPlatform;
 });
 
 describe('managed GitHub App present-user mutations', () => {
@@ -180,7 +197,7 @@ describe('managed GitHub App present-user mutations', () => {
 
         await screen.pressByTestIdAsync('github-installation-verify');
 
-        expect(openExternalUrlMock).not.toHaveBeenCalled();
+        expect(openPopup).not.toHaveBeenCalled();
         expect(Boolean(screen.findByTestId('github-installation-verify')!.props.disabled)).toBe(false);
         expect(findTestInstanceByTypeContainingText(screen.findByTestId('github-enterprise-origin-policy')!, 'Text', 'homeGovernance.githubEnterpriseOrigins')).toBeDefined();
         await screen.pressByTestIdAsync('github-enterprise-origin-policy');
@@ -240,7 +257,7 @@ describe('managed GitHub App present-user mutations', () => {
         const path = kind === 'save' ? createPath : manifestPath;
         harness.answer(surface.scope.serverId, path, { body: kind === 'save'
             ? MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1['identity.githubApps.create'].parse({ registration: apps.registrations[0] })
-            : MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1['identity.githubApps.manifestSetup.start'].parse({ authorizeUrl: 'https://github.com/settings/apps/new' }), respondAfter: held.promise });
+            : MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1['identity.githubApps.manifestSetup.start'].parse({ authorizeUrl: manifestUrl }), respondAfter: held.promise });
         const screen = await renderReady(<ManagedGitHubAppEditorContent surface={surface} manifestReturn={{ kind: 'home', serverId: surface.scope.serverId }} />);
         await changeText(screen, kind === 'save'
             ? { 'github-app-id': '12', 'github-app-client-id': 'Iv1.client', 'github-app-private-key': 'private-key' }
@@ -250,7 +267,13 @@ describe('managed GitHub App present-user mutations', () => {
             screen.pressByTestId(kind === 'save' ? 'github-app-save' : 'github-manifest-start');
         });
         await waitForHomeGovernance(() => expect(harness.requestsFor(path)).toHaveLength(1));
+        expect(assignLocation).not.toHaveBeenCalled();
         await act(async () => held.resolve());
+        if (kind === 'manifest') {
+            await waitForHomeGovernance(() => expect(assignLocation).toHaveBeenCalledWith(manifestUrl));
+            expect(openPopup).not.toHaveBeenCalled();
+            expect(consumePendingGitHubAppManifestSetup()).toEqual({ kind: 'home', serverId: surface.scope.serverId });
+        }
     });
 
     it.each(['create', 'update', 'manifest', 'verify', 'remove'] as const)('waits for native Ask before a %s effect and continues through the real success path', async kind => {
@@ -264,8 +287,8 @@ describe('managed GitHub App present-user mutations', () => {
         // Removing an installation first asks its destructive confirmation, then native Ask.
         if (kind === 'remove') vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
         vi.mocked(Modal.confirm).mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
-        const value = kind === 'manifest' ? { authorizeUrl: 'https://github.com/settings/apps/new' }
-            : kind === 'verify' ? { authorizeUrl: 'https://github.com/login/oauth/authorize', attemptId: 'attempt-1' }
+        const value = kind === 'manifest' ? { authorizeUrl: manifestUrl }
+            : kind === 'verify' ? { authorizeUrl: 'https://github-home.test/verify/authorize', attemptId: 'attempt-1' }
             : kind === 'remove' ? { removed: true } : { registration: apps.registrations[0] };
         harness.answer(surface.scope.serverId, path, { body: MANAGED_GITHUB_APP_ACTION_OUTPUT_SCHEMAS_V1[action].parse(value) });
         const detail = kind === 'verify' || kind === 'remove';
@@ -282,23 +305,38 @@ describe('managed GitHub App present-user mutations', () => {
         await waitForHomeGovernance(() => expect(confirm).toBeTypeOf('function'));
         expect(harness.requestsFor(path)).toHaveLength(0);
         expect(replaceMock).not.toHaveBeenCalled();
-        expect(openExternalUrlMock).not.toHaveBeenCalled();
+        expect(openPopup).not.toHaveBeenCalled();
+        expect(assignLocation).not.toHaveBeenCalled();
         expect(listReads()).toHaveLength(1);
-        openExternalUrlMock.mockResolvedValueOnce(true);
         await act(async () => confirm!(true));
         await pressing;
         expect(harness.requestsFor(path)).toHaveLength(1);
         expect(approvalPendingMock).not.toHaveBeenCalled();
         expect(harness.artifacts(surface.scope.serverId).list()).toEqual([]);
         if (kind === 'manifest') {
-            expect(openExternalUrlMock).toHaveBeenCalledWith('https://github.com/settings/apps/new');
+            expect(assignLocation).toHaveBeenCalledWith(manifestUrl);
+            expect(openPopup).not.toHaveBeenCalled();
             expect(consumePendingGitHubAppManifestSetup()).toEqual({ kind: 'home', serverId: surface.scope.serverId });
         } else if (kind === 'verify') {
-            expect(openExternalUrlMock).toHaveBeenCalledWith('https://github.com/login/oauth/authorize');
+            expect(openPopup).toHaveBeenCalledWith('https://github-home.test/verify/authorize', '_blank', 'noopener,noreferrer');
             expect(consumePendingGitHubAppVerification('registration-1')).toEqual({ registrationId: 'registration-1', returnTo: surface.routes.detail('registration-1') });
         } else if (kind === 'remove') {
             await waitForHomeGovernance(() => expect(listReads()).toHaveLength(2));
         } else expect(replaceMock).toHaveBeenCalledWith(surface.routes.detail('registration-1'));
+    });
+
+    it('keeps the organization draft and clears the return record when browser navigation fails', async () => {
+        harness.answer(surface.scope.serverId, manifestPath, { body: { authorizeUrl: manifestUrl } });
+        assignLocation.mockImplementationOnce(() => { throw new Error('Navigation refused'); });
+        const screen = await renderReady(<ManagedGitHubAppEditorContent surface={surface} manifestReturn={{ kind: 'home', serverId: surface.scope.serverId }} />);
+        await screen.pressByTestIdAsync('github-manifest-organization-toggle');
+        await changeText(screen, { 'github-manifest-app-name': 'Happier', 'github-manifest-organization': 'test-org' });
+        await screen.pressByTestIdAsync('github-manifest-start');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('github-manifest-start')?.props.disabled).toBe(false));
+
+        expect(screen.findByTestId('github-manifest-app-name')?.props.value).toBe('Happier');
+        expect(screen.findByTestId('github-manifest-organization')?.props.value).toBe('test-org');
+        expect(consumePendingGitHubAppManifestSetup()).toBeNull();
     });
 
     it('keeps a declined manifest draft retryable without opening GitHub', async () => {
@@ -308,7 +346,7 @@ describe('managed GitHub App present-user mutations', () => {
         await changeText(screen, { 'github-manifest-app-name': 'Happier' });
         await screen.pressByTestIdAsync('github-manifest-start');
         expect(harness.requestsFor(manifestPath)).toHaveLength(0);
-        expect(openExternalUrlMock).not.toHaveBeenCalled();
+        expect(openPopup).not.toHaveBeenCalled();
         expect(Boolean(screen.findByTestId('github-manifest-start')!.props.disabled)).toBe(false);
         expect(screen.findByTestId('github-manifest-app-name')?.props.value).toBe('Happier');
     });

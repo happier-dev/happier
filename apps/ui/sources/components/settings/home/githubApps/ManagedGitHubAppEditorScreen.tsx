@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type {
     ManagedGitHubAppCreateOutputV1,
@@ -25,7 +26,9 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
-import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { normalizeExternalHttpUrl, openExternalUrl } from '@/utils/url/openExternalUrl';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { openExternalAuthenticationUrl } from '@/auth/flows/openExternalAuthenticationUrl';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 
@@ -257,7 +260,21 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
 
     const finishManifestSetup = React.useCallback(async (result: ManagedGitHubAppManifestSetupStartOutputV1): Promise<boolean> => {
         recordPendingGitHubAppManifestSetup(props.manifestReturn);
-        if (!await openExternalUrl(result.authorizeUrl)) {
+        let opened = false;
+        if (Platform.OS === 'web' && !isDesktopHost()) {
+            const url = normalizeExternalHttpUrl(result.authorizeUrl);
+            if (url) {
+                try {
+                    await openExternalAuthenticationUrl(url);
+                    opened = true;
+                } catch {
+                    // Show the existing handoff failure and keep the draft available.
+                }
+            }
+        } else {
+            opened = await openExternalUrl(result.authorizeUrl);
+        }
+        if (!opened) {
             consumePendingGitHubAppManifestSetup();
             setError('github_manifest_setup_open_failed');
             return false;
