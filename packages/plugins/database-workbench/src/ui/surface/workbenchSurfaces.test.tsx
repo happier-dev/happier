@@ -6983,19 +6983,30 @@ describe('Database workbench surfaces', () => {
     }
   });
 
-  it('starts fresh pagination after sorting and goes back only within the new order', async () => {
+  it('keeps pagination across Structure and starts fresh after changing the row query', async () => {
     const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1440);
+    const mountId = 'data-paging';
+    const sharedScope = createMountedTestScope();
+    const registration = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST, activate,
+      target: { artifactId: WORKBENCH_PAGE_ARTIFACT_ID, exportName: 'activate', platform: 'web' } });
+    const action = databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1);
+    const navigate = registration.registration('actions', action);
+    if (!navigate) throw new Error('Mounted Workbench navigation Action was not registered');
+    let mounted: RenderContext | undefined;
     const daemon = daemonAnswers([descriptor]);
     const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'data-paging', mountNonce: 'data-paging' },
+      identity: { instanceId: mountId, mountNonce: mountId },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
-      surface: renderPage,
+      surface: context => {
+        mounted = context;
+        return renderPage(context);
+      },
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
       subPath: 'data/public/invoices',
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
         pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
-      }, container: 'appPage' }, target: { kind: 'app' } }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      }, container: 'appPage' }, target: { kind: 'app' }, mountId }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: sharedScope }),
       handlers: {
         ...connectionResourceHandlers(),
         replacePageLocation: async ({ subPath }) => subPath,
@@ -7005,12 +7016,15 @@ describe('Database workbench surfaces', () => {
           const result = DatabaseOperationResultV1Schema.parse(answer);
           if (!result.ok || result.operation !== 'rows.read') throw new Error('Expected rows');
           const input = request.input as Record<string, JsonValue>;
-          const { target, relation, columns, order } = input;
+          const { target, relation, columns, order, filter } = input;
           const page = input.page as { continuation?: { offset: number } };
+          const offset = page.continuation?.offset ?? 0;
           return projectNativeJsonValueForTransport({ ...result, result: { ...result.result,
+            rows: result.result.rows.map(row => ({ ...row, cells: row.cells.map((cell, index) =>
+              index === 1 ? { type: 'text', value: offset === 0 ? 'First invoice' : 'Later invoice' } : cell) })),
             completeness: { complete: false, reason: 'page', continuation: {
-              kind: 'offset', offset: (page.continuation?.offset ?? 0) + 1,
-              binding: { target, relation, columns, order },
+              kind: 'offset', offset: offset + 1,
+              binding: { target, relation, columns, order, filter },
             } },
           } });
         },
@@ -7024,8 +7038,35 @@ describe('Database workbench surfaces', () => {
         await settle(20);
       };
       await next();
-      await next();
+      expect(await fixture.getByText('Later invoice')).toBeTruthy();
+      await fixture.press(await fixture.getByRole('radio', { name: 'Structure' }));
+      await settle(20);
+      await fixture.press(await fixture.getByRole('radio', { name: 'Data' }));
+      await settle(20);
+      expect(await fixture.getByText('Later invoice')).toBeTruthy();
       expect((await previous()).state?.disabled).not.toBe(true);
+      await fixture.press(await previous());
+      await settle(20);
+      expect(await fixture.getByText('First invoice')).toBeTruthy();
+      await next();
+      if (!mounted) throw new Error('Workbench page was not mounted');
+      const { hostApi, plugin, signal } = mounted;
+      const place = { mode: 'data', relation: invoices };
+      const filters = { kind: 'null', column: 'number', isNull: false };
+      await act(async () => {
+        await expect(navigate({ address: { mountId }, ...place, filters }, {
+          plugin, signal, invocationSurface: 'agent', ephemeralSharedScope: sharedScope,
+          contribution: { id: action, qualifiedId: UI_DATABASE_NAVIGATE_ACTION_ID_V1 },
+          ui: { ...hostApi, context: async options => {
+            const current = await hostApi.context(options);
+            return { accountScope: current.accountScope, targetedContributions: current.targetedContributions ?? null };
+          } },
+        })).resolves.toEqual({ status: 'accepted', ...place, filters });
+      });
+      await settle(20);
+      expect(await fixture.getByText('First invoice')).toBeTruthy();
+      expect((await previous()).state?.disabled).toBe(true);
+      await next();
       await fixture.press(await fixture.getByRole('button', { name: 'number' }));
       await settle(20);
       expect((await previous()).state?.disabled).toBe(true);
@@ -7035,6 +7076,7 @@ describe('Database workbench surfaces', () => {
       expect((await previous()).state?.disabled).toBe(true);
     } finally {
       await fixture.dispose();
+      await registration.dispose();
       measured.mockRestore();
     }
   });

@@ -53,8 +53,7 @@ import {
   useWorkbenchTargetKey,
 } from '../hooks.js';
 import { parameterInput, readColumnValue } from '../consoleParameters.js';
-import { sameWorkbenchRowQuery } from '../location.js';
-import type { WorkbenchChange, WorkbenchLocation } from '../models.js';
+import type { WorkbenchChange } from '../models.js';
 import { CellText, presentCell, presentGridCell, previewCellText, RESTING_CELL_PREVIEW_CHARACTERS } from './cells.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
 import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, namingColumnIndex, useGridAnatomy } from './grid.js';
@@ -75,7 +74,6 @@ const EMPTY_SET: ReadonlySet<string> = new Set();
 const NO_UNIQUE: readonly string[] = [];
 const NO_STAGED_LENGTHS: readonly number[] = [];
 const NO_INCOMING: readonly DatabaseIncomingForeignKeyV1[] = Object.freeze([]);
-const NO_PREVIOUS_PAGES: readonly WorkbenchLocation[] = Object.freeze([]);
 
 
 const StagedCell = React.memo(function StagedCell(
@@ -680,9 +678,7 @@ export function RelationData(
     const column = columnKey ?? page.columns[0]?.name;
     if (column !== undefined) columnWidths.commit(column, width);
   }, [columnWidths.commit, page.columns]);
-  const [pageHistory, setPageHistory] = React.useState(NO_PREVIOUS_PAGES);
-  const priorPage = pageHistory.at(-1);
-  const previous = priorPage && sameWorkbenchRowQuery(priorPage, location) ? pageHistory : NO_PREVIOUS_PAGES;
+  const hasPreviousPage = instance.hasPreviousRowsPage();
   const renderCell = React.useCallback((row: PageRow, column: PageColumn, index: number) => (
     <StagedCell reviewKey={reviewKey} rowKey={row.rowKey} cell={row.cells[index]} column={column} translate={translate} />
   ), [reviewKey, translate]);
@@ -759,21 +755,12 @@ export function RelationData(
         ? completeness.continuation
         : undefined;
     if (!continuation) return;
-    setPageHistory([...previous, location]);
-    void location.navigate({
-      page: {
-        rows: location.page.rows,
-        offset: location.page.offset + page.rows.length,
-        continuation,
-      },
+    void instance.nextRowsPage({
+      rows: location.page.rows,
+      offset: location.page.offset + page.rows.length,
+      continuation,
     });
-  }, [completeness, location, page.rows.length, previous]);
-  const back = React.useCallback(() => {
-    const last = previous[previous.length - 1];
-    if (!last) return;
-    setPageHistory(previous.slice(0, -1));
-    void location.navigate({ page: last.page });
-  }, [location, previous]);
+  }, [completeness, instance, location.page, page.rows.length]);
   // Pushed (a phone) or in the host pane, the band names the row; beside the table the pane names it itself.
   const detailHeader = React.useCallback((key: string) => {
     const row = rowsByKey.get(key);
@@ -861,15 +848,15 @@ export function RelationData(
         </Row>
       ) : null}
       {/* Paging says nothing about a table with no rows and nowhere to go back to. */}
-      {page.rows.length === 0 && previous.length === 0 ? null : <Row gap="xsmall">
+      {page.rows.length === 0 && !hasPreviousPage ? null : <Row gap="xsmall">
         <IconButton
           accessibilityLabel={translate(
             'plugins.database.rows.previous',
             'Previous rows',
           )}
           icon={<Icon name="back" />}
-          disabled={previous.length === 0}
-          onPress={back}
+          disabled={!hasPreviousPage}
+          onPress={() => { void instance.previousRowsPage(); }}
         />
         <IconButton
           accessibilityLabel={translate(

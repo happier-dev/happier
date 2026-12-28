@@ -188,7 +188,7 @@ export function WorkbenchMain(props: Readonly<{
       ) : (
         // Data's toolbar is the rows' own header, so a pushed row (a phone) takes the page whole.
         <Stack grow>
-          {/* One relation's rows, open row and paging: another relation starts fresh rather than keeping a row that is not its own. */}
+          {/* Reset the open row when browsing a different relation. */}
           <RelationData key={`${relation.database ?? ''}/${relation.schema}/${relation.name}`} relation={relation} />
         </Stack>
       )}
