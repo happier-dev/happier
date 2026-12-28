@@ -88,7 +88,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import { isForwardedOwnAccountSessionResumeCustody, isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody,
   hasAdmittedRequesterApiTokenContentCustody, isGuestApiTokenActionCustody, isGuestApiTokenLocalHistoryRead, isOriginalSessionInputAccountActionCustody, isRetainedSessionAccountActionCustody,
   readWorkflowSetupRequesterRunId } from '../sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { readRequesterAccountActionContext, settleRequesterActionCleanup } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { matchesExecutingWorkflowStepApproval } from '@/daemon/workflows/actionApproval';
@@ -1953,8 +1953,14 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     releaseTokenAccountProjection?.();
     releaseTokenContentAccess?.();
     trace('daemon.cleanup.begin');
-    try { await timeApprovalPhase('approval.external.plugin_lease_release', () => pluginRuntimeLease?.release()); }
-    finally { await timeApprovalPhase('approval.external.requester_dispose', () => requesterContext?.dispose()); }
+    if (pluginRuntimeLease) {
+      await settleRequesterActionCleanup('External Action runtime', () =>
+        timeApprovalPhase('approval.external.plugin_lease_release', () => pluginRuntimeLease?.release()));
+    }
+    if (requesterContext) {
+      await settleRequesterActionCleanup('External Action Account custody', () =>
+        timeApprovalPhase('approval.external.requester_dispose', () => requesterContext?.dispose()));
+    }
     trace('daemon.cleanup.end');
   }
 }

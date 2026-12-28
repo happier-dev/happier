@@ -54,7 +54,7 @@ import { runWithServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
 import { fetchChangesAccountId } from "@/api/changes";
 import type { RequesterSessionRuntimeContext } from "@/daemon/sessionEncryption/requesterSessionCredentials";
 import { isGuestApiTokenActionCustody, projectInstalledCredentialsForCall, readRequesterDeploymentArtifactStore, startsOnComputerSignIn } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
-import { readRequesterAccountActionContext, rebindRequesterAccountActionContext, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { readRequesterAccountActionContext, rebindRequesterAccountActionContext, settleRequesterActionCleanup, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import { modelCatalogUnavailable, readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
@@ -2016,9 +2016,16 @@ resolveServerFeaturesSnapshot?: () =>
               logger.warn('[DAEMON] Pool launch requester custody cleanup failed', { errorClass: error instanceof Error ? error.name : 'unknown' });
             });
           }
-          await composerAttachmentLease?.release();
-          await timeApprovalPhase('approval.daemon.requester_release', () => release?.());
-          await workflowReplayRequester?.release();
+          if (composerAttachmentLease) {
+            await settleRequesterActionCleanup('Composer attachment', () => composerAttachmentLease?.release());
+          }
+          if (release) {
+            await settleRequesterActionCleanup('Action Account custody', () =>
+              timeApprovalPhase('approval.daemon.requester_release', release));
+          }
+          if (workflowReplayRequester) {
+            await settleRequesterActionCleanup('Workflow replay Account custody', () => workflowReplayRequester?.release());
+          }
         }
       };
       // Native owners, including Project finite execution, attach observation

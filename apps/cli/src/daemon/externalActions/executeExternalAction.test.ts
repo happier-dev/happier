@@ -2237,6 +2237,7 @@ describe('executeExternalAction', () => {
     } as const;
     const credentials = { token: 'bob-private', encryption: null };
     let acceptsEffect = true;
+    const closeRequester = vi.fn(async () => { throw new Error('Requester cleanup failed'); });
     const checkedTargets: Array<{ kind: string }> = [];
     const executedWith = vi.fn(async () => ({ ok: true as const,
       status: 'restarted' as const, sessionId: effectTarget.sessionId }));
@@ -2289,7 +2290,14 @@ describe('executeExternalAction', () => {
             machineId: target.machineId, installationId: 'installation', installationPrivateKey: installation.secretKey,
             serverId: 'profile', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true,
             createExecutor: () => executor });
-          return admitted ? { ...admitted, resolveTarget: createDaemonExternalActionTargetResolver({ credentials }) } : null;
+          return admitted ? {
+            ...admitted,
+            resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
+            dispose: async () => {
+              await admitted.dispose?.();
+              await closeRequester();
+            },
+          } : null;
         },
       });
     };
@@ -2309,6 +2317,7 @@ describe('executeExternalAction', () => {
       expect(await run(false)).toMatchObject({ kind: 'response', response: { execution: { ok: false } } });
       expect(checkedTargets).toEqual([]);
       expect(executedWith).toHaveBeenCalledTimes(1);
+      expect(closeRequester).toHaveBeenCalledTimes(2);
     } finally { get.mockRestore(); post.mockRestore(); }
   });
   it('opens arbitrary requester custody only after Home admission and supplies Bob private crypto to the real executor', async () => {

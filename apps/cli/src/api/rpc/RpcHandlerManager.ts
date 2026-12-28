@@ -57,7 +57,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { CallerInputConstraintsV1Schema } from '@happier-dev/protocol/auth/callerInputConstraintsV1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionInvocationTransportFrameV2, openExternalActionRequestV2, usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, settleRequesterActionCleanup } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { computeExternalActionSocketRpcRequestDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isHandoffFiniteExportServerOrigin, isSocketRpcLocalServicesPreviewAdmissionServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
@@ -1730,19 +1730,27 @@ export class RpcHandlerManager {
             diagnostic.outcomeCode = outcomeCode;
             return response;
         } finally {
-            operationContinuation?.dispose();
-            nextPhase('requester_cleanup');
-            await timeWebLatencyPhase('machineRpc.requesterCleanup', () => disposeRequesterAccountContext?.());
-            nextPhase('complete');
-            if (handlerExecutionId !== null) {
-                this.activeHandlerExecutions.delete(handlerExecutionId);
+            try {
+                if (operationContinuation) {
+                    await settleRequesterActionCleanup('RPC continuation', () => operationContinuation?.dispose());
+                }
+                nextPhase('requester_cleanup');
+                if (disposeRequesterAccountContext) {
+                    await settleRequesterActionCleanup('RPC Account custody', () =>
+                        timeWebLatencyPhase('machineRpc.requesterCleanup', disposeRequesterAccountContext));
+                }
+            } finally {
+                nextPhase('complete');
+                if (handlerExecutionId !== null) {
+                    this.activeHandlerExecutions.delete(handlerExecutionId);
+                }
+                if (timeout) clearTimeout(timeout);
+                this.activeTransportRequestControllers.delete(controller);
+                if (requestId && this.activeTransportRequestControllersByRequestId.get(requestId) === controller) {
+                    this.activeTransportRequestControllersByRequestId.delete(requestId);
+                }
+                if (countedInFlight) this.finishInFlightRequest(receivingMethod);
             }
-            if (timeout) clearTimeout(timeout);
-            this.activeTransportRequestControllers.delete(controller);
-            if (requestId && this.activeTransportRequestControllersByRequestId.get(requestId) === controller) {
-                this.activeTransportRequestControllersByRequestId.delete(requestId);
-            }
-            if (countedInFlight) this.finishInFlightRequest(receivingMethod);
         }
     }
 

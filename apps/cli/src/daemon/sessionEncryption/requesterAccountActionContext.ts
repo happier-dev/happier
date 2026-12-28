@@ -10,6 +10,7 @@ import type { ExternalActionExecutionAuthorizationV1, ExternalActionRequesterAcc
 import type { ExternalActionRequesterAccountContextPurposeV1, ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import type { StoredCredentials } from '@/persistence';
+import { logger } from '@/ui/logger';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
@@ -23,6 +24,18 @@ import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCrypt
 import type { ResolveExternalActionEncryption } from '../externalActions/executeExternalAction';
 import type { RequesterEnvironmentAccessObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { ExecutionRunNativeOfferedModelReader } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+
+/** Report teardown alongside the admitted result and let its other owners finish. */
+export async function settleRequesterActionCleanup(
+  phase: string,
+  cleanup: () => void | Promise<void> | undefined,
+): Promise<void> {
+  try {
+    await cleanup();
+  } catch (error) {
+    logger.warnLocalFile('[Requester Action] Cleanup failed', { phase, errorClass: error instanceof Error ? error.name : 'unknown' });
+  }
+}
 
 export type RetainedRequesterAccountCustody = Readonly<{
   isCurrent(): Promise<boolean>;

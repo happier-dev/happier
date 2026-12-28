@@ -563,8 +563,10 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
     expect(String(url)).toContain('/execution-authorization/verify');
     return { status: current ? 200 : 403, data: { ok: current } };
   });
-  const prepare: PrepareExternalActionRequesterAccountContext = async ({ authorization: root, purpose, signal }) =>
-    prepareRequesterAccountActionContext({ authorization: root, purpose: purpose ?? { kind: 'external_action' },
+  let failRequesterCleanup = false;
+  let refuseEffect = false;
+  const prepare: PrepareExternalActionRequesterAccountContext = async ({ authorization: root, purpose, signal }) => {
+    const prepared = await prepareRequesterAccountActionContext({ authorization: root, purpose: purpose ?? { kind: 'external_action' },
       machineId: 'machine', installationId: 'installation', installationPrivateKey: installation.secretKey,
       serverId: 'profile', serverIdentityId: 'home', serverHttpBaseUrl: 'https://bob-home.test', signal,
       // A computer holds its owner's own sign-in: Alice's for Bob as a guest, Bob's for his own.
@@ -594,6 +596,12 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
         });
       },
     });
+    if (!failRequesterCleanup || !prepared || !('dispose' in prepared)) return prepared;
+    return { ...prepared, dispose: async () => {
+      await prepared.dispose?.();
+      throw new Error('Requester cleanup failed');
+    } };
+  };
   const config = { scopePrefix: 'machine', localMachineId: 'machine', logger: () => {},
     ...(mode === 'plain' ? { encryptionMode: 'plain' as const } : { encryptionKey: machineKey, encryptionVariant: 'dataKey' as const }),
     // Authenticated Home Machine admission is the network boundary; private Home root currentness stays real above.
@@ -602,6 +610,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
   rpc.registerHandler('machines.managed.list', async (args, context) => {
     const root = context?.callerInputAuthorization;
     if (!root?.requesterAccountExecutor) throw new Error('Missing admitted requester executor');
+    if (refuseEffect) throw new RpcError('Action refused', RPC_ERROR_CODES.FORBIDDEN);
     expect(context?.callerAuthority).toBe('account_automation');
     expect(context?.callerInputConstraints).toEqual(invocation.callerInputConstraints);
     expect(buildActionExecutorContextForRpc({ ...context, callerInputAuthorization: root }))
@@ -625,15 +634,27 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
   const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
     installationId: 'installation', role: 'manage' as const, encryptionMode: mode };
   const run = async (root = seal(), payload = params) => {
+    const callback = vi.fn();
     const response = await rpc.handleRequest({ method, params: mode === 'plain' ? payload : await sealRpcRequest(machineKey, method, payload),
-      requestId: 'relay-request', machineAdmission, callerAuthority: 'present_user', callerInputAuthorization: root });
+      requestId: 'relay-request', machineAdmission, callerAuthority: 'present_user', callerInputAuthorization: root }, callback);
+    expect(callback).toHaveBeenCalledExactlyOnceWith(response);
     return mode === 'plain' ? response : await openRpcResponse(machineKey, response);
   };
   const channel = await createRequesterCurrentnessSocketHarness();
   try {
+    failRequesterCleanup = true;
     const admittedControl = await run();
     expect(admittedControl, JSON.stringify(admittedControl)).toMatchObject({ ok: true, result: { machines: [] } });
     expect(await retired?.()).toBe(false);
+    expect(rpc.getInFlightRequestCount()).toBe(0);
+    expect(rpc.getActiveHandlerExecutions()).toEqual([]);
+    refuseEffect = true;
+    expect(await run()).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    expect(rpc.getInFlightRequestCount()).toBe(0);
+    expect(rpc.getActiveHandlerExecutions()).toEqual([]);
+    await rpc.waitForIdle();
+    failRequesterCleanup = false;
+    refuseEffect = false;
     expect(await run(seal(authorization, params, method))).toMatchObject({ ok: true, result: { machines: [] } });
     expect(await run(seal(authorization, params, 'other:machines.managed.list'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
     expect(await run(seal(authorization, params, 'machines.managed.get'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
