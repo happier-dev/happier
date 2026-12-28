@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createDeferred, createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createRootLayoutFeaturesResponse, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { accountDirectoryAuthCredentials } from '@/auth/storage/tokenStorage';
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
@@ -397,6 +397,92 @@ describe('AccountServiceSelectionForm', () => {
         expect(onBack).toHaveBeenCalledTimes(1);
         expect(resolveSelectedAccountServiceEndpoint()).toEqual(priorEndpoint);
     });
+
+    it.each(['journey-service', 'journey-home', 'settings', 'wizard'] as const)(
+        'retires discovery on address edit before checking the new address in %s',
+        async (surface) => {
+            const previous = getAccountServiceEndpointSnapshot();
+            const first = `https://first-${surface}.example.test`;
+            const second = `https://second-${surface}.example.test`;
+            const secondIdentity = `srv_second_${surface.replace('-', '_')}`;
+            const firstResponse = createDeferred<Response>();
+            const firstRequest = createDeferred<AbortSignal | null | undefined>();
+            network.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+                if (path === '/v1/auth/entry') return authEntryResponse();
+                if (endpoint === first) {
+                    firstRequest.resolve(init?.signal);
+                    return firstResponse.promise;
+                }
+                if (endpoint === second) return Response.json(supportedAccountService(secondIdentity));
+                return new Response(null, { status: 404 });
+            });
+            const onUseService = vi.fn();
+            const onConnectAsHome = vi.fn();
+            const onClose = vi.fn();
+            const onSelect = vi.fn(selectAccountServiceEndpoint);
+            const { OtherServicePathPane } = await import('@/components/homes/journeys/alreadyUse/OtherServicePathPane');
+            const { AccountServiceChooser } = await import('@/components/settings/account/AccountServiceChooser');
+            const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+            const wizard = surface === 'wizard';
+            const settings = surface === 'settings';
+            const inputId = wizard ? 'account-service-url-input' : settings ? 'settings-account-service-address'
+                : 'already-use-happier.service-address';
+            const checkId = wizard ? 'account-service-url-submit' : settings ? 'settings-account-service-check'
+                : 'already-use-happier.service-check';
+            const screen = await renderScreen(wizard ? (
+                <OnboardingWizardSurface layout="portrait" isDesktopShell={false} wizardChromeMode="bare"
+                    initialStepId="auth_service_select" authEntryOptions={authEntryOptions} onSelectAccountService={onSelect} />
+            ) : settings ? (
+                <AccountServiceChooser currentEndpoint={{ url: 'https://current-service.example.test', source: 'user' }}
+                    profiles={[]} homeTitle={(profile) => profile.name} activeServerId={null} signedIn={false}
+                    showHeading={false} onClose={onClose} />
+            ) : (
+                <OtherServicePathPane onUseService={onUseService} onConnectAsHome={onConnectAsHome} />
+            ));
+            try {
+                if (settings) await screen.pressByTestIdAsync('settings-account-service-choice-another');
+                if (wizard && !screen.findByTestId(inputId)) await screen.pressByTestIdAsync('account-service-another-choice');
+                await act(async () => screen.changeTextByTestId(inputId, first));
+                act(() => screen.pressByTestId(checkId));
+                const firstSignal = await firstRequest.promise;
+                await act(async () => screen.changeTextByTestId(inputId, second));
+
+                await act(async () => {
+                    firstResponse.resolve(Response.json(surface === 'journey-home' ? createRootLayoutFeaturesResponse({
+                        capabilities: { serverIdentity: { serverIdentityId: 'srv_first_home' }, server: { canonicalServerUrl: first } },
+                    }) : supportedAccountService('srv_first_service')));
+                    if (wizard) await onSelect.mock.results[0]?.value;
+                });
+                await flushHookEffects();
+                expect(getAccountServiceEndpointSnapshot()).toEqual(previous);
+                if (wizard) expect(screen.findByTestId(inputId)?.props.value).toBe(second);
+                else if (settings) expect(screen.findByTestId('settings-account-service-chooser-verified')).toBeNull();
+                else {
+                    expect(screen.findByTestId('already-use-happier.service-use')).toBeNull();
+                    expect(screen.findByTestId('already-use-happier.connect-as-home')).toBeNull();
+                }
+                expect(firstSignal?.aborted).toBe(true);
+                expect(onConnectAsHome).not.toHaveBeenCalled();
+
+                await screen.pressByTestIdAsync(checkId);
+                if (settings) {
+                    await vi.waitFor(() => expect(screen.findByTestId('settings-account-service-chooser-verified')).toBeTruthy());
+                    await screen.pressByTestIdAsync('settings-account-service-use');
+                    await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+                } else if (!wizard) {
+                    await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.service-use')).toBeTruthy());
+                    await screen.pressByTestIdAsync('already-use-happier.service-use');
+                    await vi.waitFor(() => expect(onUseService).toHaveBeenCalledOnce());
+                }
+                await vi.waitFor(() => expect(getAccountServiceEndpointSnapshot()).toMatchObject({
+                    url: second, serverIdentityId: secondIdentity,
+                }));
+            } finally {
+                firstResponse.resolve(new Response(null, { status: 503 }));
+                await screen.unmount();
+            }
+        },
+    );
 
     it('persists a verified selection through the real onboarding surface and controller', async () => {
         network.request.mockImplementation(async (_endpointUrl: string, path: string) => (

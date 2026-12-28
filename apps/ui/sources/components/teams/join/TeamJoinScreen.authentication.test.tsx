@@ -21,6 +21,8 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { Modal } from '@/modal';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 import { resolveServerProfileScopeIdForIdentifier, setActiveServerId, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { publishHomeAccountChangeWake, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -301,6 +303,66 @@ afterEach(async () => {
     restoreLocks();
 });
 afterAll(() => browserStorage.restore());
+
+it('signs in with a rotated key before accepting the invitation as the existing Account', async () => {
+    const identity = 'srv_rotated_key_team_join';
+    const origin = 'https://rotated-key-join.test';
+    const accountId = 'rotated-key-account';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+    const serverId = await home.addHome({ name: 'Acme', serverUrl: origin,
+        serverIdentityId: identity, accountId: null, accountEncryptionMode: 'plain', teamsEnabled: true });
+    await setServerProfileIdentityForUrl(origin, identity);
+    await setActiveServerId(identity, { scope: 'device' });
+    answerSavedAccountInvitation(serverId, identity, accountId);
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+        serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: origin }, auth: { keyChallenge: { v2: true } },
+    } });
+    tryWriteServerEnabledBitInPlace(features, 'teams', true);
+    home.answer(serverId, '/v1/features', { body: features });
+    home.answer(serverId, '/v1/auth/challenge', { body: createKeyChallengeIssueFixture(origin, identity) });
+    home.answer(serverId, '/v1/auth/entry', { body: AuthEntryProjectionV1Schema.parse({
+        v: 1, state: 'admission_required', scope: { kind: 'invitation' },
+        home: { serverId: identity, displayName: 'Acme', storageMode: null },
+        team: { teamId: 'team-1', name: 'Acme Team', logo: null },
+        invitationEmailVerificationRequired: false,
+        actions: [{ kind: 'authenticate', methodId: 'key_challenge', action: 'login',
+            mode: 'keyed', origin: 'home', presentation: { displayName: 'Device key' } }],
+        autoRedirect: null,
+    }) });
+    home.answer(serverId, '/v1/auth', { select: () => {
+        const record = home.findByServerUrl(origin);
+        if (!record) throw new Error('The invitation Home must exist');
+        record.accountId = accountId;
+        record.token = credentials.token;
+        return { body: credentials };
+    } });
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    try {
+        const token = 'a'.repeat(43);
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+            <TeamJoinScreen token={token} homeTarget={identity} />
+        </AuthProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-action:key_challenge')).not.toBeNull());
+        await screen.pressByTestIdAsync('team-auth-entry-action:key_challenge');
+        await act(async () => {
+            screen.changeTextByTestId('restore-manual-secret-input', formatRecoveryKey(new Uint8Array(32).fill(7), new Uint8Array(32).fill(9)));
+        });
+        await screen.pressByTestIdAsync('restore-manual-submit');
+        await waitForHomeGovernance(() => expect(home.requestsFor('/v1/auth')).toEqual([
+            expect.objectContaining({ serverId, input: expect.objectContaining({ proofSuite: 'ml-dsa-65', requireExistingAccount: true }) }),
+        ]));
+        expect(home.requestsFor('/v1/auth')[0]?.input).not.toHaveProperty('admission');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-join'), screen.getTextContent()).not.toBeNull());
+        expect(home.requestsFor('/v1/team-invitations/accept')).toHaveLength(0);
+        await screen.pressByTestIdAsync('team-auth-entry-join');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-auth-entry-admission-complete-action')).not.toBeNull());
+        expect(home.requestsFor('/v1/team-invitations/accept')).toEqual([
+            expect.objectContaining({ serverId, token: credentials.token }),
+        ]);
+    } finally {
+        confirm.mockRestore();
+    }
+});
 
 it.each([
     { method: 'key_challenge', offHome: false },

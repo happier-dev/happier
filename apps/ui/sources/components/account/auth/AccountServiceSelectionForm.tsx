@@ -117,6 +117,7 @@ export const AccountServiceSelectionForm = React.memo(function AccountServiceSel
                             placeholder={t('common.urlPlaceholder')}
                             value={url}
                             onChangeText={(value) => {
+                                selection.cancel();
                                 setUrl(value);
                                 if (error) selection.clearError();
                             }}

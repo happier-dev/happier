@@ -40,13 +40,14 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { parseToken } from '@/utils/auth/parseToken';
 
 export type SecretKeyLoginTarget = Readonly<Pick<AuthGetTokenAtEndpointParams,
-    'endpointUrl' | 'serverId' | 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint' | 'signal' | 'expectedAccountId' | 'admission'
+    'endpointUrl' | 'serverId' | 'runtimeOrigin' | 'homeCarrier' | 'certificateEndpoint' | 'signal' | 'expectedAccountId'
 > & { canonicalServerUrl: string; serverIdentityId: string }>;
 
 export type SecretKeyLoginFormProps = Readonly<{
     embedded?: boolean;
     returnTo?: string;
     verifiedServerFeatures?: VerifiedHomeServerFeaturesObservation;
+    provisioningAdmission?: AuthGetTokenAtEndpointParams['admission'];
     onSuccess?: () => void;
     submitTitle?: string;
     /** Focus the key field on arrival (default); off when it is not the first way on the screen. */
@@ -97,8 +98,8 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
         props.target?.homeCarrier,
         props.target?.certificateEndpoint,
         props.target?.expectedAccountId,
-        props.target?.admission?.kind,
-        props.target?.admission?.token,
+        props.provisioningAdmission?.kind,
+        props.provisioningAdmission?.token,
         props.target?.signal,
     ]);
 
@@ -173,7 +174,9 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                 signal: cancellation.signal, isCurrent,
                 // Restore never provisions: an unknown key comes back as account-not-found, and only the
                 // person's explicit "Create a new Account instead" resubmits through the sign-up path.
-                ...(input.createAccount ? {} : { requireExistingAccount: true as const }),
+                ...(input.createAccount
+                    ? { admission: props.provisioningAdmission }
+                    : { requireExistingAccount: true as const }),
                 onRedeemedKeyProof: proof => {
                     if (!input.locator) originalHomeId = proof.homeId;
                     else if (proof.suite === 'ml-dsa-65') rotatedHomeId = proof.homeId;

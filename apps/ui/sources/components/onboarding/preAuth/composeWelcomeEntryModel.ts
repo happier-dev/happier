@@ -278,10 +278,6 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
     const scanOrPaste: readonly WelcomeAction[] = input.allowedNavigation.scanOrPasteHome ? [{ kind: 'scan_or_paste_home', labelRole: 'method' }] : [];
     const pairingDoor = showHomeStatus && input.allowedNavigation.scanOrPasteHome && input.homePairingAvailable === true;
     const pairingLogin: WelcomeAction = { kind: 'scan_or_paste_home', labelRole: 'login' };
-    const firstHomeLogin = homeDirect[0];
-    const homeLogin: WelcomeAction | undefined = pairingDoor ? pairingLogin : firstHomeLogin
-        ? { kind: 'authenticate', request: firstHomeLogin, labelRole: 'login', lastUsed: false }
-        : undefined;
     // Email is one way in: its sign-in step also leads to making an account, so only a Home without email
     // sign-in lists the account separately. A provider already listed is likewise not listed a second time.
     const emailProvision = homeProvision.find((row) => row.execution.kind === 'email_password' && row !== primaryProvision);
@@ -289,6 +285,10 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         emailProvision && action.kind === 'authenticate' && action.request.execution.kind === 'email_password'
             && action.request.authority.purpose === 'home' && action.request.action.id !== 'provision'
             ? { ...action, emailProvision } : action);
+    const firstHomeLogin = homeDirect[0];
+    const homeLogin: WelcomeAction | undefined = pairingDoor ? pairingLogin : firstHomeLogin
+        ? withEmailProvision({ kind: 'authenticate', request: firstHomeLogin, labelRole: 'login', lastUsed: false })
+        : undefined;
     const quietHomeWays = (login: WelcomeAction | undefined) => [
         ...homeDirect.filter((row) => !(login === pairingLogin && row.execution.kind === 'key_entry'))
             .map((row) => withEmailProvision(methodAction(row))),
@@ -327,7 +327,7 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
         const record = firstTime ? null : input.lastSignInMethodId ?? null;
         const recorded = record ? ways.find((row) => isRecordedMethod(row, record)) : undefined;
         const others = ways.filter((row) => row !== recorded).map((row) => withEmailProvision(methodAction(row)));
-        const lastUsed: WelcomeAction[] = recorded ? [{ kind: 'authenticate', request: recorded, labelRole: 'login', lastUsed: true }] : [];
+        const lastUsed = recorded ? [withEmailProvision({ kind: 'authenticate', request: recorded, labelRole: 'login', lastUsed: true })] : [];
         const newAccount: WelcomeAction[] = primaryProvision
             ? [{ kind: 'authenticate', request: primaryProvision, labelRole: 'new_account' }]
             : [];

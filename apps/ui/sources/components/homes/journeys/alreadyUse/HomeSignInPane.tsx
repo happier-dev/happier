@@ -11,7 +11,7 @@ import { useHomeAuthenticationCertificate } from '@/components/account/auth/useH
 import { useHomeEntryCertificateProblem } from '@/components/navigation/connectionStatus/useHomeCertificateProblem';
 import { useExactSavedHomeAuthenticationCatalog } from '@/components/account/auth/useExactSavedHomeAuthenticationCatalog';
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
-import { composeWelcomeEntryModel } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
+import { composeWelcomeEntryModel, type WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { WelcomeEntryView } from '@/components/onboarding/preAuth/WelcomeEntryView';
 import type { WelcomeActionAdmission } from '@/components/onboarding/preAuth/WelcomeActionList';
 import { projectWelcomeEntryViewModel } from '@/components/onboarding/preAuth/welcomeEntryViewModel';
@@ -57,7 +57,10 @@ export function HomeSignInPane(props: Readonly<{
     const compact = useViewportClass() === 'compact';
     const returning = useHasCompletedAuthOnce();
     const lastSignInMethodId = useLastSignInMethod();
-    const [chosen, setChosen] = React.useState<(HomeAuthenticationAction & Readonly<{ certificateSource?: HomeCertificateSignInSource }>) | null>(null);
+    const [chosen, setChosen] = React.useState<(HomeAuthenticationAction & Readonly<{
+        certificateSource?: HomeCertificateSignInSource;
+        emailProvision?: WelcomeAuthenticationMethod;
+    }>) | null>(null);
     // "I already use Happier" opens the same Home's ways in (the welcome's restore context), not a second list.
     const [showWays, setShowWays] = React.useState(false);
     const target = React.useMemo(() => ({ kind: 'saved_profile' as const, profileRef: profile.id }), [profile.id]);
@@ -133,12 +136,13 @@ export function HomeSignInPane(props: Readonly<{
         onHostBackChange?.(innerBack);
         return () => onHostBackChange?.(null);
     }, [innerBack, onHostBackChange]);
-    const catalogActionAt = (index: number) => {
+    const catalogActionAt = (index: number): NonNullable<typeof chosen> | undefined => {
         const action = model.actions[index]?.action;
         if (action?.kind !== 'authenticate') return undefined;
         const request = action.request;
-        return catalog.actions.find((candidate) => candidate.method.id === request.method.id
+        const match = catalog.actions.find((candidate) => candidate.method.id === request.method.id
             && candidate.action.id === request.action.id && candidate.action.mode === request.action.mode);
+        return match && (action.emailProvision ? { ...match, emailProvision: action.emailProvision } : match);
     };
     const choose = (index: number, certificateSource?: HomeCertificateSignInSource) => {
         const action = model.actions[index]?.action;
@@ -186,6 +190,7 @@ export function HomeSignInPane(props: Readonly<{
                 key={way.id}
                 target={target}
                 actions={[wayAction]}
+                emailProvision={wayAction.emailProvision}
                 openChosenAction
                 certificate={homeCertificate}
                 transport={catalog.transport ?? undefined}
@@ -236,6 +241,7 @@ export function HomeSignInPane(props: Readonly<{
                 <HomeAuthenticationFlow
                     target={target}
                     actions={[chosen]}
+                    emailProvision={chosen.emailProvision}
                     openChosenAction
                     chosenCertificateSource={chosen.certificateSource}
                     transport={catalog.transport ?? undefined}

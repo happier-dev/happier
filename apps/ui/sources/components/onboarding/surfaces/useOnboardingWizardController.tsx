@@ -986,6 +986,8 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
     }, [activeServerSnapshot.serverUrl, handleOpenConnectHome, setupPolicy]);
 
     const handleOpenAccountDirectoryKeyLogin = React.useCallback((request: WelcomeAuthenticationMethod) => {
+        welcomeAuthenticationRef.current?.controller.abort();
+        welcomeAuthenticationRef.current = { controller: new AbortController(), stepId: 'auth_secret_key' };
         setAccountDirectoryHomeRecovery(null);
         setAccountDirectoryKeyRequest(request);
         setAccountDirectoryContinuationIntent(props.accountContinuationIntent ?? null);
@@ -1224,6 +1226,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             ?? props.accountContinuationIntent
             ?? { kind: 'enter', target: { kind: 'automatic' } },
         accountDirectoryKeyRequest,
+        accountDirectoryKeySignal: welcomeAuthenticationRef.current?.controller.signal,
         accountDirectoryHomeRecovery,
         emailPasswordRequest,
         oauthBrowserWait,

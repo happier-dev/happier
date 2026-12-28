@@ -132,6 +132,71 @@ it.each(['success', 'refusal', 'leave', 'certificate'] as const)('one First time
     }
 });
 
+it.each(['page', 'sheet'] as const)('opens email signup at the selected Home from last-used email on the %s', async (presentation) => {
+    onboardingAuthHistoryState.set('completed', true);
+    lastSignInMethodState.set('method', 'email_password');
+    const origin = `https://email-signup-${presentation}.example.test`;
+    const identity = `srv_email_signup_${presentation}`;
+    await profiles.upsertServerProfile({ serverUrl: origin, name: 'Email Home' });
+    await profiles.setServerProfileIdentityForUrl(origin, identity);
+    const saved = profiles.getServerProfileById(identity)!;
+    const features = createRootLayoutFeaturesResponse({
+        capabilities: {
+            server: { canonicalServerUrl: origin },
+            serverIdentity: { serverIdentityId: identity },
+        },
+    });
+    const verification = vi.fn();
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/v1/features' && url.origin === origin) return Response.json(features);
+        if (url.pathname === '/v1/auth/entry' && url.origin === origin) return Response.json({
+            v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+            actions: [
+                { kind: 'authenticate', methodId: 'key_challenge', action: 'provision', mode: 'keyed', origin: 'home', presentation: { displayName: 'Recovery key' } },
+                { kind: 'authenticate', methodId: 'email_password', action: 'login', mode: 'keyless', origin: 'home', presentation: { displayName: 'Email and password' } },
+                { kind: 'authenticate', methodId: 'email_password', action: 'provision', mode: 'keyless', origin: 'home', presentation: { displayName: 'Email and password' } },
+            ],
+        });
+        if (url.pathname === '/v1/auth/email/verify/request') {
+            verification(url.origin, init?.method, JSON.parse(String(init?.body)));
+            return Response.json({ accepted: true });
+        }
+        return new Response(null, { status: 404 });
+    });
+    const primary = vi.fn<(value: JourneyPanePrimary | null) => void>();
+    const screen = await renderScreen(
+        <AuthProvider initialCredentials={null}>
+            <JourneyPanePresentationContext.Provider value={presentation === 'sheet' ? 'sheet' : 'pane'}>
+                <HomeSignInPane profile={saved} onBack={() => {}} onDone={() => {}}
+                    {...(presentation === 'sheet' ? { onPrimaryChange: primary } : {})} />
+            </JourneyPanePresentationContext.Provider>
+        </AuthProvider>,
+    );
+    try {
+        if (presentation === 'page') {
+            await vi.waitFor(() => expect(screen.findByTestId('welcome-email-password-login'), screen.getTextContent()).toBeTruthy());
+            await screen.pressByTestIdAsync('welcome-email-password-login');
+        } else {
+            await vi.waitFor(() => expect(screen.findByTestId('welcome-way-email-password-login'), screen.getTextContent()).toBeTruthy());
+        }
+        expect(screen.findByTestId('email-password-email')).toBeTruthy();
+        expect(screen.findByTestId('email-password-open-provision')).toBeTruthy();
+        await screen.pressByTestIdAsync('email-password-open-provision');
+        await React.act(async () => screen.changeTextByTestId('email-password-email', 'person@example.test'));
+        if (presentation === 'sheet') {
+            await React.act(async () => primary.mock.lastCall?.[0]?.onPress());
+        } else {
+            await screen.pressByTestIdAsync('email-password-create');
+        }
+        expect(verification.mock.calls).toEqual([[origin, 'POST', { v: 1, email: 'person@example.test' }]]);
+    } finally {
+        await screen.unmount();
+        lastSignInMethodState.remove('method');
+        onboardingAuthHistoryState.remove('completed');
+    }
+});
+
 it('keeps the entered recovery key when the last-used way moves to the first row', async () => {
     onboardingAuthHistoryState.set('completed', true);
     lastSignInMethodState.set('method', 'github');

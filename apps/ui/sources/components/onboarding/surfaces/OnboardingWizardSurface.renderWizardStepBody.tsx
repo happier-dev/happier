@@ -74,6 +74,7 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     accountContinuationIntent: AccountContinuationIntent;
     accountEntryReturnTo?: string;
     accountDirectoryKeyRequest: WelcomeAuthenticationMethod | null;
+    accountDirectoryKeySignal?: AbortSignal;
     emailPasswordRequest: EmailPasswordAuthStepRequest | null;
     oauthBrowserWait: OAuthBrowserWait | null;
     authenticationProblem?: AuthenticationProblem;
@@ -406,6 +407,7 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
                     intent={params.accountContinuationIntent}
                     mode={request.execution.kind === 'generated_key' ? 'provision' : 'login'}
                     transport={accountServiceEntry?.transport}
+                    signal={params.accountDirectoryKeySignal}
                     onResult={params.onAccountDirectoryKeyResult}
                     onBack={params.onAccountDirectoryKeyBack}
                     onReauthenticate={params.onAccountServiceReauthenticate}

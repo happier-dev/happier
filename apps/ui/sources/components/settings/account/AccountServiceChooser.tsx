@@ -278,6 +278,7 @@ export const AccountServiceChooser = React.memo(function AccountServiceChooser(p
                             accessibilityHint={policy.accessibilityHint}
                             value={address}
                             onChangeText={(value) => {
+                                selection.cancel();
                                 setAddress(value);
                                 setVerified(null);
                                 if (selection.error) selection.clearError();

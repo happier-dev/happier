@@ -50,6 +50,7 @@ const methodLayer = 'home-auth-method';
 type HomeAuthenticationFlowProps = Readonly<{
     target: HomeTargetInput;
     actions: readonly HomeAuthenticationAction[];
+    emailProvision?: WelcomeAuthenticationMethod;
     transport?: AccountDirectoryAuthTransport;
     verifiedServerFeatures?: ExecuteHomeAuthenticationOptions['verifiedServerFeatures'];
     returnTo: string;
@@ -332,10 +333,8 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                 ...(props.transport?.homeCarrier ? { homeCarrier: props.transport.homeCarrier } : {}),
                 ...(props.transport?.certificateEndpoint ? { certificateEndpoint: props.transport.certificateEndpoint } : {}),
                 signal: cancellation.signal,
-                ...(props.teamAdmission?.invitationToken
-                    ? { admission: { kind: 'team_invitation' as const, token: props.teamAdmission.invitationToken } }
-                    : {}),
-            }} onAuthenticated={async (credentials) => {
+            }} provisioningAdmission={props.nativeAdmission?.kind === 'team_invitation' ? props.nativeAdmission : undefined}
+                onAuthenticated={async (credentials) => {
                 if (cancellation.signal.aborted) return;
                 await props.onAuthenticated({ homeServerIdentityId: resolvedTarget.serverIdentityId, credentials });
             }} onSuccess={() => {}} {...(props.onPrimaryChange ? {
@@ -351,6 +350,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
 
     if (passwordRequest && resolvedTarget && passwordRequest.execution.kind === 'email_password') {
         const execution = passwordRequest.execution;
+        const { emailProvision } = props;
         return showMethod('password', <WelcomeActionList admission={admission}>
             <EmailPasswordAuthPanel
                 returnTo={props.returnTo}
@@ -398,6 +398,9 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                         },
                     });
                 }}
+                {...(emailProvision && execution.action === 'login' ? {
+                    onOpenEmailProvision: () => moveMethod('step', () => setPasswordRequest(emailProvision)),
+                } : {})}
                 onBack={chosenAction ? leave : backToMethods}
                 // The caller's step already carries the way back, so the form adds none of its own.
                 showBackAction={chosenAction === null && !stepBack}

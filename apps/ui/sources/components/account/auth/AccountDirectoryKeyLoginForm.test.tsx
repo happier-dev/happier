@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createDeferred, renderScreen } from '@/dev/testkit';
+import { createDeferred, createRootLayoutFeaturesResponse, renderScreen } from '@/dev/testkit';
 import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
@@ -118,6 +118,87 @@ it('retains the chosen Home through exact Account reauthentication', async () =>
     fixture.state.homes = [];
     await login();
     await vi.waitFor(() => expect(onResult).toHaveBeenLastCalledWith({ kind: 'explicit_target_not_linked', homeServerIdentityId: fixture.home.homeServerIdentityId }));
+});
+
+it('signs in to the unlinked Home from Welcome and cancels that attempt on Back', async () => {
+    const { accountDirectoryAuthClient } = await import('@/auth/accountDirectory/accountDirectoryAuthClient');
+    const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+    const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+    const fixture = createDirectoryHttpFixture({ directoryRecoverySecret: keyLoginSecret });
+    fixture.state.homes = [];
+    fixture.state.preferredHomeServerIdentityId = null;
+    const homeUrl = fixture.home.canonicalServerUrl;
+    const homeSignIn = createDeferred<Response>();
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (endpoint === fixture.service.endpointUrl) {
+            if (path === '/v1/auth/account-directory/challenge') {
+                return directoryChallenge(fixture.service.canonicalServerUrl, fixture.service.serverIdentityId);
+            }
+            if (path === '/v1/auth/account-directory') return Response.json({ token: fixture.directoryToken });
+        }
+        if (endpoint === homeUrl) {
+            if (path === '/v1/features') return Response.json({
+                ...createRootLayoutFeaturesResponse({ capabilities: {
+                    serverIdentity: { serverIdentityId: fixture.home.homeServerIdentityId },
+                    auth: { keyChallenge: { v2: true } },
+                } }),
+                homeConnectionDescriptor: fixture.home.connectionDescriptor,
+            });
+            if (path === '/v1/auth/challenge') return directoryChallenge(homeUrl, fixture.home.homeServerIdentityId);
+            if (path === '/v1/auth') return homeSignIn.promise;
+        }
+        return fixture.request(endpoint, path, init);
+    });
+    await adoptHomeProfile({
+        descriptor: fixture.home.connectionDescriptor, suggestedName: fixture.home.label,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation',
+    });
+    const discovery = await accountDirectoryAuthClient.discoverAuthenticationMethods({ endpointUrl: fixture.service.endpointUrl });
+    if (discovery.kind !== 'supported_account_service') throw new Error(discovery.kind);
+    expect(discovery.keyLoginAvailable).toBe(true);
+    const onResult = vi.fn();
+    screen = await renderForm(<OnboardingWizardSurface layout="portrait" isDesktopShell={false}
+        authEntryOptions={{
+            authenticationCatalog: { provenance: 'structured', methods: [] },
+            authenticationActions: [], serverAvailability: 'ready', authEntryUnavailable: false,
+            serverUrlForCopy: homeUrl, showAuthActions: false, retryServerCheck: () => {},
+        }}
+        accountServiceEntry={{
+            effectiveSignInService: { kind: 'no_target_default', endpoint: fixture.service.endpointUrl },
+            endpoint: { url: fixture.service.endpointUrl, source: 'user' },
+            status: 'ready', discovery, transport: {}, retry: () => {},
+        }}
+        accountContinuationIntent={{ kind: 'enter', target: { kind: 'explicit', homeServerIdentityId: fixture.home.homeServerIdentityId } }}
+        onAccountDirectoryKeyResult={onResult} />);
+    try {
+        expect(screen.findByTestId('welcome-account-service-key'), screen.getTextContent()).not.toBeNull();
+        await screen.pressByTestIdAsync('welcome-account-service-key');
+        await act(async () => screen!.changeTextByTestId('restore-manual-secret-input', encodeBase64(keyLoginSecret, 'base64url')));
+        await screen.pressByTestIdAsync('restore-manual-submit');
+        const signInToHome = 'account-service-continuation-explicit_target_not_linked-action';
+        await vi.waitFor(() => expect(screen!.findByTestId(signInToHome)).not.toBeNull());
+        await screen.pressByTestIdAsync(signInToHome);
+
+        const homeKey = 'home-auth-key_challenge-login-keyed';
+        await vi.waitFor(() => expect(screen!.findByTestId(homeKey)).not.toBeNull());
+        await screen.pressByTestIdAsync(homeKey);
+        const homeSecret = new Uint8Array(32).fill(7);
+        await act(async () => screen!.changeTextByTestId('restore-manual-secret-input', encodeBase64(homeSecret, 'base64url')));
+        await screen.pressByTestIdAsync('restore-manual-submit');
+        await vi.waitFor(() => expect(boundary.request.mock.calls
+            .filter(([endpoint, , init]) => endpoint === homeUrl && init?.method === 'POST')
+            .map(([, path]) => path)).toContain('/v1/auth'));
+        const homeRequest = boundary.request.mock.calls.find(([endpoint, path]) => endpoint === homeUrl && path === '/v1/auth');
+        const signal = homeRequest?.[2]?.signal;
+        expect(signal?.aborted).toBe(false);
+
+        await screen.pressByTestIdAsync('onboarding-wizard-back');
+        await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+        expect(screen.findByTestId('welcome-account-service-key')).not.toBeNull();
+    } finally {
+        await act(async () => { homeSignIn.resolve(Response.json({ token: fixture.token })); });
+    }
+    expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: fixture.home.homeServerIdentityId })).toBeNull();
 });
 
 it('keeps an account-only success visible for the invoking surface to acknowledge', async () => {
