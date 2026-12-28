@@ -172,8 +172,8 @@ function resolveBrowseCandidateRowIdentity(
     return resolveBrowseCandidateIdentity({ ...context, agentLabel: null, machineLabel: null }, candidate, candidatePath);
 }
 
-/** A hit's where under its project header: the header already names the path, so the line keeps the thread. */
-function resolveConversationHitWhere(identity: ReturnType<typeof resolveBrowseCandidateRowIdentity>, groupedByProject: boolean): string | null {
+/** A project header already names the path, leaving the row to name its thread. */
+function resolveBrowseCandidateRowContext(identity: ReturnType<typeof resolveBrowseCandidateRowIdentity>, groupedByProject: boolean): string | null {
     return groupedByProject && identity.pathLabel ? identity.threadLabel : identity.secondaryLabel;
 }
 
@@ -213,8 +213,9 @@ function renderBrowseCandidateSubtitle(
     context: BrowseCandidatePresentationContext,
     candidate: ExternalSessionBrowseCandidate,
     candidatePath: string | null,
+    groupedByProject: boolean,
 ): React.ReactElement {
-    const identity = resolveBrowseCandidateRowIdentity(context, candidate, candidatePath);
+    const rowContext = resolveBrowseCandidateRowContext(resolveBrowseCandidateRowIdentity(context, candidate, candidatePath), groupedByProject);
     const updatedAtMs = candidate.updatedAtMs;
     const relativeTime = updatedAtMs > 0 ? formatShortRelativeTime(updatedAtMs) : '';
     const subtitleMetrics = ITEM_SUBTITLE_TEXT_METRICS[context.density];
@@ -223,12 +224,12 @@ function renderBrowseCandidateSubtitle(
         ...subtitleMetrics,
     } as const;
     const secondaryColor = { color: context.theme.colors.text.secondary };
-    if (!identity.secondaryLabel) return <Text style={[subtitleTextStyle, secondaryColor]} numberOfLines={1}>{relativeTime}</Text>;
+    if (!rowContext) return <Text style={[subtitleTextStyle, secondaryColor]} numberOfLines={1}>{relativeTime}</Text>;
     // Rows are told apart by the end of their folder, so a narrow line gives up the path's middle.
     return (
         <View style={styles.subtitle}>
             {relativeTime ? <Text style={[subtitleTextStyle, secondaryColor, styles.subtitleTime]} numberOfLines={1}>{`${relativeTime} ·\u00a0`}</Text> : null}
-            <MiddleEllipsisText style={[subtitleTextStyle, { color: context.theme.colors.text.tertiary }]} value={identity.secondaryLabel} />
+            <MiddleEllipsisText style={[subtitleTextStyle, { color: context.theme.colors.text.tertiary }]} value={rowContext} />
         </View>
     );
 }
@@ -385,6 +386,7 @@ function buildCandidateVirtualizedSource(params: Readonly<{
         candidateDeleteSupported: boolean;
         offline: boolean;
         interaction: ExternalSessionsBrowseInteraction;
+        opensSession: boolean;
         searchTarget: 'metadata' | 'content';
         searchQuery: string;
         hitStatusInMeta: boolean;
@@ -518,6 +520,7 @@ function buildCandidateVirtualizedSource(params: Readonly<{
             const candidateKey = readExternalSessionBrowseCandidateKey(candidate);
             const candidatePath = candidatePaths[candidateIndex] ?? null;
             const interaction = params.getInteractionState();
+            const groupedByProject = !interaction.opensSession;
             const isPending = candidateKey === interaction.linkingSessionId;
             const agentIdentity = params.agentIdentity;
             const deleteAction = interaction.candidateDeleteSupported ? {
@@ -568,11 +571,11 @@ function buildCandidateVirtualizedSource(params: Readonly<{
                     ? <ConversationHitSummary
                         snippet={resolveHitSnippet()}
                         query={interaction.searchQuery}
-                        where={resolveConversationHitWhere(resolveBrowseCandidateRowIdentity(presentationContext, candidate, candidatePath),
-                            interaction.interaction !== 'openSession')}
+                        where={resolveBrowseCandidateRowContext(resolveBrowseCandidateRowIdentity(presentationContext, candidate, candidatePath),
+                            groupedByProject)}
                         atMs={candidate.updatedAtMs} messageCount={candidate.messageCount}
                         status={interaction.hitStatusInMeta ? resolveConversationHitStatusLabel(candidate) : null} testID={`external-session-candidate-match:${candidate.remoteSessionId}`} />
-                    : renderBrowseCandidateSubtitle(presentationContext, candidate, candidatePath),
+                    : renderBrowseCandidateSubtitle(presentationContext, candidate, candidatePath, groupedByProject),
                 hitExcerpt: () => {
                     const snippet = interaction.searchTarget === 'content' ? resolveHitSnippet() : null;
                     return snippet === null ? null : <ConversationHitSummary snippet={snippet} query={interaction.searchQuery}
@@ -897,6 +900,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
         candidateDeleteSupported,
         offline,
         interaction,
+        opensSession,
         searchTarget,
         searchQuery: props.searchQuery,
         hitStatusInMeta,
@@ -908,6 +912,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
         candidateDeleteSupported,
         offline,
         interaction,
+        opensSession,
         searchTarget,
         searchQuery: props.searchQuery,
         hitStatusInMeta,
