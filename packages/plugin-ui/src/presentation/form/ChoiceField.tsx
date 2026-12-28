@@ -33,6 +33,7 @@ import {
   planHappierSelectOptions,
   type HappierSelectOption,
 } from './Fields.js';
+import { useHappierFieldValueDraft } from './fieldValueDraft.js';
 
 /**
  * About seven rows: a Home with dozens of machines keeps its open field inside the step instead of
@@ -79,7 +80,7 @@ export function HappierChoiceField<Value = string>(
      * `onOpen` the field is a plain trigger for the type's own picker and draws no rows of its own.
      */
     reading?: string;
-    /** String suggestions share their picker with an editable value; typing never invents an option. */
+    /** String suggestions share their picker with a manually confirmed value. */
     customValue?: Readonly<{ value: string; onChange: (value: string) => void; testID?: string }>;
     onOpen?: () => void;
     /**
@@ -294,18 +295,17 @@ export function HappierChoiceField<Value = string>(
   // A typed answer stands where the search would: a drawn field that says it takes a new value.
   const customValuePlaceholder = props.placeholder
     ?? localization?.translate('happier.plugin-ui.select.customValue', 'Or type a new one') ?? 'Or type a new one';
-  const customEditor = props.customValue ? (
-    <HappierTextField
+  const customEditor = (onOpenChange: (open: boolean) => void) => props.customValue ? (
+    <CustomChoiceEditor
       label={props.label}
       placeholder={customValuePlaceholder}
-      appearance="search"
+      applyLabel={localization?.translate('happier.plugin-ui.select.apply', 'Apply') ?? 'Apply'}
       value={props.customValue.value}
-      onChangeText={props.customValue.onChange}
       disabled={disabled}
-      autoCapitalize="none"
-      autoCorrect={false}
       theme={theme}
       testID={props.customValue.testID}
+      onCommit={props.customValue.onChange}
+      onDone={() => onOpenChange(false)}
     />
   ) : null;
   const render = ({ onOpenChange, onQueryChange }: Readonly<{
@@ -407,7 +407,7 @@ export function HappierChoiceField<Value = string>(
                   paddingVertical: HAPPIER_MENU_ROW_METRICS.sectionPaddingVerticalPx,
                 }}
               >
-                {customEditor ?? (searchable ? (
+                {customEditor(onOpenChange) ?? (searchable ? (
                   <HappierTextField
                     label={searchLabel}
                     placeholder={searchLabel}
@@ -448,7 +448,7 @@ export function HappierChoiceField<Value = string>(
         : null}
       {open && !floating && props.onOpen === undefined ? (
         <View style={{ gap: theme.spacing.small }}>
-          {customEditor}
+          {customEditor(onOpenChange)}
           <View
             role={props.multiple ? 'group' : 'radiogroup'}
             accessibilityLabel={props.label}
@@ -466,4 +466,41 @@ export function HappierChoiceField<Value = string>(
   );
   return props.renderControls ? props.renderControls({ open, disabled, query, searchable, onOpenChange: setOpen, onQueryChange: setQuery, render })
     : render({ onOpenChange: setOpen, onQueryChange: setQuery });
+}
+
+function CustomChoiceEditor(props: Readonly<{
+  label: string;
+  placeholder: string;
+  applyLabel: string;
+  value: string;
+  onCommit: (value: string) => void;
+  onDone: () => void;
+  disabled: boolean;
+  theme: HappierUiTheme;
+  testID?: string;
+}>) {
+  const { draft, change, commit } = useHappierFieldValueDraft({ value: props.value, onCommit: props.onCommit });
+  const finish = () => { commit(); props.onDone(); };
+  const actionStyle = useHappierTypeRoleStyle('label', props.theme);
+  return (
+    <HappierTextField
+      label={props.label}
+      placeholder={props.placeholder}
+      appearance="search"
+      value={draft}
+      onChangeText={change}
+      onSubmitEditing={finish}
+      onBlur={commit}
+      disabled={props.disabled}
+      autoCapitalize="none"
+      autoCorrect={false}
+      theme={props.theme}
+      testID={props.testID}
+      action={(
+        <HappierPressable accessibilityRole="button" disabled={props.disabled} onPress={finish}>
+          <HappierText style={{ ...actionStyle, color: props.theme.colors.secondaryText }}>{props.applyLabel}</HappierText>
+        </HappierPressable>
+      )}
+    />
+  );
 }

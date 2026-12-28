@@ -17,7 +17,7 @@ export function useManagedDataForm(operation: ManagedDataOperation | null | unde
     : undefined, organizationProfileKeys);
   const seeded = React.useMemo(() => {
     if (!operation) return values;
-    const organizationField = operation.inputHints.fields.some(field => field.path === 'providerAccountId');
+    const organizationField = operation.inputHints.fields.some(field => field.path === 'providerAccountId' && field.widget === 'text');
     const defaults = organizationField && organizationId && values.providerAccountId === undefined
       ? { ...values, providerAccountId: organizationId } : values;
     return seedInputByFieldHints(operation, defaults);

@@ -387,6 +387,7 @@ export function resolvePluginUiFrameworkTranslations(): Readonly<Record<string, 
         'happier.plugin-ui.select.empty': t('settingsAgents.noOptionsAvailable'),
         'happier.plugin-ui.select.search': t('common.search'),
         'happier.plugin-ui.select.customValue': t('pluginSurfaces.selectCustomValue'),
+        'happier.plugin-ui.select.apply': t('common.apply'),
         'happier.plugin-ui.select.noMatches': t('common.noMatches'),
         'happier.plugin-ui.detailsPane.back': t('common.back'),
         // The public `SessionCard`: a Session's name as Happier says it, before and after it is read.

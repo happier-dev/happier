@@ -128,7 +128,7 @@ describe('one typed field decides how a fixed choice is drawn, for every form', 
     } finally { view.unmount(); }
   });
 
-  it('lets a suggested string choice be selected or replaced with a new name', async () => {
+  it('emits a suggested or manually confirmed choice once, without emitting typed prefixes', async () => {
     const changes = vi.fn();
     function Profile() {
       const [value, setValue] = useState('work');
@@ -145,15 +145,33 @@ describe('one typed field decides how a fixed choice is drawn, for every form', 
       await act(async () => personal.click());
       expect(changes).toHaveBeenLastCalledWith('personal');
       await act(async () => trigger().click());
-      const input = view.container.querySelector<HTMLInputElement>('input[aria-label="Profile"]')!;
-      expect(input).not.toBeNull();
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'new-profile');
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-      expect(changes).toHaveBeenLastCalledWith('new-profile');
-      await act(async () => trigger().click());
+      const input = () => view.container.querySelector<HTMLInputElement>('input[aria-label="Profile"]')!;
+      const typeValue = async (value: string) => {
+        await act(async () => {
+          const field = input();
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(input().value).toBe(value);
+      };
+      for (const prefix of ['n', 'new-', 'new-profile']) {
+        await typeValue(prefix);
+      }
+      expect(changes.mock.calls).toEqual([['personal']]);
+      await act(async () => input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+      expect(changes.mock.calls).toEqual([['personal'], ['new-profile']]);
       expect(trigger().textContent).toContain('new-profile');
+
+      await act(async () => trigger().click());
+      await typeValue('discarded');
+      await act(async () => trigger().click());
+      await act(async () => trigger().click());
+      expect(input().value).toBe('new-profile');
+      await typeValue('applied-profile');
+      const apply = [...view.container.querySelectorAll<HTMLElement>('[role="button"],button')]
+        .find(button => button.textContent === 'Apply')!;
+      await act(async () => apply.click());
+      expect(changes.mock.calls).toEqual([['personal'], ['new-profile'], ['applied-profile']]);
     } finally { view.unmount(); }
   });
   it('offers an empty inventory action only when there is nothing to choose', async () => {

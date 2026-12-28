@@ -679,6 +679,89 @@ it('authors duplicate provisioning with an editable saved organization without e
   } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
 });
 
+it('looks up a manually entered Neon project and its branches only after the project is confirmed', async () => {
+  const { HappierChoiceField, HappierPressable, HappierTextField } = await import('@happier-dev/plugin-ui/presentation');
+  const { createPluginHttpFixture, createTestResourceInvocationContext } = await import('@happier-dev/plugin-sdk/testing');
+  const { dataInputResources } = await import('../../../../../../packages/plugins/deployment-neon/src/data/inputs');
+  const { projects, api } = await import('../../../../../../packages/plugins/deployment-neon/src/data/provider');
+  const { projectListInput, readInput } = await import('../../../../../../packages/plugins/deployment-neon/src/data/schemas');
+  const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
+  const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
+  const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+  const manifest = neonPlugin.manifest;
+  const service = { pluginId: manifest.id, localId: manifest.contributes.connectedAccountDescriptors![0]!.id };
+  const serverId = await homes.addHome({ name: 'Neon picker', serverUrl: 'https://neon-picker.test',
+    serverIdentityId: 'srv_neon_picker', accountId: 'owner', currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const installed = await installPortableAccountPluginReleaseForTest({ manifest,
+    activate: runtime => neonPlugin.activateAccount(runtime, { artifactId: 'account-runtime', exportName: 'activateAccount' }),
+    accountLifetime: account.accountLifetime, publishProjection: true });
+  const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
+  storage.setState({ profileScope: account.accountLifetime.scope, profile: { ...storage.getState().profile,
+    connectedAccountsV4: [connectedProfile(service, 'management-token', 'organization')] } });
+  const projectId = 'project-orders';
+  const vendorReads: string[] = [];
+  const http = createPluginHttpFixture({
+    async request({ url }) {
+      const path = url.slice(api.length);
+      vendorReads.push(path);
+      const project = { id: projectId, org_id: 'organization', name: 'Orders', region_id: 'us-east-1' };
+      const body = path === '/projects?org_id=organization' ? { projects: [] }
+        : path === `/projects/${projectId}` ? { project }
+          : path === `/projects/${projectId}/branches` ? { branches: [{ id: 'main', project_id: projectId, name: 'Main',
+            current_state: 'ready', default: true, protected: false }] } : null;
+      return { status: body ? 200 : 404, headers: {},
+        body: new TextEncoder().encode(JSON.stringify(body ?? { message: 'Project not found' })) };
+    },
+  });
+  const options = createTestResourceInvocationContext({
+    context: { kind: 'global' },
+    async readAction(_ref, input, cancellation) {
+      const result = await projects(readInput(projectListInput, input), {
+        signal: cancellation?.signal ?? new AbortController().signal,
+        services: { http },
+      });
+      return { ok: true, result };
+    },
+  });
+  await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
+    actionId: 'action.options.resolve', tokenEpoch: 0, execute: async raw => {
+      const request = getActionSpec('action.options.resolve').inputSchema.parse(raw);
+      const bytes = await dataInputResources['input-options'].runtime.read({ ...options, query: {
+        fieldPath: request.fieldPath, draftInput: request.draftInput,
+      } });
+      return { ...JSON.parse(String(bytes)), fieldPath: request.fieldPath ?? null,
+        optionsSourceId: request.optionsSourceId ?? null, actionId: request.actionId ?? null };
+    } });
+  const screen = await renderScreen(<DeploymentManagedDataSheet detail={readDetail(detail)} lifetime={account.accountLifetime}
+    actions={createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId)} onApproval={() => {}} onClose={() => {}} />);
+  try {
+    const operation = () => screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'managed-data.operation');
+    const field = (path: string) => screen.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === path);
+    await waitForHomeGovernance(() => expect(operation()).toBeDefined());
+    await act(async () => operation()!.props.onChange('projects.link'));
+    await act(async () => screen.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({
+      kind: 'account', account: { service, accountId: 'management-token' },
+    }));
+    await waitForHomeGovernance(() => expect(vendorReads).toEqual(['/projects?org_id=organization']));
+    const choice = field('projectId')!.findByType(HappierChoiceField);
+    await act(async () => choice.findAllByType(HappierPressable)[0]!.props.onPress());
+    const input = () => screen.findAllByType(HappierTextField).find(node => node.props.testID === 'managed-data.field:projectId')!;
+    for (const prefix of ['p', 'project-', projectId]) {
+      await act(async () => input().props.onChangeText(prefix));
+    }
+    expect(vendorReads).toEqual(['/projects?org_id=organization']);
+    expect(field('projectId')!.props.input.projectId).toBeUndefined();
+    await act(async () => input().props.onSubmitEditing());
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(field('branchId')!.props.resolveFieldOptions(field('branchId')!.props.fields[0])).toEqual([{ value: 'main', label: 'Main' }]);
+    });
+    expect(vendorReads.toSorted()).toEqual(['/projects?org_id=organization', `/projects/${projectId}`, `/projects/${projectId}`,
+      `/projects/${projectId}/branches`].toSorted());
+  } finally { await screen.unmount(); await installed.dispose(); account.dispose(); await homes.reset(); }
+});
+
 it('auto-selects the sole connected Railway account on open and across PostgreSQL/MySQL target switches so picker options load without manual account selection', async () => {
   const service = { pluginId: 'happier.machine.railway', localId: 'railway-account' };
   const serverId = await homes.addHome({ name: 'Railway picker', serverUrl: 'https://railway-picker.test',
@@ -697,13 +780,19 @@ it('auto-selects the sole connected Railway account on open and across PostgreSQ
   const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
   const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
   storage.setState({ profileScope: account.accountLifetime.scope,
-    profile: AccountProfileSchema.parse({ id: 'owner', connectedAccountsV4: [connectedProfile(service, 'railway-account')] }) });
-  const optionCalls: Array<{ actionId?: string; fieldPath?: string; credentialRef?: unknown }> = [];
+    profile: AccountProfileSchema.parse({ id: 'owner', connectedAccountsV4: [connectedProfile(service, 'railway-account', 'oauth-workspace')] }) });
+  const optionCalls: Array<{ actionId?: string; fieldPath?: string; credentialRef?: unknown; projectId?: unknown }> = [];
+  const workspaces = [{ value: 'ws-1', label: 'Primary Workspace' }, { value: 'ws-2', label: 'Second Workspace' }];
+  const project = (workspaceId: unknown) => ({ value: workspaceId === 'ws-1' ? 'project-1' : 'project-2', label: 'Database Project' });
   await answerExternalActionAccountForHome(homes, serverId, { machineId: detail.environment.controllerMachineId,
     actionId: 'action.options.resolve', tokenEpoch: 0, execute: raw => {
       const request = getActionSpec('action.options.resolve').inputSchema.parse(raw);
-      optionCalls.push({ actionId: request.actionId, fieldPath: request.fieldPath, credentialRef: request.draftInput?.credentialRef });
-      return { options: [{ value: 'ws-1', label: 'Primary Workspace' }],
+      optionCalls.push({ actionId: request.actionId, fieldPath: request.fieldPath,
+        credentialRef: request.draftInput?.credentialRef, projectId: request.draftInput?.providerAccountId });
+      const options = request.fieldPath === 'workspaceId' ? workspaces
+        : request.fieldPath === 'providerAccountId' ? [project(request.draftInput?.workspaceId)]
+        : [{ value: 'production', label: 'Production' }];
+      return { options,
         fieldPath: request.fieldPath ?? null, optionsSourceId: request.optionsSourceId ?? null, actionId: request.actionId ?? null };
     } });
   const screen = await renderScreen(<DeploymentManagedDataSheet detail={readDetail(detail)} lifetime={account.accountLifetime}
@@ -716,7 +805,11 @@ it('auto-selects the sole connected Railway account on open and across PostgreSQ
     const chooser = () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0];
     const provider = () => screen.findAllByType(SelectionTiles).find(node => node.props.testIdPrefix === 'managed-data.provider');
     const operation = () => screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'managed-data.operation');
-    const workspaceField = () => screen.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'workspaceId');
+    const field = (path: string) => screen.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === path);
+    const workspaceField = () => field('workspaceId');
+    const projectField = () => field('providerAccountId');
+    const environmentField = () => field('railwayEnvironmentId');
+    const environmentRequests = () => optionCalls.filter(call => call.fieldPath === 'railwayEnvironmentId').map(call => call.projectId);
     await waitForHomeGovernance(async () => {
       await act(async () => {});
       expect(chooser()?.props.value).toEqual({ kind: 'account', account: { service, accountId: 'railway-account' } });
@@ -724,13 +817,27 @@ it('auto-selects the sole connected Railway account on open and across PostgreSQ
     await act(async () => operation()!.props.onChange('projects.list'));
     await waitForHomeGovernance(async () => {
       await act(async () => {});
-      expect(workspaceField()!.props.resolveFieldOptions(workspaceField()!.props.fields[0])).toEqual([{ value: 'ws-1', label: 'Primary Workspace' }]);
+      expect(workspaceField()!.props.resolveFieldOptions(workspaceField()!.props.fields[0])).toEqual(workspaces);
     });
     expect(optionCalls).toContainEqual(expect.objectContaining({
       actionId: 'happier.deploy.railway-data/actions/postgresql-list',
       fieldPath: 'workspaceId',
       credentialRef: { service, accountId: 'railway-account' },
     }));
+    for (const [index, workspace] of workspaces.entries()) {
+      await act(async () => workspaceField()!.props.onPatch({ workspaceId: workspace.value }));
+      await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(projectField()?.props.resolveFieldOptions(projectField()!.props.fields[0])).toEqual([project(workspace.value)]);
+      });
+      expect(environmentRequests()).toEqual(index === 0 ? [] : ['project-1']);
+      expect(environmentField()).toBeUndefined();
+      await act(async () => projectField()!.props.onPatch({ providerAccountId: project(workspace.value).value }));
+      await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(environmentRequests()).toEqual(index === 0 ? ['project-1'] : ['project-1', 'project-2']);
+      });
+    }
     // Switching from Railway PostgreSQL to Railway MySQL resets account state; the chooser must re-select the sole eligible account.
     await act(async () => provider()!.props.onChange('happier.deploy.railway-data/mysql'));
     await waitForHomeGovernance(async () => {
@@ -740,7 +847,7 @@ it('auto-selects the sole connected Railway account on open and across PostgreSQ
     await act(async () => operation()!.props.onChange('projects.list'));
     await waitForHomeGovernance(async () => {
       await act(async () => {});
-      expect(workspaceField()!.props.resolveFieldOptions(workspaceField()!.props.fields[0])).toEqual([{ value: 'ws-1', label: 'Primary Workspace' }]);
+      expect(workspaceField()!.props.resolveFieldOptions(workspaceField()!.props.fields[0])).toEqual(workspaces);
     });
     expect(optionCalls).toContainEqual(expect.objectContaining({
       actionId: 'happier.deploy.railway-data/actions/mysql-list',
