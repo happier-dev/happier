@@ -5336,7 +5336,9 @@ inactive Session model-owner condition; missing active-runtime revision facts ar
 not invented. Missing matched completed requests stay insufficient.
 The Account `usageCoachPreferencesV1` declaration (`usage.coachPreferences`)
 owns built-in check choices and model suggestion mode through `settings.get`
-and `settings.set`. Suppression writes replace the state for the exact evidence
+and `settings.set`. Session Usage reads preferences and suppressions from the
+Session's captured Home and Account, including while another Home has focus.
+Suppression writes replace the state for the exact evidence
 key. The Coach read ignores expired snoozes. Findings from the same check retain
 independent suppression state. `outside_usage` is one plain fact with one key, so
 hiding it lasts until the person shows it again. Disabled checks are skipped by the evaluator before their

@@ -115,7 +115,7 @@ export function createAccountKvJsonTransport(params: Readonly<{
         async compareAndSet(value, version) {
             checkCurrent();
             const resolveContext = (usage: 'identity' | 'fresh-authority') => whileCurrent(() => resolveAccountStorageContext(params.credentials, {
-                request: params.request, usage, acceptsRotatedContentRoot: true,
+                request: params.request, readTransport: params.readTransport, usage, acceptsRotatedContentRoot: true,
                 ...(params.encryption !== undefined ? { encryption: params.encryption } : {}) }));
             // A held encrypted identity seals without asking again: once the mode or key changed, the Home refuses the row.
             // Readable content cannot be taken back, so without that held identity the Home is asked before it leaves.

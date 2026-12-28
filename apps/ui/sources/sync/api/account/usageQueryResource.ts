@@ -2260,7 +2260,7 @@ export async function readUiUsageQueryBatch(
         return sessionCurrentness ??= import('@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope')
             .then(({ createOperationAccountCurrentnessSource }) => {
                 const source = createOperationAccountCurrentnessSource({
-                    credentials: context.credentials, request: context.request,
+                    credentials: context.credentials, request: context.request, readTransport: context.readTransport,
                     serverId: context.accountLifetime.scope.serverId,
                 });
                 if (sessionCurrentnessClosed) source.dispose();
