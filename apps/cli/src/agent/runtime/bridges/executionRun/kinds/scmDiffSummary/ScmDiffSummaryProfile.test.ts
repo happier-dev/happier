@@ -1163,7 +1163,7 @@ describe('ScmDiffSummaryProfile', () => {
 
   it('publishes a readable saved result identity and revision on retained structured completion', async () => {
     return runWithScmAccountScope('account', async () => {
-    const completed = await ScmDiffSummaryProfile.onTurnComplete?.({ ...await admitInitial(start(input(['walkthrough']))),
+    const completed = await ScmDiffSummaryProfile.onTurnComplete?.({ ...await admitInitial(start({ ...input(['walkthrough']), cwd: '/repo/packages/ui' })),
       turnId: 'saved-turn', finishedAtMs: 2, rawText: JSON.stringify({ walkthrough: {
         title: 'Saved beyond the generator', intro: '', stops: [], otherChangeRefs: ['c1'],
       } }) });
@@ -1172,13 +1172,14 @@ describe('ScmDiffSummaryProfile', () => {
     expect(saved.revision).toBe(2);
     expect(completed?.toolResultMeta).toMatchObject({ scmResultUpdate: { status: 'published', canUndo: true,
       outputs: [{ kind: 'walkthrough', change: 'created' }] } });
-    const scope = { cwd: '/repo', sessionId: 'sess-1', resultId: saved.resultId! };
+    expect(completed?.toolResultMeta).toHaveProperty('scmResultCwd', '/repo/packages/ui');
+    const scope = { cwd: '/repo/packages/ui', sessionId: 'sess-1', resultId: saved.resultId! };
     const edited = await scmDiffSummaryResultStore.edit({ ...scope, expectedRevision: saved.revision!,
       edit: { kind: 'renameWalkthrough', title: 'My title' } });
     if (!edited.success) throw new Error(edited.error);
     await scmDiffSummaryResultStore.beginInput({ ...scope, expectedRevision: edited.result.revision,
       inputId: 'refine', outputs: ['walkthrough'] });
-    const updated = await ScmDiffSummaryProfile.onTurnComplete?.({ start: start({ ...input(['walkthrough']), resultId: saved.resultId }),
+    const updated = await ScmDiffSummaryProfile.onTurnComplete?.({ start: start({ ...input(['walkthrough']), cwd: scope.cwd, resultId: saved.resultId }),
       previousStructuredMeta: completed?.structuredMeta, inputIds: ['refine'], turnId: 'refined-turn', finishedAtMs: 3,
       rawText: JSON.stringify({ walkthrough: { title: 'Updated explanation', intro: 'Refined explanation', stops: [], otherChangeRefs: ['c1'] } }) });
     expect(updated?.toolResultMeta).toMatchObject({ scmResultUpdate: { status: 'published', canUndo: true,
@@ -1186,7 +1187,7 @@ describe('ScmDiffSummaryProfile', () => {
       updateNotice: { kind: 'generation', revision: edited.result.revision + 1, affectedStopIds: [] } } });
     const refined = ScmDiffSummaryGenerateOutputSchema.parse(updated?.toolResultOutput);
     await scmDiffSummaryResultStore.beginInput({ ...scope, expectedRevision: refined.revision!, inputId: 'unchanged', outputs: ['walkthrough'] });
-    const unchanged = await ScmDiffSummaryProfile.onTurnComplete?.({ start: start({ ...input(['walkthrough']), resultId: saved.resultId }),
+    const unchanged = await ScmDiffSummaryProfile.onTurnComplete?.({ start: start({ ...input(['walkthrough']), cwd: scope.cwd, resultId: saved.resultId }),
       previousStructuredMeta: updated?.structuredMeta, inputIds: ['unchanged'], turnId: 'unchanged-turn', finishedAtMs: 4,
       rawText: JSON.stringify({ walkthrough: { title: 'Updated explanation', intro: 'Refined explanation', stops: [], otherChangeRefs: ['c1'] } }) });
     expect(unchanged?.toolResultMeta?.scmResultUpdate).toBeUndefined();

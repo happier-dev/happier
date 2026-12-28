@@ -138,7 +138,7 @@ describe('StructuredMessageBlock', () => {
                 title: 'Coupons apply per line', intro: '', stops: [], otherChangeRefs: [] } } },
             analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] } });
         const notice = { kind: 'agent-text' as const, id: 'notice-published', localId: null, createdAt: 1, text: 'Walkthrough written.',
-            meta: { happier: { kind: 'scm_diff_summary.v1', payload },
+            meta: { scmResultCwd: '/repo/packages/ui', happier: { kind: 'scm_diff_summary.v1', payload },
                 scmResultUpdate: { status: 'published', canUndo: true, outputs: [{ kind: 'walkthrough', change: 'created' }] } } };
         const base = createToolCallMessageFixture();
         const message = shape === 'sidechain' ? notice : createToolCallMessageFixture({
@@ -160,6 +160,7 @@ describe('StructuredMessageBlock', () => {
         const href = String(navigate.mock.calls[0]?.[0]);
         expect(href).toContain('details=scmReview');
         expect(href).toContain('cmp-7');
+        expect(decodeURIComponent(href)).toContain('/repo/packages/ui');
         expect(href).toContain('walkthrough');
 
         for (const publicationCarrier of [

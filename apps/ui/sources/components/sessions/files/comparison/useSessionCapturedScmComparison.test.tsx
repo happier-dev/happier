@@ -442,7 +442,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
                 metadata: { sourceKey: comparison.id, source: comparison.source }, comparison,
                 requestedOutputs: ['walkthrough'], outputs: { walkthrough: { state: 'pending' } },
                 analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] } } });
-        await act(async () => { loadSavedScmDiffSummaryResult({ sessionId, scope: { serverId, accountId: 'captured-account' }, result }); });
+        await act(async () => { loadSavedScmDiffSummaryResult({ cwd: '/repo/exact', sessionId, scope: { serverId, accountId: 'captured-account' }, result }); });
         await first.unmount();
         const readsBeforeReturn = comparisonCalls().length;
         const returned = await renderHook(() => useSessionCapturedScmComparison({ sessionId, serverId, comparison: source, knownComparison: comparison, indexPageSize: 1 }));
@@ -1093,7 +1093,7 @@ describe('Files reads the canonical captured comparison through authenticated RP
                 metadata: { sourceKey: comparison.id, source }, comparison, requestedOutputs: ['walkthrough'],
                 producer: { kind: 'generation', modelId: 'fixture-model' },
                 outputs: { walkthrough: { state: 'complete', value: SPECIMEN_WALKTHROUGH } }, analysis: SPECIMEN_ANALYSIS_COMPLETE } });
-        loadSavedScmDiffSummaryResult({ sessionId: 'capture-commit', scope, result });
+        loadSavedScmDiffSummaryResult({ cwd: '/repo/exact', sessionId: 'capture-commit', scope, result });
         const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
         // Earlier cases deliberately leave retained pane navigation behind. This is a new
         // mounted destination instance, so exercise its navigation without inheriting theirs.

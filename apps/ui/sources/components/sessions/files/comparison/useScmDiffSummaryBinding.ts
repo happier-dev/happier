@@ -122,7 +122,7 @@ export function useScmDiffSummaryBinding(params: Readonly<{
     const invocationAuto = isLlmTaskRunnerAutoV1(chosenModel) ? chosenModel : null;
     const generationFailure = viewModel?.error && !(viewModel.error.reason === 'disabled' && explainEnabled) ? viewModel.error : null;
     const capturedComparison = viewModel?.comparison ?? null;
-    const cwd = capturedComparison?.repository.rootPath ?? machine?.basePath ?? null;
+    const cwd = viewModel?.cwd ?? comparison?.savedResult?.cwd ?? machine?.basePath ?? null;
     const operations = React.useMemo(() => scope ? createScmDiffSummaryResultOperations({ ...host,
         serverId: scope.serverId, accountId: scope.accountId, shouldContinue: isCurrent, onRunAdmitted }) : null,
         [isCurrent, onRunAdmitted, sessionId, host.machineId, scope?.serverId, scope?.accountId]);

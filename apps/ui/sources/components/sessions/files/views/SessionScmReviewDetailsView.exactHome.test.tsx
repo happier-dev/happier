@@ -82,7 +82,7 @@ describe('SessionScmReviewDetailsView (exact Home)', () => {
                         }] }] } },
                 outputs: { walkthrough: { state: 'pending' } },
                 analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: ['readme-change'] } } });
-        loadSavedScmDiffSummaryResult({ sessionId: 's1', scope: { serverId: fixture.scope.serverId, accountId: 'alice' }, result, savedAtMs: 1 });
+        loadSavedScmDiffSummaryResult({ cwd: '/tmp/repo', sessionId: 's1', scope: { serverId: fixture.scope.serverId, accountId: 'alice' }, result, savedAtMs: 1 });
         const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
         const { ChangedFilesReview } = await import('@/components/workspaces/scm/review/ChangedFilesReview');
         const { readSessionScmReviewTarget } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
@@ -152,7 +152,7 @@ describe('SessionScmReviewDetailsView (exact Home)', () => {
                         binary: false, generated: false, lockfile: false, evidence: { state: 'available', unifiedDiff: '' }, occurrences: [] }] } },
                 outputs: { walkthrough: { state: 'pending' } },
                 analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] } } });
-        loadSavedScmDiffSummaryResult({ sessionId: 's1', scope: { serverId: fixture.scope.serverId, accountId: 'alice' }, result, savedAtMs: 1 });
+        loadSavedScmDiffSummaryResult({ cwd: '/tmp/repo', sessionId: 's1', scope: { serverId: fixture.scope.serverId, accountId: 'alice' }, result, savedAtMs: 1 });
         const { SessionScmReviewDetailsView } = await import('./SessionScmReviewDetailsView');
         const { ScmComparisonScopePicker } = await import('@/components/sessions/files/comparison/ScmComparisonScopePicker');
         const screen = await fixture.render(<SessionScmReviewDetailsView sessionId="s1" serverId={fixture.scope.serverId}

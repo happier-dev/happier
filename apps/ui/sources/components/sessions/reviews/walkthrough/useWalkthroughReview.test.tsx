@@ -489,7 +489,7 @@ describe('a walkthrough reads findings before declaring a review complete', () =
                 producer: { ...params.producer, reviewedRuns: [{ ...params.producer.reviewedRuns[0],
                     reviewedFingerprint: 'saved-fingerprint', commentIds, materialization: { kind: 'complete' } }] },
             } });
-        const key = loadSavedScmDiffSummaryResult({ sessionId: params.host.sessionId, scope, result });
+        const key = loadSavedScmDiffSummaryResult({ cwd: '/repo', sessionId: params.host.sessionId, scope, result });
         const saved = key ? getScmDiffSummaryState().entriesByKey[key]?.latestOutput : null;
         if (!saved?.success) throw new Error('Saved review was not restored');
         boundary.read = async () => ({ ok: false, error: 'RPC method not available', errorCode: 'RPC_METHOD_NOT_AVAILABLE' });

@@ -29,6 +29,7 @@ const boundary = vi.hoisted(() => ({
     sessionMetadata: {} as Record<string, unknown>,
     savedResult: null as import('@happier-dev/protocol/scm').ScmDiffSummaryResult | null,
     savedSessionId: '',
+    savedCwd: null as string | null,
     undoConflict: false,
     resultReadRefusal: null as string | null,
     listBarrier: null as (() => Promise<void>) | null,
@@ -83,7 +84,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST) {
             const saved = boundary.savedResult;
             await boundary.listBarrier?.();
-            const results = saved ? [{ cwd: saved.output.comparison!.repository.rootPath, ...(boundary.savedSessionId ? { sessionId: boundary.savedSessionId } : {}),
+            const results = saved ? [{ cwd: boundary.savedCwd ?? saved.output.comparison!.repository.rootPath, ...(boundary.savedSessionId ? { sessionId: boundary.savedSessionId } : {}),
                 resultId: saved.resultId, revision: saved.revision, comparisonId: saved.output.comparison!.id,
                 source: saved.output.comparison!.source, bytes: 100, updatedAtMs: 1 }] : [];
             return { success: true, results, count: results.length, bytes: saved ? 100 : 0,
@@ -91,7 +92,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
         }
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_READ && boundary.savedResult) {
             const input = ScmDiffSummaryResultReadInputSchema.parse(request.payload);
-            if (input.cwd !== boundary.savedResult.output.comparison?.repository.rootPath || input.resultId !== boundary.savedResult.resultId) {
+            if (input.cwd !== (boundary.savedCwd ?? boundary.savedResult.output.comparison?.repository.rootPath) || input.resultId !== boundary.savedResult.resultId) {
                 return { success: false, errorCode: 'result_not_found', error: 'Saved result is unavailable in this repository/session.' };
             }
             if (boundary.resultReadRefusal) return { success: false, errorCode: 'result_not_found', error: boundary.resultReadRefusal };
@@ -290,6 +291,7 @@ afterEach(async () => {
     boundary.capabilities = async () => ({ protocolVersion: 1, results: {} });
     boundary.savedResult = null;
     boundary.savedSessionId = '';
+    boundary.savedCwd = null;
     boundary.listBarrier = null;
     boundary.runResponse = null;
     boundary.nativeRunBarrier = null;
@@ -1448,12 +1450,13 @@ describe('SessionWalkthroughView START through real generation and model owners'
         const stored = runnerOfProfile(supported[0]!);
         const changedPreference = runnerOfProfile(supported[1]!);
         boundary.savedSessionId = 'reopened-stale';
+        boundary.savedCwd = '/repo/exact';
         boundary.savedResult = ScmDiffSummaryResultSchema.parse({ resultId: 'reopened-result', revision: 4, canUndo: false,
             generator: { backendTarget: { kind: 'backend', backendId: 'claude' } },
             output: { success: true, resultId: 'reopened-result', revision: 4, sourceKey: 'reopened-comparison',
                 metadata: { sourceKey: 'reopened-comparison', source: { kind: 'workingTree' } }, requestedOutputs: ['walkthrough'],
                 comparison: { id: 'reopened-comparison', source: { kind: 'workingTree' }, freshness: 'stale',
-                    repository: { rootPath: '/repo/exact' }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
+                    repository: { rootPath: '/repo' }, endpoints: {}, inventory: { state: 'complete', files: [], reasons: [] } },
                 outputs: { walkthrough: { state: 'complete', value: { title: 'Saved reading', intro: '', stops: [], otherChangeRefs: [] } } },
                 analysis: { suppliedChangeRefs: [], analysedChangeRefs: [], remainingChangeRefs: [] },
             } });

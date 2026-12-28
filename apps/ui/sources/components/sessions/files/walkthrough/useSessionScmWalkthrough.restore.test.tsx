@@ -11,6 +11,7 @@ installHomeGovernanceBoundaries(homes);
 const boundary = vi.hoisted(() => ({ inventory: null as unknown, results: {} as Record<string, unknown>, reads: [] as string[], methods: [] as string[], listInputs: [] as unknown[],
     runs: {} as Record<string, unknown>, runReads: [] as string[],
     draft: null as (() => Promise<unknown>) | null, stopped: [] as string[], stopResult: { ok: true } as unknown,
+    savedCwd: null as string | null,
     undo: null as ((input: unknown) => unknown) | null,
     projection: null as (() => Promise<unknown>) | null }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -29,7 +30,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_LIST) { boundary.listInputs.push(request.payload); return boundary.inventory; }
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_UNDO && boundary.undo) return boundary.undo(request.payload);
         if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_RESULT_READ) {
-            const id = (request.payload as { resultId: string }).resultId;
+            const { cwd, resultId: id } = request.payload as { cwd: string; resultId: string };
+            if (boundary.savedCwd && cwd !== boundary.savedCwd) return { success: false, errorCode: 'result_not_found' };
             boundary.reads.push(id);
             return boundary.results[id];
         }
@@ -104,6 +106,7 @@ beforeEach(async () => {
     boundary.draft = null;
     boundary.stopped = [];
     boundary.stopResult = { ok: true };
+    boundary.savedCwd = null;
     boundary.undo = null;
     boundary.projection = null;
     installHomeGovernanceBoundaries(homes);
@@ -188,12 +191,12 @@ describe('saved output restoration', () => {
     it('does no retained-result selection walks for unrelated hosts while delivering selected result changes', async () => {
         const { loadSavedScmDiffSummaryResult, applySavedScmDiffSummaryResult, subscribeScmDiffSummaryState } = await import('@/sync/ops/scmDiffSummary/generate');
         const selected = saved('selected-reading', { walkthrough: reading }, ['walkthrough']);
-        const selectedKey = loadSavedScmDiffSummaryResult({ sessionId, scope: capturedScope, result: selected })!;
+        const selectedKey = loadSavedScmDiffSummaryResult({ cwd: '/repo/exact', sessionId, scope: capturedScope, result: selected })!;
         let unrelatedKey = '';
         let unrelated = selected;
         for (let index = 0; index < 999; index += 1) {
             unrelated = saved(`unrelated-reading-${index}`, { walkthrough: reading }, ['walkthrough']);
-            unrelatedKey = loadSavedScmDiffSummaryResult({ sessionId: `unrelated-session-${index}`, scope: capturedScope, result: unrelated })!;
+            unrelatedKey = loadSavedScmDiffSummaryResult({ cwd: '/repo/exact', sessionId: `unrelated-session-${index}`, scope: capturedScope, result: unrelated })!;
         }
         const mounted = await renderHook(() => useScmWalkthroughStates({ sessionId }, [
             { comparison: { kind: 'workingTree' }, output: 'walkthrough' },
@@ -279,14 +282,15 @@ describe('saved output restoration', () => {
                 state: 'complete', value: { ...reading.value, title: 'Before the update' },
             } } }, updateNotice: { kind: 'undo', revision: 2, affectedStopIds: [] } });
         boundary.results[original.resultId] = { success: true, result: original };
+        boundary.savedCwd = '/repo/exact/packages/ui';
         boundary.undo = input => {
-            expect(input).toEqual({ cwd: '/repo/exact', resultId: original.resultId, expectedRevision: original.revision });
+            expect(input).toEqual({ cwd: '/repo/exact/packages/ui', resultId: original.resultId, expectedRevision: original.revision });
             // The exact read must already have entered the real result store before CAS Undo.
             expect(Object.values(getScmDiffSummaryState().entriesByKey).map(entry => entry.savedResult)).toEqual([original]);
             return { success: true, result: undone };
         };
         const receipt = readScmDiffSummaryPublicationReceipt(original.output,
-            { status: 'published', canUndo: true, outputs: [{ kind: 'walkthrough', change: 'updated' }] });
+            { status: 'published', canUndo: true, outputs: [{ kind: 'walkthrough', change: 'updated' }] }, '/repo/exact/packages/ui');
         if (!receipt) throw new Error('Publication receipt is unavailable');
         const mounted = await renderHook(() => {
             const { binding } = useServerCredentialAccountScopeBinding(serverId);
@@ -310,7 +314,7 @@ describe('saved output restoration', () => {
         const { loadSavedScmDiffSummaryResult, applySavedScmDiffSummaryResult } = await import('@/sync/ops/scmDiffSummary/generate');
         const original = { ...saved('receipt-reading', { walkthrough: reading }, ['walkthrough']), canUndo: true };
         const scope = capturedScope;
-        const key = loadSavedScmDiffSummaryResult({ sessionId, scope, result: original });
+        const key = loadSavedScmDiffSummaryResult({ cwd: '/repo/exact', sessionId, scope, result: original });
         if (!key) throw new Error('Saved reading is unavailable');
         const receipt = readScmDiffSummaryPublicationReceipt(original.output,
             { status: 'published', canUndo: true, outputs: [{ kind: 'walkthrough', change: 'updated' }] });
@@ -353,7 +357,7 @@ describe('saved output restoration', () => {
     it.each(['revision_conflict', 'application_locked', 'nothing_to_undo'] as const)('forwards a warm receipt Undo refusal from the Action without a preflight read: %s', async errorCode => {
         const { loadSavedScmDiffSummaryResult } = await import('@/sync/ops/scmDiffSummary/generate');
         const original = { ...saved(`warm-refusal-${errorCode}`, { walkthrough: reading }, ['walkthrough']), canUndo: true };
-        const key = loadSavedScmDiffSummaryResult({ sessionId, scope: capturedScope, result: original });
+        const key = loadSavedScmDiffSummaryResult({ cwd: '/repo/exact', sessionId, scope: capturedScope, result: original });
         if (!key) throw new Error('Saved reading is unavailable');
         const receipt = readScmDiffSummaryPublicationReceipt(original.output,
             { status: 'published', canUndo: true, outputs: [{ kind: 'walkthrough', change: 'updated' }] });

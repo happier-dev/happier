@@ -65,6 +65,7 @@ export function useCapturedScmComparison(params: Readonly<{
     comparison: SessionScmReviewComparison;
     active?: boolean;
     knownComparison?: ScmComparison | null;
+    knownComparisonCwd?: string | null;
     /** Absolute Machine path, so nested Session roots select the same captured file. */
     filePath?: string;
     /** Measured presented viewport demand. Null waits for the first layout. */
@@ -81,7 +82,7 @@ export function useCapturedScmComparison(params: Readonly<{
     const sourceAvailable = Boolean(sessionId) || (params.comparison.kind !== 'session' && params.comparison.kind !== 'turnCheckpoint');
     const { comparisonId, ...unpinnedComparison } = params.comparison;
     const known = params.knownComparison && (!comparisonId || params.knownComparison.id === comparisonId)
-        && params.knownComparison.repository.rootPath === basePath
+        && (params.knownComparisonCwd ?? params.knownComparison.repository.rootPath) === basePath
         && scmReviewComparisonMatchesSource(params.comparison, params.knownComparison.source, params.knownComparison) ? params.knownComparison : null;
     const knownFileByPath = useCapturedFileByPath(params.filePath ? known : null);
     const knownPath = known && params.filePath ? resolvePathRelativeToRoot({ path: params.filePath,

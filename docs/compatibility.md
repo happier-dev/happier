@@ -2086,6 +2086,12 @@ because older strict hint readers reject the optional field. The inspected
 prospective `../0.2` frontier at `f10121a13b7031230f767a3e4e1328e22aa2e7f7`
 has neither of these hint contracts; no predecessor adapter is introduced.
 
+SCM analysis receipts can carry `scmResultCwd` beside their publication
+metadata. The CLI writes the directory used to save the result. The App
+uses it when opening or undoing the receipt. Receipts without the field
+still use the recorded Git root. Saved inventory entries already carry their
+own lookup directory.
+
 In unreleased 0.3, `scm.diffSummary.capture` can return `DIFF_UNAVAILABLE`
 with the existing closed Action `failureCause` and an optional `effectAttempted`
 fact for requester placement refusals. Review carries these facts into its

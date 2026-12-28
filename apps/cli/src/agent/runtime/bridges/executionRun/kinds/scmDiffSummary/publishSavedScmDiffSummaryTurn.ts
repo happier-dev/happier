@@ -74,7 +74,7 @@ export async function readOrCreateSavedScmResult(start: ExecutionRunProfileStart
   return { scope: { ...scope, resultId: result.resultId }, result, admittedComparison: comparison };
 }
 
-function publicationCompletion(result: ScmDiffSummaryResultResponse, previous: ScmDiffSummaryGenerateOutput,
+function publicationCompletion(cwd: string, result: ScmDiffSummaryResultResponse, previous: ScmDiffSummaryGenerateOutput,
   requestedOutputs: readonly ScmDiffSummaryOutputKind[], original?: ExecutionRunProfileBoundedCompleteResult) {
   if (!result.success) return null;
   const outputs = result.result.output.success ? requestedOutputs.flatMap(kind => {
@@ -96,14 +96,14 @@ function publicationCompletion(result: ScmDiffSummaryResultResponse, previous: S
     ...(result.result.output.success ? { summary: '' } : {}),
     ...(result.result.output.success && !receipt ? { transcriptMaterialization: 'none' as const } : {}),
     ...(receipt ? { summary: walkthrough ? `Walkthrough ${walkthrough.change === 'created' ? 'written' : 'updated'}.` : 'Change analysis saved.',
-      toolResultMeta: { ...original?.toolResultMeta, scmResultUpdate: receipt } } : {}),
+      toolResultMeta: { ...original?.toolResultMeta, scmResultUpdate: receipt, scmResultCwd: cwd } } : {}),
     toolResultOutput: result.result.output, structuredMeta: { kind: EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary, payload: result.result.output } };
 }
 
 async function publicationNotice(scope: ScmDiffSummaryResultScope, response: ScmDiffSummaryResultResponse,
   previous: ScmDiffSummaryGenerateOutput, requestedOutputs: readonly ScmDiffSummaryOutputKind[],
   original?: ExecutionRunProfileBoundedCompleteResult): Promise<ExecutionRunProfileBoundedCompleteResult | null> {
-  if (response.success) return publicationCompletion(response, previous, requestedOutputs, original);
+  if (response.success) return publicationCompletion(scope.cwd, response, previous, requestedOutputs, original);
   const readable = await scmDiffSummaryResultStore.read(scope);
   if (!readable.success) return null;
   return { status: 'succeeded', summary: response.error,

@@ -574,7 +574,7 @@ describe('mounted native and hosted host reads', () => {
             return;
         }
         const stop = { id: 'retry', title: 'Retry ownership', explanationMarkdown: 'The new scheduler owns retries.', changeRefs: [] };
-        loadSavedScmDiffSummaryResult({ machineId, scope: lifetime.scope, result: {
+        loadSavedScmDiffSummaryResult({ cwd, machineId, scope: lifetime.scope, result: {
             resultId: 'walkthrough-retained', revision: 1, canUndo: false, output: {
                 success: true, sourceKey: comparisonId, metadata: { source, sourceKey: comparisonId },
                 comparison: { id: comparisonId, source, repository: { rootPath: cwd },

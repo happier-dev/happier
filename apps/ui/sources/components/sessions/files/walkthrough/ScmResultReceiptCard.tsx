@@ -149,15 +149,12 @@ export function ScmResultReceiptCard(
         serverId,
         details: {
           kind: 'scmReview',
-          comparison: { ...comparison, savedResult: {
-            cwd: props.receipt.output.comparison.repository.rootPath,
-            resultId: props.receipt.output.resultId,
-          } },
+          comparison: { ...comparison, savedResult: props.receipt.address },
           view: isWalkthrough ? 'walkthrough' : 'files',
         },
       }),
     );
-  }, [comparison, isWalkthrough, navigate, serverId, sessionId, props.receipt.output]);
+  }, [comparison, isWalkthrough, navigate, serverId, sessionId, props.receipt.address]);
   const canOpen = props.canNavigate && Boolean(navigate) && comparison !== null;
   const openLink = canOpen ? (
     <TextLinkButton

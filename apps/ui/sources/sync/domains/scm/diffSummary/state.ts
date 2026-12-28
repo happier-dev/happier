@@ -131,6 +131,7 @@ export type ScmDiffSummaryEvent =
 
 export type ScmDiffSummaryViewModel = Readonly<{
     requestKey: string;
+    cwd: string | null;
     observedAtMs: number | null;
     status: ScmDiffSummaryRequestStatus;
     admission?: ScmDiffSummaryGenerateOutput['admission'] | null;
@@ -572,6 +573,7 @@ export function selectScmDiffSummaryViewModel(state: ScmDiffSummaryState, key: s
     const isShowingLastKnownSummary = Boolean(entry && !entry.finalSummary && entry.lastKnownSummary);
     return {
         requestKey: key,
+        cwd: entry?.input.cwd ?? null,
         observedAtMs: entry?.observedAtMs ?? null,
         status,
         admission: output?.admission ?? null,

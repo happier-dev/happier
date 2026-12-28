@@ -16,7 +16,7 @@ describe('saved result transcript receipt', () => {
         for (const change of ['created', 'updated'] as const) {
             const publication = { status: 'published', canUndo: true, outputs: [{ kind: 'walkthrough', change }] };
             expect(readScmDiffSummaryPublicationReceipt(output, publication))
-                .toEqual({ output, publication });
+                .toEqual({ address: { cwd: '/repo', resultId: 'saved' }, output, publication });
         }
         expect(readScmDiffSummaryPublicationReceipt(output, undefined)).toBeNull();
         expect(readScmDiffSummaryPublicationReceipt(output, { status: 'revision_conflict', latestRevision: 3 })).toBeNull();

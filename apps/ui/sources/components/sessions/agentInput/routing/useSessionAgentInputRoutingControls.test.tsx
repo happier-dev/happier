@@ -180,7 +180,7 @@ describe('useSessionAgentInputRoutingControls', () => {
         let probes = 0;
         preflight.setCapabilityResponder(async () => { probes += 1; await pending; return { ok: false }; });
         const walkthroughTargets: readonly SessionParticipantTarget[] = [{ ...targets[0]!, runIntent: 'scm_diff_summary' }];
-        loadSavedScmDiffSummaryResult({ sessionId: 's', scope, result: ScmDiffSummaryResultSchema.parse({
+        loadSavedScmDiffSummaryResult({ cwd: '/repo', sessionId: 's', scope, result: ScmDiffSummaryResultSchema.parse({
             resultId: 'result-1', revision: 1, canUndo: false, generator: { backendTarget: { kind: 'backend', backendId: 'codex' } },
             output: { success: true, resultId: 'result-1', revision: 1, sourceKey: 'cmp', runId: runRecipient.runId,
                 producer: { kind: 'generation', modelId: 'gpt-6-luna' },

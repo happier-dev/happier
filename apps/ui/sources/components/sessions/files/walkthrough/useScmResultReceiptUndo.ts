@@ -23,9 +23,9 @@ export function useScmResultReceiptUndo(params: Readonly<{
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
     const scope = binding?.isCurrent() ? binding.scope : null;
     const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : null;
-    const resultId = receipt.output.resultId;
+    const { cwd, resultId } = receipt.address;
     const revision = receipt.output.revision;
-    const cwd = receipt.output.comparison.repository.rootPath;
+    const comparisonId = receipt.output.comparison.id;
     const identity = JSON.stringify([scopeKey, sessionId, cwd, resultId]);
     const receiptKey = JSON.stringify([identity, revision]);
     const [admitted, setAdmitted] = React.useState<Readonly<{ identity: string; key: string }> | null>(null);
@@ -50,12 +50,12 @@ export function useScmResultReceiptUndo(params: Readonly<{
         void operations.read({ cwd, resultId }).then(read => {
             if (!mounted || !isCurrent()) return;
             if (!read.success) { setFailed({ key: receiptKey, failure: read }); return; }
-            if (read.result.resultId !== resultId || !read.result.output.success || read.result.output.comparison?.repository.rootPath !== cwd) return;
-            const key = loadSavedScmDiffSummaryResult({ sessionId, scope, result: read.result });
+            if (read.result.resultId !== resultId || !read.result.output.success || read.result.output.comparison?.id !== comparisonId) return;
+            const key = loadSavedScmDiffSummaryResult({ sessionId, scope, cwd, result: read.result });
             if (key) setAdmitted({ identity, key });
         });
         return () => { mounted = false; };
-    }, [receipt.publication.canUndo, operations, scopeKey, isCurrent, getSnapshot, cwd, resultId, sessionId, identity, receiptKey]);
+    }, [receipt.publication.canUndo, operations, scopeKey, isCurrent, getSnapshot, cwd, resultId, sessionId, identity, receiptKey, comparisonId]);
     // A later, different edit is not this receipt's Undo. The saved notice identifies the undone revision.
     const undone = Boolean(saved && !saved.canUndo && saved.updateNotice?.kind === 'undo'
         && saved.updateNotice.revision === revision + 1 && saved.revision >= saved.updateNotice.revision);
