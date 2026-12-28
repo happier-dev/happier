@@ -4,6 +4,21 @@ const mocks = vi.hoisted(() => ({
     endpointFetch: vi.fn(),
 }));
 
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    homeClientCertificateNative: {
+        async prepareBinding(origin: string) {
+            return origin === 'https://127.0.0.1:3443'
+                ? { status: 'ready', bindingId: 'setup-certificate' }
+                : { status: 'unbound' };
+        },
+        async startEndpoint() {
+            return { handle: 'setup-listener', port: 49161, capability: 'setup-admission' };
+        },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
+
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import tweetnacl from 'tweetnacl';
 import { sealTerminalProvisioningV3Payload, sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
@@ -46,6 +61,31 @@ describe('authApproveAtEndpoint explicit target', () => {
             token: 'requester-bearer', publicKeyBase64: encodeBase64(publicKey), responseBase64: encodeBase64(responses.tokenOnly),
             responseKind: 'tokenOnly' as const }, { signal: controller.signal }))).rejects.toMatchObject({ name: 'AbortError' });
         expect(mocks.endpointFetch.mock.calls.map(([path]) => new URL(String(path)).pathname)).toEqual(['/v1/auth/request/status']);
+    });
+
+    it('approves setup through the Home certificate on explicit HTTPS loopback', async () => {
+        mocks.endpointFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+            const target = new URL(url);
+            if (target.origin !== 'http://127.0.0.1:49161'
+                || new Headers(init?.headers).get('x-happier-home-client-certificate-admission') !== 'setup-admission') {
+                return jsonResponse({ error: 'client certificate required' }, 403);
+            }
+            return target.pathname === '/v1/auth/request/status'
+                ? jsonResponse({ status: 'pending', supportsV2: true })
+                : jsonResponse({ success: true });
+        });
+
+        await expect(authApproveAtEndpoint({
+            endpointUrl: 'https://127.0.0.1:3443',
+            serverId: 'srv_home_b',
+            token: 'home-b-bearer',
+            publicKeyBase64: encodeBase64(publicKey),
+            responseBase64: encodeBase64(responses.tokenOnly),
+            responseKind: 'tokenOnly',
+        })).resolves.toBe('approved');
+        expect(mocks.endpointFetch.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+            '/v1/auth/request/status', '/v1/auth/response',
+        ]);
     });
 
     it.each(['tokenOnly', 'dataKey'] as const)('posts the %s response to the explicit endpoint with the supplied token', async (responseKind) => {

@@ -3,9 +3,11 @@ import { TerminalApprovalSuccessSchema, TerminalAuthRequestStatusSchema, type Te
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import type { MachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { readExplicitServerTlsOrigin } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { isLoopbackServerUrl } from '@/sync/domains/server/url/serverUrlClassification';
+import { prepareHomeClientCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
@@ -162,18 +164,21 @@ export async function authApproveAtEndpoint(params: AuthApproveAtEndpointParams)
         credentials: { token: params.token },
         signal: params.signal,
     }) : null;
+    const directCertificate = !transport && readExplicitServerTlsOrigin(params.endpointUrl)
+        ? await prepareHomeClientCertificateEndpoint(params.endpointUrl, null, params.signal)
+        : null;
     try {
         const fetchAt = createServerFetchAtEndpoint({
             endpointUrl: transport?.canonicalServerUrl ?? params.endpointUrl,
             runtimeOrigin: transport?.runtimeOrigin,
             homeCarrier: transport?.homeCarrier,
-            certificateEndpoint: transport?.certificateEndpoint,
+            certificateEndpoint: transport?.certificateEndpoint ?? directCertificate ?? undefined,
             ...(params.serverId ? { serverId: params.serverId } : {}),
             credentials: null,
         });
         return (await authApproveWithRequest(fetchAt, params)).status;
     } finally {
-        if (transport) await transport.release().catch(error => {
+        await (transport?.release() ?? directCertificate?.endpoint.release())?.catch(error => {
             fireAndForget(Promise.reject(error), { tag: 'setup-approval-transport-release' });
         });
     }

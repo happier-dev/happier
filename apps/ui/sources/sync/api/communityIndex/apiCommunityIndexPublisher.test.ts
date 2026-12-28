@@ -45,6 +45,7 @@ const {
   readFollowedCommunityListings,
   readStorePublisherActionRouting,
   recordCommunityIndexUse,
+  storeListingGalleryImageUrl,
   readMyCommunityListings,
   reportCommunityListing,
   updateCommunityListingMetadata,
@@ -120,6 +121,19 @@ async function serve(
 }
 
 describe('Community Index publisher client', () => {
+  it('keeps the listing gallery on the saved Home beneath its mount path', async () => {
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://gateway.example.test/managed/home', accountId, currentAccount: true }],
+      route: () => undefined,
+    });
+    const destination = homeDestination({ serverId: served.homes.home!.id, accountId });
+    const key = 'a'.repeat(64);
+
+    expect(storeListingGalleryImageUrl(destination, pack.slug, key)).toBe(
+      `https://gateway.example.test/managed/home/v1/community-index/listings/${pack.slug}/assets/${key}`,
+    );
+  });
+
   it('keeps an invalid public listing address in the typed report outcome', async () => {
     await expect(reportCommunityListing(
       { kind: 'public', catalogUrl: 'https://foreign-community-index.test/v1/community-index/catalog.json' },

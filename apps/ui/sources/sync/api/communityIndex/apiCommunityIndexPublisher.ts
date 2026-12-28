@@ -45,6 +45,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveSelectedAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
+import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { isRuntimeFeatureEnabled } from '@/sync/domains/features/featureDecisionInputs';
 
 /** Where a public listing can be published: this Home's index or a connected Account Service's Community Index. */
@@ -66,8 +67,9 @@ export function storePublishDestinationIndexUrl(destination: StorePublishDestina
 /** Public gallery previews use the Index that owns this listing, without Account headers. */
 export function storeListingGalleryImageUrl(destination: StorePublishDestination, slug: string, key: string): string | undefined {
   const endpoint = destination.kind === 'account_service' ? destination.endpoint : getServerProfileById(destination.scope.serverId)?.serverUrl;
-  if (!endpoint || !CommunityIndexGalleryKeyV1Schema.safeParse(key).success) return undefined;
-  return new URL(communityIndexListingMediaHttpPathV1(slug, key), endpoint).toString();
+  const baseUrl = endpoint && canonicalizeServerUrl(endpoint);
+  if (!baseUrl || !CommunityIndexGalleryKeyV1Schema.safeParse(key).success) return undefined;
+  return `${baseUrl}${communityIndexListingMediaHttpPathV1(slug, key)}`;
 }
 
 /** An existing publication is addressed by its original Index, independently of form selection. */
