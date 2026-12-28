@@ -429,7 +429,6 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
       },
       reason: 'reconciliation',
       metadataReason: 'runtime-provider-session-id',
-      mirrorToProvider: false,
     });
   });
 
@@ -461,7 +460,6 @@ describe('subscribeSessionRuntimePublicationToMetadata', () => {
       },
       reason: 'reconciliation',
       metadataReason: 'runtime-provider-session-id',
-      mirrorToProvider: false,
     });
   });
 
@@ -1173,7 +1171,6 @@ describe('subscribeSessionRuntimePublicationToMetadata — Agent with no catalog
       },
       reason: 'reconciliation',
       metadataReason: 'runtime-provider-session-id',
-      mirrorToProvider: false,
     });
   });
 

@@ -171,7 +171,6 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
     expectedMetadataRevision: params.expectedMetadataRevision,
     expectedValue: params.expectedValue,
     expectedFieldBasis: params.expectedFieldBasis,
-    mirrorToProvider: false,
   });
 
   assertSessionMetadataMutationCurrentness(params.currentness);

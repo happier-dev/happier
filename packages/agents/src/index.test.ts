@@ -32,7 +32,6 @@ import {
   getBackendDefinitionContract,
   getProviderConnectedServicesAdapter,
   getAgentResumeConfig,
-  getProviderRuntimePreferencesAdapter,
   publishRuntimeCapabilities,
   type RuntimeCapabilities,
   type RuntimeControlSurface,
@@ -47,8 +46,7 @@ import {
   type AgentCliRuntimeSpec,
   legacyCustomAcpCompat,
 } from './index.js';
-import type { EngineSpec, RuntimeDiscovery, RuntimeKindSpec } from './index.js';
-import type { AgentRuntimeKindOverrides } from './runtimeKinds.js';
+import type { RuntimeDiscovery } from './index.js';
 import type { AgentCore } from './types.js';
 import {
   clearSessionStateFieldFromMetadata as clearSessionStateFieldFromMetadataOwner,
@@ -355,7 +353,6 @@ describe('agents package exports', () => {
     expect('LEGACY_CUSTOM_ACP_AGENT_MODEL_CONFIG' in agents).toBe(false);
     expect('LEGACY_CUSTOM_ACP_COMPAT_CONFIG' in agents).toBe(false);
     expect('LEGACY_CUSTOM_ACP_AGENT_CLI_RUNTIME_SPEC' in agents).toBe(false);
-    expect('getAgentCliRuntimeSpecForLookupId' in agents).toBe(false);
     expect('isLegacyCustomAcpAgentId' in agents).toBe(false);
     expect(legacyCustomAcpCompat.LEGACY_COMPAT_AGENT_IDS).toEqual(['customAcp']);
     expect(legacyCustomAcpCompat.getLegacyCustomAcpAgentCore().id).toBe('customAcp');
@@ -438,15 +435,6 @@ describe('agents package exports', () => {
   });
 
   it('re-exports the canonical runtime-foundation types from the package root', () => {
-    expectTypeOf<EngineSpec>().toEqualTypeOf<Readonly<{
-      engineId: string;
-      defaultRuntimeKind: string | null;
-      runtimeKinds: Readonly<Record<string, RuntimeKindSpec>>;
-    }>>();
-    expectTypeOf<RuntimeKindSpec>().toEqualTypeOf<Readonly<{
-      kind: string;
-      declaredControlSurfaceSupport: AgentRuntimeKindOverrides | null;
-    }>>();
     expectTypeOf<RuntimeDiscovery>().toEqualTypeOf<Readonly<{
       preflight?: Readonly<Record<string, unknown>>;
       authStatus?: Readonly<Record<string, unknown>>;
@@ -471,8 +459,6 @@ describe('agents package exports', () => {
         supported: boolean;
       }> | null;
     }>>();
-    // @ts-expect-error RuntimeKindSpec should reject undeclared control-surface keys.
-    const invalidRuntimeKindSpec: RuntimeKindSpec = { kind: 'broken', declaredControlSurfaceSupport: { unexpected: true } };
     // @ts-expect-error EngineAdapter.controlSurface should be the materialized runtime control surface, not an open record.
     const invalidControlSurface: NonNullable<EngineAdapter['controlSurface']> = { unexpected: true };
     // @ts-expect-error RuntimeCapabilities should stay aligned with the materialized runtime capability fields.
@@ -487,19 +473,17 @@ describe('agents package exports', () => {
     // @ts-expect-error RuntimeFacets should not absorb control-surface facets until they have concrete shared facet owners.
     const invalidRuntimeFacets: RuntimeFacets = { localControl: { supported: true } };
     expect([
-      invalidRuntimeKindSpec,
       invalidControlSurface,
       invalidRuntimeCapabilities,
       invalidCapabilitiesFacetLeak,
       invalidRuntimeFacets,
-    ]).toHaveLength(5);
+    ]).toHaveLength(4);
     expect(typeof publishRuntimeCapabilities).toBe('function');
   });
 
   it('re-exports the canonical connected-services adapters from the package root', () => {
     expect(typeof getProviderConnectedServicesAdapter).toBe('function');
     expect(typeof getAgentResumeConfig).toBe('function');
-    expect(typeof getProviderRuntimePreferencesAdapter).toBe('function');
     expect(getProviderConnectedServicesAdapter('codex')).toEqual(
       expect.objectContaining({
         cloudConnect: expect.any(Object),
@@ -510,10 +494,6 @@ describe('agents package exports', () => {
       vendorResume: 'supported',
       vendorResumeContinuityProofField: 'claudeTranscriptPath',
       vendorResumeIdField: 'claudeSessionId',
-    });
-    expect(getProviderRuntimePreferencesAdapter('codex')).toEqual({
-      sourcePreference: { default: 'system-first' },
-      defaultRuntimeKind: { default: 'appServer' },
     });
   });
 });

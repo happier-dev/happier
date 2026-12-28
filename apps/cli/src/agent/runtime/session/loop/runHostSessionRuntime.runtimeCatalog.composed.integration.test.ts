@@ -6941,7 +6941,6 @@ describe('runHostSessionRuntime', () => {
         value: 'stale predecessor title',
         reason: 'runtime-readback',
         metadataReason: 'runtime-readback',
-        mirrorToProvider: false,
       })).resolves.toEqual({
         ok: false,
         reason: 'unknown_error',

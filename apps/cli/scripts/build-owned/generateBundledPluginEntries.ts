@@ -266,8 +266,6 @@ type GeneratorWorkspaceDependencies = Readonly<{
     | 'AGENT_IDS'
     | 'CANONICAL_AGENTS_CORE'
     | 'getAllAgentDefinitionContracts'
-    | 'getAllBackendCatalogDefinitions'
-    | 'getAllBackendDefinitionContracts'
     | 'getAgentCatalogDefinition'
     | 'getAgentCliRuntimeSpec'
   >> & Pick<AgentIdsWorkspaceModule, 'BUNDLED_AGENT_CONTRIBUTION_IDENTITIES'>;
@@ -373,8 +371,6 @@ async function loadGeneratorWorkspaceDependencies(): Promise<GeneratorWorkspaceD
       BUNDLED_AGENT_CONTRIBUTION_IDENTITIES: agentIds.BUNDLED_AGENT_CONTRIBUTION_IDENTITIES,
       CANONICAL_AGENTS_CORE: agentsManifest.CANONICAL_AGENTS_CORE,
       getAllAgentDefinitionContracts: agentsDefinitions.getAllAgentDefinitionContracts,
-      getAllBackendCatalogDefinitions: agentsDefinitions.getAllBackendCatalogDefinitions,
-      getAllBackendDefinitionContracts: agentsDefinitions.getAllBackendDefinitionContracts,
       getAgentCatalogDefinition: agentsDefinitions.getAgentCatalogDefinition,
       getAgentCliRuntimeSpec: agentsCliRuntime.getAgentCliRuntimeSpec,
     }),
@@ -560,12 +556,6 @@ type BuiltInProviderContributionSource = Readonly<{
   vendorResumeSupport: string;
   commandSurface?: AgentCommandSurfaceSource;
   commandPolicy?: AgentCommandPolicySource;
-}>;
-type BuiltInBackendContributionSource = Readonly<{
-  id: string;
-  agentId: string;
-  definition: JsonValue;
-  runtimeKind: string;
 }>;
 
 const BUNDLED_FIRST_PARTY_VOICE_PLUGIN_IDS: Readonly<Record<BundledFirstPartyVoicePackageId, string>> = Object.freeze({
@@ -1650,28 +1640,6 @@ function projectNativeCliMetadataToRuntimeSpec(
     ...(install.npmPackageName !== undefined ? { npmPackageName: install.npmPackageName } : {}),
     ...(install.nativeUpdate !== undefined ? { nativeUpdate: install.nativeUpdate } : {}),
   };
-}
-
-function collectBuiltInBackendContributionSources(
-  dependencies: GeneratorWorkspaceDependencies,
-): readonly BuiltInBackendContributionSource[] {
-  const backendCatalogDefinitionsById = new Map(
-    dependencies.agents.getAllBackendCatalogDefinitions()
-      .map((definition) => [definition.id, definition] as const),
-  );
-  return dependencies.agents.getAllBackendDefinitionContracts().map((definition) => {
-    const backendId = definition.id as AgentId;
-    const richDefinition = backendCatalogDefinitionsById.get(backendId);
-    if (!richDefinition) {
-      throw new Error(`Missing built-in backend catalog definition '${definition.id}'`);
-    }
-    return {
-      id: definition.id,
-      agentId: definition.agentId,
-      definition: readJsonSerializableValue(definition, `backend.${definition.id}.definition`),
-      runtimeKind: richDefinition.engine?.defaultRuntimeKind ?? 'native',
-    };
-  });
 }
 
 async function loadPluginAgentUiDescriptor(

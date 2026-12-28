@@ -13,7 +13,6 @@ import {
   AGENT_CLI_RUNTIME_SPECS,
 } from './runtime.js';
 import * as legacyCustomAcpCompat from '../compat/customAcp.js';
-import { getAgentCliRuntimeSpecForLookupId } from './runtimeLookup.js';
 
 function getAgentCliRuntimeSpec(id: AgentCliRuntimeSpec['id']): AgentCliRuntimeSpec {
   const spec = readAgentCliRuntimeSpec(id);
@@ -280,10 +279,6 @@ describe('AGENT_CLI_RUNTIME_SPECS', () => {
       acceptsJavaScriptFileOverride: false,
       docsUrl: null,
     });
-    expect(getAgentCliRuntimeSpecForLookupId(LEGACY_CONFIGURED_BACKEND_SENTINEL_ID)).toEqual(
-      legacyCustomAcpCompat.getLegacyCustomAcpAgentCliRuntimeSpec(),
-    );
-    expect(getAgentCliRuntimeSpecForLookupId('codex')).toEqual(getAgentCliRuntimeSpec('codex'));
   });
 
   it('derives the setup-supported provider list from installable runtime specs', () => {

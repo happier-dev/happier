@@ -113,6 +113,5 @@ export async function writeUiSessionStateField<F extends SessionStateFieldId>(pa
         expectedMetadataRevision: params.expectedMetadataRevision,
         expectedValue: params.expectedValue,
         expectedFieldBasis: params.expectedFieldBasis,
-        mirrorToProvider: false,
     });
 }

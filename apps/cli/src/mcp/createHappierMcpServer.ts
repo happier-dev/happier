@@ -180,7 +180,6 @@ async function writeMcpSessionStateFieldMetadata(params: Readonly<{
     value: params.write.value,
     reason: 'user-mutation',
     metadataReason: params.metadataReason,
-    mirrorToProvider: false,
   });
 }
 

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createSessionStateSyncEngine } from './syncEngine.js';
 
 describe('createSessionStateSyncEngine', () => {
-  it('writes Happier fields through the metadata update port before optional provider mirroring', async () => {
+  it('writes Happier fields through the metadata update port', async () => {
     const applied: string[] = [];
     const portUpdates: unknown[] = [];
     const engine = createSessionStateSyncEngine({
@@ -45,11 +45,9 @@ describe('createSessionStateSyncEngine', () => {
       value: 'Renamed',
       reason: 'user-mutation',
       metadataReason: 'test-title',
-      mirrorToProvider: true,
     })).resolves.toEqual({
       ok: true,
       version: 7,
-      provider: { ok: true },
     });
 
     expect(portUpdates).toEqual([{
@@ -62,7 +60,7 @@ describe('createSessionStateSyncEngine', () => {
         },
       },
     }]);
-    expect(applied).toEqual(['display.title:Renamed']);
+    expect(applied).toEqual([]);
   });
 
   it('reports unsupported when a metadata write is requested without a metadata port', async () => {

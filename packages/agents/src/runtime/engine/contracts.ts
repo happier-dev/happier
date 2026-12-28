@@ -11,7 +11,6 @@ import type {
   TranscriptSourceReadAfter,
 } from '../facets/transcriptSource.js';
 import type { RuntimeOutboundTranscriptDispatchFacetV1 } from '../facets/transcriptDispatch.js';
-import type { AgentRuntimeKindOverrides, AnyAgentRuntimeKindsManifest } from '../../runtimeKinds.js';
 import type { SessionStateFacet } from '../../session/state/index.js';
 
 export type MaybePromise<T> = T | Promise<T>;
@@ -83,42 +82,3 @@ export type EngineAdapter<
   connectedServices?: ProviderConnectedServicesAdapter;
   messageMeta?: ProviderMessageMetaEnricher;
 }>;
-
-export type RuntimeKindSpec = Readonly<{
-  kind: string;
-  /**
-   * Static upper-bound delta derived from the runtime-kind manifest. This is not a live bridge-owned
-   * control surface instance.
-   */
-  declaredControlSurfaceSupport: AgentRuntimeKindOverrides | null;
-}>;
-
-export type EngineSpec = Readonly<{
-  engineId: string;
-  defaultRuntimeKind: string | null;
-  runtimeKinds: Readonly<Record<string, RuntimeKindSpec>>;
-}>;
-
-export function buildEngineSpecFromRuntimeKindsManifest(params: Readonly<{
-  engineId: string;
-  runtimeKindsManifest: AnyAgentRuntimeKindsManifest | null;
-}>): EngineSpec | null {
-  const runtimeKindsManifest = params.runtimeKindsManifest;
-  if (!runtimeKindsManifest) return null;
-
-  const runtimeKinds = Object.fromEntries(
-    Object.entries(runtimeKindsManifest.byKind).map(([kind, definition]) => [
-      kind,
-      {
-        kind,
-        declaredControlSurfaceSupport: definition.overrides ?? null,
-      } satisfies RuntimeKindSpec,
-    ]),
-  ) as Record<string, RuntimeKindSpec>;
-
-  return {
-    engineId: params.engineId,
-    defaultRuntimeKind: runtimeKindsManifest.defaultKind ?? null,
-    runtimeKinds,
-  };
-}

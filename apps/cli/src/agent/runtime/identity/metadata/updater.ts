@@ -73,7 +73,6 @@ export function createSessionRuntimeIdentityMetadataUpdater(
         },
         reason: 'reconciliation',
         metadataReason: 'runtime-provider-session-id',
-        mirrorToProvider: false,
       });
       void Promise.resolve(result)
         .then((writeResult) => {

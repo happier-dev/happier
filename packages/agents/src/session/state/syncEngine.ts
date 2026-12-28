@@ -29,29 +29,10 @@ import type {
   SessionStateSyncEngineOptions,
 } from './_types.js';
 
-function resolveProviderMirrorValue<F extends SessionStateFieldId>(
-  fieldId: F,
-  value: SessionStateFieldWriteValue<F>,
-): SessionStateFieldValue<F> | null {
-  if (fieldId === 'identity.runtimeDescriptor' && value === null) {
-    return null;
-  }
-  if (fieldId === 'identity.providerSessionId' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
-    const providerSessionId = (value as Readonly<{ value?: unknown }>).value;
-    return (typeof providerSessionId === 'string' ? providerSessionId : null) as SessionStateFieldValue<F> | null;
-  }
-  if (fieldId === 'display.title' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
-    const title = (value as Readonly<{ title?: unknown }>).title;
-    return (typeof title === 'string' ? title : null) as SessionStateFieldValue<F> | null;
-  }
-  return value as SessionStateFieldValue<F>;
-}
-
 export type SessionStateMetadataWriteResult =
   | Readonly<{
     ok: true;
     version: number;
-    provider?: SessionStateApplyResult;
   }>
   | Readonly<{ ok: false; reason: MetadataUpdateFailureReason; effectAttempted?: false }>
   | Readonly<{
@@ -95,7 +76,6 @@ export type SessionStateSyncEngine = Readonly<{
     expectedValue?: SessionStateFieldValue<F> | null;
     expectedFieldBasis?: SessionStateFieldApprovalBasisV1;
     ctx?: RuntimeFacetCtx;
-    mirrorToProvider?: boolean;
   }>): Promise<SessionStateMetadataWriteResult>;
 }>;
 
@@ -252,20 +232,7 @@ export function createSessionStateSyncEngine(
         capabilityState: 'supported',
       });
 
-      const mirrorValue = resolveProviderMirrorValue(params.fieldId, params.value);
-      if (!params.mirrorToProvider || mirrorValue === null) {
-        return result;
-      }
-
-      return {
-        ...result,
-        provider: await dispatchHappierToProvider(options, {
-          ctx: params.ctx ?? { sessionId: params.sessionId },
-          fieldId: params.fieldId,
-          value: mirrorValue,
-          reason: params.reason,
-        }),
-      };
+      return result;
     },
   };
 }

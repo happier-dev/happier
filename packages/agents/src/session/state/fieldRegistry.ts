@@ -24,7 +24,7 @@ export const SESSION_STATE_FIELD_REGISTRY = {
   'identity.runtimeDescriptor': {
     id: 'identity.runtimeDescriptor',
     class: 'identity',
-    conflictPolicy: 'fingerprintPublication',
+    conflictPolicy: 'bindingOwned',
     deliveryClass: 'durable_best_effort',
   },
   'identity.providerSessionId': {

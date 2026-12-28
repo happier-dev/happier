@@ -413,7 +413,6 @@
     "sources/agents/backendCatalog/resolvePreferredBackendTarget.settings.test.ts",
     "sources/agents/backendCatalog/useDaemonMergedProjectionInputs.test.tsx",
     "sources/agents/backendCatalog/useDaemonProjectionPluginSlices.test.tsx",
-    "sources/agents/catalog/advancedModes.test.ts",
     "sources/agents/catalog/agentDetailsInfo.test.ts",
     "sources/agents/catalog/agentLocalAuthCatalog.source.test.ts",
     "sources/agents/catalog/agentLocalAuthCatalog.test.ts",

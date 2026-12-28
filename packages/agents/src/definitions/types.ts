@@ -3,7 +3,6 @@ import type { AgentSessionModeDescriptor, AgentSessionModesKind } from '../sessi
 import type { AgentModelConfig } from '../models.js';
 import type { AgentLocalCliConfig } from '../localCli.js';
 import type { AnyAgentRuntimeKindsManifest } from '../runtimeKinds.js';
-import type { EngineSpec } from '../runtime/engine/contracts.js';
 import type { AgentProviderRequirementsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import type { NativeUsageAccountingPolicy } from './agentDefinition.js';
 import type { AgentStateRequestCoverageOptions } from '../runtime/agentStateRequestCoverage.js';
@@ -29,7 +28,6 @@ export type BackendCatalogDefinition = Readonly<{
   id: AgentId;
   agentId: AgentId;
   agent: AgentCatalogDefinition;
-  engine: EngineSpec | null;
   runtimeKinds: AnyAgentRuntimeKindsManifest | null;
 }>;
 

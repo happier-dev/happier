@@ -7,9 +7,8 @@ import { isBundledAgentId } from '../generated/agentIds.js';
 import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 
 /**
- * Released customAcp flavor/metadata ingress. Agent flavor/Session resolution,
- * existingSessionAutomationPolicy and cli/runtimeLookup consume these frozen
- * sentinel facts to retain configured backend identity. Current configured
+ * Released customAcp flavor/metadata ingress. Agent flavor/Session resolution
+ * and existingSessionAutomationPolicy consume these frozen sentinel facts to retain configured backend identity. Current configured
  * contributions use their qualified target, not this predecessor declaration.
  */
 export const LEGACY_CUSTOM_ACP_AGENT_ID = 'customAcp' as const;

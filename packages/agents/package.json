@@ -281,11 +281,6 @@
       "types": "./dist/session/state/fieldRegistry.d.ts",
       "default": "./dist/session/state/fieldRegistry.js"
     },
-    "./session/state/policies/fingerprintPublication": {
-      "happier-source": "./src/session/state/policies/fingerprintPublication.ts",
-      "types": "./dist/session/state/policies/fingerprintPublication.d.ts",
-      "default": "./dist/session/state/policies/fingerprintPublication.js"
-    },
     "./session/controls/nativeForkEligibility": {
       "happier-source": "./src/session/controls/nativeForkEligibility.ts",
       "types": "./dist/session/controls/nativeForkEligibility.d.ts",

@@ -67,18 +67,16 @@ describe('createCliRuntimeSessionStateBridge', () => {
       value: 'New title',
       reason: 'user-mutation',
       metadataReason: 'test-title',
-      mirrorToProvider: true,
     })).resolves.toEqual({
       ok: true,
       version: 9,
-      provider: { ok: true },
     });
 
     expect(updateSessionMetadataForTargetMock).toHaveBeenCalledWith(expect.objectContaining({
       idOrPrefix: 'session-1',
       credentials: { token: 'token' },
     }));
-    expect(applied).toEqual(['display.title:New title']);
+    expect(applied).toEqual([]);
   });
 
   it('routes durable runtime session-state fields through the registered-field outbox', async () => {

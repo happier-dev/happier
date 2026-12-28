@@ -369,7 +369,6 @@
     "src/agent/runtime/identity/metadata/local.test.ts",
     "src/agent/runtime/identity/metadata/subscription.test.ts",
     "src/agent/runtime/identity/metadata/updater.test.ts",
-    "src/agent/runtime/identity/publication/runtimeDescriptor.test.ts",
     "src/agent/runtime/identity/publication/withHostSession.test.ts",
     "src/agent/runtime/initializeBackendApiContext.test.ts",
     "src/agent/runtime/initializeBackendRunSession.attach.test.ts",

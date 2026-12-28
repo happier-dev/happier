@@ -86,7 +86,7 @@ Regenerate with `pnpm --dir apps/docs run generate:reference`. A generator whose
 Two related rules, both learned the hard way:
 
 - **Never copy a generated fact into a generator.** The agent generator once carried a hand-written map of display names ("Claude", "Codex") that disagreed with what the app shows ("Claude Code CLI", "OpenAI Codex CLI"). A hand-kept copy inside a generator drifts exactly like one in a page.
-- **Do not render a declared field as behaviour without finding its consumer.** `supportsPlanMode` is derived as `semantics === 'agent-modes'` and reads `false` for Codex, which does have a plan mode — reached through ACP policy presets. Publishing the flag as a capability states the opposite of the truth.
+- **Trace a declared field to its consumer before describing behaviour.** Codex reaches Plan mode through ACP policy presets. The capabilities reference reports the source of each Agent's modes.
 
 Before adding a table of ids, flags, defaults, commands, models or capabilities to a hand-written page, check whether the same list exists in code. If it does, generate it or link to the generated page. A table a human maintains by hand is a table that will be wrong within a release.
 
