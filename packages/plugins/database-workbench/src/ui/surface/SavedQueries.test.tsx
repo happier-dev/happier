@@ -772,6 +772,42 @@ describe('saved queries in the Console', () => {
     await run(slot === 1 ? 'override' : '', slot === 2 ? 'override' : '');
   });
 
+  it('runs an unchanged Action-saved statement with a terminator and its saved default, including a selection', async () => {
+    const sql = 'SELECT ?1 AS value;';
+    const { control, remote, instance, targetKey } = await mountConsole({ sql: '', showRail: true, holdSqliteConnection: true });
+    const saved = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+      label: 'Saved answer', connectionRef, sql, parameters: [{ name: 'value', defaultValue: { type: 'integer', value: '7' } }],
+    }));
+    const ref = { ownerAccountId: saved.ownerAccountId, rowId: saved.rowId, revision: saved.revision };
+    await remote.invoke(SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, ref);
+    const opened = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref));
+    const { sql: openedSql } = opened;
+    if (openedSql === undefined) throw new Error('The saved query read did not return SQL.');
+    const console = instance.console(targetKey);
+    await act(async () => { await console.openSaved({ ...opened, sql: openedSql }); });
+    await settle();
+    expect(console.text.get().sql).toBe(sql);
+    expect.soft(document.querySelector('[data-testid="saved-query-console"]')?.textContent).toContain('Verified · revision 1');
+
+    for (const end of [0, sql.length - 1]) {
+      await act(async () => console.setSelection({ start: 0, end }));
+      await act(async () => control.press('Run'));
+      await settle();
+      expect.soft(console.execution.get('run').result).toMatchObject({
+        ok: true, provenance: { savedQuery: ref },
+        results: [{ rows: [{ cells: [{ type: 'integer', value: '7' }] }] }],
+      });
+    }
+
+    await act(async () => { await console.setText('SELECT 8 AS value;'); });
+    await act(async () => console.setSelection({ start: 0, end: 0 }));
+    await act(async () => control.press('Run'));
+    await settle();
+    const result = console.execution.get('run').result;
+    expect(result).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'integer', value: '8' }] }] }] });
+    expect(result).not.toHaveProperty('provenance.savedQuery');
+  });
+
   it('passes untouched saved defaults to Explain and Analyze', async () => {
     const sql = 'SELECT ?1 AS period, ?2 AS region';
     const { control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });

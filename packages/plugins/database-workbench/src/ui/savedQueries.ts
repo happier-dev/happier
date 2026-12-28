@@ -29,6 +29,10 @@ export function normalizeSavedQuerySql(sql: string): string {
   return sql.trim().replace(/;\s*$/u, '').trim();
 }
 
+export function matchesSavedQuerySql(query: Pick<SavedQuery, 'sql'>, consoleSql: string): boolean {
+  return query.sql !== undefined && normalizeSavedQuerySql(consoleSql) === normalizeSavedQuerySql(query.sql);
+}
+
 /**
  * Trust follows the exact revision: the saved status stands only while the Console still holds that revision's SQL.
  * Any edit is a new draft until it is saved, so an edited query is never shown as Verified.
@@ -37,10 +41,7 @@ export function savedQueryBadge(
   query: Pick<SavedQuery, 'status' | 'sql'>,
   consoleSql: string,
 ): SavedQueryBadge {
-  return query.sql !== undefined &&
-    normalizeSavedQuerySql(consoleSql) === query.sql
-    ? query.status
-    : 'edited';
+  return matchesSavedQuerySql(query, consoleSql) ? query.status : 'edited';
 }
 
 /**

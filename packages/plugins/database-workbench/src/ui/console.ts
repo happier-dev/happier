@@ -24,7 +24,7 @@ import { parameterInput, readConsoleParameter, type ConsoleParameterInputs } fro
 import { databaseActionSettlement } from './actionSettlement.js';
 import { workbenchTargetKey } from '../targetIdentity.js';
 import { nativeStatementParameters } from '../statementParameters.js';
-import { normalizeSavedQuerySql, savedQueryBadge, savedQueryRef, type SavedQuery } from './savedQueries.js';
+import { matchesSavedQuerySql, savedQueryRef, type SavedQuery } from './savedQueries.js';
 
 type ConsoleReadRequest = DatabaseReadStatementInputV1 | DatabaseStatementReadSavedQueryInputV1;
 
@@ -105,8 +105,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         return selectConsoleStatements(sql, selected, mode, () => layout).map(statement => {
             const { slots, unmatched } = projectConsoleBindSlots(statement, engine, layout);
             const savedQuery = mode === 'read' && (includeSavedOperand || slots.length > 0)
-                && held && savedQueryBadge(held, sql) !== 'edited'
-                && (selected.start === selected.end || normalizeSavedQuerySql(statement.sql) === held.sql)
+                && held && matchesSavedQuerySql(held, sql)
+                && (selected.start === selected.end || matchesSavedQuerySql(held, statement.sql))
                 ? held : null;
             return {
                 ...statement, unmatched, savedQuery,
