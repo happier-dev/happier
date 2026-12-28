@@ -362,7 +362,7 @@ describe('Prepare walkthrough preference', () => {
         const home = await addHome('Saved retry');
         const pending = createDeferred<unknown>();
         boundary.list = async () => pending.promise;
-        const view = (machineAvailability: 'online' | 'offline' | 'unselected') => <WalkthroughSavedSettings
+        const view = (machineAvailability: 'online' | 'offline' | 'unselected') => <WalkthroughSavedSettings explainEnabled={false}
             machineId="retry-machine" serverId={home.id} machineName="Computer" machineAvailability={machineAvailability}
             prepareAfterTurn={false} onPrepareAfterTurn={() => {}} modelAvailable={false} />;
         const screen = await renderSettingsView(view('online'));

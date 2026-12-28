@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mergeMachineGuardPolicyV1 } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
 import { MachineResourcesPolicyPatchV1Schema, MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
-import type { MachineGuardActivityRowV1 } from '@happier-dev/protocol/machines/guard/activityV1';
+import { MachineGuardActivityRowV1Schema, type MachineGuardActivityRowV1 } from '@happier-dev/protocol/machines/guard/activityV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, createRpcCallError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 
@@ -801,11 +801,11 @@ describe('GuardTab', () => {
         reason: string;
         success: object;
     }>>)('shows the $name refusal and leaves the control available until restoration completes', async fixture => {
-        const receipt: MachineGuardActivityRowV1 = {
+        const receipt = MachineGuardActivityRowV1Schema.parse({
             v: 1, id: 'restore-retry', at: Date.now() - 60_000, kind: fixture.kind, rule: fixture.rule, outcome: 'done',
             subject: fixture.subject, attribution: { kind: 'unknown' },
             wayBack: [fixture.wayBack],
-        };
+        });
         let undoneAt: number | undefined;
         let refused = true;
         const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});

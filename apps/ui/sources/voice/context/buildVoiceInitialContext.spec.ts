@@ -177,7 +177,10 @@ describe('buildVoiceInitialContext', () => {
       ...createUserMessage('Voice turn'),
       id: 'm3',
       createdAt: 3,
-      meta: { happier: { [CONVERSATION_TURN_ORIGIN_META_FIELD_V1]: REALTIME_CONVERSATION_VOICE_TURN_ORIGIN_V1 } },
+      meta: { happier: {
+        kind: 'conversation_turn.v1', payload: { v: 1 },
+        [CONVERSATION_TURN_ORIGIN_META_FIELD_V1]: REALTIME_CONVERSATION_VOICE_TURN_ORIGIN_V1,
+      } },
     };
     storage.setState(state => ({
       ...state,

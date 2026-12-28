@@ -11,7 +11,7 @@ import { installMachinesSettingsCommonModuleMocks } from '@/components/settings/
 import { createSystemTaskRunner } from '@/components/systemTasks/createSystemTaskRunner';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import type { PreparedPersonalHomeRelocationTask } from './PersonalHomeRuntimeControlSection';
-import type { SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
+import type { SystemTaskJsonObject, SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import type { RelayRuntimeStatusData } from './relayRuntimeStatus';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -364,7 +364,7 @@ const BACKUP_RESULT_DATA = {
 
 async function resolveInitialInspectionWith(
     harness: ReturnType<typeof createScriptedRunnerHarness>,
-    inspection: typeof INSPECT_RESULT_DATA & Record<string, unknown>,
+    inspection: SystemTaskJsonObject,
 ): Promise<void> {
     const taskId = harness.taskIdByKind('relay.runtime.personal_home.inspect.v1');
     if (!taskId) throw new Error('inspect task was not started');
@@ -1112,7 +1112,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         await resolveInitialInspectionWith(harness, {
             ...INSPECT_RESULT_DATA,
             restoreRecovery: { status: 'finalization_available', affectedTargets: ['/data/home', '/data/home.rollback'] },
-        } as typeof INSPECT_RESULT_DATA);
+        });
 
         const recovery = screen.findByTestId('settings.personalHomeRuntime.recoverRestore');
         expect(recovery?.props.subtitle).toContain('cleanup');
@@ -1127,7 +1127,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         await resolveInitialInspectionWith(harness, {
             ...INSPECT_RESULT_DATA,
             restoreRecovery: { status: 'ambiguous', affectedTargets: ['/data/home', '/data/home.rollback'] },
-        } as typeof INSPECT_RESULT_DATA);
+        });
 
         expect(screen.findByTestId('settings.personalHomeRuntime.recoverRestore')).toBeNull();
         expect(screen.findByTestId('settings.personalHomeRuntime.finalizeRestore')).toBeNull();
@@ -1143,7 +1143,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         await resolveInitialInspectionWith(harness, {
             ...INSPECT_RESULT_DATA,
             restoreRecovery: { status: 'rollback_available', phase: 'prepared', affectedTargets: ['/data/home.restore-stage'] },
-        } as typeof INSPECT_RESULT_DATA);
+        });
 
         await screen.pressByTestIdAsync('settings.personalHomeRuntime.recoverRestore');
         expect(harness.specByKind('relay.runtime.personal_home.restore.v1')?.params).toMatchObject({ action: 'recover' });
@@ -1156,7 +1156,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         await resolveInitialInspectionWith(harness, {
             ...INSPECT_RESULT_DATA,
             restoreRecovery: { status: 'rollback_available', phase: 'promoting', affectedTargets: ['/data/home'] },
-        } as typeof INSPECT_RESULT_DATA);
+        });
 
         await screen.pressByTestIdAsync('settings.personalHomeRuntime.recoverRestore');
         expect(confirmRef()).toHaveBeenCalledTimes(1);

@@ -1022,13 +1022,17 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
     });
 
     it('keeps facts cached separately for sibling directories with literal whitespace', async () => {
-        statusRpcMock.mockImplementation(async ({ payload }) => ({
-            success: true,
-            snapshot: makeScmSnapshot({
-                repo: { rootPath: payload.cwd },
-                branch: { head: payload.cwd === '/repo ' ? 'selected' : 'sibling' },
-            }),
-        }));
+        statusRpcMock.mockImplementation(async ({ payload }) => {
+            const { cwd } = payload;
+            if (typeof cwd !== 'string') throw new Error('Expected the status request to include a working directory');
+            return {
+                success: true,
+                snapshot: makeScmSnapshot({
+                    repo: { rootPath: cwd },
+                    branch: { head: cwd === '/repo ' ? 'selected' : 'sibling' },
+                }),
+            };
+        });
         const service = new ScmRepositoryService();
         const sibling = { machineId: 'machine-a', path: '/repo', detail: 'facts' } as const;
         const selected = { ...sibling, path: '/repo ' };

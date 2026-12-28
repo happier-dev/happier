@@ -303,6 +303,7 @@ it('keeps the end of configured Folder Watch paths visible in their Source field
         <WorkflowTriggerBlock key={path} testID={path} title="Folder Watch" when={{
           kind: 'pluginEvent',
           value: {
+            kind: 'pluginEvent', enabled: true,
             eventRef: FOLDER_FILE_ARRIVED_EVENT_REF_V1,
             sourceInstanceId: path, sourceContractVersion: 1, sourceConfig: { directoryPath: path },
             displayLabel: path, filter: null, maximumObservationAgeMs: null,

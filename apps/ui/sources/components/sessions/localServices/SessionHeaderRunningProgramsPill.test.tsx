@@ -659,8 +659,8 @@ describe('SessionHeaderRunningProgramsPill', () => {
         const { buildLocalServiceRows } = await vi.importActual<typeof import('@/sync/domains/local/services/serviceRow')>(
             '@/sync/domains/local/services/serviceRow',
         );
-        const launchTargets = ([[otherTarget, 7070], [target, 8080], [secondaryTarget, 9090]] as const).map(([entry, port]) => ({
-            ...entry, sessionId: 'sess-1', subtitle: `127.0.0.1:${port}`, actions: ['register_preview'] as const,
+        const launchTargets = ([[otherTarget, 7070], [target, 8080], [secondaryTarget, 9090]] as const).map<ServiceRow['target']>(([entry, port]) => ({
+            ...entry, sessionId: 'sess-1', subtitle: `127.0.0.1:${port}`, actions: ['register_preview'],
         }));
         buildRowsMock.mockReturnValue(buildLocalServiceRows({
             inventoryRows: [], launchTargets, sessionId: 'sess-1', scope: 'workspace',
@@ -805,7 +805,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         sessionSummaryMock.mockReturnValue({ runningCount: 1, ports: [] });
         onShowServiceTerminalMock.mockResolvedValue({ ok: true });
         onRestartBackgroundProgramMock.mockResolvedValue({ ok: true });
-        backgroundPrograms = [{ id: 'bg:running', sessionId: 'sess-1', pid: 4101, command: 'sleep', label: 'Worker', status: 'running', ports: [] }];
+        backgroundPrograms = [{ id: 'bg:running', sessionId: 'sess-1', workspacePath: '/repo', pid: 4101, command: 'sleep', label: 'Worker', status: 'running', ports: [] }];
         const failure = { terminalId: 'failed-terminal', terminalKey: 'recorded-command', sessionId: 'sess-1', cwd: '/repo', ended: true, exit: { exitCode: 17, signal: null } };
         recordedProgramFailures = [failure, { ...failure, terminalId: 'foreign-terminal', sessionId: 'sess-other', exit: { exitCode: 19, signal: null } }];
         const screen = await renderScreen(<ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />);

@@ -940,7 +940,7 @@ describe('workflow composer admission', () => {
         const originSession = start === 'Session' || start === 'unloaded Session'
             ? { serverId: scope.serverId, sessionId: 'origin-session' } : undefined;
         if (start === 'Session') getStorage().getState().applySessions([createSessionFixture({
-            id: 'origin-session', serverId: scope.serverId, metadata: { agent: 'claude', machineId: 'machine-1', path: '/repo' },
+            id: 'origin-session', serverId: scope.serverId, metadata: { agent: 'claude', machineId: 'machine-1', host: 'build-host', path: '/repo' },
         })]);
         const machineId = start === 'chosen computer' || roleId === 'second_opinion' ? 'machine-1' : undefined;
         const inventoryKey = serverAccountScopedResourceKey(scope, 'machine-agents', 'machine-1');
@@ -990,9 +990,9 @@ describe('workflow composer admission', () => {
                     origin: { kind: 'direct', ...(originSession ? { originSessionId: originSession.sessionId } : {}) }, authorization: { principal: { kind: 'host' } } },
             });
             if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
-            const leaf = accepted.snapshot.materializedLeaves.find(leaf => leaf.blockId === blockId);
+            const leaf = accepted.agentStartLeaves.find(leaf => leaf.blockId === blockId);
             if (!leaf) throw new Error(`Missing detached step ${blockId}`);
-            expect(readWorkflowRunLeafStartRequestV1(leaf).leaf.selection.agentTarget).toEqual(runtimeTarget);
+            expect(readWorkflowRunLeafStartRequestV1(leaf).leaf.facts.agentTarget).toEqual(runtimeTarget);
         } finally {
             rememberLastUsedBackendSelection(scope, { lastUsedAgent: null, lastUsedBackendTarget: null });
         }

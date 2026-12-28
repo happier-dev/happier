@@ -215,6 +215,8 @@ async function openPluginSecretPlainHome(accountId: string, guardRevision: numbe
     const { inTx } = await import('../../../../../server/sources/storage/inTx');
     const { createSavedSecretResourceInTx, deleteSavedSecretResourceInTx } =
         await import('../../../../../server/sources/app/account/savedSecrets/savedSecretResourceService');
+    const { decodeSavedSecretResourceEnvelopes } =
+        await import('../../../../../server/sources/app/api/routes/account/registerSavedSecretResourceRoutes');
     const { mutateMcpServerCatalogRowInTx, readMcpServerCatalogRowInTx } =
         await import('../../../../../server/sources/app/account/mcp/serverRows');
     const { PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY } = await import('../../../../../server/sources/app/kv/accountScopedKv');
@@ -228,7 +230,9 @@ async function openPluginSecretPlainHome(accountId: string, guardRevision: numbe
         return {
             close: () => harness.close(),
             async create(input: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>) {
-                const result = await inTx(tx => createSavedSecretResourceInTx(tx, { ...input, accountId }));
+                const keyEnvelopes = decodeSavedSecretResourceEnvelopes(input.keyEnvelopes);
+                if (!keyEnvelopes) throw new Error('Invalid saved Secret recipient envelopes in the request');
+                const result = await inTx(tx => createSavedSecretResourceInTx(tx, { ...input, accountId, keyEnvelopes }));
                 expect(result).toEqual({ ok: true, value: { resourceId: input.resourceId, revision: 1 } });
             },
             async writeMcp(mutation: ReturnType<typeof McpServerCatalogRowMutationV1Schema.parse>, version: number, raw: Record<string, unknown>) {

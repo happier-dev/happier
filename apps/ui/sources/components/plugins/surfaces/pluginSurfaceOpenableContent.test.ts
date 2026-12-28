@@ -14,6 +14,7 @@ import {
     prepareWorkspaceFileDetailsActionBoundary,
 } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileDetailsTestHelpers';
 
+import { PluginUiRendererV2Schema } from '@happier-dev/protocol/plugins/contributions/ui/v2';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { resolvePluginUiRendererTechnicalAdmission } from '@/sync/domains/plugins/ui/artifactAdoption';
@@ -87,8 +88,10 @@ describe('plugin surface openable content', () => {
     afterEach(cleanupWorkspaceFileDetailsActionBoundary);
 
     it('admits the bundled Archive viewer for a guest and reads only the Session file', async () => {
-        const renderer = documentPreviewsManifest.contributes?.ui?.renderers?.find(candidate => candidate.id === 'zip');
-        if (renderer?.kind !== 'reactNative') throw new Error('The bundled Archive renderer is missing');
+        const renderer = PluginUiRendererV2Schema.parse(
+            documentPreviewsManifest.contributes?.ui?.renderers?.find(candidate => candidate.id === 'zip'),
+        );
+        if (renderer.kind !== 'reactNative') throw new Error('The bundled Archive renderer is missing');
 
         const previous = storage.getState();
         onTestFinished(() => storage.setState(previous));
