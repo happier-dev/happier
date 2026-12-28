@@ -1,17 +1,20 @@
 // @vitest-environment jsdom
 import { act } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ArtifactActionInputSchemasV1, openZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { designActions, openDesignWorkRevision } from '../../actions/designActions.js';
+import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../../artifacts/designWorkV1.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../../actions/designRenderActions.js';
 import {
   createFillTemplate,
+  FILL_TEMPLATE_HERO,
   FILL_TEMPLATE_MEDIA,
 } from '../../testkit/fillTemplate.js';
 import { mountDesignEditor } from '../mountDesignEditor.js';
@@ -138,6 +141,8 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
     drawn,
   };
 }
+
+const INLINE_HERO = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=';
 
 function bulkCsv(rows: number, empty?: number) {
   const lines = ['headline,subhead,theme,notes'];
@@ -791,6 +796,32 @@ describe('Design Fill', () => {
   });
 
   it.each(['studio', 'touch'] as const)('%s: uses the selected linked Bulk size for preview and the ordered PNG archive', async (chrome) => {
+    let sourcePackage: Uint8Array;
+    let savedPackage: Uint8Array | undefined;
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: {
+        async execute(id: string, value: unknown, options?: ActionExecutionOptions) {
+          if (id === 'artifact.get') {
+            const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
+            expect(artifactId).toBe('kit');
+            options?.artifactBinaryTransfer?.opened?.(artifactId, sourcePackage);
+            return { artifact: { artifactId, access: 'owner', revision, header: { kind: 'design_work.v1', title: 'Launch kit' },
+              body: { mime: DESIGN_PACKAGE_MIME_V1 } } };
+          }
+          if (id === 'artifact.create') {
+            const input = ArtifactActionInputSchemasV1[id].parse(value);
+            if (!input.artifactId || !('uploadHandle' in input) || !input.uploadHandle) throw new Error('Expected a packaged Design copy');
+            savedPackage = options?.artifactBinaryTransfer?.consume?.({
+              artifactId: input.artifactId, uploadHandle: input.uploadHandle, expectedRevision: undefined,
+            })?.bytes;
+            return { artifactId: input.artifactId, revision };
+          }
+          throw new Error(id);
+        },
+      } },
+    } as unknown as PluginAccountActionContext;
     const kit = await mountKit(chrome, work => {
       const { viewportId: _viewportId, ...linked } = work.frames.og!;
       work.frames = { og: linked };
@@ -798,7 +829,11 @@ describe('Design Fill', () => {
       delete work.nodes.story;
       work.nodes.kit!.children = ['og'];
       work.viewports = [work.viewports[0]!, work.viewports[2]!];
-    });
+      sourcePackage = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [FILL_TEMPLATE_HERO] });
+    }, { templateApply: true, dispatch: (id, value) => {
+      if (id !== DESIGN_ACTION_IDS.templateApply) throw new Error(id);
+      return designActions[id].run(value, context) as Promise<JsonValue>;
+    } });
     const scenes: string[] = [];
     const blob = vi.fn<(value: Blob) => string>(() => 'blob:design');
     const previousCreate = URL.createObjectURL;
@@ -826,7 +861,11 @@ describe('Design Fill', () => {
     await kit.press('Fill');
     await kit.press('Bulk');
     await kit.press('Paste rows');
-    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, bulkCsv(3, 1));
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, JSON.stringify([
+      { headline: 'Launch 1' },
+      { headline: '' },
+      { headline: 'Launch 3', hero: { kind: 'base64', mime: 'image/png', data: INLINE_HERO } },
+    ]));
     await kit.press('Use rows');
     const format = kit.host.querySelector<HTMLButtonElement>('button[aria-label^="Format:"]');
     expect(format).not.toBeNull();
@@ -841,10 +880,15 @@ describe('Design Fill', () => {
     await act(async () => vi.waitFor(() => expect(previewSizes()).toEqual([
       [1080, 1920], [1080, 1920], [1080, 1920],
     ])));
+    const previewImages = [1, 3].map(index => kit.host.querySelector(`.dcf-strip [aria-label="Slide ${index}"] .dpc-host`)
+      ?.shadowRoot?.querySelector('img')?.getAttribute('src'));
+    expect(previewImages).toEqual([encodeBase64(FILL_TEMPLATE_HERO.bytes), INLINE_HERO].map(data => `data:image/png;base64,${data}`));
     await kit.press('Download PNGs');
-    await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+    await act(async () => vi.waitFor(() => expect(download).toHaveBeenCalledOnce()));
     expect(scenes[0]).toContain('Launch 1');
     expect(scenes[1]).toContain('Launch 3');
+    expect(scenes[0]).toContain(previewImages[0]);
+    expect(scenes[1]).toContain(previewImages[1]);
     const zip = blob.mock.calls.at(-1)![0];
     const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
       const reader = new FileReader();
@@ -862,6 +906,15 @@ describe('Design Fill', () => {
     expect(kit.applied).toEqual([]);
     await kit.press('Create 2 slides');
     expect(kit.applied).toEqual([expect.objectContaining({ frameIds: ['og'], viewportId: 'story' })]);
+    await act(async () => vi.waitFor(() => expect(savedPackage).toBeDefined()));
+    const saved = decodeDesignPackageV1(savedPackage!);
+    const savedWork = DesignWorkV1Schema.parse(JSON.parse(saved.snapshot));
+    const savedImages = Object.values(savedWork.frames).map(frame => {
+      const hero = Object.values(frame.layerTree.nodes).find(node => node.kind === 'element' && node.tag === 'img');
+      const asset = hero?.kind === 'element' && hero.assetId ? saved.assets.get(hero.assetId) : undefined;
+      return asset ? `data:${asset.mime};base64,${encodeBase64(asset.bytes)}` : undefined;
+    });
+    expect(savedImages).toEqual(previewImages);
   });
 
   it('sends the filled formats in preview order to Social with matching ALT and no new Design Work', async () => {
@@ -915,6 +968,37 @@ describe('Design Fill', () => {
         altText: expect.stringContaining('Filled launch week') })),
     } }, expect.anything());
     expect(kit.applied).toEqual([]);
+  });
+
+  it.each(['studio', 'touch'] as const)('Bulk (%s): resolves each visible row’s images from its own applied media', async chrome => {
+    const kit = await mountKit(chrome);
+    const templateData = encodeBase64(FILL_TEMPLATE_HERO.bytes);
+    const second = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+    const image = (data: string) => ({ kind: 'base64', mime: 'image/png', data });
+    const rows = [
+      { headline: 'Template image' },
+      { headline: 'First inline image', hero: image(INLINE_HERO) },
+      { headline: '', hero: image(second) },
+      ...Array.from({ length: 20 }, (_, index) => ({ headline: `Slide ${index + 4}` })),
+    ];
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, JSON.stringify(rows));
+    await kit.press('Use rows');
+    const strip = kit.host.querySelector<HTMLElement>('.dcf-strip')!;
+    const images = () => [1, 2, 3].map(index => strip.querySelector(`[aria-label="Slide ${index}"] .dpc-host`)
+      ?.shadowRoot?.querySelector('img')?.getAttribute('src'));
+    const expected = [templateData, INLINE_HERO, second].map(data => `data:image/png;base64,${data}`);
+    expect(images()).toEqual(expected);
+    const scroll = (left: number) => act(async () => {
+      strip.scrollLeft = left;
+      strip.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    await scroll(2500);
+    expect(images()).toEqual([undefined, undefined, undefined]);
+    await scroll(0);
+    expect(images()).toEqual(expected);
   });
 
   it('phone: each format has a named pager control above the Fill form', async () => {

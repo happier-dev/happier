@@ -179,7 +179,8 @@ function rowTitle(
 /* ───────── previews ───────── */
 
 function FramePreview(props: {
-  applied: Readonly<{ work: DesignWorkV1 }>;
+  applied: Readonly<{ work: DesignWorkV1; media?: DesignParameterMedia }>;
+  media?: DesignParameterMedia | undefined;
   frameId: string;
   viewport: DesignViewport;
   modeId: string | null;
@@ -187,7 +188,12 @@ function FramePreview(props: {
   resolveAsset?: (assetId: string) => string | null;
   fonts?: readonly DesignFontFace[];
 }) {
-  const { viewport } = props;
+  const { viewport, applied, media, resolveAsset } = props;
+  const appliedMedia = applied.media;
+  const resolvePreviewAsset = useMemo(
+    () => appliedMedia && appliedMedia !== media ? designImageResolver(() => appliedMedia.assets) : resolveAsset,
+    [appliedMedia, media, resolveAsset],
+  );
   const height = Math.round((props.width * viewport.height) / viewport.width);
   return (
     <div className="dcf-frb" style={{ width: props.width, height }}>
@@ -199,7 +205,7 @@ function FramePreview(props: {
           props.applied.work.frames[props.frameId]?.modeId ?? props.modeId
         }
         height={height}
-        {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})}
+        {...(resolvePreviewAsset ? { resolveAsset: resolvePreviewAsset } : {})}
         {...(props.fonts ? { fonts: props.fonts } : {})}
       />
     </div>
@@ -209,11 +215,10 @@ function FramePreview(props: {
 /** The slide of a row the owner refused, drawn only while the strip shows it. */
 function RefusedRowPreview({ work, media, row, ...preview }: Omit<Parameters<typeof FramePreview>[0], 'applied'> & {
   work: DesignWorkV1;
-  media?: DesignParameterMedia;
   row: DesignBulkRow;
 }) {
   const applied = useMemo(() => applyBlankRow(work, media, row, preview.frameId), [work, media, row, preview.frameId]);
-  return <FramePreview {...preview} applied={applied ?? { work }} frameId={applied?.frames[0]?.frameId ?? preview.frameId} />;
+  return <FramePreview {...preview} media={media} applied={applied ?? { work }} frameId={applied?.frames[0]?.frameId ?? preview.frameId} />;
 }
 
 /** A format's on-screen width: as large as fits a 480 × 270 box, so a story and a banner read at one height. */
@@ -945,6 +950,7 @@ function BulkStrip(props: {
       viewport,
       modeId: props.modeId,
       width: props.width,
+      media: props.media,
       ...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {}),
       ...(props.fonts ? { fonts: props.fonts } : {}),
     };
@@ -966,7 +972,7 @@ function BulkStrip(props: {
         </span>
         {applied
           ? <FramePreview applied={applied} frameId={applied.frames[0]!.frameId} {...preview} />
-          : <RefusedRowPreview work={props.work} media={props.media} row={entry.row} frameId={sourceFrameId} {...preview} />}
+          : <RefusedRowPreview work={props.work} row={entry.row} frameId={sourceFrameId} {...preview} />}
       </button>,
     );
   }
@@ -1319,14 +1325,6 @@ export function DesignFill(props: {
   const lastGood = useRef<Extract<Applied, { ok: true }> | null>(null);
   if (single.ok) lastGood.current = single;
   const shown = single.ok ? single : lastGood.current;
-  const shownMedia = shown?.media;
-  const resolveAsset = useMemo(
-    () =>
-      shownMedia && shownMedia !== media
-        ? designImageResolver(() => shownMedia.assets)
-        : props.resolveAsset,
-    [shownMedia, media, props.resolveAsset],
-  );
 
   const failure = useMemo(
     () => bulkFailure(bulk.failedByIndex, parameters),
@@ -1666,7 +1664,8 @@ export function DesignFill(props: {
                           height: 180,
                         }),
                       )}
-                      {...(resolveAsset ? { resolveAsset } : {})}
+                      media={media}
+                      {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})}
                       {...(props.fonts ? { fonts: props.fonts } : {})}
                     />
                     <figcaption>
@@ -1833,7 +1832,8 @@ export function DesignFill(props: {
                     modeId={props.modeId}
                     viewport={viewport}
                     width={formatWidth(viewport)}
-                    {...(resolveAsset ? { resolveAsset } : {})}
+                    media={media}
+                    {...(props.resolveAsset ? { resolveAsset: props.resolveAsset } : {})}
                     {...(props.fonts ? { fonts: props.fonts } : {})}
                   />
                 </figure>
