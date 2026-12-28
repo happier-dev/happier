@@ -166,6 +166,7 @@ function suggestionBoundary(overrides: Ports) {
           {
             machineId: 'devbox',
             label: 'devbox',
+            named: true,
             active: true,
             homeDir: '/home/alice',
           },

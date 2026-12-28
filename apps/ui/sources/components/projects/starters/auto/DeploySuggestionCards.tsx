@@ -11,6 +11,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { FieldLayout } from '@/components/ui/lists/FieldRow';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { useServerScopedMachineName } from '@/sync/store/hooks';
 import { DeploymentTargetPlans, declaredPlanLine } from '@/components/projects/deployments/DeploymentTargetPlans';
 import { useDeploymentPlatformTargets } from '@/components/projects/deployments/DeploymentPlatformTargetSheet';
 import type { DeploymentPlatformTarget } from '@/components/projects/deployments/platformTargetLink';
@@ -54,8 +55,19 @@ export function deploySuggestionCardIndex(id: string): number | null {
   return Number.isInteger(index) && index >= 0 ? index : null;
 }
 
+function readSingleReadyMachine(catalog: DeploySuggestionCatalogV1) {
+  const ready = catalog.machines.filter((machine) => machine.online && machine.readiness === 'ready');
+  return ready.length === 1 ? ready[0] : undefined;
+}
+
+function readSnapshotMachineName(machine: DeploySuggestionCatalogV1['machines'][number]) {
+  const label = machine.label?.trim();
+  // Persisted Session results can carry an id from the previous snapshot writer.
+  return label && label !== machine.machineId ? label : null;
+}
+
 /**
- * A card says the owner's facts in words: every title comes from the snapshot the suggestion was checked against.
+ * Both surfaces present the checked catalog's facts, with the Session Home supplying a missing Machine name.
  * Both hosts present a checked result through this one function (the dialog's Describe your app and a Session's
  * `deployments.suggestions.check` result, deploy auto-mode U10).
  */
@@ -71,6 +83,7 @@ export function presentDeploySuggestionCard(
   declaredPlans: (targetId: string) => DeclaredTargetPlans | null,
   /** The Machine's identity mark, drawn when an own-server card can name its one Machine (DESIGN-ACCEPT-4 K3). */
   machineMark?: React.ReactNode,
+  sessionMachineName?: string | null,
 ): NewAppAutoCard {
   const source = recommendation.source;
   const sourceTitle =
@@ -84,10 +97,8 @@ export function presentDeploySuggestionCard(
   );
   // Own server runs on one of the person's Machines; when the snapshot has exactly one that can take it, that Machine is
   // where it runs, so the card names it. With several, Where it runs is still the person's choice.
-  const readyOnlineMachines = targetRow?.targetClass === 'ownServer'
-    ? catalog.machines.filter((machine) => machine.online && machine.readiness === 'ready')
-    : [];
-  const ownMachine = readyOnlineMachines.length === 1 ? readyOnlineMachines[0]?.label?.trim() || null : null;
+  const readyMachine = targetRow?.targetClass === 'ownServer' ? readSingleReadyMachine(catalog) : undefined;
+  const ownMachine = readyMachine ? readSnapshotMachineName(readyMachine) ?? sessionMachineName : null;
   const target = ownMachine ?? targetRow?.title;
   const data = recommendation.data;
   const store = data.kind === 'store' ? catalog.stores.find((item) => item.id === data.storeId) : undefined;
@@ -151,10 +162,18 @@ export function useDeploySuggestionCards(
   recommendations: readonly DeploySuggestionRecommendationV1[] | null,
   catalog: DeploySuggestionCatalogV1 | null,
   lifetime: ServerAccountScopeLifetime | null,
+  serverId?: string,
 ): readonly NewAppAutoCard[] {
   const { theme } = useUnistyles();
   const glyph = theme.colors.text.secondary;
   const declaredPlans = useDeclaredTargetPlans(recommendations, catalog, lifetime);
+  const unnamedMachineId = React.useMemo(() => {
+    if (!serverId || !catalog || !recommendations?.some((recommendation) =>
+      catalog.targets.some((target) => target.id === recommendation.targetId && target.targetClass === 'ownServer'))) return undefined;
+    const machine = readSingleReadyMachine(catalog);
+    return machine && !readSnapshotMachineName(machine) ? machine.machineId : undefined;
+  }, [catalog, recommendations, serverId]);
+  const machineName = useServerScopedMachineName(serverId, unnamedMachineId);
   return React.useMemo(() => {
     if (!recommendations || !catalog) return [];
     return recommendations.map((recommendation, index) =>
@@ -165,9 +184,10 @@ export function useDeploySuggestionCards(
         <Icon name="sparkle" size={ICON_SIZE.sm} color={glyph} />,
         declaredPlans,
         <Icon name="desktop" size={ICON_SIZE.sm} color={glyph} />,
+        machineName,
       ),
     );
-  }, [catalog, declaredPlans, glyph, recommendations]);
+  }, [catalog, declaredPlans, glyph, machineName, recommendations]);
 }
 
 /**

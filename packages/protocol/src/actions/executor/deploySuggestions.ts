@@ -96,8 +96,10 @@ export async function readDeploySuggestionCatalogV1(context: ActionExecutorConte
                 if (plan.success) readiness = readDeployHostReadiness(plan.data, machine.machineId);
             }
         }
-        // `named: false` is the Machine owner saying its label is a placeholder (name still loading), not a name.
-        return { machineId: machine.machineId, ...(machine.named === false ? {} : { label: machine.label }), online, readiness,
+        // Older Machines.list producers use the id as their display fallback, without a named flag.
+        const label = machine.label.trim();
+        const named = machine.named ?? label !== machine.machineId;
+        return { machineId: machine.machineId, ...(named && label ? { label } : {}), online, readiness,
             ...(machine.homeDir ? { homeDir: machine.homeDir } : {}) };
     }));
     const [, , readyMachines] = await Promise.all([

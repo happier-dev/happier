@@ -40,7 +40,7 @@ export const DeploySuggestionCheckToolBody = React.memo(
     const phone = useDeviceType() === 'phone';
     const { recommendations, catalog } = props.check;
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
-    const cards = useDeploySuggestionCards(recommendations, catalog, binding);
+    const cards = useDeploySuggestionCards(recommendations, catalog, binding, props.serverId);
     const [chosen, setChosen] = React.useState(() => deploySuggestionCardId(0));
     const recommendation =
       recommendations[deploySuggestionCardIndex(chosen) ?? -1] ?? null;

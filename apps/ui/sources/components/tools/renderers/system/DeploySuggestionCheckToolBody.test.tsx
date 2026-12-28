@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { makeToolCall, renderScreen } from '@/dev/testkit';
+import { act, createMachineFixture, makeToolCall, renderScreen } from '@/dev/testkit';
 import { DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentSuggestionActionInputSchemasV1 } from '@happier-dev/protocol/deployments/suggestions/actionsV1';
 import {
@@ -220,6 +220,43 @@ describe('a card\u2019s platform plan facts (deploy auto-mode U3, review D1)', (
       await screen.unmount();
     }
   });
+});
+
+it.each(['legacy snapshot', 'nameless snapshot'])('names the Machine from the Session Home for a %s', async snapshot => {
+  const { createHomeGovernanceHarness } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+  const { storage } = await import('@/sync/domains/state/storageStore');
+  const { TranscriptToolResultCard } = await import('@/components/sessions/transcript/references/TranscriptToolResultCard');
+  const homes = createHomeGovernanceHarness();
+  await homes.reset();
+  const focusedHome = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://focused-machines.test',
+    accountId: 'focused-owner', currentAccount: true });
+  const sessionHome = await homes.addHome({ name: 'Session Home', serverUrl: 'https://session-machines.test',
+    accountId: 'session-owner', currentAccount: true, active: false });
+  const focusedMachine = createMachineFixture({ id: 'focused-machine' });
+  const nameless = createMachineFixture({ id: 'session-machine', metadata: null, availability: { kind: 'available' } });
+  const named = createMachineFixture({ id: nameless.id, metadata: { ...focusedMachine.metadata!, displayName: 'Session build box' } });
+  const publish = (machine: typeof nameless) => storage.setState({
+    machines: { [focusedMachine.id]: focusedMachine },
+    machineListByServerId: { [focusedHome]: [focusedMachine], [sessionHome]: [machine] },
+    machineListStatusByServerId: { [focusedHome]: 'idle', [sessionHome]: 'idle' },
+  });
+  const suggestion = { recommendations: [analytics] };
+  const checkedCatalog = { ...catalog, machines: [{ machineId: nameless.id, online: true, readiness: 'ready' as const,
+    ...(snapshot === 'legacy snapshot' ? { label: nameless.id } : {}) }] };
+  const tool = makeToolCall({ name: 'mcp__happier__action_execute', state: 'completed',
+    input: { actionId: DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1, input: checkInput({ suggestion }) },
+    result: { ok: true, result: checkDeploySuggestionV1(suggestion, checkedCatalog) } });
+  publish(nameless);
+  const screen = await renderScreen(<TranscriptToolResultCard serverId={sessionHome} tool={tool} mediaPreviewEnabled={false} />);
+  const label = () => screen.findByTestId('deploy-suggestion-check.card:suggestion-0')?.props.accessibilityLabel;
+  try {
+    expect(label()).toContain('Runs on Own server');
+    await act(async () => publish(named));
+    expect(label()).toContain('Runs on Session build box');
+  } finally {
+    await screen.unmount();
+    await homes.reset();
+  }
 });
 
 it('shows platform plans from the Session Home when a different Home is focused', async () => {
