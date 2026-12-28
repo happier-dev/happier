@@ -31,6 +31,7 @@ import {
 } from '@/components/sessions/terminalComposer/terminalComposerDraftBlockedEvent';
 import { readTerminalComposerDraftAvailability, useTerminalComposerClearAction } from '@/components/sessions/terminalComposer/useTerminalComposerClearAction';
 import { useSessionSelector } from '@/sync/domains/state/storage';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { useQualifiedConnectedAccountTargetPresentations, type QualifiedConnectedAccountPresentationTarget } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -542,9 +543,17 @@ export const TranscriptEventRow = React.memo(function TranscriptEventRow(props: 
         : <TranscriptEventRowContent {...props} />;
 });
 
-function ConnectedServiceAccountSwitchEventRow(props: TranscriptEventRowProps & Readonly<{
+type ConnectedServiceAccountSwitchEventRowProps = TranscriptEventRowProps & Readonly<{
     event: Extract<AgentEvent, { type: 'connected-service-account-switch' }>;
-}>) {
+}>;
+
+function ConnectedServiceAccountSwitchEventRow(props: ConnectedServiceAccountSwitchEventRowProps) {
+    const owned = useSessionSelector(props.sessionId, props.serverId,
+        session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
+    return owned ? <OwnedConnectedServiceAccountSwitchEventRow {...props} /> : <TranscriptEventRowContent {...props} />;
+}
+
+function OwnedConnectedServiceAccountSwitchEventRow(props: ConnectedServiceAccountSwitchEventRowProps) {
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const switchTargets = React.useMemo((): readonly QualifiedConnectedAccountPresentationTarget[] => {
         const key = resolveQualifiedConnectedAccountServiceKey(props.event.serviceId);

@@ -539,7 +539,7 @@ describe('TranscriptEventRow', () => {
         expect(serialized).not.toContain('to profile');
     });
 
-    it.each(['owner', 'guest'] as const)('renders one switch notice with the names the reading Account has (%s)', async (viewer) => {
+    it.each(['owner', 'guest'] as const)('renders the account switch notice for %s access', async (viewer) => {
         const browserStorage = installLocalStorageMock();
         const browserLocks = installWebLockManagerMock();
         const initial = storage.getState();
@@ -553,9 +553,13 @@ describe('TranscriptEventRow', () => {
             const scope = { serverId: target.id, accountId: owner };
             const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
             storage.getState().activateProfileScope(scope);
-            storage.getState().applyProfileForScope(scope, viewer === 'guest' ? { ...profileDefaults, id: owner } : { ...profileDefaults, id: owner,
+            storage.setState({ sessions: { ...initial.sessions, 'switch-session': createSessionFixture({
+                id: 'switch-session', serverId: target.id, ...(viewer === 'guest' ? { accessLevel: 'view' as const } : {}),
+            }) } });
+            storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: owner,
                 connectedAccountGroupsV4: [QualifiedConnectedAccountGroupV4Schema.parse({
-                    v: 1, ref: { service, groupId: 'pool-routing-id' }, incarnation: 'incarnation', displayName: 'Night shift',
+                    v: 1, ref: { service, groupId: 'pool-routing-id' }, incarnation: 'incarnation',
+                    displayName: viewer === 'owner' ? 'Night shift' : 'Day shift',
                     policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}), activeConnectedAccountId: 'backup-routing-id',
                     generation: 2, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1, members: [],
                 })], connectedAccountsV4:
@@ -587,7 +591,7 @@ describe('TranscriptEventRow', () => {
             const normalized = normalizeRawMessage('switch-accounts', null, 200, raw);
             if (normalized?.role !== 'event') throw new Error('Expected the normalized account switch');
             storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: false });
-            row = await renderScreen(<TranscriptEventRow event={normalized.content} serverId={target.id} />);
+            row = await renderScreen(<TranscriptEventRow event={normalized.content} sessionId="switch-session" serverId={target.id} />);
             if (viewer === 'guest') {
                 expect(row.getTextContent()).toMatch(/account from \S+ account( 2)? to \S+ account( 2)?$/);
                 expect(row.getTextContent()).not.toContain('routing-id');
@@ -595,7 +599,7 @@ describe('TranscriptEventRow', () => {
             }
             expect(row.getTextContent()).toContain('pool Night shift from Same name · work@example.com to Happier');
             expect(row.getTextContent()).not.toContain('routing-id');
-            const left = await renderScreen(<TranscriptEventRow serverId={target.id} event={{
+            const left = await renderScreen(<TranscriptEventRow sessionId="switch-session" serverId={target.id} event={{
                 type: 'connected-service-account-switch', serviceId: 'happier.agent.codex/openai-codex', groupId: null,
                 fromGroupId: 'pool-routing-id', fromProfileId: null, toProfileId: 'personal-routing-id', reason: 'manual', mode: 'hot_apply',
             }} />);
@@ -612,7 +616,7 @@ describe('TranscriptEventRow', () => {
             retireActiveServerAccountScopeLifetime();
             resetRuntimeFetch();
             invalidateAccountEncryptionModeCache();
-            storage.setState({ profile: initial.profile, profileScope: initial.profileScope });
+            storage.setState({ profile: initial.profile, profileScope: initial.profileScope, sessions: initial.sessions });
             storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: initial.localSettings.hideConnectedAccountIdentities });
             browserLocks.restore(); browserStorage.restore();
         }
