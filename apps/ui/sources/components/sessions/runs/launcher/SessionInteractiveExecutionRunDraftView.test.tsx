@@ -4031,6 +4031,56 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(failure.props.diagnosticCode).toBe('permission_denied');
         expect(failure.props.diagnosticDetail).toContain(refusedReviewRequestId);
     });
+    it.each([
+        ['session', 'accepted'], ['workspace', 'accepted'],
+        ['session', 'refused'], ['workspace', 'refused'],
+        ['session', 'uncertain'], ['workspace', 'uncertain'],
+        ['session', 'run'],
+    ] as const)('settles the %s launcher for a %s outcome', async (owner, outcome) => {
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const { projectAgentStartDrafts } = await import('@/components/sessions/agents/launch/agentStartDrafts');
+        const { createExecutionRunDetailsSurfaceRenderers } = await import('./executionRunDetailsSurfaceRenderers');
+        const { createExecutionRunLauncherDetailsTab } = await import('./executionRunLauncherModel');
+        const draft = createExecutionRunLauncherDetailsTab(outcome === 'run' ? 'plan' : 'review');
+        const scopeId = `${owner}:launcher`;
+        const workspace = { machineId: 'machine_1', cwd: '/repo' };
+        const target = owner === 'session' ? { sessionId: 'session_1' } : { sessionId: null, workspace };
+        const scope = owner === 'session' ? { kind: 'session' as const, sessionId: 'session_1', serverId }
+            : { kind: 'workspace' as const, serverId, workspaceRefId: 'workspace_1', machineId: workspace.machineId, rootPath: workspace.cwd };
+        let pane!: ReturnType<typeof useAppPaneScope>;
+        function Control() { pane = useAppPaneScope(scopeId); return null; }
+        const close = (key: string) => pane.closeDetailsTab(key);
+        const renderer = createExecutionRunDetailsSurfaceRenderers({ owner, ...target, serverId,
+            ...(owner === 'session' ? { closeDetailsTab: close } : {}) })[0]!;
+        const element = renderer.render({ tab: { ...draft, isPreview: true, isPinned: false }, scope, region: 'details', active: true,
+            descriptor: { surfaceId: 'launcher', resourceKey: draft.key, scope, region: 'details', status: 'available' },
+            callbacks: { closeTab: owner === 'workspace' ? close : undefined,
+                replaceTab: (key, tab, options) => pane.replaceDetailsTab(key, tab, options) } });
+        const unsent = () => projectAgentStartDrafts(pane.scopeState.details).map(row => row.tabKey);
+        if (outcome === 'refused') answerReviewStart = () => ({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
+        if (outcome === 'uncertain') loseReviewStartAcknowledgement = true;
+        screen = await renderScreen(<AppPaneProvider><Control />{element}</AppPaneProvider>);
+        await act(async () => { pane.openDetailsTab(draft, { intent: 'preview', start: true }); });
+        expect(unsent()).toEqual([draft.key]);
+        if (outcome !== 'run') await reviewers(['claude']);
+        await send('Inspect the change');
+        if (outcome === 'run') {
+            expect(pane.scopeState.details.tabs.map(tab => tab.resource)).toEqual([expect.objectContaining({ kind: 'executionRun', runId: 'run_1' })]);
+            expect(unsent()).toEqual([]);
+            return;
+        }
+        expect(relayedReviewStarts).toHaveLength(1);
+        if (outcome === 'accepted') {
+            expect(reviewRouterPush).toHaveBeenCalledWith(reviewViewRoute(acceptedReviewRound().reviewId, { serverId }));
+            expect(pane.scopeState.details.tabs).toEqual([]);
+            expect(unsent()).toEqual([]);
+        } else {
+            expect(reviewRouterPush).not.toHaveBeenCalled();
+            expect(unsent()).toEqual([draft.key]);
+            expect(input().props.value).toBe('Inspect the change');
+        }
+    });
     it('rejects a retained comparison resource with a malformed originating pane', async () => {
         const { createExecutionRunDetailsSurfaceRenderers } = await import('./executionRunDetailsSurfaceRenderers');
         const { createComparisonReviewExecutionRunDraftDetailsTab } = await import('./executionRunLauncherModel');

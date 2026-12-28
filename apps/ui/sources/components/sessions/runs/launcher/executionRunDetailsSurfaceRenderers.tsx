@@ -103,6 +103,7 @@ export function createExecutionRunDetailsSurfaceRenderers(options: Readonly<{
                 comparisonReview={resource.comparisonReview}
                 launchOrigin={resource.source && 'draftCorrelationId' in resource.source
                     ? resource.source as DiscussionSelectionSourceV1 & Readonly<{ draftCorrelationId: string }> : undefined}
+                onStartAccepted={() => (options.closeDetailsTab ?? input.callbacks.closeTab)?.(input.tab.key)}
                 onRunStarted={(runId, recovery, presentation) => {
                     const tab = createExecutionRunDetailsTab(runId, recovery, presentation?.title,
                         scope.sessionId === null ? scope.workspace : undefined, presentation ? {
