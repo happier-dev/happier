@@ -753,7 +753,10 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
           && failureCode !== 'broker_unavailable'
           && failureCode !== 'preparation_pending'
           && failureCode !== DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE));
-      if (trackedSession.projectSetupOperation || refusedBirth) {
+      // The takeover owner decides whether and how to retry its provisional
+      // runner. A normal resume would lose the attempt that admitted it.
+      const failedTakeover = trackedSession.readTakeoverStartupOutcome?.()?.status === 'failed';
+      if (trackedSession.projectSetupOperation || refusedBirth || failedTakeover) {
         endRespawnCycle(sessionId);
         params.logWarn(`[DAEMON RUN] Respawn suppressed for session ${sessionId} (original startup failed)`);
         beginTerminalSettlement({ sessionId, previousPid: trackedSession.pid, previousTrackingKey: trackedSession.trackingKey, reason: 'startup_operation_failed' });

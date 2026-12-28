@@ -289,7 +289,7 @@ function createExternalSessionOperationActionSpecsV1() {
       rpc: {
         inputSchema: ExternalSessionOperationTransportReferenceV1Schema,
         decodeInput: identityActionSurfaceValue,
-        outputSchema: ExternalSessionOperationActionResponseV1Schema,
+        outputSchema: ExternalSessionOperationStatusResponseV1Schema,
         encodeOutput: identityActionSurfaceValue,
       },
       plugin: {

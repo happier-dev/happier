@@ -1136,6 +1136,17 @@ describe('external-linked durable takeover continuation', () => {
         firstAttempt.then(response => { throw new Error(`first takeover settled before admission: ${JSON.stringify(response)}`); }),
       ]);
       if (storage === 'snapshot_complete') expect(admitted?.attemptId).toBe('attempt-a');
+      // The first caller no longer has the response. A retry of its original
+      // reference must join the admitted attempt without starting another host.
+      await expect(runner.retry({
+        sessionId: record.request.sessionId,
+        operationId: record.operationId,
+        revision: record.revision,
+      })).resolves.toMatchObject({
+        ok: true,
+        progress: { status: 'running', phase: 'spawning' },
+      });
+      expect(spawnSession).toHaveBeenCalledTimes(1);
       expect(admissionWaiter.settle({
         mode: 'external_linked',
         operationId: record.operationId,
@@ -1224,6 +1235,14 @@ describe('external-linked durable takeover continuation', () => {
           status: 'completed',
           phase: 'finalizing',
         },
+      });
+      await expect(runner.retry({
+        sessionId: record.request.sessionId,
+        operationId: record.operationId,
+        revision: failedAttempt.revision,
+      })).resolves.toMatchObject({
+        ok: true,
+        progress: { status: 'completed', phase: 'finalizing' },
       });
       await expect(readExternalSessionOperationRecord(
         activeServerDir,

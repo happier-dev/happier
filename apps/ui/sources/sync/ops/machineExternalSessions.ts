@@ -719,11 +719,11 @@ export async function machineExternalSessionOperationResume(
 export async function machineExternalSessionOperationRetry(
     input: MachineExternalSessionOperationRequest,
     opts?: MachineExternalSessionsOpts,
-): Promise<ExternalSessionOperationActionResponseV1> {
+): Promise<ExternalSessionOperationStatusResponseV1> {
     return await machineExternalSessionOperationAction(input, {
         method: RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RETRY,
         requestSchema: ExternalSessionOperationRetryInputV1Schema,
-        responseSchema: ExternalSessionOperationActionResponseV1Schema,
+        responseSchema: ExternalSessionOperationStatusResponseV1Schema,
     }, opts);
 }
 

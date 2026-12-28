@@ -71,9 +71,13 @@ import {
 import {
   ExternalSessionOperationRecordReadError,
   mutateExternalSessionOperationRecordAtRevision,
+  projectExternalSessionTerminalReceiptStatus,
   readExternalSessionOperationRecord,
+  readExternalSessionOperationStoredEntry,
   captureExternalSessionOperationAccountAdmission,
   type ExternalSessionOperationAccountAdmission,
+  type ExternalSessionOperationStoredEntry,
+  type ExternalSessionOperationTerminalReceiptV1,
   resolveExternalSessionOperationRecordsDirectory,
   type ExternalSessionOperationAccountScope,
 } from './operationRecordStore';
@@ -188,7 +192,7 @@ type ExternalLinkedTakeoverPhaseRunnerDependencies = Readonly<{
     spawnSession(options: SpawnSessionOptions): Promise<SpawnSessionResult>;
   }>): Promise<ExternalTakeoverFencedSpawnResult>;
   spawnSession(options: SpawnSessionOptions): Promise<SpawnSessionResult>;
-  admissionWaiter?: Pick<PersistedTakeoverAdmissionWaiter, 'register'>;
+  admissionWaiter?: Pick<PersistedTakeoverAdmissionWaiter, 'register' | 'getRegistration'>;
   reconcileRuntimeBindingFailure(input: Readonly<{
     mode: 'external_linked';
     sessionId: string;
@@ -232,6 +236,27 @@ function operationSuccess(
     ok: true,
     progress: projectExternalSessionOperationProgressV1(record),
   };
+}
+
+export function replayCompletedExternalLinkedTakeover(
+  receipt: ExternalSessionOperationTerminalReceiptV1,
+  raw: unknown,
+): ExternalSessionOperationActionResponseV1 | undefined {
+  if (
+    receipt.presentation.kind !== 'takeover_external_linked'
+    || receipt.presentation.status !== 'completed'
+  ) return undefined;
+  const parsed = ExternalSessionOperationResumeInputV1Schema.safeParse(raw);
+  if (!parsed.success) {
+    return operationFailure('invalid_state', 'Invalid external-linked takeover continuation request.');
+  }
+  if (receipt.reference.sessionId !== parsed.data.sessionId) {
+    return operationFailure('operation_not_found', 'External-linked takeover operation was not found.');
+  }
+  return projectExternalSessionTerminalReceiptStatus(
+    receipt,
+    Math.max(parsed.data.revision, receipt.reference.revision),
+  );
 }
 
 export async function loadCurrentExternalSessionExternalLinkedTakeoverSource(
@@ -525,13 +550,13 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         'Invalid external-linked takeover continuation request.',
       );
     }
-    let current: ExternalSessionOperationRecordV1 | null;
+    let stored: ExternalSessionOperationStoredEntry | null;
     let admission: CapturedTakeoverAdmission;
     try {
       // Resolve the Account partition once at this natural continuation
       // boundary. Every admitted phase keeps that exact partition.
       admission = await captureAdmission(parsed.data.operationId, captured);
-      current = await readExternalSessionOperationRecord(
+      stored = await readExternalSessionOperationStoredEntry(
         admission.recordsDirectory,
         parsed.data.operationId,
       );
@@ -544,11 +569,35 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
       }
       throw error;
     }
+    if (intent === 'retry' && stored?.kind === 'terminal_receipt') {
+      const replay = replayCompletedExternalLinkedTakeover(stored.receipt, raw);
+      if (replay) return replay;
+    }
+    const current = stored?.kind === 'full_record' ? stored.record : null;
     if (!current || current.request.sessionId !== parsed.data.sessionId) {
       return operationFailure(
         'operation_not_found',
         'External-linked takeover operation was not found.',
       );
+    }
+    if (
+      intent === 'retry'
+      && parsed.data.revision <= current.revision
+      && isExternalLinkedTakeoverRecord(current)
+    ) {
+      const attemptId = current.bindings.targetRuntimeAttemptId;
+      if (current.status === 'completed' || (
+        current.status === 'running'
+        && current.phase === 'spawning'
+        && attemptId
+        && dependencies.admissionWaiter?.getRegistration({
+          mode: 'external_linked',
+          operationId: current.operationId,
+          attemptId,
+        })
+      )) {
+        return operationSuccess(current);
+      }
     }
     if (current.revision !== parsed.data.revision) {
       return operationFailure(

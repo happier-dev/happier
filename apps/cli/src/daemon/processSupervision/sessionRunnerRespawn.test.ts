@@ -16,6 +16,8 @@ import { resolveSessionRunnerFailureExitCode } from '@/cli/resolveSessionRunnerF
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { createPersistedTakeoverAdmissionWaiter } from '@/daemon/spawn/persistedTakeoverAdmission';
+import { armSessionWebhookStartupCustody, waitForSessionWebhook } from '@/daemon/spawn/waitForSessionWebhook';
 
 type RespawnOptionsResolver = (input: Readonly<{
   sessionId: string;
@@ -25,6 +27,63 @@ type RespawnOptionsResolver = (input: Readonly<{
 }>) => SpawnSessionOptions | Promise<SpawnSessionOptions>;
 
 describe('createSessionRunnerRespawnManager', () => {
+  it.each(['pending_at_exit', 'failed_before_exit', 'committed'] as const)(
+    'leaves early takeover failure to its admission owner (%s)',
+    async (startup) => {
+      vi.useFakeTimers();
+      const sessionId = 'takeover-startup';
+      const tracked: TrackedSession = {
+        startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(111), pid: 111,
+        happySessionId: sessionId, vendorResumeId: 'native', spawnOptions: { directory: '/repo' },
+      };
+      const waiter = createPersistedTakeoverAdmissionWaiter();
+      const attempt = { mode: 'external_linked', operationId: 'takeover', attemptId: 'attempt-a' } as const;
+      const awaiters = new Map();
+      const completion = waitForSessionWebhook({
+        trackingKey: tracked.trackingKey, pid: tracked.pid, spawnAwaiterByKey: awaiters,
+        spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+        trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+        takeoverAdmission: waiter.register(attempt), timeoutErrorMessage: 'Fixture webhook timeout',
+      });
+      armSessionWebhookStartupCustody(tracked, completion, Promise.resolve());
+      awaiters.get(tracked.trackingKey)?.(tracked);
+      const spawnSession = vi.fn(async () => ({ type: 'success' as const }));
+      const terminal = vi.fn();
+      const manager = createSessionRunnerRespawnManager({
+        enabled: true, maxRestarts: null, baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0, random: () => 0,
+        isSessionAlreadyRunning: () => false, spawnSession, onRespawnTerminal: terminal,
+        logDebug: () => {}, logWarn: () => {},
+      });
+      try {
+        if (startup !== 'pending_at_exit') {
+          waiter.settle(attempt, startup === 'committed'
+            ? { status: 'committed' }
+            : { status: 'failed', errorCode: 'fixture_runtime_open_failed' });
+          await tracked.startupCustody?.finalization;
+        }
+        const exit = { reason: 'process-exited', code: 1, signal: null } as const;
+        const custody = tracked.startupCustody;
+        custody?.observeExit(exit);
+        await custody?.finalization;
+        expect((await completion).type).toBe(startup === 'committed' ? 'success' : 'error');
+        const disposition = manager.handleUnexpectedExit(tracked, exit);
+        await vi.advanceTimersByTimeAsync(1_000);
+        if (startup === 'committed') {
+          expect(disposition).toBe('scheduled');
+          expect(spawnSession).toHaveBeenCalledTimes(1);
+        } else {
+          expect(disposition).toBe('terminal');
+          expect(spawnSession).not.toHaveBeenCalled();
+          expect(terminal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            sessionId, reason: 'startup_operation_failed',
+          }));
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('settles an exited runner with an attested native start failure without relaunching', async () => {
     vi.useFakeTimers();
     try {

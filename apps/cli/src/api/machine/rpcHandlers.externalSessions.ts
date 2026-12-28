@@ -85,15 +85,18 @@ import type { PersistedTakeoverAdmissionWaiter } from '@/daemon/spawn/persistedT
 import {
   abandonExternalSessionOperationsForDeletedSession,
   readExternalSessionOperationRecord,
+  readExternalSessionOperationStoredEntry,
   captureExternalSessionOperationAccountAdmission,
   type ExternalSessionOperationAccountAdmission,
   type ExternalSessionOperationAccountScope,
+  type ExternalSessionOperationStoredEntry,
 } from '@/session/actions/externalSessions/operationRecordStore';
 import type { ExternalSessionMaterializeActionExecutor, ExternalSessionMaterializeContinuationContext } from '@/session/actions/externalSessions/materializeAction';
 import type { ExternalSessionAgentStatusReader } from '@/api/session/external/takeover/inspectExternalSessionDestructiveQuiescence';
 import { acknowledgeExternalSessionOperationAdmission } from '@/session/actions/externalSessions/operationAdmission';
 import {
   createExternalSessionExternalLinkedTakeoverPhaseRunner,
+  replayCompletedExternalLinkedTakeover,
   createExternalSessionPersistedTakeoverPhaseRunner,
   createExternalSessionPersistedTakeoverPreparation,
   loadCurrentExternalSessionExternalLinkedTakeoverSource,
@@ -165,7 +168,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
     | 'sessions.external.operation.cancel';
   raw: unknown;
   record?: ExternalSessionOperationRecordV1;
-  readRecord(): ReturnType<typeof readExternalSessionOperationRecord>;
+  readRecord(): Promise<ExternalSessionOperationRecordV1 | Extract<ExternalSessionOperationStoredEntry, { kind: 'terminal_receipt' }> | null>;
   materialize: ExternalSessionMaterializeActionExecutor | null;
   takeoverPhaseRunner: ExternalSessionPersistedTakeoverPhaseRunner | null;
   externalLinkedTakeoverPhaseRunner:
@@ -191,7 +194,13 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
       ),
     };
   };
-  const record = input.record ?? await input.readRecord();
+  const stored = input.record ?? await input.readRecord();
+  const receipt = stored && 'kind' in stored ? stored.receipt : null;
+  if (receipt && input.actionId === 'sessions.external.operation.retry') {
+    const replay = replayCompletedExternalLinkedTakeover(receipt, input.raw);
+    if (replay) return { ok: true, result: replay };
+  }
+  const record = stored && !('kind' in stored) ? stored : null;
   if (record?.request.plan === 'takeover') {
     if (record.request.targetStorageMode === 'external-linked') {
       if (!input.externalLinkedTakeoverPhaseRunner) {
@@ -236,7 +245,7 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
             const ready = imported.ok && imported.progress.phase === 'admitting'
               ? await input.readRecord()
               : null;
-            if (!ready || !isExternalSessionPersistedTakeoverAdmissionReady(ready)) return imported;
+            if (!ready || 'kind' in ready || !isExternalSessionPersistedTakeoverAdmissionReady(ready)) return imported;
             const admitted = await takeoverAdmission.resume({
               sessionId: ready.request.sessionId, operationId: ready.operationId, revision: ready.revision,
             }, input.accountAdmission, input.executionContext);
@@ -338,12 +347,13 @@ export function createExternalSessionRpcActionExecutor(
     if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
     const operationId = (input as Readonly<Record<string, unknown>>).operationId;
     if (typeof operationId !== 'string' || !operationId.trim()) return false;
-    const record = await readExternalSessionOperationRecord(
+    const stored = await readExternalSessionOperationStoredEntry(
       admission?.accountScope?.activeServerDir ?? configuration.activeServerDir,
       operationId,
       admission?.accountScope,
     );
-    return record?.request.plan === 'takeover' ? record : null;
+    if (stored?.kind === 'terminal_receipt') return stored;
+    return stored?.record.request.plan === 'takeover' ? stored.record : null;
   };
   async function dispatchExternalSessionAction(
     actionId: ActionId,

@@ -284,6 +284,55 @@ describe('durable external operations in shared Action Operations', () => {
       .resolves.toEqual(result.result);
   });
 
+  it('returns the completed linked takeover for an earlier Retry reference after compaction', async () => {
+    const { hostActionExecutor, rpcHandlerManager } = await register();
+    const initial = record();
+    const request = {
+      ...initial.request, plan: 'takeover' as const, targetDirectory: '/workspace', targetRuntimeMode: 'terminal' as const,
+    };
+    const completed = ExternalSessionOperationRecordV1Schema.parse({
+      ...initial,
+      operationId: 'external-takeover:lost-reply',
+      revision: 5,
+      request,
+      timeline: resolveExternalSessionOperationTimelineV1(request),
+      status: 'completed',
+      phase: 'finalizing',
+      retryTargetPhase: undefined,
+      terminalResult: { kind: 'completed' },
+    });
+    await writeExternalSessionOperationRecord(environment.activeServerDir, completed);
+    await acknowledgeExternalSessionOperationProgressProjection({
+      activeServerDir: environment.activeServerDir, operationId: completed.operationId, projectedRevision: completed.revision,
+    });
+    await expect(compactExternalSessionOperationRecordToTerminalReceipt({
+      activeServerDir: environment.activeServerDir, operationId: completed.operationId,
+      expectedRevision: completed.revision, stagingDisposition: 'not_applicable',
+    })).resolves.toMatchObject({ status: 'compacted' });
+
+    const reference = { sessionId: request.sessionId, operationId: completed.operationId, revision: 4 };
+    const execute = createHostExternalSessionActionAdapter({
+      credentials: { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null },
+      execute: ({ actionId, input, context }) => hostActionExecutor.execute(actionId, input, context),
+    });
+    const result = await execute({
+      actionId: 'sessions.external.operation.retry',
+      input: reference,
+      context: { surface: 'cli' },
+    });
+    expect(result).toMatchObject({ ok: true, result: {
+      ok: true, operation: { ...reference, revision: completed.revision },
+      presentation: { kind: 'takeover_external_linked', status: 'completed', phase: 'finalizing' },
+    } });
+    if (!result.ok) throw new Error('Expected operation Retry result.');
+    const retry = RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RETRY;
+    await expect(rpcHandlerManager.invokeLocal(retry, reference)).resolves.toEqual(result.result);
+    await expect(rpcHandlerManager.invokeLocal(retry, { ...reference, sessionId: 'different-session' }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'operation_not_found' } });
+    await expect(rpcHandlerManager.invokeLocal(retry, { ...reference, revision: completed.revision + 1 }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'stale_revision' } });
+  });
+
   it('reads semantic linked status through the same local transport owner', async () => {
     const { hostActionExecutor } = await register();
     const fields = buildSessionMetadataEnvelopeFields({

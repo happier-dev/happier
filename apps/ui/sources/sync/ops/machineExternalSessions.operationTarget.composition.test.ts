@@ -28,13 +28,23 @@ it('retries the exact operation Machine after request failure, without redirecti
     });
     const reference = { machineId: machine.id, sessionId: 'session', operationId: 'operation', revision: 1 };
     const options = { serverId: home.id, accountId: home.accountId };
+    const completed = {
+        ok: true,
+        operation: { sessionId: reference.sessionId, operationId: reference.operationId, revision: 3 },
+        presentation: {
+            v: 1, operationId: reference.operationId, revision: 3,
+            kind: 'takeover_external_linked', status: 'completed', phase: 'finalizing',
+        },
+    };
     network.respond(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_STATUS_GET, { ok: false, error: { code: 'internal_error', message: 'fixture' } });
     network.respond(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RESUME, { ok: false, error: { code: 'internal_error', message: 'fixture' } });
+    network.respond(RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_RETRY, completed);
     publish(machine);
     recordMachineRequestFailed({ ...options, machineId: machine.id });
     await expect(operations.machineExternalSessionOperationStatus(reference, options)).resolves.toMatchObject({ ok: false });
     expect(network.requests.filter(request => request.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_OPERATION_STATUS_GET))
         .toMatchObject([{ targetId: machine.id }]);
+    await expect(operations.machineExternalSessionOperationRetry(reference, options)).resolves.toEqual(completed);
     for (const unavailable of [
         { ...machine, replacedByMachineId: replacement.id },
         { ...machine, revokedAt: 1 },
@@ -44,6 +54,7 @@ it('retries the exact operation Machine after request failure, without redirecti
         const beforeRequests = network.requests.length;
         await expect(operations.machineExternalSessionOperationStatus(reference, options)).rejects.toThrow();
         await expect(operations.machineExternalSessionOperationResume(reference, options)).rejects.toThrow();
+        await expect(operations.machineExternalSessionOperationRetry(reference, options)).rejects.toThrow();
         expect(network.requests.length).toBe(beforeRequests);
     }
 });

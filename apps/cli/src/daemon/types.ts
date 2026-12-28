@@ -178,6 +178,8 @@ export interface TrackedSession {
     finalization: Promise<void>;
     observeExit: (exit: Readonly<ChildExit>) => void;
   }>;
+  /** Launch-scoped admission result, retained for exit supervision while this runner is provisional. */
+  readTakeoverStartupOutcome?: import('./spawn/persistedTakeoverAdmission').PersistedTakeoverAdmissionWaitRegistration['readOutcome'];
   /**
    * In-memory-only fresh-session activation that consumes the canonical server
    * session id reported by the child before startup is acknowledged.
