@@ -1971,6 +1971,61 @@ describe('document anatomy (DESIGN-4)', () => {
         expect(reading.getTextContent()).not.toContain('“Read the changelog”');
     });
 
+    it('saves nested literals by the saved child input types and keeps its references', async () => {
+        const harness = await loadHarness();
+        const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { createWorkflowDefinition, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { bindWorkflowLeafInputsV1 } = await import('@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1');
+        const { resolveWorkflowRunStartInputsV1 } = await import('@happier-dev/protocol/workflows/workflowStartPreparationV1');
+        const { StrictJsonValueSchema } = await import('@happier-dev/protocol/json/strictJsonValue');
+        const definitionId = '00000000-0000-4000-8000-000000000062';
+        const child = createWorkflowDefinitionFixture({
+            blocks: [{ kind: 'wait', id: 'release', document: { text: 'Release rehearsal', references: [], attachments: [] } }],
+            inputs: [
+                { name: 'digits', valueType: 'string', required: true },
+                { name: 'answer', valueType: 'string', required: true },
+                { name: 'amount', valueType: 'number', required: true },
+                { name: 'approved', valueType: 'boolean', required: true },
+                { name: 'source', valueType: 'string', required: true },
+            ],
+        });
+        await createWorkflowDefinition({ definitionId, definition: child,
+            metadata: { title: 'Release rehearsal' }, context: { serverId: MACHINE_COMPOSER_SCOPE.serverId },
+        });
+        const source = { kind: 'input' as const, name: 'source', path: [] };
+        let draft: ReturnType<typeof buildDraft> = { ...buildDraft(harness, [{
+            kind: 'workflow', id: 'call', workflowRef: definitionId, input: { source },
+        }]), inputs: [{ name: 'source', valueType: 'string' as const, required: true }] };
+        const options = () => ({ draft, selectedBlockId: 'call', onChange: (next: typeof draft) => { draft = next; } });
+        const screen = await renderList(harness, options());
+        const field = (name: string) => `workflow-editor-workflow-call-input-${name}`;
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${field('digits')}-set`)).not.toBeNull());
+        for (const [name, text] of [['digits', '123'], ['answer', 'true'], ['amount', '123'], ['approved', 'true']]) {
+            await screen.pressByTestIdAsync(`${field(name)}-set`);
+            await screen.update(buildListElement(harness, options()));
+            await act(async () => screen.changeTextByTestId(`${field(name)}-input-0-literal`, text));
+            await screen.update(buildListElement(harness, options()));
+        }
+        const validation = harness.validateWorkflowEditorDraft(draft);
+        expect(validation.issues).toEqual([]);
+        const parentId = '00000000-0000-4000-8000-000000000064';
+        await createWorkflowDefinition({ definitionId: parentId, definition: validation.normalizedDefinition,
+            metadata: { title: draft.name }, context: { serverId: MACHINE_COMPOSER_SCOPE.serverId } });
+        const { definition: parent } = await getWorkflowDefinition({ definitionId: parentId });
+        const nested = parent.blocks[0];
+        if (nested?.kind !== 'workflow') throw new Error('Expected the normalized nested Workflow');
+        expect(nested.input).toEqual({
+            digits: { kind: 'literal', value: '123' }, answer: { kind: 'literal', value: 'true' },
+            amount: { kind: 'literal', value: 123 }, approved: { kind: 'literal', value: true }, source,
+        });
+        const [bound] = bindWorkflowLeafInputsV1(parent, nested, { inputs: { source: 'from the parent' } }, 'run');
+        const childInputs = Object.fromEntries(Object.entries(bound!).map(([name, value]) => [name, StrictJsonValueSchema.parse(value)]));
+        expect(resolveWorkflowRunStartInputsV1(child, childInputs)).toEqual({
+            digits: '123', answer: 'true', amount: 123, approved: true, source: 'from the parent',
+        });
+    });
+
     it('marks every container kind and keeps lane actions in the lane menu, never a destructive word at rest (M1)', async () => {
         const harness = await loadHarness();
         const draft = buildDraft(harness, [
