@@ -111,6 +111,7 @@ function createExistingSessionTagLookup(params: Readonly<{
     metadata: Readonly<Record<string, unknown>>;
     currentStorageState: RawSessionListRow['currentStorageState'];
     currentStorageStateWasOmitted: boolean;
+    serverTagMatched: false;
   }> | null> => {
     try {
       for await (const row of rowsInPriorityOrder()) {
@@ -137,6 +138,7 @@ function createExistingSessionTagLookup(params: Readonly<{
             metadata: meta,
             currentStorageState: row.currentStorageState,
             currentStorageStateWasOmitted: row.currentStorageStateWasOmitted,
+            serverTagMatched: false,
           };
         }
       }
@@ -958,7 +960,7 @@ async function ensureExternalSessionLinkMeasured(
       nowMs: nowMs(),
     });
     await recordIdentity(existingSession.sessionId, existingIdentityNeedsRecording);
-    if (!('serverTagMatched' in existingSession) || !existingSession.serverTagMatched) {
+    if (!existingSession.serverTagMatched) {
       // The row's creation tag is not this identity (a legacy row the scan
       // found, or a row found by its recorded identity). Calling the
       // tag-indexed create-or-load route would create a second row because the
