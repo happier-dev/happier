@@ -807,14 +807,17 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     });
 
     // This file's own change row and the checkout's facts; never the whole changed-file list (QA-BREADTH B3).
-    const { snapshot: scmSnapshot, entry: fileEntry, entryKnown: fileEntryKnown } = useWorkspaceScmFileSnapshot(scope, filePath);
+    const { snapshot: scmSnapshot, fetchedAt: scmFetchedAt, entry: fileEntry, entryKnown: fileEntryKnown } =
+        useWorkspaceScmFileSnapshot(scope, filePath, isActive && !evidenceOnly);
     const commitSelectionPaths = useWorkspaceScmCommitSelectionPaths(scope);
     const commitSelectionPatches = useWorkspaceScmCommitSelectionPatches(scope);
     const inFlightScmOperation = useWorkspaceScmInFlightOperation(scope);
     const hasConflicts = scmSnapshot?.hasConflicts === true;
     // The Review list's order, so a reviewed file's Next file is the one the list shows after it.
     const changedPaths = React.useMemo(() => scmSnapshot ? selectScmChangedPaths(scmSnapshot) : undefined, [scmSnapshot]);
-    const snapshotSignature = React.useMemo(() => scmSnapshot ? buildScmFileDiffSnapshotSignature(scmSnapshot, fileEntry) : null, [scmSnapshot, fileEntry]);
+    const snapshotSignature = React.useMemo(() => scmSnapshot
+        ? buildScmFileDiffSnapshotSignature({ ...scmSnapshot, fetchedAt: scmFetchedAt ?? scmSnapshot.fetchedAt }, fileEntry)
+        : null, [scmSnapshot, scmFetchedAt, fileEntry]);
 
     const initialViewKey = JSON.stringify([filePath, props.initialView?.view, props.initialView?.viewer, props.initialView?.blame, props.deepLinkAnchor]);
     const launchViewPending = React.useRef(true);
@@ -951,7 +954,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         includeFile: displayMode !== 'diff',
         snapshotSignature,
         isActive: isActive && !evidenceOnly && (builtinViewer !== undefined || pathMatches.length === 0),
-        refreshFingerprint: `${lineSelectionFingerprint ?? 'none'}:${scmSnapshot?.fetchedAt ?? 'none'}`,
+        refreshFingerprint: `${lineSelectionFingerprint ?? 'none'}:${scmFetchedAt ?? 'none'}`,
     });
     const canLoadEditableText = builtinViewer !== 'text' && fileEntry?.stats.isBinary !== true
         && fileContent?.isBinary !== true && Boolean(tooLarge || fileContent?.partial);

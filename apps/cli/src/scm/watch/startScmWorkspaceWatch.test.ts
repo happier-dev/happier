@@ -1,6 +1,6 @@
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { execFile } from 'node:child_process';
-import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -105,6 +105,26 @@ it('observes nested external content, empty directories and new subtrees with di
     await vi.waitFor(() => expect(changed).toHaveBeenCalled());
     dispose();
     if (baseline !== null) await vi.waitFor(async () => expect(await inotifyCount()).toBe(baseline));
+});
+
+it.each(['overwrite', 'atomic replacement', 'untracked creation'] as const)('reports an external %s through the native watcher', async operation => {
+    const directory = await fixture();
+    const tracked = join(directory, 'tracked.txt');
+    const replacement = join(directory, '..', 'replacement.txt');
+    await writeFile(tracked, 'before');
+    await writeFile(replacement, 'after');
+    await git('git', ['-C', directory, 'add', 'tracked.txt']);
+    const ready = vi.fn();
+    const changed = vi.fn();
+    const unavailable = vi.fn();
+    cleanup.push(startScmWorkspaceWatch({ directory, registry, onReady: ready, onChange: changed, onUnavailable: unavailable }));
+    await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+    expect(changed).not.toHaveBeenCalled();
+    if (operation === 'overwrite') await writeFile(tracked, 'after');
+    if (operation === 'atomic replacement') await rename(replacement, tracked);
+    if (operation === 'untracked creation') await writeFile(join(directory, 'new.txt'), 'after');
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+    expect(unavailable).not.toHaveBeenCalled();
 });
 
 it.skipIf(process.platform !== 'linux')('re-filters ignore changes and keeps force-added tracked directories visible', async () => {

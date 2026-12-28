@@ -6,6 +6,7 @@ import { createDeferred, flushHookEffects, installBrowserStorageLockBoundary, st
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
 import { ActionsSettingsV1Schema, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ScmWorkingEntrySchema } from '@happier-dev/protocol/scm/workingSnapshot';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import type { AppShellPluginUiProjectionValue } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -100,10 +101,16 @@ beforeEach(async () => {
     serverSettings = settingsParse({ actionsSettingsV1: policy });
     settingsVersion = 0;
     viewport.width = 1440;
+    const snapshot = fileViewSnapshot({ capabilities: { readBlame: true }, entries: [
+        ScmWorkingEntrySchema.parse({ path: filePath, kind: 'modified', includeStatus: ' ', pendingStatus: 'M', hasPendingDelta: true }),
+    ] });
     fixture = await createSessionFilesViewFixture({ serverIdentityId: 'srv_action_ingress', sessionId: scopeId.slice('session:'.length), request: async url => {
         if (new URL(String(url)).pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: serverSettings }, version: settingsVersion });
         return new Response('{}', { status: 404 });
-    }, rpc: request => request.method === 'daemon.filesystem.readFile'
+    }, rpc: request => request.method === RPC_METHODS.SCM_WORKSPACE_WATCH
+        ? undefined
+        : request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT ? { success: true, snapshot }
+        : request.method === 'daemon.filesystem.readFile'
         ? { success: true, content: Buffer.from('after\n').toString('base64') }
         : request.method === 'scm.diff.file' ? { success: true, diff }
         : request.method === 'scm.change.discard' ? { success: true, entries: [{ path: filePath, status: 'restored',
@@ -111,9 +118,7 @@ beforeEach(async () => {
         : request.method === 'daemon.filesystem.writeFile' ? { success: true, hash: 'c'.repeat(64) }
         : { success: true, exists: true, kind: 'file', sizeBytes: 6 } });
     fixture.storage.getState().applyLocalSettings({ paneArrangement: 'session', uiMultiPanePanelsEnabled: true }, { source: 'ui' });
-    fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, fileViewSnapshot({ capabilities: { readBlame: true }, entries: [
-        ScmWorkingEntrySchema.parse({ path: filePath, kind: 'modified', includeStatus: ' ', pendingStatus: 'M', hasPendingDelta: true }),
-    ] }));
+    fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, snapshot);
     serverSettings = fixture.storage.getState().settings;
     // Observe the real admitted terminal without replacing its implementation or policy.
     terminal = vi.spyOn(scopeActions, 'invokeScopeAction');

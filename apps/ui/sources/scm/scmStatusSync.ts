@@ -91,7 +91,7 @@ export class ScmStatusSync {
             : 'sessionId' in demand ? this.getProjectKeyForSession(demand.sessionId, demand.serverId) : null;
         if (!projectKey) return null;
         const read = async (trigger?: PresentedAutoRefreshReadSource) => {
-            const workspaceRecovered = trigger === 'reconnected' || trigger === 'watch_ready' && workspace?.workspace != null;
+            const workspaceRecovered = managedWorkspace != null && (trigger === 'reconnected' || trigger === 'watch_ready');
             const source = workspaceRecovered ? 'workspace_recovery' : trigger ? 'filesystem' : undefined;
             if (workspaceRecovered || !this.projectAutoRefreshSuspended.has(projectKey)) {
                 if (source) recordProjectInvalidationSource(this.projectLastInvalidationSource, projectKey, source);
@@ -105,13 +105,15 @@ export class ScmStatusSync {
         };
         return { key: projectKey, read, ...(workspace && managedWorkspace ? {
             onRecoveryWatchPending: (pending: boolean) => projectManager.setWorkspaceScmRecoveryInFlight(workspace, pending),
+        } : {}), ...(workspace ? {
             subscribeRecovery: (recover: () => void) => {
                 const active = captureActiveServerAccountScopeLifetime();
                 const account = active && selectActiveServerAccountScopeForServer(active.scope, workspace.serverId)
                     ? active : readCurrentServerCredentialAccountScopeLifetime(workspace.serverId);
                 const readRunningRuntime = () => {
                     const row = resolveServerScopedMachine(storage.getState(), workspace.serverId, workspace.machineId);
-                    return row?.installationId === managedWorkspace.controller.installationId && row.daemonState?.status === 'running'
+                    return row?.daemonState?.status === 'running'
+                        && (!managedWorkspace || row.installationId === managedWorkspace.controller.installationId)
                         ? row.daemonState.runtimeId : undefined;
                 };
                 let runningRuntime = readRunningRuntime();
@@ -127,8 +129,8 @@ export class ScmStatusSync {
                     runningRuntime = nextRuntime;
                     if (!this.autoRefresh.hasReadyWatch(projectKey)) recover();
                 });
-                const stopPower = this.subscribeManagedPowerRecovery(workspace, projectKey, account, recover);
-                return () => { stopReconnect(); stopReady(); stopPower(); };
+                const stopPower = managedWorkspace ? this.subscribeManagedPowerRecovery(workspace, projectKey, account, recover) : undefined;
+                return () => { stopReconnect(); stopReady(); stopPower?.(); };
             },
         } : {}), ...(workspace && snapshot?.repo.isRepo && snapshot.repo.rootPath ? {
             watch: (callbacks: ScmAutoRefreshWatchCallbacks) => {
