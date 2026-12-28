@@ -16,7 +16,7 @@ import { createHomeCloudTurnPort, readHomeCloudRecoveryTurn } from './homeCloudT
 import type { HomeCloudRequester } from './homeCloudRequester';
 import type { openHomeCloudNativeSession } from './openHomeCloudNativeSession';
 
-type HomeCloudRuntime = Awaited<ReturnType<typeof openHomeCloudNativeSession>>;
+type HomeCloudRuntime = Awaited<ReturnType<typeof openHomeCloudNativeSession>>['runtime'];
 type TranscriptProvider = NonNullable<Parameters<ReturnType<typeof createRuntimeTranscriptProjector>>[0]['provider']>;
 
 /** Bind the portable live and recovered transcript projectors to the same committed Home stream. */

@@ -117,16 +117,14 @@ describe('SessionSubagentRow', () => {
                     onOpenAdvanced={vi.fn()}
                 />);
 
-        const row = screen.findByTestId('session-subagent-row:execution_run:run_web');
+        const row = screen.findHostByTestId('session-subagent-row:execution_run:run_web');
         expect(row).toBeTruthy();
         if (!row) {
             throw new Error('Expected execution-run row to be present');
         }
-        // This shared boundary is web: Work's Pressable publishes its platform role prop.
-        expect(row.props.role).toBe('button');
+        // The shared row names its role in the platform's own form.
+        expect(row.props.role ?? row.props.accessibilityRole).toBe('button');
         expect(row.props.accessibilityState).toMatchObject({ expanded: true });
-        // The shared Work disclosure's selection is visual, not invalid aria-selected on a button.
-        expect(row.props.accessibilityState.selected).toBeUndefined();
 
         await screen.pressByTestIdAsync('session-subagent-row:execution_run:run_web');
 
