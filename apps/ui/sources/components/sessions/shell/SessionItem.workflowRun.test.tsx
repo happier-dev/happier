@@ -151,7 +151,7 @@ describe('SessionItem workflow body', () => {
         const scope = { serverId: 'server-a', accountId: 'account-a' };
         const seed = (completed: number) => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
             createWorkflowRunSummaryFixture({ id: 'run-row', state: 'failed', startedBy: 'trigger',
-                origin: { kind: 'automation', automationId: 'auto-release' },
+                ownerAccountId: scope.accountId, origin: { kind: 'automation', automationId: 'auto-release' },
                 revision: completed + 1, stepProgress: { completed, total: 5 } }),
             { kind: 'available', value: { title: 'Prepare the release' } },
         )], scope);

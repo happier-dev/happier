@@ -199,8 +199,8 @@ it('windows accumulated recent rows and reaches the last row with the shared key
         // Count the rows themselves, not the trailing fact (age, Here, unread) each row carries.
         const mounted = document.querySelectorAll('[data-testid^="side-chat-switcher-recent-"]:not([data-testid$=":scroll-frame"])'
             + ':not([data-testid$="-age"]):not([data-testid$="-here"]):not([data-testid$="-unread"])');
-        // This fixed desktop viewport materializes its visible range and the shared overscan.
-        expect(mounted.length).toBe(41);
+        // Compact desktop menu rows fit this fixed viewport and the shared overscan.
+        expect(mounted.length).toBe(49);
         // The search field keeps focus and owns typed text; the arrows move through every row, mounted or not.
         const last = () => document.querySelector<HTMLElement>('[data-testid="side-chat-switcher-recent-recent-399"]');
         const press = async (key: string) => {

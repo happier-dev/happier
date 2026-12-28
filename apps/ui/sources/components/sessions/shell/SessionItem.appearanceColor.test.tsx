@@ -99,6 +99,8 @@ vi.mock('./sessionPinIcons', () => ({
     PinSlashIcon: (props: Record<string, unknown>) => React.createElement('PinSlashIcon', props),
 }));
 
+const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+await loadSyncSingletonForTests();
 const { SessionItem } = await import('./SessionItem');
 const ModelBackedSessionItem = createModelBackedSessionItemTestComponent(SessionItem);
 
