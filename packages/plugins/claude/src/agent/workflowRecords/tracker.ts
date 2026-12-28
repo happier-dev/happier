@@ -466,6 +466,13 @@ export function createClaudeWorkflowActivityTracker(params: Readonly<{
           });
           runIdByTaskId.delete(priorProviderTaskId);
         }
+        if (priorProviderTaskId && fact.taskId && priorProviderTaskId !== fact.taskId
+          && isTerminalRunStatus(correlatedRun.status)) {
+          correlatedRun.status = 'active';
+          delete correlatedRun.completedAt;
+          delete correlatedRun.statusReason;
+          delete correlatedRun.reconciledCounts;
+        }
         for (const [toolUseId, ownedRunId] of runIdByWorkflowToolUseId) {
           if (ownedRunId === supersededRunId) {
             runIdByWorkflowToolUseId.set(toolUseId, correlatedRun.runId);

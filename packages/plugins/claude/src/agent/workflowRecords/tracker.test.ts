@@ -227,7 +227,7 @@ describe('createClaudeWorkflowActivityTracker', () => {
     expect(snapshot?.backendId).toBe('claude');
   });
 
-  it('keeps one run when Claude reattaches the same provider Workflow through a new tool/task identity', () => {
+  it('reopens one failed Workflow when Claude reattaches it through a new task identity', () => {
     const tracker = createClaudeWorkflowActivityTracker({ backendId: 'claude' });
 
     tracker.observe(workflowToolUse({ id: 'toolu_initial', name: 'workflow-name' }), { updatedAt: 1_000 });
@@ -236,6 +236,16 @@ describe('createClaudeWorkflowActivityTracker', () => {
       taskId: 'task-initial',
       providerRunId: 'workflow-provider-run',
     }), { updatedAt: 1_100 });
+
+    tracker.observe({
+      ...taskUpdatedCompleted({ taskId: 'task-initial' }),
+      patch: { status: 'failed', end_time: 1780015779522 },
+    }, { updatedAt: 1_200 });
+    expect(tracker.getRunSnapshot('toolu_initial')).toMatchObject({ status: 'failed', completedAt: 1780015779522 });
+    tracker.observe(workflowLaunch({
+      toolUseId: 'toolu_initial', taskId: 'task-initial', providerRunId: 'workflow-provider-run',
+    }), { updatedAt: 1_300 });
+    expect(tracker.getRunSnapshot('toolu_initial')?.status).toBe('failed');
 
     tracker.observe(workflowToolUse({ id: 'toolu_resume', name: 'workflow-name' }), { updatedAt: 2_000 });
     const reattached = tracker.observe(workflowLaunch({
@@ -252,11 +262,26 @@ describe('createClaudeWorkflowActivityTracker', () => {
       taskId: 'task-initial',
     });
 
+    expect(tracker.getRunSnapshot('toolu_initial')?.status).toBe('active');
+    expect(tracker.getRunSnapshot('toolu_initial')?.completedAt).toBeUndefined();
+    tracker.observe(taskProgress({
+      toolUseId: 'toolu_resume', taskId: 'task-resume', usage: { total_tokens: 9 },
+    }), { updatedAt: 2_200 });
+    tracker.observe(taskProgress({
+      toolUseId: 'toolu_initial', taskId: 'task-initial', uuid: 'uuid-stale-progress', usage: { total_tokens: 70 },
+    }), { updatedAt: 2_300 });
+    expect(tracker.getRunSnapshot('toolu_initial')).toMatchObject({
+      status: 'active', tokensUsed: 9,
+    });
+
     const terminal = tracker.observe(taskNotification({
       toolUseId: 'toolu_resume',
       taskId: 'task-resume',
     }), { updatedAt: 3_000 });
     expect(terminal.terminalRunIds).toEqual(['toolu_initial']);
+    expect(terminal.providerTaskActivities).toContainEqual(expect.objectContaining({
+      type: 'terminal', taskId: 'task-resume',
+    }));
     expect(tracker.getRunSnapshot('toolu_initial')?.status).toBe('complete');
   });
 
