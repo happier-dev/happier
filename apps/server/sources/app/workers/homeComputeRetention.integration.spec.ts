@@ -159,6 +159,8 @@ it.each(['took the provider away', 'has a key there that is refused'] as const)(
     const { configure, web, press, signedIn, control, look, row, onError } = await openHome([entry('first')]);
     const { body: { machine: { id } } } = await press();
     await signedIn(id);
+    // Enrollment is visible before the worker finishes the original Start.
+    await worker.settled();
     if (why === 'took the provider away') {
         configure([]);
         process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = '{}';

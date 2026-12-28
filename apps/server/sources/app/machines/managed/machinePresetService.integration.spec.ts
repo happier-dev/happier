@@ -134,7 +134,12 @@ describe("Machine preset relational owner", () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-machine-presets-", initAuth: false, initEncrypt: true });
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-machine-presets-",
+            initAuth: false,
+            initEncrypt: true,
+            env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional" },
+        });
     }, 120_000);
 
     afterAll(async () => { if (harness) await harness.close(); });
