@@ -19,6 +19,7 @@ import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/m
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { openWorkspaceHrefOrElse } from './workspaceActionRuntime';
+import { registerMountedTabUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 
 const route = vi.hoisted(() => ({ pathname: '/', fixturePluginBody: false }));
 
@@ -843,6 +844,52 @@ describe('WorkspaceShell', () => {
         expect(closeKey.defaultPrevented).toBe(true);
         await settle(() => { expect(stateOf(screen).tabs[openedTab]).toBeUndefined(); });
         expect(stateOf(screen).groups['group:1'].tabIds).toEqual(['a', 'b']);
+    });
+
+    it.each([false, true])('closes the visible preview before kept and pinned tabs (kept tab refuses: %s)', async (refuses) => {
+        let initial = createWorkspaceState(restoredTab('kept'));
+        initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: { ...restoredTab('pinned'), pinned: true } });
+        initial = reduceWorkspaceState(initial, { type: 'openTab', groupId: 'group:1', tab: restoredTab('survivor') });
+        initial = reduceWorkspaceState(initial, { type: 'splitTab', tabId: 'survivor', sourceGroupId: 'group:1',
+            targetGroupId: 'group:1', newGroupId: 'group:2', axis: 'row', placement: 'after',
+            availableSizePx: 1200, minimumFirstSizePx: 420, minimumSecondSizePx: 420 });
+        const screen = await renderWorkspace(initial);
+        const probe = screen.root.findByType('WorkspaceStateProbe');
+        const serverId = production[7].storage.getState().profileScope!.serverId;
+        await act(async () => {
+            for (const id of ['first-preview', 'parked-preview']) {
+                probe.props.navigation.dispatch({ type: 'openTab', groupId: 'group:1', beforeTabId: 'kept',
+                    tab: { id, target: { kind: 'session', params: { id, serverId } }, pinned: false, preview: true },
+                    recentSessionPreviewKeepCount: 2 });
+            }
+        });
+        await act(async () => { probe.props.navigation.dispatch({ type: 'activateTab', groupId: 'group:1', tabId: 'first-preview' }); });
+        expect(stateOf(screen).groups['group:1']).toMatchObject({
+            activeTabId: 'first-preview', tabIds: ['first-preview', 'parked-preview', 'kept', 'pinned'],
+        });
+
+        const decision = vi.fn(async () => 'keepEditing' as const);
+        const unregister = refuses ? registerMountedTabUnsavedChangesGuard('kept', {
+            isDirtyRef: { current: true }, requestDecision: decision, tag: 'workspace-pane-close',
+        }) : undefined;
+        try {
+            const closeKey = new KeyboardEvent('keydown', {
+                key: 'Backspace', code: 'Backspace', altKey: true, bubbles: true, cancelable: true,
+            });
+            await act(async () => { window.dispatchEvent(closeKey); });
+            expect(closeKey.defaultPrevented).toBe(true);
+            if (refuses) {
+                await settle(() => { expect(decision).toHaveBeenCalled(); });
+                expect(stateOf(screen).groups['group:1'].tabIds).toEqual(['kept', 'pinned']);
+                expect(stateOf(screen).tabs.pinned.pinned).toBe(true);
+            } else {
+                await settle(() => { expect(stateOf(screen).groups['group:1']).toBeUndefined(); });
+                expect(Object.keys(stateOf(screen).tabs)).toEqual(['survivor']);
+            }
+            expect(production[8].Modal.alertAsync).not.toHaveBeenCalled();
+        } finally {
+            unregister?.();
+        }
     });
 
     it('keeps a signed-in cold detail frame and pending tab titles through an empty first catalog', async () => {

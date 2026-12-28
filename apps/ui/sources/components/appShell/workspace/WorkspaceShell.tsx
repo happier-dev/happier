@@ -26,7 +26,7 @@ import { DestinationBodyLoading } from './DestinationBodyLoading';
 import { DestinationInstanceHost } from './DestinationInstanceHost';
 import { PageAtmosphereStage } from '@/components/atmosphere/PageAtmosphereStage';
 import { useOptionalWorkspaceNavigation, useWorkspacePresentationVisibility, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
-import { selectWorkspaceVisibleGroup, type WorkspaceGroup } from './workspaceState';
+import { hideBackgroundWorkspacePreviews, selectWorkspaceVisibleGroup, type WorkspaceGroup } from './workspaceState';
 import { createWorkspaceSplit, WORKSPACE_VIEW_MINIMUM } from './workspaceSplit';
 import { WorkspaceGroupTabs } from './titleBar/WorkspaceGroupTabs';
 import { executeWorkspaceUiAction } from './workspaceActionRuntime';
@@ -123,7 +123,7 @@ function WorkspaceCanvas(props: Readonly<{
                 if (!group) break;
                 // Closing a pane explicitly closes pinned members too; Close All keeps them.
                 fireAndForget((async () => {
-                    for (const tabId of group.tabIds) {
+                    for (const tabId of hideBackgroundWorkspacePreviews(workspace.state, group).tabIds) {
                         if (!lifetime.isCurrent()) return;
                         const result = await executeWorkspaceUiAction({ actionId: 'workspace.tabs.close', input: { tabId } }, href => {
                             const navigation = workspace.navigationForTab(group.activeTabId);
