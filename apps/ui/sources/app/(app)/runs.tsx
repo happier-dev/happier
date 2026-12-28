@@ -15,6 +15,7 @@ import { aggregateMachineRunReads, executionRunMachineAddressKey, formatDaemonRu
   summarizeRunListPresentation, machineRunReadFailureDetail, type MachineRunReadAggregate, type RunListUnavailableMachine } from '@/components/sessions/runs/runListPresentation';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { isAcceptedPendingSessionStop, readSessionStopActionResponse, resolveSessionStopFailureMessage, tryShowSessionStopDaemonUnavailable } from '@/components/sessions/sessionStopArchiveFlow';
+import { DetailsStartSheetHost } from '@/components/appShell/panes/panePresentation';
 import { ConstrainedScreenContent } from '@/components/ui/layout/ConstrainedScreenContent';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -49,6 +50,9 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { subscribeMachineUpdates } from '@/sync/store/domains/machines';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
+
+const RunDetailsView = React.lazy(() => import('@/components/sessions/runs/details/SessionExecutionRunDetailsView')
+  .then(module => ({ default: module.SessionExecutionRunDetailsView })));
 
 type MachineRunsState =
   | { status: 'idle' }
@@ -93,9 +97,6 @@ function RunStopButton(props: Readonly<{
 }
 
 export default function RunsScreen() {
-  const { theme } = useUnistyles();
-  const router = useRouter();
-  const openRunDetails = useOpenExecutionRunDetails();
   const routeParams = useLocalSearchParams<{
     serverId?: string | string[];
     machineId?: string | string[];
@@ -104,16 +105,42 @@ export default function RunsScreen() {
   const routeServerId = readExactRouteIdentity(routeParams.serverId);
   const routeMachineId = readExactRouteIdentity(routeParams.machineId);
   const routeRunId = readExactRouteIdentity(routeParams.runId);
-  // A full address scopes the read. A bare Run id resolves through this
-  // collection's admitted reads, and opens only when exactly one row matches.
-  // Other partial or malformed addresses remain ordinary collection navigation.
-  const requestedTarget = routeServerId && routeMachineId && routeRunId
-    ? { serverId: routeServerId, machineId: routeMachineId, runId: routeRunId }
-    : null;
-  const requestedServerId = requestedTarget?.serverId ?? null;
-  const requestedMachineId = requestedTarget?.machineId ?? null;
-  const requestedRunId = requestedTarget?.runId
-    ?? (routeParams.serverId === undefined && routeParams.machineId === undefined ? routeRunId : null);
+  if (routeServerId && routeMachineId && routeRunId) {
+    return <ExactRunScreen serverId={routeServerId} machineId={routeMachineId} runId={routeRunId} />;
+  }
+  // Old links resolve through the collection only when exactly one row matches.
+  return <RunsCollection requestedRunId={
+    routeParams.serverId === undefined && routeParams.machineId === undefined ? routeRunId : null
+  } />;
+}
+
+function ExactRunScreen({ serverId, machineId, runId }: Readonly<{ serverId: string; machineId: string; runId: string }>) {
+  const router = useRouter();
+  const closeRun = React.useCallback(() => router.replace('/runs'), [router]);
+  return (
+    <View style={{ flex: 1 }}>
+      <Stack.Screen options={{ headerShown: true, headerTitle: t('session.subagents.panel.title') }} />
+      <React.Suspense fallback={<ActivitySpinner size="small" />}>
+        <DetailsStartSheetHost>
+          <RunDetailsView
+            key={executionRunRowAddressKey(serverId, machineId, runId)}
+            serverId={serverId}
+            sessionId={null}
+            workspace={{ machineId }}
+            runId={runId}
+            presentation="screen"
+            onRequestClose={closeRun}
+          />
+        </DetailsStartSheetHost>
+      </React.Suspense>
+    </View>
+  );
+}
+
+function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | null }>) {
+  const { theme } = useUnistyles();
+  const router = useRouter();
+  const openRunDetails = useOpenExecutionRunDetails();
   const authoringScope = useActiveServerAccountScope();
   const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
   const recentMachineIds = React.useMemo(() => new Set(recentMachinePaths.map(({ machineId }) => machineId)), [recentMachinePaths]);
@@ -136,21 +163,17 @@ export default function RunsScreen() {
   const serverEntries = React.useMemo(() => {
     const entries = inventory.flatMap(snapshot => snapshot.kind === 'resolved'
       && snapshot.inventoryStatus !== 'signedOut'
-      && (requestedServerId === null || snapshot.serverIdentityId === requestedServerId || snapshot.profileId === requestedServerId)
-      ? [[
-        snapshot.serverIdentityId,
-        filterVisibleMachines(snapshot.machines).filter(machine => requestedMachineId === null || machine.id === requestedMachineId),
-      ] as const] : []);
+      ? [[snapshot.serverIdentityId, filterVisibleMachines(snapshot.machines)] as const] : []);
     entries.sort(([a], [b]) => a.localeCompare(b));
     return entries;
-  }, [inventory, requestedMachineId, requestedServerId]);
+  }, [inventory]);
 
   const nextReadTargets = serverEntries.flatMap(([serverId, machines]) => {
     const binding = machineScopeBindings.get(serverId);
     const snapshot = inventory.find(snapshot => snapshot.kind === 'resolved' && snapshot.serverIdentityId === serverId);
     if (!binding?.isCurrent() || snapshot?.kind !== 'resolved' || snapshot.observation !== 'live'
       || snapshot.accountId !== binding.scope.accountId) return [];
-    const prioritizeRecent = requestedRunId !== null && requestedTarget === null
+    const prioritizeRecent = requestedRunId !== null
       && authoringScope?.accountId === binding.scope.accountId
       && areServerProfileIdentifiersEquivalent(authoringScope.serverId, serverId);
     return machines.flatMap(machine => {
@@ -159,8 +182,7 @@ export default function RunsScreen() {
         || resolveMachinePresence(machine) === 'offline') return [];
       return [{
         serverId, machineId, accountId: binding.scope.accountId, role: machine.access?.role,
-        // Exact navigation and Refresh can retry a prior request failure.
-        automatic: requestedTarget !== null || isMachineReachable(binding.scope, machine),
+        automatic: isMachineReachable(binding.scope, machine),
         recent: prioritizeRecent && recentMachineIds.has(machineId),
       }];
     });

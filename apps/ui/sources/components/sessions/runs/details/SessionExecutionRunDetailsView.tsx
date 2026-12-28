@@ -275,6 +275,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const session = props.sessionId === null ? null : storedSession;
     const hasQualifiedSession = props.sessionId === null ? props.workspace !== undefined : explicitServerId === null || session !== null;
     const pendingScopeServerId = explicitServerId ?? session?.serverId;
+    const machine = useExecutionRunMachineName(session, pendingScopeServerId, props.workspace?.machineId);
+    const presence = useMachinePresenceSummary(pendingScopeServerId, machine.machineId);
+    const detachedMachineOffline = props.sessionId === null && presence.presenceOnline === false;
     const presented = useLayoutPresentationActive();
     useSessionRealtimeTranscriptConsumer(presented && hasQualifiedSession ? props.sessionId : null, pendingScopeServerId);
     const pendingScopeResolution = useServerCredentialAccountScopeResolution(pendingScopeServerId);
@@ -290,8 +293,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const detachedPromptTarget = React.useMemo((): ExecutionRunPromptResponseTarget => ({
         executionRunId: props.runId,
         pendingRequestIds: NO_PENDING_RUN_RESPONSES,
-        respond: actionReady ? respondToRunPrompt : undefined,
-    }), [props.runId, actionReady, respondToRunPrompt]);
+        respond: actionReady && !detachedMachineOffline ? respondToRunPrompt : undefined,
+    }), [props.runId, actionReady, detachedMachineOffline, respondToRunPrompt]);
     const [state, setState] = React.useState<LoadState>({ status: 'loading' });
     const [daemonProcessLine, setDaemonProcessLine] = React.useState<string | null>(null);
     const [stopFailure, setStopFailure] = React.useState<Readonly<{ message: string; diagnostic: string | null }> | null>(null);
@@ -363,6 +366,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
 
     const load = React.useCallback(async () => {
         loadControllerRef.current?.abort();
+        // Presence changes re-enter this same loader when the computer returns.
+        if (detachedMachineOffline) return;
         const controller = new AbortController();
         loadControllerRef.current = controller;
         const generation = loadGenerationRef.current + 1;
@@ -487,7 +492,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             ...(props.sessionId === null ? { permissionOffers: result.permissionOffers, questionOffers: result.questionOffers } : {}),
             source: 'session_rpc',
         });
-    }, [workspaceRunExecuteAction, runOperation, explicitServerId, hasQualifiedSession, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readTranscript]);
+    }, [workspaceRunExecuteAction, runOperation, explicitServerId, hasQualifiedSession, detachedMachineOffline, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readTranscript]);
 
     const lastAutomaticLoad = React.useRef<{
         load: typeof load;
@@ -749,7 +754,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             return null;
         }
     }, [state, structuredMeta, unfinishedAnswer]);
-    const canMutateRunViaSessionRpc = state.status === 'loaded' && state.source === 'session_rpc';
+    const canMutateRunViaSessionRpc = !detachedMachineOffline && state.status === 'loaded' && state.source === 'session_rpc';
     // The run's own interaction projection is the only authority here. A transcript or
     // daemon fallback has no live retained controller behind it, so it stays readable
     // and cannot paint a composer, and a bounded job never acquires one by looking
@@ -823,8 +828,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     // The setup notice names the question; the Run status names who it waits for.
     const attention = setupWait === 'you' ? resolveSessionAgentActivityAttention(['user_action'])
         : props.sessionId === null ? undefined : runAttention;
-    const machine = useExecutionRunMachineName(session, pendingScopeServerId, props.workspace?.machineId);
-    const presence = useMachinePresenceSummary(pendingScopeServerId, machine.machineId);
     const machineReachable = presence.reachability === 'unknown' ? undefined : presence.reachability === 'reachable';
     const runStatus = state.status === 'loaded'
         ? resolveExecutionRunStatusPresentation(state.run, machineReachable, setupWait, attention).label : null;
@@ -1219,7 +1222,16 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             ) : null}
         </View>
     );
-    const content = state.status === 'loading' || state.status === 'loaded' && loadedRunAddressRef.current !== runAddressKey ? (
+    const hasLoadedRun = state.status === 'loaded' && loadedRunAddressRef.current === runAddressKey;
+    const content = detachedMachineOffline && !hasLoadedRun && state.status !== 'gone' ? (
+        <SurfaceStateCard
+            testID="session-run-details-offline"
+            kind="unavailable"
+            iconName="desktop"
+            title={t('session.machineOfflineNoticeTitle')}
+            reason={machine.name}
+        />
+    ) : state.status === 'loading' || state.status === 'loaded' && !hasLoadedRun ? (
         // A named wait (agents lab ST "opening"): what is opening and where it is read from. The
         // sized loading card narrates "Still waiting · N s" by itself once the wait runs long.
         <SurfaceStateCard
