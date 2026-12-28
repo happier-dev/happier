@@ -1308,33 +1308,79 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             '<label>New recipient <input id="to" value="new@example.test"></label>');
         let answerNumber = 0;
         let providerAnswer: string | undefined;
+        let local: ReturnType<typeof beginLocalVoiceSpokenDecisionLedger> | undefined;
 
-        async function answer(...actions: ReturnType<typeof action>[]) {
+        afterEach(() => {
+            local?.dispose();
+            local = undefined;
+        });
+
+        async function answer(...actions: { t: string; args: Record<string, unknown> }[]) {
             if (engine === 'realtime') {
                 const results = await draft.tools(actions);
                 providerAnswer = draft.modelDelivery();
                 return results.map(result => result.output ?? { ok: false, errorCode: result.errorCode });
             }
-            const local = beginLocalVoiceSpokenDecisionLedger();
+            const ledger = (local ??= beginLocalVoiceSpokenDecisionLedger()).ledger;
             const id = `draft-answer-${++answerNumber}`;
             const sendTurn = vi.fn<Parameters<typeof runVoiceAgentTurnWithTools>[0]['voiceAgentSessions']['sendTurn']>();
             sendTurn.mockResolvedValueOnce({ assistantText: '', actions: actions.map((call, index) =>
                 attachVoiceAgentActionEffectId(call, `${id}-${index}`)) }).mockResolvedValue({ assistantText: '' });
-            try {
-                const result = await runVoiceAgentTurnWithTools({
-                    sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, userText: 'Work in this draft', durableLocalId: id,
-                    voiceAgentSessions: { sendTurn },
-                });
-                providerAnswer = sendTurn.mock.calls[1]?.[1];
-                return result.toolResultBatches[0]?.map(entry => entry.result);
-            } finally {
-                local.dispose();
-            }
+            const result = await runVoiceAgentTurnWithTools({
+                sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, userText: 'Work in this draft', durableLocalId: id,
+                voiceAgentSessions: { sendTurn },
+                onAssistantTurn: () => ledger.markReadoutFinished(),
+            });
+            providerAnswer = sendTurn.mock.calls[1]?.[1];
+            return result.toolResultBatches[0]?.map(entry => entry.result);
         }
 
         function commitOnNavigate() {
             draft.page.beforeReply(method => method === 'Page.navigate' ? replacePage() : undefined);
         }
+
+        it.each(['approve', 'reject', 'navigate', 'take over'] as const)('reports the rest of the answer when the form review ends by %s', async decision => {
+            allowSpokenApproval(true);
+            const finish = fill('#subject', 'Follow-up');
+            const prefix = 'nora@example.test';
+            const send = action('browser.automation.click', { reviewedClick: { locator: '#send', field: { locator: '#to', value: prefix } } });
+            const result = await answer(fill('#to', prefix), send, finish);
+            expect(result).toMatchObject([
+                { ok: true },
+                { ok: true },
+                { ok: false, errorCode: 'tool_cancelled' },
+            ]);
+            expect(providerAnswer).toContain('tool_cancelled');
+            expect(value('#to')).toBe(prefix);
+            expect(value('#subject')).toBe('');
+            expect(draft.sent).toEqual([]);
+            const review = draft.work.read()?.review;
+            expect(review?.id).toBeTruthy();
+            if (engine === 'realtime') draft.readOut();
+            if (decision === 'navigate') {
+                await replacePage();
+                draft.shows({ title: 'Replacement', currentUrl: destination });
+            } else if (decision === 'take over') {
+                await draft.feature.controlSharedWork('take_over');
+            }
+            if (decision === 'approve') draft.site.respond = () => {
+                document.body.insertAdjacentHTML('beforeend', '<p role="status">Message sent</p>');
+            };
+            await draft.personSpeaks();
+            await answer({ t: 'action_execute', args: { actionId: 'approval.request.decide',
+                input: { artifactId: review!.id, decision: decision === 'reject' ? 'reject' : 'approve' },
+            } });
+            const writes = () => draft.machine.getTimeline(draft.page).entries.filter(entry => entry.actionKind === 'setValue');
+            expect(writes()).toHaveLength(1);
+            expect(draft.sent).toEqual(decision === 'approve' ? [prefix] : []);
+            if (decision === 'approve') {
+                expect(value('#subject')).toBe('');
+                expect(await answer(finish)).toMatchObject([{ ok: true }]);
+                expect(value('#subject')).toBe('Follow-up');
+                expect(writes()).toHaveLength(2);
+                expect(draft.sent).toEqual([prefix]);
+            }
+        });
 
         it('returns the look at the new page and leaves its edits for the next answer', async () => {
             commitOnNavigate();
