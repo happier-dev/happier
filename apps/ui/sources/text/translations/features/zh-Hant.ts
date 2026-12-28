@@ -19723,7 +19723,7 @@ const shareSheetTranslations = { 'zh-Hant': {
             title: '誰可以使用',
             levels: { canUse: "讓他們使用", giveValue: "給他們值" },
             help: { use: '他們的代理透過保存它的機器使用它，不會拿到值', value: '他們也可以複製該值；移除存取權限不會刪除副本' },
-            description: "新增一個團隊。其成員的代理可以立即使用。",
+            description: "新增一個團隊。如果由你管理，其成員的代理可以立即使用；否則由團隊管理員選擇誰可以使用。",
             searchPlaceholder: '新增團隊',
             reasons: { choosePlacement: "選擇透過哪台機器使用。", adminChooses: "由團隊管理員選擇團隊中誰可以使用。", alreadyShared: "已與此團隊共用。", openShared: "開啟", sourceUnavailable: "此團隊暫時無法接收此憑證。" },
         },

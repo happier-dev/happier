@@ -244,7 +244,7 @@ export const shareSheetTranslationsEnglish = { en: {
             title: 'Who can use it',
             levels: { canUse: 'Let them use it', giveValue: 'Give them the value' },
             help: { use: 'their agents use it through the machine that holds it; they don’t get the value', value: 'they can also copy the value; removing access doesn’t erase copies' },
-            description: 'Add a Team. Its members\' agents can use it right away.',
+            description: 'Add a Team. If you manage it, its members\' agents can use it right away. Otherwise a Team admin chooses who can use it.',
             searchPlaceholder: 'Add a Team',
             reasons: { choosePlacement: 'Choose the machine its use runs through.', adminChooses: 'A Team admin chooses who in the Team can use it.', alreadyShared: 'Already shared with this Team.', openShared: 'Open', sourceUnavailable: 'This Team can\'t take this credential right now.' },
         },

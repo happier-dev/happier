@@ -19899,7 +19899,7 @@ const shareSheetTranslations = { fr: {
             title: 'Qui peut l’utiliser',
             levels: { canUse: "Les laisser l’utiliser", giveValue: "Leur donner la valeur" },
             help: { use: 'leurs agents l’utilisent via la machine qui le conserve ; ils ne reçoivent pas la valeur', value: 'ils peuvent aussi copier la valeur ; retirer l’accès n’efface pas les copies' },
-            description: "Ajoute une équipe. Les agents de ses membres peuvent l’utiliser tout de suite.",
+            description: "Ajoute une équipe. Si tu la gères, les agents de ses membres peuvent l’utiliser tout de suite. Sinon, un de ses admins choisit qui peut l’utiliser.",
             searchPlaceholder: 'Ajouter une équipe',
             reasons: { choosePlacement: "Choisis la machine par laquelle passe l’usage.", adminChooses: "Un admin de l’équipe choisit qui dans l’équipe peut l’utiliser.", alreadyShared: "Déjà partagé avec cette équipe.", openShared: "Ouvrir", sourceUnavailable: "Cette équipe ne peut pas recevoir cet identifiant pour l’instant." },
         },
