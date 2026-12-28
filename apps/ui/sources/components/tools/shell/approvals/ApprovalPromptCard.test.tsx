@@ -1224,6 +1224,19 @@ describe('ApprovalPromptCard', () => {
         });
     });
 
+    it('offers the Session owner Ask again by default for a non-Browser approval', async () => {
+        storage.setState({ sessions: { 'session-1': createSessionFixture({
+            id: 'session-1', serverId: homeId, access: createSessionAccessFixture('owner'),
+        }) } });
+        const screen = await renderCard(approvalRequest(), { chrome: 'inline' });
+        try {
+            expect(screen.findByTestId('approvals.session-consent:ask')?.props.accessibilityState?.checked).toBe(true);
+            expect(screen.findByTestId('approvals.session-consent:always')?.props.accessibilityState?.checked).toBe(false);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     describe('an Agent asking for the Browser', () => {
         const openPage = (over: Partial<ApprovalRequestV1 & Pick<ApprovalRequestV2, 'actionId'>> = {}) => ({
             ...approvalRequest(),
@@ -1692,6 +1705,9 @@ describe('ApprovalPromptCard', () => {
     });
 
     it.each(['open', 'failed', 'detached UI'] as const)('renders a contributed Action approval for %s', async (scenario) => {
+        storage.setState({ sessions: { 'session-1': createSessionFixture({
+            id: 'session-1', serverId: homeId, access: createSessionAccessFixture('owner'),
+        }) } });
         const status = scenario === 'failed' ? 'failed' : 'open';
         const approval = TargetActionApprovalRequestV1Schema.parse({
             v: 1, kind: 'plugin_target_action', status, createdAtMs: 1, updatedAtMs: 1,
@@ -1718,7 +1734,7 @@ describe('ApprovalPromptCard', () => {
             artifact={{ id: 'target-approval', header: { title: approval.summary, kind: 'target_action_approval.v1',
                 approvalStatus: status, sessionId: 'session-1', serverId: homeId } }}
             approval={approval} sessionId="session-1" canApprove chrome="inline"
-        />, createApprovalTestSource());
+        />, { ...createApprovalTestSource(), serverId: homeId });
         expect(screen.findByTestId('approval-prompt-card')).toBeTruthy();
         // The card says what the press does, in the author's words, never the Action's id; a failure says that it failed.
         for (const asked of ['Update this lead’s stage?', 'The lead moves in your pipeline.']) {
@@ -1726,6 +1742,11 @@ describe('ApprovalPromptCard', () => {
         }
         if (status === 'failed') expect(screen.getTextContent()).toContain('approvals.failureNamed');
         expect(screen.getTextContent()).not.toContain('dev.leads-fixture/actions/update-stage');
+        if (scenario === 'open') {
+            expect(screen.findByTestId('approvals.session-consent:ask')?.props.accessibilityState?.checked).toBe(true);
+        } else {
+            expect(screen.findByTestId('approvals.session-consent')).toBeNull();
+        }
         if (scenario === 'detached UI') {
             expect(screen.findByTestId('approval-prompt-approve')).toBeNull();
             expect(screen.getTextContent()).toContain('approvals.cannotRun');

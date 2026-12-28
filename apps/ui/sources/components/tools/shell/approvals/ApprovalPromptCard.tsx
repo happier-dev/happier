@@ -3,7 +3,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { resolveHref } from 'expo-router/build/link/href';
 import type { ApprovalRequest, ApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { allowsBrowserStepsV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { useTargetActionApprovalPresentation } from '@/components/approvals/useTargetActionApprovalPresentation';
@@ -279,6 +279,15 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const automaticChecks = readApprovalAutomaticChecksForRequest(props.approval);
     const question = readApprovalQuestionKey(props.artifact.id, automaticChecks);
     const decisionRecorded = recordedQuestion === question;
+    const askingSessionId = readApprovalAskingSessionIdV1(props.approval) ?? props.sessionId;
+    const ownsAskingSession = useSessionOwnedByViewer(askingSessionId, approvalHome.serverId);
+    const sessionConsentChoice = useApprovalRequestSessionConsentChoice({
+        artifactId: props.artifact.id,
+        request: props.approval,
+        serverId: approvalHome.serverId,
+        askingSessionId,
+        viewerOwnsSession: ownsAskingSession,
+    });
     const failure = React.useMemo(() => {
         const execution = readApprovalExecutionFailure(props.approval);
         if (!execution) return null;
@@ -299,19 +308,22 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
         let settledOnCard = false;
         try {
             setIsDeciding(true);
-            if (!await decide(decision, { onExecution: execution => {
+            let consentSave: Promise<void> | null = null;
+            const ok = await decide(decision, { onExecution: execution => {
                 settledOnCard = execution !== null;
+                consentSave = saveConsentWithAnswer(sessionConsentChoice, decision, execution);
                 setRecordedQuestion(question);
-            } })) {
+            } });
+            if (!ok) {
                 Modal.alert(t('common.error'), t('approvals.decisionError'));
-            }
+            } else await consentSave;
         } catch (error) {
             // Home could not answer: the approval stays saved, and the same press can be given again.
             if (!settledOnCard) alertApprovalFailure(error, undefined, decision === 'approve' ? () => { void onDecision('approve'); } : undefined);
         } finally {
             setIsDeciding(false);
         }
-    }, [accessDisabled, approvalRouteUnavailable, requesterDecision.withheld, decide, isDeciding, question, cannotRun, computerDeleted]);
+    }, [accessDisabled, approvalRouteUnavailable, requesterDecision.withheld, decide, isDeciding, question, cannotRun, computerDeleted, sessionConsentChoice]);
     const consentWithDecision = checks.decision?.kind === 'consent' && !decisionRecorded && !requesterDecision.withheld;
     const checksCard = automaticChecks ? (
         <ApprovalAutomaticChecks checks={automaticChecks} actionTitle={title} serverId={approvalHome.serverId}
@@ -389,6 +401,10 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
             {computerNotice || cannotRun ? <Text style={styles.previewText}>{computerNotice?.text ?? cannotRun}</Text> : approvalRouteUnavailable ? (
                 <Text style={styles.previewText}>{t('actionConfirmations.homeUnavailable')}</Text>
             ) : null}
+            <ApprovalSessionConsentRow choice={sessionConsentChoice} onCard
+                open={props.approval.status === 'open' && !decisionRecorded && !decisionDisabled && !computerDeleted && !cannotRun}
+                agentLabel={describeApprovalAgent(props.approval.createdBy.agentId)} actionTitle={target.actionTitle ?? title}
+                disabled={isDeciding} />
         </ApprovalPromptChrome>
     );
 }
@@ -521,13 +537,11 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const automaticChecks = readApprovalAutomaticChecksForRequest(props.approval.v === 2 ? props.approval : null);
     const question = readApprovalQuestionKey(props.artifact.id, automaticChecks);
     const decisionRecorded = recordedQuestion === question;
-    // One yes to the Browser covers this Session's other steps there, so the card offers that answer where the person
-    // gives it. Any other Action keeps "Next time in this Session" on the approval's page.
     const askingSessionId = readApprovalAskingSessionIdV1(props.approval.v === 2 ? props.approval : null) ?? props.sessionId;
     const ownsAskingSession = useSessionOwnedByViewer(askingSessionId, approvalHome.serverId);
     const sessionConsentChoice = useApprovalRequestSessionConsentChoice({
         artifactId: props.artifact.id,
-        request: allowsBrowserStepsV1(String(props.approval.actionId)) ? props.approval : null,
+        request: props.approval,
         serverId: approvalHome.serverId,
         askingSessionId,
         viewerOwnsSession: ownsAskingSession,
