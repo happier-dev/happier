@@ -241,16 +241,17 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
             }])),
         };
         const effects: string[] = [];
+        let poolReads = 0;
+        const readPool = async () => { poolReads++; return current; };
         const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
             leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => 1_000,
-            loadState: async () => current,
+            loadState: readPool,
             commitSwitch: async ({ toProfileId }) => { effects.push(`select:${toProfileId}`);
                 current = { ...current, activeProfileId: toProfileId, generation: 3, credentialRevision: 'csr_cccccccccccccccccccccc' }; return current; },
             applyGeneration: async ({ activeProfileId }) => { effects.push(`apply:${activeProfileId}`); return { ok: true, mode: 'hot_apply' }; },
         });
         const recover = () => handleConnectedServiceRuntimeAuthFailureForSession({ getChildren: () => [tracked],
             sessionId: tracked.happySessionId, switchesThisTurn: 0, switchCoordinator: coordinatorAvailable ? coordinator : null, recoveryInvocationSource,
-            readRuntimeAuthFailurePoolCurrentProfile: async () => current.activeProfileId,
             settleSupersedingRuntimeGroupGeneration: async ({ serviceId, groupId, result }) => {
                 const { activeProfileId, generation, credentialRevision } = result;
                 if (!activeProfileId || !credentialRevision) throw new Error('Expected a complete adopted target');
@@ -306,6 +307,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
             expect(result).toMatchObject({ status: 'switch_attempted', result: { status: 'observed_generation', activeProfileId: 'B', generation: 2 } });
             expect(current).toMatchObject({ activeProfileId: 'B', generation: 2 });
             expect(effects.filter(effect => effect.startsWith('select:'))).toEqual([]);
+            if (kind === 'auth_expired') expect(poolReads).toBe(1);
         } else if (failedProfile === 'A' && recoveryInvocationSource === 'daemon_report') {
             expect(result).toMatchObject({ status: 'recovery_superseded' });
             expect(effects).toEqual([]);

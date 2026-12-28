@@ -151,6 +151,8 @@ type ScopedRuntimeAuthFailure =
       transcriptEvent: ConnectedServiceRuntimeAuthRecoveryTranscriptEventV1;
     }>;
 
+type RuntimeAuthReplacementGeneration = Extract<ConnectedServiceAuthGroupSwitchResult, { status: 'observed_generation' }>;
+
 export type RuntimeAuthFailureSourceAuthorization =
   | ScopedRuntimeAuthFailure
   | Readonly<{ status: 'not_applicable'; reason: 'no_connected_service_binding' }>
@@ -162,6 +164,7 @@ export type RuntimeAuthFailureSourceAuthorization =
       sourceBinding?: RuntimeAuthFailureSourceBinding;
       /** Current binding authorizes pool routing, not attribution of the failed turn. */
       sourceAttribution?: 'unattributed';
+      replacementGeneration?: RuntimeAuthReplacementGeneration;
       pinnedTeamPool?: Readonly<{
         selection: PinnedTeamPoolRecoverySelection;
         sourceMetadata: Record<string, unknown>;
@@ -229,9 +232,9 @@ function runtimeAuthRegistrationUnavailable(): Error {
 }
 
 type OrdinaryRuntimeAuthSourceResolvers = Readonly<{
-  readRuntimeAuthFailurePoolCurrentProfile?: (input: Readonly<{
-    sessionId: string; serviceId: ConnectedAccountServiceKey; groupId: string;
-  }>) => Promise<string | null>;
+  resolveRuntimeAuthFailurePoolCoordinator?: (input: Readonly<{
+    sessionId: string; serviceId: ConnectedAccountServiceKey;
+  }>) => Promise<SwitchCoordinatorLike | null>;
   resolveInactiveSession?: (input: Readonly<{ sessionId: string }>) => Promise<InactiveRuntimeAuthSession | null>;
   resolveRegisteredRuntimeAuthFailureSource?: RegisteredRuntimeAuthFailureSourceBindingResolver | null;
   resolveCurrentRuntimeAuthFailureSource?: RuntimeAuthFailureSourceBindingResolver | null;
@@ -408,10 +411,15 @@ async function authorizeOrdinaryRuntimeAuthFailureSource(
       && classification.profileId && classification.groupId) {
       // Only a move away from the refused sign-in can settle it before the
       // process is registered again. The outbox retains a refusal on the current sign-in.
-      const currentProfile = await input.readRuntimeAuthFailurePoolCurrentProfile?.({
-        sessionId: input.sessionId, serviceId: classification.serviceId, groupId: classification.groupId,
+      const coordinator = await input.resolveRuntimeAuthFailurePoolCoordinator?.({
+        sessionId: input.sessionId, serviceId: classification.serviceId,
       });
-      if (!currentProfile || currentProfile === classification.profileId) throw runtimeAuthRegistrationUnavailable();
+      const replacementGeneration = await coordinator?.observeCurrentGenerationForRecovery?.({
+        serviceId: classification.serviceId, groupId: classification.groupId,
+        observedProfileId: classification.profileId, replacementOnly: true,
+      });
+      if (replacementGeneration?.status !== 'observed_generation') throw runtimeAuthRegistrationUnavailable();
+      return { status: 'authorized', tracked, inactive, replacementGeneration } as const;
     }
     return { status: 'authorized', tracked, inactive } as const;
   };
@@ -939,34 +947,35 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
   emitSessionEvent?: ((sessionId: string, event: unknown) => void | Promise<void>) | null;
   switchCoordinator: SwitchCoordinatorLike | null;
   authorizedSource?: RuntimeAuthFailureSourceBinding | null;
-  replacementOnly?: true;
+  replacementGeneration?: RuntimeAuthReplacementGeneration;
   settleSupersedingRuntimeGroupGeneration?: RuntimeAuthSupersedingGenerationSettlement | null;
   continueAfterRuntimeAuthSwitch?: RuntimeAuthSwitchContinuation | null;
 }>): Promise<Readonly<{ status: 'switch_attempted'; result: ConnectedServiceAuthGroupSwitchResult }>
   | Readonly<{ status: 'switch_coordinator_unavailable'; blocker: 'CLI has no connected-service auth-group load/commit API in this branch.' }>> {
-  if (!input.switchCoordinator?.observeCurrentGenerationForRecovery) {
-    return { status: 'switch_coordinator_unavailable', blocker: 'CLI has no connected-service auth-group load/commit API in this branch.' };
+  let result: ConnectedServiceAuthGroupSwitchResult | undefined = input.replacementGeneration;
+  if (!result) {
+    if (!input.switchCoordinator?.observeCurrentGenerationForRecovery) {
+      return { status: 'switch_coordinator_unavailable', blocker: 'CLI has no connected-service auth-group load/commit API in this branch.' };
+    }
+    const sessionModelId = input.classification.kind === 'usage_limit' ? readSessionModelId(input.tracked, input.inactive) : null;
+    const modelId = sessionModelId ?? (input.classification.quotaScope === 'model' ? input.classification.providerLimitId : null);
+    result = await input.switchCoordinator.observeCurrentGenerationForRecovery({
+      serviceId: input.selection.serviceId, groupId: input.selection.groupId,
+      observedProfileId: normalizeNullableProfileId(input.classification.profileId),
+      ...(modelId ? { modelId } : {}),
+      // Provider capacity/throttle is not evidence against the failed account.
+      ...((input.classification.kind === 'capacity' || input.classification.kind === 'temporary_throttle')
+        && input.classification.quotaScope === 'provider' ? {} : { failure: {
+          reason: input.classification.kind, retryAfterMs: input.classification.retryAfterMs,
+          resetsAtMs: input.classification.resetsAtMs, limitCategory: input.classification.limitCategory,
+          replayedFailureObservedAtMs: input.classification.replayedFailureObservedAtMs,
+          usageLimitRecoveryStartedAtMs: input.classification.usageLimitRecoveryStartedAtMs,
+          allowUnprovenUsageLimitRetry: input.classification.allowUnprovenUsageLimitRetry,
+          quotaScope: input.classification.quotaScope, providerLimitId: input.classification.providerLimitId,
+          planType: input.classification.planType,
+        } }),
+    });
   }
-  const sessionModelId = input.classification.kind === 'usage_limit' ? readSessionModelId(input.tracked, input.inactive) : null;
-  const modelId = sessionModelId ?? (input.classification.quotaScope === 'model' ? input.classification.providerLimitId : null);
-  let result = await input.switchCoordinator.observeCurrentGenerationForRecovery({
-    serviceId: input.selection.serviceId, groupId: input.selection.groupId,
-    observedProfileId: normalizeNullableProfileId(input.classification.profileId),
-    ...(modelId ? { modelId } : {}),
-    ...(input.replacementOnly ? { replacementOnly: true as const } : {}),
-    // Provider capacity/throttle is not evidence against the failed account.
-    ...((input.classification.kind === 'capacity' || input.classification.kind === 'temporary_throttle')
-      && input.classification.quotaScope === 'provider' ? {} : { failure: {
-        reason: input.classification.kind, retryAfterMs: input.classification.retryAfterMs,
-        resetsAtMs: input.classification.resetsAtMs, limitCategory: input.classification.limitCategory,
-        replayedFailureObservedAtMs: input.classification.replayedFailureObservedAtMs,
-        usageLimitRecoveryStartedAtMs: input.classification.usageLimitRecoveryStartedAtMs,
-        allowUnprovenUsageLimitRetry: input.classification.allowUnprovenUsageLimitRetry,
-        quotaScope: input.classification.quotaScope, providerLimitId: input.classification.providerLimitId,
-        planType: input.classification.planType,
-      } }),
-  });
-  if (input.replacementOnly && result.status === 'stale_context') throw runtimeAuthRegistrationUnavailable();
   if (result.status === 'observed_generation') {
     const source = input.authorizedSource;
     const adopted = source?.serviceId === input.selection.serviceId && source.groupId === input.selection.groupId
@@ -1053,6 +1062,7 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
   }
   const sourceAuthorization = input.sourceAuthorization ?? await authorizeConnectedServiceRuntimeAuthFailureSource({
     ...input,
+    resolveRuntimeAuthFailurePoolCoordinator: async () => input.switchCoordinator,
   });
   if (sourceAuthorization.status === 'recovery_superseded' && 'adoptedTarget' in sourceAuthorization) {
     const sourceBinding = sourceAuthorization.adoptedTarget.sourceBinding;
@@ -1212,14 +1222,12 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
     });
   }
 
-  const signInReplacementOnly = groupSelection && !authorizedBinding && !input.requestedSwitch
-    && input.readRuntimeAuthFailurePoolCurrentProfile && tracked && classification.kind === 'auth_expired'
-    && classification.profileId && classification.groupId === groupSelection.groupId;
-  if (groupSelection && !authorizedBinding && (signInReplacementOnly
+  const { replacementGeneration } = sourceAuthorization;
+  if (groupSelection && !authorizedBinding && (replacementGeneration
     || (input.recoveryInvocationSource === 'scheduler_retry'
       && isRuntimeFailureForInactiveProfile({ selection: groupSelection, classification })))) {
     return await continueRuntimeAuthRecoveryOnCurrentGroup({ tracked, inactive, sessionId: input.sessionId, selection: groupSelection, classification,
-      ...(signInReplacementOnly ? { replacementOnly: true } : {}),
+      replacementGeneration,
       switchCoordinator: input.switchCoordinator, emitSessionEvent: input.emitSessionEvent,
       settleSupersedingRuntimeGroupGeneration: input.settleSupersedingRuntimeGroupGeneration,
       continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch });
