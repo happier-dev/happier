@@ -42,7 +42,7 @@ export function createPrivateWorkspaceSyncSourceSeedPreparation(request: Readonl
     const context = request.getTargetPhaseContext();
     const seedRequest = {
       t: 'workspace_sync_seed_v1' as const, operationId: seed.operationId, sourceWorkspaceRefId: seed.sourceWorkspaceRefId,
-      targetMachineId: request.targetMachineId, contentPolicy: seed.contentPolicy,
+      targetMachineId: request.targetMachineId, seedRequestKey: seed.seedRequestKey, contentPolicy: seed.contentPolicy,
       ...(seed.exclusionCandidates ? { exclusionCandidates: seed.exclusionCandidates } : {}),
     };
     const isHandoffSourceRoot = context?.workspaceSyncSourceWriterTargetRouting === undefined

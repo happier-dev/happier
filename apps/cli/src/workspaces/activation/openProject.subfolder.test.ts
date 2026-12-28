@@ -283,7 +283,7 @@ describe('openProject with a subfolder the repository lacks', () => {
               installed = { ...installed, workspaceRefs: misplacedRefs };
             }
             await target.prepareBootstrapHere({ v: 1, bootstrapOperationId: operationId, targetWorkspaceRefId: qualifiedId,
-              endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true,
+              endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
               targetBootstrap: 'materialize_from_source_workspace',
               owner: { kind: 'copy_once', operation: { v: 1, operationId, controllerMachineId: 'source',
                 alphaWorkspaceRefId: checkout.workspaceId, betaWorkspaceRefId: qualifiedId, contentPolicy } },

@@ -22,6 +22,8 @@ import type { WorkspaceRootOwnershipHandle, WorkspaceRootOwnershipManager } from
 import { getPathRemainderWithinBase } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 import { resolveWorkspaceSyncRelationshipEndpointRoles } from './workspaceSyncRelationshipEndpoints';
 import { probeScmExecutableAvailable } from '@/scm/runtime';
+import { secretEquals } from '@/utils/crypto/secretEquals';
+import { createWorkspaceSyncSeedRequestKey } from './workspaceSyncTypes';
 import type { ManagedWorkspaceSync, WorkspaceSyncCopySourceRequester, ReadWorkspaceSyncFileResultV1, ReadWorkspaceSyncFileV1, WorkspaceContentPolicyV1, WorkspaceSyncConflictPageRequestV1, WorkspaceSyncConflictPageV1, WorkspaceSyncCopyOnceV1, WorkspaceSyncFlushExpectation, WorkspaceSyncRelationshipPreparation, WorkspaceSyncRelationshipV1, WorkspaceSyncSourceRootLoan, WorkspaceSyncSourceSeedEndpoints, WorkspaceSyncStatusV1 } from './workspaceSyncTypes';
 import { observeWorkspaceSyncEntryAtRoot, readWorkspaceSyncFileAtRoot } from './workspaceSyncFileRead';
 import { assertWorkspaceSyncStatusClean, isWorkspaceSyncStatusClean } from './workspaceSyncPreparation';
@@ -136,7 +138,7 @@ export type WorkspaceSyncControllerOptions = Readonly<{
   rootOwnershipManager: WorkspaceRootOwnershipManager;
   resolveRelationshipDefinition?(relationshipId: string): WorkspaceSyncRelationshipV1 | null | Promise<WorkspaceSyncRelationshipV1 | null>;
   prepareRelationshipTarget?(definition: WorkspaceSyncRelationshipV1, signal?: AbortSignal, preparation?: WorkspaceSyncRelationshipPreparation,
-    admitted?: WorkspaceSyncFlushExpectation): Promise<Readonly<{
+    admitted?: WorkspaceSyncFlushExpectation, seedRequestKey?: string): Promise<Readonly<{
     /** Borrowed custody; its bootstrap/target authority remains the release owner. */
     ownershipHandles?: readonly WorkspaceRootOwnershipHandle[];
   }> | void>;
@@ -425,6 +427,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     operation: WorkspaceSyncRelationshipV1 | WorkspaceSyncCopyOnceV1;
     ownershipHandles: readonly WorkspaceRootOwnershipHandle[];
     endpoints: WorkspaceSyncSourceSeedEndpoints;
+    seedRequestKey: string;
   }>>();
   private readonly queues = new Map<string, { task: Promise<unknown>; material: boolean; transfer: {
     admission?: Promise<void>;
@@ -1228,8 +1231,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       if (needsOwnership) {
         sourceHandles = await this.acquireSourceRoots(valid, signal);
       }
-      const targetPreparation = await this.withSourceSeedAuthorization(valid, sourceHandles, async () => (
-        await this.prepareTarget(valid, signal, preparation, this.queues.get(valid.relationshipId)?.transfer.preparation)
+      const targetPreparation = await this.withSourceSeedAuthorization(valid, sourceHandles, async seedRequestKey => (
+        await this.prepareTarget(valid, signal, preparation, this.queues.get(valid.relationshipId)?.transfer.preparation, seedRequestKey)
       ));
       const carriedHandles = [...sourceHandles, ...(targetPreparation?.ownershipHandles ?? [])];
       if (needsOwnership) {
@@ -2638,6 +2641,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       operationId: string;
       sourceWorkspaceRefId: string;
       targetMachineId: string;
+      seedRequestKey: string;
       contentPolicy: WorkspaceContentPolicyV1;
       /** The guest custody of a link's managed source; a copy brings its own with the authorization. */
       managedSource?: WorkspaceSyncSourceSeedEndpoints['managedSource'];
@@ -2647,6 +2651,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     const authorization = this.sourceSeedAuthorizations.get(request.operationId);
     if (!authorization) {
       throw Object.assign(new Error('Workspace sync source seed operation is not active'), { code: 'relationship_not_ready' });
+    }
+    if (!secretEquals(request.seedRequestKey, authorization.seedRequestKey)) {
+      throw Object.assign(new Error('Workspace sync source seed request does not match the active operation'), { code: 'target_unavailable' });
     }
     const { operation } = authorization;
     if (!areContentPoliciesEqual(operation.contentPolicy, request.contentPolicy)) {
@@ -2712,7 +2719,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   async withSourceSeedAuthorization<T>(
     operation: WorkspaceSyncRelationshipV1 | WorkspaceSyncCopyOnceV1,
     ownershipHandles: readonly WorkspaceRootOwnershipHandle[],
-    action: () => Promise<T>,
+    action: (seedRequestKey: string) => Promise<T>,
     endpoints: WorkspaceSyncSourceSeedEndpoints = {},
   ): Promise<T> {
     const operationId = 'relationshipId' in operation ? operation.relationshipId : operation.operationId;
@@ -2737,7 +2744,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       throw Object.assign(new Error('Workspace sync managed source does not match the active copy'), { code: 'workspace_machine_not_enrolled' });
     }
     let onCopyStarted = endpoints.onCopyStarted;
-    this.sourceSeedAuthorizations.set(operationId, { operation, ownershipHandles, endpoints: {
+    const seedRequestKey = createWorkspaceSyncSeedRequestKey();
+    this.sourceSeedAuthorizations.set(operationId, { operation, ownershipHandles, seedRequestKey, endpoints: {
       ...(source ? { acceptedSource: source } : {}),
       ...(target ? { acceptedTarget: target } : {}),
       ...(onCopyStarted ? { onCopyStarted: () => {
@@ -2749,7 +2757,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     } });
     this.notifyActivity();
     try {
-      return await action();
+      return await action(seedRequestKey);
     } finally {
       this.sourceSeedAuthorizations.delete(operationId);
       this.notifyActivity();

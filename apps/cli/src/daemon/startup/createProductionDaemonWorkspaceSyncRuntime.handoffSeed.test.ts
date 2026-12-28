@@ -147,6 +147,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime session.handoff seed transp
       operationId: 'handoff-op',
       sourceMachineId: 'source-machine',
       sourceWorkspaceRefId: 'source-ref',
+      seedRequestKey: 'a'.repeat(64),
       canonicalRoot: '/guest/repo',
       contentPolicy,
       materializationReceiptPath: join(dir, 'receipt.json'),
@@ -159,6 +160,9 @@ describe('createProductionDaemonWorkspaceSyncRuntime session.handoff seed transp
     expect(capturedDeps).toBeDefined();
     await capturedDeps!.bootstrap!.materializeRemoteSeed!(seedRequest);
     expect(callWorkspaceSeedExport).toHaveBeenCalledTimes(1);
+    // The value from the prepare comes back with the request for the files.
+    expect(callWorkspaceSeedExport).toHaveBeenCalledWith(expect.objectContaining({
+      request: expect.objectContaining({ operationId: 'handoff-op', seedRequestKey: seedRequest.seedRequestKey }) }), expect.anything());
     expect(callMachineRpc).not.toHaveBeenCalled();
 
     // Without callWorkspaceSeedExport, signed session.handoff must fail closed rather than calling un-routed callMachineRpc.

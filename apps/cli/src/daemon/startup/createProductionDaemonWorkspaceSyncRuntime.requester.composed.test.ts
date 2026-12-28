@@ -225,7 +225,7 @@ it.each(['Project files', 'Session move'] as const)(
         targetMachineId: destination.machineId, targetRootPath: fixture.targetPath } });
     const request = WorkspaceSyncTargetBootstrapPrepareV1Schema.parse({ v: 1, bootstrapOperationId: operationId,
       targetWorkspaceRefId: fixture.targetRef.id, endpointRole: 'beta', policyDigest: contentPolicy.policyDigest,
-      targetBootstrap: 'use_existing', createIfMissing: !projectFiles, ...(projectFiles
+      targetBootstrap: 'use_existing', createIfMissing: !projectFiles, seedRequestKey: 'a'.repeat(64), ...(projectFiles
         ? { owner: { kind: 'relationship', relationshipId: operationId }, transientRelationship: relationship }
         : { owner: { kind: 'copy_once', operation: copy } }) });
     // The target receives Home-admitted context here. It must prepare and retain
@@ -1947,7 +1947,7 @@ it.skipIf(process.platform !== 'linux').each([
       v: 1, operationId: 'handoff-copy', controllerMachineId: 'member-source',
       alphaWorkspaceRefId: captured.sourceWorkspaceRefId, betaWorkspaceRefId: captured.targetWorkspaceRefId,
       contentPolicy: action.contentPolicy } }, targetWorkspaceRefId: captured.targetWorkspaceRefId,
-    endpointRole: 'beta', policyDigest: action.contentPolicy.policyDigest, createIfMissing: true,
+    endpointRole: 'beta', policyDigest: action.contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
     targetBootstrap: 'use_existing' });
   const prepareRouting = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ ...routing,
     target: { ...routing.target, phase: 'prepare' } });

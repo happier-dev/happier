@@ -171,7 +171,7 @@ it.skipIf(process.platform !== 'linux').each(['empty', 'same_machine', 'local_gi
         ? { kind: 'relationship' as const, relationshipId: 'sync-op' } : { kind: 'copy_once' as const,
         operation: { v: 1 as const, operationId: 'sync-op', controllerMachineId: sourceMachineId, alphaWorkspaceRefId: 'source',
           betaWorkspaceRefId: 'accepted-checkout', contentPolicy } }, targetWorkspaceRefId: 'accepted-checkout', endpointRole: 'beta' as const,
-        policyDigest: contentPolicy.policyDigest, createIfMissing: true,
+        policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
         ...(mode === 'linked_loan' ? { transientRelationship: relationship } : {}),
         targetBootstrap: seed ? 'materialize_from_source_workspace' as const : 'use_existing' as const };
       if (mode === 'remote_git') {

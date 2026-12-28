@@ -383,7 +383,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
           alphaWorkspaceRefId: fixture.sourceRef.id, betaWorkspaceRefId: fixture.targetRef.id, mode: 'keep_both_in_sync',
           contentPolicy: fixture.prepareInput.action.contentPolicy, enabled: true, createdAtMs: 1, updatedAtMs: 1 },
         targetWorkspaceRefId: fixture.targetRef.id, endpointRole: 'beta',
-        policyDigest: fixture.prepareInput.action.contentPolicy.policyDigest, createIfMissing: true,
+        policyDigest: fixture.prepareInput.action.contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
         targetBootstrap: 'materialize_from_source_workspace' } });
     expect(forged).toMatchObject({ errorCode: 'RPC_FORBIDDEN',
       failureCause: { phase: 'rpc.admission.project_input_binding' } });
@@ -400,12 +400,12 @@ describe('bind-child replacement approval at the physical target owner', () => {
       betaWorkspaceRefId: fixture.targetRef.id, contentPolicy: fixture.prepareInput.action.contentPolicy };
     const sourceLoan = await fixture.probeSource();
     if ('kind' in sourceLoan) throw new Error('The source folder must be available for the test copy');
-    const prepared = await fixture.parentManagedWorkspaceSync.withSourceSeedAuthorization(copy, [sourceLoan], async () =>
+    const prepared = await fixture.parentManagedWorkspaceSync.withSourceSeedAuthorization(copy, [sourceLoan], async seedRequestKey =>
       await transport.withInstalledMachine(machineId, () => rpc.handleRequest({ ...request, method: prepareMethod,
         workspaceSyncSourceWriterTargetRouting: prepareRouting,
         params: { v: 1, bootstrapOperationId: operationId, owner: { kind: 'copy_once', operation: copy },
           targetWorkspaceRefId: fixture.targetRef.id, endpointRole: 'beta',
-          policyDigest: fixture.prepareInput.action.contentPolicy.policyDigest, createIfMissing: true,
+          policyDigest: fixture.prepareInput.action.contentPolicy.policyDigest, createIfMissing: true, seedRequestKey,
           targetBootstrap: 'materialize_from_source_workspace' } })),
       { acceptedSource: fixture.sourceRef, acceptedTarget: fixture.targetRef }).finally(() => sourceLoan.release());
     expect(prepared).toMatchObject({ state: 'ready', targetWorkspaceRefId: fixture.targetRef.id,
@@ -663,7 +663,7 @@ describe('bind-child replacement approval at the physical target owner', () => {
           alphaWorkspaceRefId: fixture.sourceRef.id, betaWorkspaceRefId: fixture.targetRef.id, contentPolicy } },
         targetWorkspaceRefId: fixture.targetRef.id, targetMachineId: admission.machineId,
         admittedTarget: { machineId: admission.machineId, rootPath: fixture.targetRef.rootPath },
-        endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true,
+        endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
         targetBootstrap: 'materialize_from_source_workspace',
         ...(lostAcknowledgement ? { signal: workAbort.signal } : {}) }, sourceContext);
       const preparation = prepareTarget();
@@ -887,7 +887,7 @@ describe('private requester finite target bootstrap', () => {
       owner: { kind: 'copy_once' as const, operation: { v: 1 as const, operationId: 'private-target-open', controllerMachineId: 'machine-b',
         alphaWorkspaceRefId: sourceRef.id, betaWorkspaceRefId: targetRef.id, contentPolicy } }, targetMachineId: 'machine-b',
       targetWorkspaceRefId: targetRef.id, endpointRole: 'beta' as const, policyDigest: contentPolicy.policyDigest,
-      createIfMissing: true, targetBootstrap: 'use_existing' as const };
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' as const };
     const prepare: (request: Parameters<typeof authority.prepareBootstrapAtTarget>[0], context?: RpcHandlerContext)
       => ReturnType<typeof authority.prepareBootstrapAtTarget> = authority.prepareBootstrapAtTarget;
     expect(await prepare(request, context)).toMatchObject({ state: 'ready', targetWorkspaceRefId: targetRef.id });
@@ -1799,7 +1799,7 @@ function prepareRequest(overrides: Record<string, unknown> = {}) {
     targetWorkspaceRefId: 'workspace-beta',
     endpointRole: 'beta' as const,
     policyDigest: contentPolicy.policyDigest,
-    createIfMissing: true,
+    createIfMissing: true, seedRequestKey: 'a'.repeat(64),
     targetBootstrap: 'materialize_from_source_workspace' as const,
     ...overrides,
   };
@@ -3791,7 +3791,7 @@ describe('workspace sync target bootstrap authority', () => {
       const restarted = create();
       await expect(restarted.prepareBootstrapHere(copyOncePrepareRequest({
         bootstrapOperationId: 'copy-op-1',
-        createIfMissing: false,
+        createIfMissing: false, seedRequestKey: 'a'.repeat(64),
         targetBootstrap: undefined,
       }))).resolves.toMatchObject({
         bootstrapOperationId: 'copy-op-1',

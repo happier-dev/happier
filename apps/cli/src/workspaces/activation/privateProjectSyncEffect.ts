@@ -98,7 +98,7 @@ export type PrivateProjectSyncNetwork = Pick<WorkspaceSyncTargetAuthorityDepende
   }>>;
   /** Parent owns requester/transport authority; the member owns every file write. */
   prepareSourceSeed(input: Readonly<{ operationId: string; sourceMachineId: string;
-    sourceWorkspaceRefId: string; contentPolicy: WorkspaceContentPolicyV1; exclusionCandidates?: readonly string[]; signal?: AbortSignal }>): Promise<Readonly<{
+    sourceWorkspaceRefId: string; seedRequestKey: string; contentPolicy: WorkspaceContentPolicyV1; exclusionCandidates?: readonly string[]; signal?: AbortSignal }>): Promise<Readonly<{
     transferId: string;
     sizeBytes: number;
     manifestHash: string;
@@ -297,7 +297,7 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
               // The envelope is requested once before any blob. Its signal also
               // stops controller-side reads and carrier staging for this seed.
               const seed = prepared ??= await network.prepareSourceSeed({ operationId: input.operationId, sourceMachineId: input.sourceMachineId,
-                sourceWorkspaceRefId: input.sourceWorkspaceRefId, contentPolicy: input.contentPolicy,
+                sourceWorkspaceRefId: input.sourceWorkspaceRefId, seedRequestKey: input.seedRequestKey, contentPolicy: input.contentPolicy,
                 ...(input.exclusionCandidates ? { exclusionCandidates: input.exclusionCandidates } : {}), signal: request.signal });
               const payloadRequest = request.transferId === input.operationId
                 ? { ...request, expectedSizeBytes: seed.sizeBytes, expectedManifestHash: seed.manifestHash }

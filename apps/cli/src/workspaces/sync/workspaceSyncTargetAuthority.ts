@@ -183,6 +183,7 @@ export type WorkspaceSyncTargetBootstrapAuthorityDependencies = Readonly<{
     operationId: string;
     sourceMachineId: string;
     sourceWorkspaceRefId: string;
+    seedRequestKey: string;
     managedSourceOnController?: true;
     canonicalRoot: string;
     /** Complete bounded selection policy: a seed that drops it loses explicitly included ignored paths. */
@@ -276,7 +277,7 @@ export type WorkspaceSyncTargetAuthority = Readonly<{
   releaseNativeTargetExecution(request: Readonly<{ target: ManagedWorkspaceRefV2 }>): Promise<void>;
   /** Owner-local, non-wire: release every retained handle on daemon shutdown. */
   releaseAllRetainedBootstraps(): Promise<void>;
-  prepareSourceSeedExport(request: Readonly<{ operationId: string; sourceWorkspaceRefId: string; targetMachineId: string; contentPolicy: WorkspaceContentPolicyV1; exclusionCandidates?: readonly string[] }>): Promise<Readonly<{
+  prepareSourceSeedExport(request: Readonly<{ operationId: string; sourceWorkspaceRefId: string; targetMachineId: string; seedRequestKey: string; contentPolicy: WorkspaceContentPolicyV1; exclusionCandidates?: readonly string[] }>): Promise<Readonly<{
     payloadSource: TransferPayloadSource;
     onDemandScope: DirectPeerOnDemandTransferScope;
   }>>;
@@ -375,6 +376,7 @@ export type WorkspaceSyncTargetAuthorityDependencies = Readonly<{
     operationId: string;
     sourceWorkspaceRefId: string;
     targetMachineId: string;
+    seedRequestKey: string;
     contentPolicy: WorkspaceContentPolicyV1;
     exclusionCandidates?: readonly string[];
   }>) => Promise<Readonly<{ payloadSource: TransferPayloadSource; onDemandScope: DirectPeerOnDemandTransferScope }>>;
@@ -3533,6 +3535,7 @@ export function createWorkspaceSyncTargetAuthority(
         operationId: request.operationId,
         sourceWorkspaceRefId: request.sourceWorkspaceRefId,
         targetMachineId: request.targetMachineId,
+        seedRequestKey: request.seedRequestKey,
         contentPolicy: request.contentPolicy,
         ...(request.exclusionCandidates ? { exclusionCandidates: request.exclusionCandidates } : {}),
       });
@@ -4149,6 +4152,7 @@ export function createWorkspaceSyncTargetAuthority(
                 if (!bootstrap.materializeRemoteSeed) throw authorityError('target_bootstrap_offline', 'Workspace sync source seed is unavailable');
                 return await bootstrap.materializeRemoteSeed({
                   ...common, sourceMachineId: owner.sourceMachineId, sourceWorkspaceRefId: owner.sourceWorkspaceRefId,
+                  seedRequestKey: request.seedRequestKey,
                   ...(owner.sourceWorkspace && isManagedWorkspaceRefV2(owner.sourceWorkspace) && owner.sourceMachineId === localMachineId ? { managedSourceOnController: true as const } : {}),
                   ...(admittedContext ? { context: admittedContext } : {}), ...(signal ? { signal } : {}),
                 });
@@ -4339,6 +4343,7 @@ export function createWorkspaceSyncTargetAuthority(
         endpointRole: request.endpointRole,
         policyDigest: request.policyDigest,
         createIfMissing: request.createIfMissing,
+        seedRequestKey: request.seedRequestKey,
         ...(request.targetBootstrap ? { targetBootstrap: request.targetBootstrap } : {}),
         ...(request.replaceRelationshipId ? { replaceRelationshipId: request.replaceRelationshipId } : {}),
         ...(request.targetReplacementApproval

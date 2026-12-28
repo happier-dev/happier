@@ -212,7 +212,7 @@ describe('WorkspaceSyncController', () => {
       v: 1 as const, bootstrapOperationId: relationship.relationshipId,
       owner: { kind: 'relationship' as const, relationshipId: relationship.relationshipId },
       targetWorkspaceRefId: 'b', targetMachineId: 'm2', endpointRole: 'beta' as const,
-      policyDigest: relationship.contentPolicy.policyDigest, createIfMissing: true,
+      policyDigest: relationship.contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
     };
     const cap = '1'.repeat(64);
     const ingressRefusals: string[] = [];
@@ -2211,11 +2211,20 @@ describe('WorkspaceSyncController', () => {
       resolveWorkspaceRef: (id) => id === 'a'
         ? { serverId: sourceServerId, machineId: 'm1', rootPath: sourceRoot }
         : { serverId: 'home-a', machineId: 'm2', rootPath: '/remote/b' },
-      prepareRelationshipTarget: async () => {
+      prepareRelationshipTarget: async (_definition, _signal, _preparation, _admitted, seedRequestKey = '') => {
+        // Only the value this copy's prepare carried opens its files; a request with another one is refused.
         await expect(controller.withAuthorizedSourceSeedExport({
           operationId: definition.relationshipId,
           sourceWorkspaceRefId: definition.alphaWorkspaceRefId,
           targetMachineId: 'm2',
+          seedRequestKey: 'a'.repeat(64),
+          contentPolicy: definition.contentPolicy,
+        }, exportSource)).rejects.toMatchObject({ code: 'target_unavailable' });
+        await expect(controller.withAuthorizedSourceSeedExport({
+          operationId: definition.relationshipId,
+          sourceWorkspaceRefId: definition.alphaWorkspaceRefId,
+          targetMachineId: 'm2',
+          seedRequestKey,
           contentPolicy: definition.contentPolicy,
         }, exportSource)).resolves.toBe(await realpath(sourceRoot));
         sourceServerId = 'home-b';
@@ -2223,6 +2232,7 @@ describe('WorkspaceSyncController', () => {
           operationId: definition.relationshipId,
           sourceWorkspaceRefId: definition.alphaWorkspaceRefId,
           targetMachineId: 'm2',
+          seedRequestKey,
           contentPolicy: definition.contentPolicy,
         }, exportSource)).rejects.toMatchObject({ code: 'workspace_machine_not_enrolled' });
         sourceServerId = 'home-a';
@@ -2230,6 +2240,7 @@ describe('WorkspaceSyncController', () => {
           operationId: definition.relationshipId,
           sourceWorkspaceRefId: definition.alphaWorkspaceRefId,
           targetMachineId: 'wrong-machine',
+          seedRequestKey,
           contentPolicy: definition.contentPolicy,
         }, exportSource)).rejects.toMatchObject({ code: 'target_unavailable' });
       },
@@ -2244,6 +2255,7 @@ describe('WorkspaceSyncController', () => {
         operationId: 'not-active',
         sourceWorkspaceRefId: definition.alphaWorkspaceRefId,
         targetMachineId: 'm2',
+        seedRequestKey: 'a'.repeat(64),
         contentPolicy: definition.contentPolicy,
       }, exportSource)).rejects.toMatchObject({ code: 'relationship_not_ready' });
       expect(exportSource).toHaveBeenCalledOnce();
@@ -2273,14 +2285,14 @@ describe('WorkspaceSyncController', () => {
         canonicalRoot: sourcePath, operation: 'handoff' });
       if ('kind' in sourceFence) throw new Error('Copy fixture could not acquire its source root');
       try {
-        const request = { operationId: operation.operationId, sourceWorkspaceRefId: 'a',
-          targetMachineId: 'm2', contentPolicy: operation.contentPolicy };
         const transitions: string[] = [];
         const exportSource = async (root: string) => {
           transitions.push('source scan');
           return readFile(join(root, 'readme.txt'), 'utf8');
         };
-        await controller.withSourceSeedAuthorization(operation, [sourceFence], async () => {
+        await controller.withSourceSeedAuthorization(operation, [sourceFence], async seedRequestKey => {
+          const request = { operationId: operation.operationId, sourceWorkspaceRefId: 'a',
+            targetMachineId: 'm2', seedRequestKey, contentPolicy: operation.contentPolicy };
           await expect(controller.withAuthorizedSourceSeedExport({ ...request, targetMachineId: 'm3' }, exportSource))
             .rejects.toMatchObject({ code: 'target_unavailable' });
           expect(transitions).toEqual([]);
@@ -2323,10 +2335,10 @@ describe('WorkspaceSyncController', () => {
       const request = { operationId: operation.operationId, sourceWorkspaceRefId: source.id,
         targetMachineId: target.machineId, contentPolicy: operation.contentPolicy };
       try {
-        await controller.withSourceSeedAuthorization(operation, [guest], async () => {
+        await controller.withSourceSeedAuthorization(operation, [guest], async seedRequestKey => {
           const exportSource = (canonicalRoot: string) => readFile(join(canonicalRoot, 'seed.txt'), 'utf8');
-          await expect(controller.withAuthorizedSourceSeedExport(request, exportSource)).resolves.toBe('guest bytes');
-          await expect(controller.withAuthorizedSourceSeedExport({ ...request, sourceWorkspaceRefId: 'b' }, exportSource))
+          await expect(controller.withAuthorizedSourceSeedExport({ ...request, seedRequestKey }, exportSource)).resolves.toBe('guest bytes');
+          await expect(controller.withAuthorizedSourceSeedExport({ ...request, seedRequestKey, sourceWorkspaceRefId: 'b' }, exportSource))
             .rejects.toMatchObject({ code: 'target_unavailable' });
         }, { managedSource: { workspace: source, ownership: guest } });
       } finally {
@@ -2365,8 +2377,8 @@ describe('WorkspaceSyncController', () => {
       } },
       lifecycle: lifecycle(), localServerId: 'home-a', localMachineId: 'm1', rootOwnershipManager: hostRoots,
       resolveWorkspaceRef: id => id === source.id ? source : { serverId: 'home-a', machineId: 'm1', rootPath: root },
-      prepareRelationshipTarget: async () => {
-        const request = { operationId: link.relationshipId, sourceWorkspaceRefId: source.id, targetMachineId: 'm1', contentPolicy: link.contentPolicy };
+      prepareRelationshipTarget: async (_definition, _signal, _preparation, _admitted, seedRequestKey = '') => {
+        const request = { operationId: link.relationshipId, sourceWorkspaceRefId: source.id, targetMachineId: 'm1', seedRequestKey, contentPolicy: link.contentPolicy };
         const read = (canonicalRoot: string) => readFile(join(canonicalRoot, 'seed.txt'), 'utf8');
         // Without the guest's own custody the controller's folder at the same path must never be read instead.
         await expect(controller.withAuthorizedSourceSeedExport(request, read)).rejects.toMatchObject({ code: 'workspace_machine_not_enrolled' });
@@ -3422,7 +3434,7 @@ describe('WorkspaceSyncController', () => {
       targetMachineId: 'm2',
       endpointRole: 'beta',
       policyDigest: enabled.contentPolicy.policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       targetBootstrap: 'use_existing',
     });
     await initialAuthority.releaseBootstrapAtTarget({
@@ -3442,7 +3454,7 @@ describe('WorkspaceSyncController', () => {
       targetMachineId: 'm2',
       endpointRole: 'beta',
       policyDigest: disabled.contentPolicy.policyDigest,
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       targetBootstrap: 'use_existing',
     });
     await initialAuthority.releaseBootstrapAtTarget({
@@ -3477,7 +3489,7 @@ describe('WorkspaceSyncController', () => {
         targetMachineId: 'm2',
         endpointRole: 'beta',
         policyDigest: relationship.contentPolicy.policyDigest,
-        createIfMissing: true,
+        createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       })
     ));
     const adapter = completeAdapter({

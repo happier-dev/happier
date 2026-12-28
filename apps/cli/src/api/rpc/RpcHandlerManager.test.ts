@@ -294,7 +294,7 @@ it.each<{ member: boolean; receivingRole?: 'manage' | 'use' }>([
       privateKey: chosen.secretKey, workspaceSyncSourceRouting: source }) });
   const method = `${writer.machineId}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`;
   const params = { t: 'workspace_sync_seed_v1', operationId: source.operationId, sourceWorkspaceRefId: 'physical-source-ref',
-    targetMachineId: 'physical-target-parent', contentPolicy };
+    targetMachineId: 'physical-target-parent', seedRequestKey: 'a'.repeat(64), contentPolicy };
   const identity = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
     ...writer, createdAt: 1, publicKey: destination.installationPublicKey,
     privateKey: Buffer.from(parent.secretKey).toString('base64url') });

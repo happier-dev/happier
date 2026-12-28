@@ -72,7 +72,7 @@ describe('Project Open writer-target ingress', () => {
         transientRelationship: { v: 1, relationshipId, controllerMachineId: 'source', alphaWorkspaceRefId: 'original',
           betaWorkspaceRefId: 'target-ref', mode: 'keep_both_in_sync', contentPolicy, enabled: true, createdAtMs: 1, updatedAtMs: 1 },
         targetWorkspaceRefId: 'target-ref', endpointRole: 'beta', policyDigest: contentPolicy.policyDigest,
-        createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace' },
+        createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'materialize_from_source_workspace' },
       machineAdmission: { ...sourceAdmission, machineId: 'target', installationId: 'target-installation' },
       callerAuthority: 'account_automation' as const, callerInputConstraints, callerInputAuthorization: authorization,
       workspaceSyncSourceExecution: execution, workspaceSyncSourceWriterTargetRouting: writerTarget });
@@ -154,7 +154,7 @@ describe('Project Open writer-target ingress', () => {
       } : { bootstrapOperationId: 'materialize', owner: { kind: 'copy_once', operation: { v: 1, operationId: 'materialize',
         controllerMachineId: 'source', alphaWorkspaceRefId: 'original', betaWorkspaceRefId: 'target-ref', contentPolicy } } }),
         targetWorkspaceRefId: 'target-ref', endpointRole: 'beta', policyDigest: contentPolicy.policyDigest,
-        createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace' },
+        createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'materialize_from_source_workspace' },
       machineAdmission: childAdmission, callerAuthority: 'account_automation' as const, callerInputConstraints,
       callerInputAuthorization: authorization, workspaceSyncSourceExecution: execution,
       workspaceSyncSourceWriterTargetRouting: writerTarget, ...(joint ? { workspaceSyncTargetRouting: jointTarget } : {}) });

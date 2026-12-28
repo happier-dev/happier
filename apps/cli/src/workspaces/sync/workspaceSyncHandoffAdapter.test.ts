@@ -1019,7 +1019,7 @@ function managedSync(overrides: Partial<ManagedWorkspaceSync> = {}): ManagedWork
     resolveConflict: vi.fn(async () => { throw new Error('unexpected conflict resolution'); }),
     readFile: vi.fn(async () => ({ status: 'missing' as const })),
     withAuthorizedSourceSeedExport: vi.fn(async (_request, exportSource) => await exportSource('/src')),
-    withSourceSeedAuthorization: vi.fn(async (_operation, _handles, action) => await action()),
+    withSourceSeedAuthorization: vi.fn(async (_operation, _handles, action) => await action('a'.repeat(64))),
     ...overrides,
   };
 }

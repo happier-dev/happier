@@ -267,7 +267,7 @@ describe('WorkspaceSyncRelationshipOwner', () => {
       const prepared = await authority.prepareBootstrapHere({
         v: 1, bootstrapOperationId: 'relationship_1', owner: { kind: 'relationship', relationshipId: 'relationship_1' },
         transientRelationship: { ...stagedRelationship, enabled: true }, targetWorkspaceRefId: 'target_ref', endpointRole: 'beta',
-        policyDigest: policy.policyDigest, createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace',
+        policyDigest: policy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'materialize_from_source_workspace',
       });
       await writeFile(join(target, 'copy.txt'), 'committed copy');
       await harness.owner.setEnabled('relationship_1', true);

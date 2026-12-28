@@ -1140,7 +1140,7 @@ describe.skipIf(runInstalledArtifactIntegration)(
                 targetWorkspaceRefId: definition.betaWorkspaceRefId,
                 endpointRole: 'beta',
                 policyDigest: definition.contentPolicy.policyDigest,
-                createIfMissing: true,
+                createIfMissing: true, seedRequestKey: 'a'.repeat(64),
                 targetBootstrap: 'use_existing',
               });
               await targetAuthority.releaseBootstrapHere({
@@ -1960,7 +1960,7 @@ describe.skipIf(runInstalledArtifactIntegration)(
               targetWorkspaceRefId: definition.betaWorkspaceRefId,
               endpointRole: 'beta',
               policyDigest: definition.contentPolicy.policyDigest,
-              createIfMissing: true,
+              createIfMissing: true, seedRequestKey: 'a'.repeat(64),
               targetBootstrap: 'use_existing',
             });
             await target.releaseBootstrapHere({

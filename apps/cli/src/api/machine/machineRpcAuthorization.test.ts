@@ -1574,6 +1574,7 @@ describe('authorizeMachineRpcRequest', () => {
         operationId: derivedRelId,
         sourceWorkspaceRefId: 'source-ref',
         targetMachineId: 'target-machine',
+        seedRequestKey: 'a'.repeat(64),
         contentPolicy,
       },
     })).resolves.toEqual({ success: true, transferId: derivedRelId });
@@ -1596,6 +1597,7 @@ describe('authorizeMachineRpcRequest', () => {
         operationId: deriveWorkspaceSyncRelationshipId('other-op'),
         sourceWorkspaceRefId: 'source-ref',
         targetMachineId: 'target-machine',
+        seedRequestKey: 'a'.repeat(64),
         contentPolicy,
       },
     })).rejects.toMatchObject({ code: 'peer_unavailable' });
@@ -1743,7 +1745,8 @@ describe('authorizeMachineRpcRequest', () => {
       callWorkspaceSeedExport: (descriptor, context) => openMachine.callWorkspaceSyncSeedExport({ ...descriptor, credentials,
         context: buildActionExecutorContextForRpc({ ...context, serverId: 'home' }) }),
     });
-    const seedRequest = { operationId: relationshipId, sourceMachineId: 'source-machine', sourceWorkspaceRefId: 'source-ref', contentPolicy };
+    const seedRequest = { operationId: relationshipId, sourceMachineId: 'source-machine', sourceWorkspaceRefId: 'source-ref',
+      seedRequestKey: 'a'.repeat(64), contentPolicy };
     const prepared = await prepareSeed(seedRequest);
     expect(prepared.transferId).toBe(relationshipId);
     expect(sendSeedRpc).toHaveBeenCalledWith(expect.objectContaining({

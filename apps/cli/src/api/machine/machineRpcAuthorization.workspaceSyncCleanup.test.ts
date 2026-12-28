@@ -276,7 +276,7 @@ describe('retained Workspace Sync SOURCE writer cleanup admission', () => {
       transientRelationship: { v: 1, relationshipId, controllerMachineId: 'source-writer', alphaWorkspaceRefId: 'source-ref',
         betaWorkspaceRefId: 'target-ref', mode: 'keep_both_in_sync', contentPolicy, enabled: true, createdAtMs: 1, updatedAtMs: 1 },
       targetWorkspaceRefId: 'target-ref', endpointRole: 'beta', policyDigest: contentPolicy.policyDigest,
-      createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace' };
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'materialize_from_source_workspace' };
     const boundary: MachineRpcAdmissionBoundary = { machineId: target.machineId, resolveInstallationId: () => target.installationId,
       resolveCustodianAccountId: async () => target.custodianAccountId, resolveHomeServerIdentityId: async () => 'home',
       verifyMachineAdmission: async () => true };

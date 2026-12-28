@@ -161,7 +161,7 @@ import { createWorkspaceSyncPeerIdentityValidator } from '@/workspaces/sync/tran
 import { inspectRetiredWorkspaceReplicationState } from '@/workspaces/sync/workspaceSyncLegacyState';
 import { materializeWorkspaceSyncForOpen, sameExecutionWorkspace, type WorkspaceSyncHandoffAdapter, type WorkspaceSyncPrivateExecution, type PrepareWorkspaceSyncHandoffInput,
   type RetainedWorkspaceSyncPrivateExecution, type WorkspaceSyncManagedCopySource } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
-import type { WorkspaceSyncRequesterTarget } from '@/workspaces/sync/workspaceSyncTypes';
+import { createWorkspaceSyncSeedRequestKey, type WorkspaceSyncRequesterTarget } from '@/workspaces/sync/workspaceSyncTypes';
 import type { SessionHandoffWorkspaceCaptureRequestV3, SessionHandoffWorkspaceCaptureResultV3 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { requesterWorkspaceCaptureRequired, requiresRequesterWorkspaceCapture } from '@/api/machine/machineRpcAuthorization';
 import {
@@ -425,7 +425,7 @@ function resolveBootstrapPrepareRequest(
   input: Parameters<DaemonWorkspaceSyncRuntimeDependencies['bootstrap']>[0],
   snapshot: ActiveProjectAccountRowsSnapshot | null,
   serverId: string,
-): WorkspaceSyncTargetBootstrapPrepareV1 & Readonly<{ targetMachineId: string; signal?: AbortSignal }> {
+): Omit<WorkspaceSyncTargetBootstrapPrepareV1, 'seedRequestKey'> & Readonly<{ targetMachineId: string; signal?: AbortSignal }> {
   if (input.action.kind === 'none') {
     throw compositionError('workspace_sync_unavailable', 'Workspace sync bootstrap is not required for a none action');
   }
@@ -921,7 +921,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       }
       return input.readProjectWorkerDependencies(actionInput.removeTargetCopy.workspaceRefId);
     },
-    prepareSourceSeedExport: async ({ operationId, sourceWorkspaceRefId, targetMachineId, contentPolicy, exclusionCandidates }) => {
+    prepareSourceSeedExport: async ({ operationId, sourceWorkspaceRefId, targetMachineId, seedRequestKey, contentPolicy, exclusionCandidates }) => {
       if (!runtime) {
         throw compositionError('workspace_sync_unavailable', 'Workspace sync runtime is unavailable');
       }
@@ -930,6 +930,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         operationId,
         sourceWorkspaceRefId,
         targetMachineId,
+        seedRequestKey,
         contentPolicy,
       }, async (sourcePath) => {
         // A member's own folder is read only by that member's Sync process: the daemon serves
@@ -1074,6 +1075,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           operationId: request.operationId,
           sourceWorkspaceRefId: request.sourceWorkspaceRefId,
           targetMachineId: input.localMachineId,
+          seedRequestKey: request.seedRequestKey,
           contentPolicy: request.contentPolicy,
           ...(request.exclusionCandidates ? { exclusionCandidates: request.exclusionCandidates } : {}),
         };
@@ -1387,6 +1389,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
                 operationId: seed.operationId,
                 sourceWorkspaceRefId: seed.sourceWorkspaceRefId,
                 targetMachineId: request.target.controller.machineId,
+                seedRequestKey: seed.seedRequestKey,
                 contentPolicy: seed.contentPolicy,
                 ...(seed.exclusionCandidates ? { exclusionCandidates: seed.exclusionCandidates } : {}),
               });
@@ -2479,7 +2482,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     });
   };
 
-  const prepareRelationshipTarget: NonNullable<DaemonWorkspaceSyncRuntimeDependencies['prepareRelationshipTarget']> = async (relationship, signal, preparation, admitted) => {
+  const prepareRelationshipTarget: NonNullable<DaemonWorkspaceSyncRuntimeDependencies['prepareRelationshipTarget']> = async (relationship, signal, preparation, admitted, seedRequestKey = createWorkspaceSyncSeedRequestKey()) => {
     let retained = executionRegistry()?.findByRelationshipId(relationship.relationshipId);
     const target = resolveRelationshipBootstrapTarget(admitted ?? retained?.execution.getSnapshot?.() ?? factories.getProjectSnapshot(), relationship, semanticServerId);
     const accountSnapshot = factories.getProjectSnapshot();
@@ -2495,7 +2498,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       targetWorkspaceRefId: target.workspaceRefId, targetMachineId: target.machineId,
       ...(requesterTarget?.admittedTarget ? { admittedTarget: requesterTarget.admittedTarget }
         : admitted && !retained ? { admittedTarget: { machineId: target.machineId, rootPath: target.rootPath, ...(target.targetManaged ? { targetManaged: target.targetManaged } : {}) } } : {}),
-      endpointRole: target.endpointRole, policyDigest: relationship.contentPolicy.policyDigest, createIfMissing: true,
+      endpointRole: target.endpointRole, policyDigest: relationship.contentPolicy.policyDigest, createIfMissing: true, seedRequestKey,
       ...(preparation ? { targetBootstrap: preparation.targetBootstrap } : {}),
       ...(preparation?.replaceRelationshipId ? { replaceRelationshipId: preparation.replaceRelationshipId } : {}),
       ...(preparation?.targetReplacementApproval ? {
@@ -2663,6 +2666,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         endpointRole: 'beta',
         policyDigest: operation.contentPolicy.policyDigest,
         createIfMissing: false,
+        seedRequestKey: createWorkspaceSyncSeedRequestKey(),
       });
       let released = false;
       return {
@@ -2993,9 +2997,9 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             sourceSeedTargetWorkspace = target;
           }
         }
-        const prepareTarget = async () => {
+        const prepareTarget = async (seedRequestKey: string) => {
           const prepared = await bootstrapDriver.prepareBootstrap({
-            prepare: { ...prepareRequest, ...(admittedTarget ? { admittedTarget } : {}) },
+            prepare: { ...prepareRequest, seedRequestKey, ...(admittedTarget ? { admittedTarget } : {}) },
             target: { workspaceRefId: prepareRequest.targetWorkspaceRefId, machineId: bootstrapInput.targetMachineId, rootPath: bootstrapInput.targetRootPath },
             ...(context ? { context } : {}),
           });
@@ -3017,7 +3021,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               ...(managedCopySource && managedSeedReader ? { managedSource: { workspace: managedCopySource.workspace,
                 ownership: managedCopySource.ownership, reader: managedSeedReader } } : {}),
             })
-          : await prepareTarget();
+          : await prepareTarget(createWorkspaceSyncSeedRequestKey());
         copyOnceBaseline = preparedTarget.copyOnceBaseline;
         copyOnceExcludedPaths = preparedTarget.copyOnceExcludedPaths;
         if (physicalTargetEndpoint && !isDeepStrictEqual(preparedTarget.physicalEndpoint, physicalTargetEndpoint)) {

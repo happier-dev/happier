@@ -17007,7 +17007,7 @@ describe("external Action execution authorization", () => {
             const routing = { v: 1 as const, sourceWriterTarget, target: { ...sourceWriterTarget.target,
                 targetContext: { ...sourceRouting.sourceContext, machineAdmission: targetContext } } };
             const method = `${source.id}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`;
-            const params = { t: 'workspace_sync_seed_v1' as const, operationId: routing.target.operationId,
+            const params = { t: 'workspace_sync_seed_v1' as const, seedRequestKey: 'a'.repeat(64), operationId: routing.target.operationId,
                 sourceWorkspaceRefId: sourceRefId, targetMachineId: target.id, contentPolicy: createFixtureCopyOnceWorkspaceAction().contentPolicy };
             const verify = (receiver = false, selectedRouting = routing, privateKey = receiver ? fixture.keyPair.secretKey : targetKey.secretKey) => {
                 const signer = receiver ? source : target;
@@ -17570,7 +17570,7 @@ describe("external Action execution authorization", () => {
                     const writerSeedRouting = { v: 1 as const, sourceWriterTarget: writerHubRouting, target: targetRouting };
                     const seedMethod = `${child.id}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`;
                     const writerSeedMethod = `${writer.id}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`;
-                    const seedInput = { t: 'workspace_sync_seed_v1' as const, operationId: routing.target.operationId,
+                    const seedInput = { t: 'workspace_sync_seed_v1' as const, seedRequestKey: 'a'.repeat(64), operationId: routing.target.operationId,
                         sourceWorkspaceRefId: sourceRef.id, targetMachineId: seedSigner.id,
                         contentPolicy: createFixtureCopyOnceWorkspaceAction().contentPolicy };
                     if (boundary.endsWith('Home')) {
@@ -19096,7 +19096,7 @@ describe("external Action execution authorization", () => {
                 qualifyCurrentAccountStoredContentSocket(targetSocket);
                 registerSocketRpcHandlers({ userId: targetCustodian.id, socket: targetSocket as unknown as Socket, io, sessionPublisherPresence: presence });
                 const requestId = crypto.randomUUID();
-                const params = { t: 'workspace_sync_seed_v1', operationId: seedTarget.operationId,
+                const params = { t: 'workspace_sync_seed_v1', seedRequestKey: 'a'.repeat(64), operationId: seedTarget.operationId,
                     sourceWorkspaceRefId: crypto.randomUUID(), targetMachineId: target.id,
                     contentPolicy: createFixtureCopyOnceWorkspaceAction().contentPolicy };
                 const externalActionExecution = { v: 1 as const, authorization: root, effectActionId: 'session.handoff',

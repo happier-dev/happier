@@ -54,12 +54,17 @@ export const WorkspaceContentPolicyV1Schema = lazyZodSchema(() => WorkspaceConte
 })));
 export type WorkspaceContentPolicyV1 = z.infer<typeof WorkspaceContentPolicyV1Schema>;
 
+/** Made at a copy's start; the receiving computer brings it back with every request for that copy's files. */
+const WorkspaceSyncSeedRequestKeyV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[a-f0-9]{64}$/u)));
+
 /** Existing finite seed-export body, shared by its installed and Account ingress. */
 export const WorkspaceSyncSeedExportPrepareV1Schema = lazyZodSchema(() => z.strictObject({
   t: z.literal('workspace_sync_seed_v1'),
   operationId: z.string().check(z.minLength(1)),
   sourceWorkspaceRefId: z.string().check(z.minLength(1)),
   targetMachineId: z.string().check(z.minLength(1)),
+  /** The value the prepare of this copy carried. */
+  seedRequestKey: WorkspaceSyncSeedRequestKeyV1Schema,
   contentPolicy: WorkspaceContentPolicyV1Schema,
   exclusionCandidates: z.optional(z.readonly(z.array(WorkspaceManifestRelativePathSchema))),
 }));
@@ -708,6 +713,8 @@ export const WorkspaceSyncTargetBootstrapPrepareV1Schema = lazyZodSchema(() => z
   endpointRole: z.enum(['alpha', 'beta']),
   policyDigest: WorkspaceSyncHexDigestV1Schema,
   createIfMissing: z.boolean(),
+  /** New for every prepare. It belongs to this preparation, never to the definition, a saved row or a log. */
+  seedRequestKey: WorkspaceSyncSeedRequestKeyV1Schema,
   /** Explicit only for a new copy/relationship target; existing relationships rehydrate READY custody. */
   targetBootstrap: z.optional(z.enum(['use_existing', 'materialize_from_source_workspace'])),
   /** Predecessor relationship being replaced on the same physical target directory. */

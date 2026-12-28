@@ -193,7 +193,7 @@ async function runJourney(
         await selectRelationshipOwner(input, context);
         await target.prepareBootstrapAtTarget({
           v: 1, bootstrapOperationId: input.operationId, endpointRole: 'beta', targetWorkspaceRefId: 'target-ref',
-          targetMachineId, policyDigest: copyOnce.contentPolicy.policyDigest, createIfMissing: true,
+          targetMachineId, policyDigest: copyOnce.contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
           owner: { kind: 'copy_once', operation: { v: 1, operationId: input.operationId,
             controllerMachineId: 'source', alphaWorkspaceRefId: 'source-ref', betaWorkspaceRefId: 'target-ref',
             contentPolicy: copyOnce.contentPolicy } },

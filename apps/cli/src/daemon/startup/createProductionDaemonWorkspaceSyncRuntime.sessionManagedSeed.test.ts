@@ -659,6 +659,7 @@ describe('same-Machine managed Session project files through reviewed session.sp
 
     await expect(network.prepareSourceSeed({
       operationId: requestId,
+      seedRequestKey: 'a'.repeat(64),
       sourceMachineId: 'host',
       sourceWorkspaceRefId: 'mismatched-source-ref',
       contentPolicy,
@@ -666,6 +667,7 @@ describe('same-Machine managed Session project files through reviewed session.sp
 
     await expect(network.prepareSourceSeed({
       operationId: 'mismatched-operation-id',
+      seedRequestKey: 'a'.repeat(64),
       sourceMachineId: 'host',
       sourceWorkspaceRefId: sourceRef.id,
       contentPolicy,
@@ -675,6 +677,7 @@ describe('same-Machine managed Session project files through reviewed session.sp
     aborted.abort(new DOMException('cancelled', 'AbortError'));
     await expect(network.prepareSourceSeed({
       operationId: requestId,
+      seedRequestKey: 'a'.repeat(64),
       sourceMachineId: 'host',
       sourceWorkspaceRefId: sourceRef.id,
       contentPolicy,

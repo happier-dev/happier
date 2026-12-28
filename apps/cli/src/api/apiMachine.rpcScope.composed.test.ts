@@ -488,7 +488,7 @@ describe('installed Machine filesystem requester custody', () => {
                 v: 1, bootstrapOperationId: relationship.relationshipId, owner: { kind: 'relationship', relationshipId: relationship.relationshipId },
                 transientRelationship: relationship,
                 targetWorkspaceRefId: 'destination', endpointRole: 'beta', policyDigest: contentPolicy.policyDigest,
-                targetBootstrap: 'use_existing', createIfMissing: false,
+                targetBootstrap: 'use_existing', createIfMissing: false, seedRequestKey: 'a'.repeat(64),
             })).resolves.toMatchObject({ state: 'ready' });
             const request = { relationshipId: relationship.relationshipId, workspaceRefId: 'destination', path: 'owned.txt', maxBytes: 1024 };
             await expect(relay.invokeUi(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_FILE_READ, request))

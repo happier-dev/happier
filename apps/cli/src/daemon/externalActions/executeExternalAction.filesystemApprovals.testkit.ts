@@ -1425,7 +1425,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       params: { v: 1, bootstrapOperationId: relationship.relationshipId, owner: { kind: 'relationship', relationshipId: relationship.relationshipId },
         transientRelationship: relationship,
         targetWorkspaceRefId: workerRef.id, endpointRole: 'beta', policyDigest: relationship.contentPolicy.policyDigest,
-        createIfMissing: true, targetBootstrap: 'use_existing' }, callerAuthority: 'present_user', machineAdmission: admission }));
+        createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' }, callerAuthority: 'present_user', machineAdmission: admission }));
     rpcOutcomes.push({ phase: 'installed.initialBootstrap', result: bootstrapped });
     expect(bootstrapped, JSON.stringify(bootstrapped)).toMatchObject({ state: 'ready' });
     const graphKey = { kind: 'relationship-graph' as const };

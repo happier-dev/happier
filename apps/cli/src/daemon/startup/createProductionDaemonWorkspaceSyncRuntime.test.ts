@@ -645,7 +645,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     await expect(prepare({ v: 1, bootstrapOperationId: relationship.relationshipId,
       owner: { kind: 'relationship', relationshipId: relationship.relationshipId }, transientRelationship: { ...relationship, enabled: true },
       targetWorkspaceRefId: fixture.targetRef.id, endpointRole: 'beta', policyDigest: contentPolicy.policyDigest,
-      createIfMissing: false, targetBootstrap: 'use_existing' })).resolves.toMatchObject({ state: 'ready' });
+      createIfMissing: false, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' })).resolves.toMatchObject({ state: 'ready' });
     const recover = fixture.targetParentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_RECOVER);
     if (!recover) throw new Error('The receiving target recovery RPC is not registered');
     await expect(recover({ relationshipId: relationship.relationshipId,
@@ -805,7 +805,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     await expect(prepare(WorkspaceSyncTargetBootstrapPrepareV1Schema.parse({ v: 1,
       bootstrapOperationId: relationship.relationshipId, owner: { kind: 'relationship', relationshipId: relationship.relationshipId },
       transientRelationship: { ...relationship, enabled: true }, targetWorkspaceRefId: fixture.targetRef.id,
-      endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true, targetBootstrap: 'use_existing' }), context))
+      endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' }), context))
       .resolves.toMatchObject({ state: 'ready' });
     const request = { relationshipId: relationship.relationshipId, targetMachineId: fixture.targetRef.machineId,
       targetWorkspaceRefId: fixture.targetRef.id };
@@ -1007,7 +1007,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       await prepare({ v: 1, bootstrapOperationId: relationship.relationshipId,
         owner: { kind: 'relationship', relationshipId: relationship.relationshipId },
         transientRelationship: { ...relationship, enabled: true }, targetWorkspaceRefId: fixture.targetRef.id,
-        endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true,
+        endpointRole: 'beta', policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64),
         targetBootstrap: 'materialize_from_source_workspace' });
       await writeFile(join(fixture.targetPath, 'payload.txt'), 'committed copy');
       await commit({ v: 1, bootstrapOperationId: relationship.relationshipId,
@@ -2303,8 +2303,8 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       withSourceSeedAuthorization: vi.fn(async (
         _operation: Readonly<{ operationId: string }>,
         _handles: readonly unknown[],
-        action: () => Promise<unknown>,
-      ) => await action()),
+        action: (seedRequestKey: string) => Promise<unknown>,
+      ) => await action('a'.repeat(64))),
     });
     let handoffAdapter = createWorkspaceSyncHandoffAdapter({
       sync: controller as unknown as Parameters<typeof createWorkspaceSyncHandoffAdapter>[0]['sync'],
@@ -2554,7 +2554,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     const remoteSeedCancellation = new AbortController();
     await remoteMaterialize?.({
       operationId: 'rel-1', sourceMachineId: 'machine-b', sourceWorkspaceRefId: 'workspace-beta',
-      canonicalRoot: '/work/alpha', contentPolicy,
+      canonicalRoot: '/work/alpha', seedRequestKey: 'a'.repeat(64), contentPolicy,
       materializationReceiptPath: '/work/.alpha.happier-materialization.json',
       originalTargetExists: false,
       targetFence: { state: 'missing', identity: null },
@@ -2648,6 +2648,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       endpointRole: 'alpha',
       policyDigest: contentPolicy.policyDigest,
       createIfMissing: true,
+      seedRequestKey: expect.any(String),
     }, undefined);
     await expect(daemonRuntimeInput.handoffRelationshipController?.flush('rel-1')).resolves.toEqual(controllerStatus);
     const nativeRefusal = createRpcCallError({ error: 'Recovery refused', errorCode: 'agent_isolation_unavailable' });
@@ -2703,7 +2704,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     });
     expect(prepareBootstrapAtTarget).toHaveBeenLastCalledWith(expect.objectContaining({
       owner: { kind: 'relationship', relationshipId: 'rel-1' },
-      targetWorkspaceRefId: 'workspace-alpha', endpointRole: 'alpha', createIfMissing: false,
+      targetWorkspaceRefId: 'workspace-alpha', endpointRole: 'alpha', createIfMissing: false, seedRequestKey: expect.any(String),
     }), undefined);
     expect(prepareBootstrapAtTarget.mock.lastCall).not.toHaveProperty('0.targetBootstrap');
     expect(prepareSourceSeedExport).not.toHaveBeenCalled();
@@ -2778,6 +2779,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       operationId: 'seed-op-git',
       sourceWorkspaceRefId: 'workspace-alpha',
       targetMachineId: 'machine-b',
+      seedRequestKey: 'a'.repeat(64),
       contentPolicy: gitPolicy,
     });
     expect(prepareSourceSeedExport).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -3222,7 +3224,7 @@ describe('retained admitted target custody', () => {
         contentPolicy: fixture.prepareInput.action.contentPolicy } },
       targetWorkspaceRefId: fixture.targetRef.id, endpointRole: 'beta',
       policyDigest: fixture.prepareInput.action.contentPolicy.policyDigest,
-      createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace' });
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'materialize_from_source_workspace' });
     const allowed = WorkspaceSyncSourceContextV1Schema.parse({
       machineAdmission: { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: fixture.targetRef.machineId,
         installationId: fixture.managedTargetChild.controller!.installationId, role: 'use', encryptionMode: 'plain' },
@@ -3848,7 +3850,7 @@ describe('recovered requester cleanup target phase routing', () => {
         targetWorkspaceRefId: relationship.betaWorkspaceRefId,
         endpointRole: 'beta',
         policyDigest: contentPolicy.policyDigest,
-        createIfMissing: true,
+        createIfMissing: true, seedRequestKey: 'a'.repeat(64),
       },
       routing: {
         v: 1,
@@ -4586,7 +4588,7 @@ describe('recovered requester cleanup target phase routing', () => {
           targetWorkspaceRefId: 'workspace-beta',
           endpointRole: 'beta',
           policyDigest: contentPolicy.policyDigest,
-          createIfMissing: true,
+          createIfMissing: true, seedRequestKey: 'a'.repeat(64),
           targetBootstrap: 'use_existing',
         }),
         routing: {

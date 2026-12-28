@@ -114,6 +114,7 @@ export type MachineWorkspaceSyncRpcService = Readonly<{
     operationId: string;
     sourceWorkspaceRefId: string;
     targetMachineId: string;
+    seedRequestKey: string;
     contentPolicy: WorkspaceContentPolicyV1;
   }>): Promise<Readonly<{ payloadSource: TransferPayloadSource; onDemandScope: DirectPeerOnDemandTransferScope }>>;
   prepareConflictResolutionExport?(request: WorkspaceSyncTargetConflictStageV1, context?: RpcHandlerContext): Promise<Readonly<{

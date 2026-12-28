@@ -466,7 +466,7 @@ async function setupCrossAccountProjectOpenFixture(config: ScenarioConfig, run: 
             targetWorkspaceRefId: 'ws-target-1',
             endpointRole: 'beta' as const,
             policyDigest: contentPolicy.policyDigest,
-            createIfMissing: true,
+            createIfMissing: true, seedRequestKey: 'a'.repeat(64),
             targetBootstrap: 'materialize_from_source_workspace' as const,
           };
       const targetContent = createWorkspaceSyncTargetContent({

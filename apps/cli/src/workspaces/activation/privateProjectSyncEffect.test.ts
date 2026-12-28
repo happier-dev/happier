@@ -94,7 +94,7 @@ it.each([
       expect(registryCreations()).toBe(0);
       const result = await port.prepareBootstrapHere({ v: 1, bootstrapOperationId: operation.operationId,
         owner: { kind: 'copy_once', operation }, targetWorkspaceRefId: 'native', endpointRole: 'beta',
-        policyDigest: contentPolicy.policyDigest, createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace' });
+        policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'materialize_from_source_workspace' });
       if (selection === 'all_files') {
         expect(result).toMatchObject({ state: 'ready', created: true, targetWorkspaceRefId: 'native' });
         expect(await readdir(root)).toEqual([]);
@@ -116,7 +116,7 @@ it.each([
       const nextOperation = { ...operation, operationId: 'another-admitted-native-child' };
       await expect(port.prepareBootstrapHere({ v: 1, bootstrapOperationId: nextOperation.operationId,
         owner: { kind: 'copy_once', operation: nextOperation }, targetWorkspaceRefId: 'native', endpointRole: 'beta',
-        policyDigest: contentPolicy.policyDigest, createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace' }))
+        policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'materialize_from_source_workspace' }))
         .resolves.toMatchObject({ state: 'ready', copyOnceBaseline: result.copyOnceBaseline });
       expect(await readFile(join(root, 'work.bin'))).toEqual(edited);
       expect(registryCreations()).toBe(1);
@@ -238,7 +238,7 @@ it.each([
       expect(await port.inspectCheckout()).toMatchObject({ rootPath: root, directory: root });
       if (guestSide === 'beta') await port.prepareBootstrapHere({ v: 1, bootstrapOperationId: 'relationship', owner: { kind: 'relationship', relationshipId: 'relationship' },
         transientRelationship: snapshot.relationships[0]!, targetWorkspaceRefId: 'graph-native-ref', endpointRole: 'beta',
-        policyDigest: snapshot.relationships[0]!.contentPolicy.policyDigest, createIfMissing: false, targetBootstrap: 'use_existing' });
+        policyDigest: snapshot.relationships[0]!.contentPolicy.policyDigest, createIfMissing: false, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'use_existing' });
       const original = await port.observeEntryHere({ relationshipId: 'relationship', workspaceRefId: 'graph-native-ref', path: 'reviewed.txt' });
       const selected = { kind: 'file' as const, digest: createHash('sha1').update('selected').digest('hex'), size: 8, executable: false };
       const actionInput = { controllerMachineId: 'host', hubWorkspaceRefId: snapshot.relationships[0]!.alphaWorkspaceRefId, relationshipIds: ['relationship'],

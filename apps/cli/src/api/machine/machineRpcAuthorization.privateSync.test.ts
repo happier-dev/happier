@@ -122,7 +122,7 @@ describe('private Project Sync ingress', () => {
           owner: { kind: 'copy_once', operation: { v: 1, operationId: 'open', controllerMachineId: 'source',
             alphaWorkspaceRefId: 'source-ref', betaWorkspaceRefId: 'target-ref', contentPolicy: retainedInput.action.contentPolicy } },
           targetWorkspaceRefId: 'target-ref', endpointRole: 'beta', policyDigest: retainedInput.action.contentPolicy.policyDigest,
-          createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace' } };
+          createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'materialize_from_source_workspace' } };
       await expect(rpc.handleRequest(prepare)).resolves.toMatchObject({ state: 'ready' });
       expect(boundTargetContext?.workspaceSyncTargetRouting).toEqual(prepare.workspaceSyncTargetRouting);
       await expect(rpc.handleRequest({ ...prepare, params: { ...prepare.params, owner: { ...prepare.params.owner,
@@ -363,7 +363,7 @@ describe('private Project Sync ingress', () => {
       const prepareParams = {
         v: 1, bootstrapOperationId: relationshipId, owner: { kind: 'relationship' as const, relationshipId },
         transientRelationship: relationship, targetWorkspaceRefId: 'target-ref', endpointRole: 'beta' as const,
-        policyDigest: contentPolicy.policyDigest, createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace' as const,
+        policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'materialize_from_source_workspace' as const,
       };
       const releaseParams = {
         v: 1, bootstrapOperationId: relationshipId, targetWorkspaceRefId: 'target-ref', reason: 'relationship_committed' as const,
@@ -556,7 +556,7 @@ describe('private Project Sync ingress', () => {
         owner: { kind: 'copy_once' as const, operation: { v: 1 as const, operationId: 'other-copy-op',
           controllerMachineId: 'source', alphaWorkspaceRefId: 'source-ref', betaWorkspaceRefId: 'target-ref', contentPolicy } },
         targetWorkspaceRefId: 'target-ref', endpointRole: 'beta' as const,
-        policyDigest: contentPolicy.policyDigest, createIfMissing: true, targetBootstrap: 'materialize_from_source_workspace' as const,
+        policyDigest: contentPolicy.policyDigest, createIfMissing: true, seedRequestKey: 'a'.repeat(64), targetBootstrap: 'materialize_from_source_workspace' as const,
       };
       expect(resolvePrivateWorkspaceSyncTargetExecution(adapter, {
         context: admission,

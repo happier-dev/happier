@@ -1001,7 +1001,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         await targetAuthority.prepareBootstrapAtTarget({ v: 1, bootstrapOperationId: input.operationId,
           owner: { kind: 'relationship', relationshipId: relation.relationshipId }, targetWorkspaceRefId: 'target-ref',
           targetMachineId: 'target', endpointRole: 'beta', policyDigest: relation.contentPolicy.policyDigest,
-          createIfMissing: true, ...(input.signal ? { signal: input.signal } : {}) });
+          createIfMissing: true, seedRequestKey: 'a'.repeat(64), ...(input.signal ? { signal: input.signal } : {}) });
         throw new Error('Target native boundary unexpectedly succeeded');
       } });
       const coordinate = createTrackedSessionHandoffCoordinator({ expectedAccountServerId: guestProfileId,
@@ -1746,7 +1746,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       readFile: vi.fn(async () => ({ status: 'missing' as const })),
       withAuthorizedSourceSeedExport: vi.fn(async (_request, exportSource) => await exportSource('/source/workspace')),
       notifySourceSeedCopyStarted: vi.fn(),
-      withSourceSeedAuthorization: vi.fn(async (_operation, _handles, action) => await action()),
+      withSourceSeedAuthorization: vi.fn(async (_operation, _handles, action) => await action('a'.repeat(64))),
     } satisfies ManagedWorkspaceSync;
     const relationship = {
       v: 1 as const,

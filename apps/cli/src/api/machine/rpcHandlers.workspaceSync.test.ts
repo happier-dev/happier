@@ -372,7 +372,7 @@ describe('workspace sync target bootstrap RPC handlers', () => {
       targetWorkspaceRefId: 'workspace-beta',
       endpointRole: 'beta' as const,
       policyDigest: 'a'.repeat(64),
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
     };
     const signal = new AbortController().signal;
     await expect(handlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE)?.(prepareRequest, { signal }))
@@ -416,7 +416,7 @@ describe('workspace sync target bootstrap RPC handlers', () => {
       targetWorkspaceRefId: 'workspace-beta',
       endpointRole: 'beta',
       policyDigest: 'a'.repeat(64),
-      createIfMissing: true,
+      createIfMissing: true, seedRequestKey: 'a'.repeat(64),
     })).rejects.toMatchObject({ code: 'workspace_sync_unavailable' });
     await expect(absent.handlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE)?.({
       v: 1,
