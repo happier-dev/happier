@@ -269,6 +269,9 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                                     // Preparation retains only lengths/digests after persisting this file.
                                     prepared.push(candidate);
                                     return { success: true, path: segment.blobId, sizeBytes };
+                                } catch (error) {
+                                    if (!(error instanceof PrivateStorageUnavailableError)) throw error;
+                                    return { success: true, path: segment.blobId, sizeBytes, result: error };
                                 } finally { await rm(tempPath, { force: true }); }
                             },
                         } });
@@ -285,7 +288,9 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                             }
                             const finalized = await lifecycle.finalizeUploadTransferSession({ uploadId: opened.uploadId });
                             if (!finalized.success) throw new Error('Discussion upload incomplete');
-                            if (target.operation === 'encryption-conversion') conversionResult = finalized.finalized.result;
+                            const result = finalized.finalized.result;
+                            if (result instanceof PrivateStorageUnavailableError) throw result;
+                            if (target.operation === 'encryption-conversion') conversionResult = result;
                         } finally { releaseUpload?.(); }
                     },
                 });

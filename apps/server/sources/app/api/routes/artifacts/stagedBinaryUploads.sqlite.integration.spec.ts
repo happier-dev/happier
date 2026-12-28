@@ -1,10 +1,12 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { type AddressInfo } from 'node:net';
 import { join, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getHappierTempRoot, readHappierTempDirOwner } from '@happier-dev/cli-common/tempDirs';
+import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 import { db } from '@/storage/db';
@@ -138,6 +140,63 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
             const read = await app.inject({ url: '/v1/artifacts/' + artifactId + '/blobs/' + blobId });
             expect(read.statusCode, read.body).toBe(200);
             expect(read.json()).toMatchObject({ blobId, content: { t: 'plain', v: original.toString('base64') } });
+        } finally {
+            staging.fullStoragePrefix = '';
+            await app.close();
+            restoreEnvironment();
+        }
+    }, 60_000);
+
+    it('returns the Discussion storage refusal for a full store during attachment or conversion finalization', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(owner.id, reader.id);
+        const { app, restoreEnvironment } = createAttachmentApp(() => owner.id);
+        const blobId = randomUUID();
+        const original = Buffer.from('original attachment');
+        const replacement = Buffer.from(frameSessionDataKeyBundleV0(
+            await sealAesGcmPayloadWebCrypto(original, randomBytes(32)),
+        ));
+        const create = { operation: 'create', input: { creationLocalId: randomUUID(),
+            titleContent: { t: 'plain', v: { v: 1, title: 'Attachment' } },
+            participants: [{ kind: 'account', accountId: reader.id }],
+            firstMessage: { localId: randomUUID(), mentionedAccountIds: [], attachments: [{ blobId, t: 'plain' }],
+                content: { t: 'plain', v: { v: 1, parts: [{ t: 'attachment', attachment: {
+                    kind: 'file', id: blobId, name: 'attachment.txt', file: { blobId, mime: 'text/plain',
+                        sizeBytes: original.length, sha256: createHash('sha256').update(original).digest('hex') },
+                } }] } },
+            },
+        }, attachments: [{ blobId, t: 'plain', storedSizeBytes: original.length }] };
+        const upload = (metadata: object, bytes: Buffer) => app.inject({ method: 'POST', url: '/v1/discussions/upload',
+            headers: { 'content-type': DISCUSSION_UPLOAD_CONTENT_TYPE_V1 },
+            payload: Buffer.concat([Buffer.from(JSON.stringify(metadata) + '\n'), bytes]),
+        });
+        const storagePrefix = join(resolveLocalPrivateFilesDir(), 'discussions', blobId) + sep;
+        const expectStorageRefusal = (response: Awaited<ReturnType<typeof upload>>) => {
+            expect.soft(response.statusCode, response.body).toBe(409);
+            expect.soft(response.json()).toEqual({ error: 'discussion_content_unavailable' });
+        };
+        try {
+            staging.fullStoragePrefix = storagePrefix;
+            const malformed = await upload(create, original.subarray(0, -1));
+            expect(malformed.statusCode).toBe(400);
+            expect(malformed.json()).toEqual({ error: 'discussion_invalid_content' });
+            expectStorageRefusal(await upload(create, original));
+            expect(await db.discussion.count({ where: { ownerAccountId: owner.id } })).toBe(0);
+            expect(await db.discussionAttachment.count({ where: { blobId } })).toBe(0);
+
+            staging.fullStoragePrefix = '';
+            const created = await upload(create, original);
+            expect(created.statusCode, created.body).toBe(200);
+            const { discussion, firstMessage } = created.json();
+            const conversion = { operation: 'encryption-conversion', input: {
+                discussionId: discussion.id, messageId: firstMessage.id, blobId,
+            }, attachments: [{ blobId, t: 'encrypted', storedSizeBytes: replacement.length }] };
+            staging.fullStoragePrefix = storagePrefix;
+            expectStorageRefusal(await upload(conversion, replacement));
+            const stored = await db.discussionAttachment.findUniqueOrThrow({ where: { blobId } });
+            expect(await openDiscussionAttachmentBytes(stored)).toEqual(new Uint8Array(original));
+            expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
         } finally {
             staging.fullStoragePrefix = '';
             await app.close();
