@@ -381,7 +381,7 @@ it.each(GROK_ASK_USER_QUESTION_METHODS)('restores a pending %s question across r
       const events: AgentSessionRuntimeEvent[] = [];
       runtime.watch(event => { events.push(event as AgentSessionRuntimeEvent); });
       return { runtime, asked, response, events, async dispose() {
-        response.resolve({ kind: 'questions', requestId: 'question', status: 'cancelled' });
+        response.resolve({ kind: 'questions', requestId: 'question', status: 'userCancelled' });
         controller.abort();
         // A replaced runner no longer owns the holder connection.
         void Promise.resolve(runtime.dispose()).catch(() => undefined);

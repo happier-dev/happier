@@ -8,6 +8,7 @@ import { executeConnectedServiceConfigurationActionV1, type ConnectedServiceConf
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
+import type { ConnectedAccountRuntimeEstablishedOperation, ConnectedAccountRuntimeEstablishedResult } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
 import { scheduleRevokedConnectedAccountHomeCleanup } from '../../startDaemon';
 import { createConnectedAccountDaemonRuntime, type ConnectedAccountDaemonPersistence } from '../ConnectedAccountDaemonRuntime';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
@@ -126,18 +127,22 @@ describe('pool-selected native Account cleanup', () => {
             establishedRuntimeOwner: {
               readCredentialRevision: async () => credentialRevision,
               invoke: async () => { throw new Error('Unexpected non-revocation invocation'); },
-              invokeWithReceipt: async () => ({
-                result: { status: 'remoteUnsupported' },
-                basis: {
-                  credentialRevision,
-                  credentialConfigurationRevision: null,
-                  runtimeConfigurationRevision: null,
-                  generation: 'generation-1',
-                  immutableGenerationId: 'generation-1',
-                  isCurrent: () => true,
-                  prepareCredentialReplacement: () => { throw new Error('Unexpected credential replacement'); },
-                },
-              }),
+              invokeWithReceipt: async <TOperation extends ConnectedAccountRuntimeEstablishedOperation>({ operation }: { operation: TOperation }) => {
+                if (operation.kind !== 'revoke') throw new Error('Expected the revocation operation');
+                // The operation guard selects the revoke arm of the owner's generic result.
+                return {
+                  result: { status: 'remoteUnsupported' } as ConnectedAccountRuntimeEstablishedResult<TOperation>,
+                  basis: {
+                    credentialRevision,
+                    credentialConfigurationRevision: null,
+                    runtimeConfigurationRevision: 'runtime-1',
+                    occurrenceId: 'generation-1',
+                    sourceCustody: { kind: 'host' },
+                    isCurrent: () => true,
+                    prepareCredentialReplacement: () => { throw new Error('Unexpected credential replacement'); },
+                  },
+                };
+              },
             },
             deleteCredential,
             cleanupAccountHomes: revoked => scheduleRevokedConnectedAccountHomeCleanup(scheduler, revoked),

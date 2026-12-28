@@ -120,7 +120,7 @@ describe('normalizeAcpSessionMessageBody', () => {
       toolCallInputByProviderAndId: new Map<string, unknown>(),
     };
     const normalized = events.flatMap(event => event.type === 'tool-call' || event.type === 'tool-result'
-      ? [normalizeAcpSessionMessageBody({ ...caches, source: NATIVE_SOURCE, provider: 'codex', body: { ...event, id: event.callId } })]
+      ? [normalizeAcpSessionMessageBody({ ...caches, source: NATIVE_SOURCE, provider: 'codex', body: { ...event, id: event.callId, sidechainId: event.sidechainId ?? undefined } })]
       : []);
     const call = normalized.find(event => event.type === 'tool-call' && event.name === 'Script');
     const result = normalized.find(event => event.type === 'tool-result' && event.callId === 'exec');

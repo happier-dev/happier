@@ -5,7 +5,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { AccountProfileSchema, type AccountProfile } from '@happier-dev/protocol/account/profile';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
-import { createMachineFixture, createRootLayoutFeaturesResponse, measureMountedCollections, pressTestInstanceAsync, renderScreen as renderUiScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createRootLayoutFeaturesResponse, measureMountedCollections, pressTestInstanceAsync, renderScreen as renderUiScreen, standardCleanup } from '@/dev/testkit';
 import type { IModal } from '@/modal';
 import {
     connectedServicesModuleState,
@@ -832,8 +832,8 @@ describe('ConnectedServicesSettingsView', () => {
         await vi.waitFor(() => expect(row()?.props.disabled).toBe(false));
         const oldDetail = row()?.props.detail;
 
-        const staleRead = Promise.withResolvers<void>();
-        const release = Promise.withResolvers<void>();
+        const staleRead = createDeferred<void>();
+        const release = createDeferred<void>();
         homes.answer(account.serverId, 'GET ' + boundary.path, { select: async (_input, request) => {
             const response = await boundary.handle(request.url, request.init);
             if (!response) throw new Error('Expected a catalog response');

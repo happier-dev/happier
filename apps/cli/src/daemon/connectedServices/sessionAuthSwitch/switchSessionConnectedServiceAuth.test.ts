@@ -1361,7 +1361,7 @@ describe('switchSessionConnectedServiceAuth', () => {
       resolveInactiveSession: async () => ({ agentId: 'claude', connectedServices: selection('deleted') }),
       api: {
         listConnectedServiceProfiles: async () => ({ serviceId, profiles: [{ profileId: 'group-active', status: 'connected' }] }),
-        getConnectedServiceAuthGroup: async (_serviceId, groupId) => groupId === 'work' ? group() : null,
+        getConnectedServiceAuthGroup: async ({ groupId }) => groupId === 'work' ? group() : null,
       },
       qualifiedConnectedAccountApi: qualifiedAuthGroupApiForLegacyGroup(group()),
       resolveContinuity: async () => ({ mode: 'restart_rematerialize' }),

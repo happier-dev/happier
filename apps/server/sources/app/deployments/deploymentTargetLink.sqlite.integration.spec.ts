@@ -445,7 +445,9 @@ describe('current runtime membership replacement', () => {
             const deniedTeam = await list({ serverId, scope: { kind: 'team', teamId: team.id } }, outsider.id);
             expect(deniedTeam.statusCode).toBe(404);
             // A changed Artifact head invalidates only the link that still names the previous revision.
-            await db.artifact.update({ where: { id: a.link.contentArtifactId }, data: { headerVersion: { increment: 1 } } });
+            const linkedArtifactId = a.link.contentArtifactId;
+            if (linkedArtifactId === null) throw new Error('Expected the link to name an Artifact');
+            await db.artifact.update({ where: { id: linkedArtifactId }, data: { headerVersion: { increment: 1 } } });
             const incomplete = await list({ serverId, scope: accountScope });
             expect(incomplete.statusCode, incomplete.body).toBe(200);
             expect(incomplete.json()).toMatchObject({

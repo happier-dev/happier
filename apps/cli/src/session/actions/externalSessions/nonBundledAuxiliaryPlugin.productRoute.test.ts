@@ -81,6 +81,7 @@ import { createExternalSessionOperationExclusion } from '@/session/external/oper
 import { createExternalSessionPersistedTakeoverAdmissionOwner } from './persistedTakeoverAdmission';
 import { ExternalSessionPersistedTakeoverPreflightError } from './persistedTakeoverPreflightError';
 import { createExternalSessionTakeoverAdmissionActionExecutor } from './takeoverAdmissionAction';
+import { projectExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { createDefaultExternalSessionTakeoverStartActionExecutor } from './takeoverStartAction';
 import { readExternalSessionOperationRecord, resolveExternalSessionOperationAccountScope, writeExternalSessionOperationRecord } from './operationRecordStore';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
@@ -1011,6 +1012,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
           activeServerDir: happyHomeDir, ownerId: 'takeover-admission-account-owner',
         }),
         publishProgress: async () => undefined,
+        runAdmitted: async record => ({ ok: true, progress: projectExternalSessionOperationProgressV1(record) }),
         sendHistoricalCommand: async (command) => ({
           v: 1,
           kind: 'authority',

@@ -361,7 +361,9 @@ describe('runtime Provider connection composition', () => {
     let materialsOnline = false;
     vi.mocked(axios.get).mockImplementation(async (url, options) => {
       if (new URL(String(url)).pathname !== '/v1/account/saved-secrets/resources/materials') return get(url, options);
-      const requestedIds: readonly string[] = options?.params?.resourceIds ?? [];
+      const params: unknown = options?.params;
+   const resourceIds = params && typeof params === 'object' && 'resourceIds' in params ? params.resourceIds : undefined;
+   const requestedIds = Array.isArray(resourceIds) && resourceIds.every(id => typeof id === 'string') ? resourceIds : [];
       materialReads.push(requestedIds);
       if (!materialsOnline) throw new Error('Home materials unavailable');
       return { status: 200, data: {
@@ -398,7 +400,7 @@ describe('runtime Provider connection composition', () => {
       discoveryCandidates: ({ registry, connections }) => projectProviderDiscoveryCandidates({ snapshot, registry, connections }),
     });
     await expect(services.describeConnections({ machineId, authoringPreview: {
-      connectionId: ProviderConnectionIdSchema.parse('pc_ollama_draft'), contributionKey, displayName: null,
+      connectionId: ProviderConnectionIdSchema.parse('pc_ollama_draft'), contributionKey, displayName: null, selectedCandidateId: null,
     } })).resolves.toMatchObject({ status: 'success',
       discoveryCandidates: [{ contributionKey }], authoringPreview: { status: 'resolved', candidateId: expect.any(String) },
     });

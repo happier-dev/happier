@@ -397,7 +397,11 @@ beforeEach(() => {
     patch.mockImplementation(async ({ group, displayName, policy: policyPatch }) => ({
         ...group,
         ...(displayName === undefined ? null : { displayName }),
-        ...(policyPatch ? { policy: { ...group.policy, ...policyPatch } } : null),
+        ...(policyPatch ? { policy: {
+            ...group.policy,
+            ...policyPatch,
+            switchOn: { ...group.policy.switchOn, ...policyPatch.switchOn },
+        } } : null),
     }));
     patchMember.mockReset();
     patchMember.mockImplementation(async (input: PatchMemberInput) => {

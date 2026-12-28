@@ -479,11 +479,12 @@ describe('useProviderModelProjection', () => {
             }) };
         } });
         describeProviderModels.mockResolvedValue({ ...projection(), teamCredentialResources: [resource] });
-        const hook = await renderHook(({ teamId, machineId, visibility }: { teamId: string; machineId: string; visibility?: string }) =>
+        const initialProps: { teamId: string; machineId: string; visibility?: string } = { teamId: 'team-1', machineId: 'machine-a' };
+        const hook = await renderHook(({ teamId, machineId, visibility }) =>
             useHomeTeamCredentialModelCatalog({
                 serverId, enabled: true, agentTargetKey, machineId,
                 plannedSession: { primaryTeamId: teamId, teamVisibilityTeamIds: visibility ? [visibility] : [] },
-            }), { initialProps: { teamId: 'team-1', machineId: 'machine-a' } });
+            }), { initialProps });
         const modelIds = () => hook.getCurrent().resources.flatMap(row => row.providerModels.map(model => model.selection.modelId));
         const expectReady = async () => await waitForHomeGovernance(() => {
             expect(hook.getCurrent().current).toBe(true);

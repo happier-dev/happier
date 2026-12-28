@@ -812,7 +812,7 @@ describe('startDaemon startup wiring (integration)', () => {
       const signedIn = await readStoredCredentialsForServerId(homeId);
       if (!signedIn) throw new Error('Expected the new Home sign-in');
       vi.mocked(readStoredCredentials).mockResolvedValue(signedIn);
-      vi.mocked(readCredentials).mockResolvedValue(nextCredentials);
+      vi.mocked(readCredentials).mockResolvedValue(null);
       vi.mocked(authAndPrepareDaemonMachineIfNeeded).mockResolvedValue({
         credentials: nextCredentials, machineId: 'machine-1',
       });

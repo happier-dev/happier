@@ -8,7 +8,7 @@ import {
   createConnectedAccountRequestAuthService,
   type ConnectedAccountRequestAuthResolvedBinding,
   type ConnectedAccountRequestAuthSubject,
-} from '../../../../../../../../apps/cli/src/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService.ts';
+} from '../../../../../../../../apps/cli/src/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthService.js';
 import { claudeSubscriptionConnectedAccountRuntime } from '../../../../../../claude/src/connectedAccounts/claudeSubscriptionRuntime.js';
 import { openAiCodexConnectedAccountRuntime } from '../../../../../../codex/src/connectedAccounts/openAiCodexRuntime.js';
 import { preparePiQualifiedConnectedAccounts } from '../../../runtime/qualifiedConnectedAccounts.js';
@@ -253,7 +253,7 @@ export async function startPiPoolMoveVendor(input: Readonly<{
     });
     const runningSession = result.session;
     session = runningSession;
-    expect(result.extensionsResult.diagnostics ?? []).toEqual([]);
+    expect(result.extensionsResult.errors).toEqual([]);
     return {
       async send(prompt: string) {
         await runningSession.prompt(prompt);

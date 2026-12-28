@@ -128,7 +128,7 @@ it.runIf(supportsSessionMcpLocalTransport()).each(['daemon', 'session'] as const
     reloadConfiguration();
 
     const update = designActions[DESIGN_ACTION_IDS.update];
-    const declaration = designManifest.contributes.actions.find(action => action.id === DESIGN_ACTION_IDS.update);
+    const declaration = designManifest.contributes.actions?.find(action => action.id === DESIGN_ACTION_IDS.update);
     if (!declaration?.cli) throw new Error('Design update CLI declaration missing');
     const manifest = PluginManifestV2Schema.parse(createPluginManifestV2Fixture({
       id: DESIGN_PLUGIN_ID, contributes: { actions: [declaration] },

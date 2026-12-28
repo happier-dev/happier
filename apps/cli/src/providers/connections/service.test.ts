@@ -18,6 +18,7 @@ import {
   readOwnRecordValue,
   createProviderErrorV1,
   sealSavedSecretResourceStoredContentV1,
+  type ProviderDiscoveryCandidateV1,
   type ProviderSettingsV1,
 } from '@happier-dev/protocol';
 import { readRetainedProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
@@ -2326,7 +2327,7 @@ describe('provider connection service', () => {
     const candidateId = createProviderDiscoveryCandidateIdV1({
       machineId: 'machine-a', contributionKey, endpointTemplateId: 'chat', normalizedEndpointUrl,
     });
-    h.discoveryCandidates.mockResolvedValue([{
+    const found: ProviderDiscoveryCandidateV1 = {
       v: 1,
       machineId: 'machine-a',
       contributionKey,
@@ -2337,7 +2338,8 @@ describe('provider connection service', () => {
       evidence: { kind: 'attributed_listener' },
       ownership: 'adopted',
       connection: { status: 'enable_default' },
-    }]);
+    };
+    h.discoveryCandidates.mockResolvedValue([found]);
 
     await expect(h.service.enableDetected({
       action: 'enableDetected', machineId: 'machine-a', connectionId: 'pc_local_shared',
@@ -2348,8 +2350,7 @@ describe('provider connection service', () => {
       .toEqual({ 'machine-a': { apiKey: sharedSecretRef } });
 
     // Found again as this connection: enabling it without naming a key keeps the one it has.
-    const [found] = await h.discoveryCandidates();
-    h.discoveryCandidates.mockResolvedValue([{ ...found!, connection: { status: 'matched', connectionId: ProviderConnectionIdSchema.parse('pc_local_shared') } }]);
+    h.discoveryCandidates.mockResolvedValue([{ ...found, connection: { status: 'matched', connectionId: ProviderConnectionIdSchema.parse('pc_local_shared') } }]);
     const again = () => h.service.enableDetected({ action: 'enableDetected', machineId: 'machine-a', connectionId: 'pc_local_shared',
       candidateId, displayName: null, savedSecretId: null });
     await expect(again()).resolves.toMatchObject({ status: 'success', authorized: true });

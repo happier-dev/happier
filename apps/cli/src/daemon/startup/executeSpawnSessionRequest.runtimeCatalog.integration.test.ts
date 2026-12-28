@@ -1088,7 +1088,7 @@ describe('executeSpawnSessionRequest', () => {
           } },
           profileEnvironmentVariables: { HAPPIER_CLAUDE_PATH: '${HOME}/bin/' + fileName },
           daemonSpawnHooks: null, persistedProviderBinding: null, normalizedExistingSessionId: '',
-          pluginRuntimeLease: { currentRegistry: runtime.registry, acquire: async () => runtime.lease, release: async () => {} },
+          pluginRuntimeLease: { currentRegistry: runtime.registry, projectRefusals: undefined, acquire: async () => runtime.lease, release: async () => {} },
           launchResourceScope, resolveProvidersFeatureEnabled: () => true, accountSettingsSnapshot: null,
           processEnv: { ...input.processEnv, HAPPIER_JS_RUNTIME_PATH: process.execPath },
         });

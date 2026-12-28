@@ -162,7 +162,7 @@ it('omits unknown running On-demand cost and previews zero for a draft', async (
   }] });
   applyMcpServerCatalogSnapshot(scope, { status: 'ready', revision: 1, catalog, authority: 'active', diagnostics: [] }, true);
   const hook = await renderHook(({ draft }: { draft: boolean }) => useSessionCapabilitiesDetail(serverId, true, () => {},
-    draft ? { draft: { machineId: 'machine', directory: '/repo', agentId: 'codex', projectKey: null } }
+    draft ? { draft: { machineId: 'machine', directory: '/repo', agentId: 'codex' } }
       : { sessionId, metadata: { path: '/repo', host: 'MacBook', machineId: 'machine', flavor: 'codex' } },
     { view: null, selection: {}, state: 'ready', readOnly: false }, 'MacBook'), { initialProps: { draft: false } });
   try {

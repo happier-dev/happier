@@ -166,15 +166,17 @@ describe('executeBoundedBackendRun', () => {
         const failed = runs.get(state.runId)!;
         expect(failed).toMatchObject({ status: 'failed', finishedAtMs: 9_000, error: { code: 'invalid_output' } });
         if (ending === 'invalid result') {
+          if (failed.sessionId === null) throw new Error('Expected the failed Run to belong to its Session');
           const launchedHere = composeExecutionRunWorkerUpdate({
             ...failed, launch: { launchOrigin: { kind: 'session', sessionId: failed.sessionId } },
           }, 'delegate-failed-here');
           expect(renderWorkerUpdatePromptBlockV1(launchedHere!.update).split('The links work.')).toHaveLength(2);
           const report = composeExecutionRunWorkerUpdate({
             ...failed, notifyParentOnCompletion: true,
-            resumeHandle: { kind: 'provider_session.v1', backendTarget: state.backendTarget, providerSessionId: 'private-resume-id' },
+            resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: state.backendId, sourceKind: 'built_in' }, providerSessionId: 'private-resume-id' },
           }, 'delegate-failed');
-          expect(report?.update.executionRunOutcome).toEqual({ error: {
+          if (report?.update.workerKind !== 'execution_run') throw new Error('Expected an Execution Run update');
+          expect(report.update.executionRunOutcome).toEqual({ error: {
             code: 'invalid_output', message: expect.stringContaining('The links work.'),
           } });
           expect(renderWorkerUpdatePromptBlockV1(report!.update).split('The links work.')).toHaveLength(2);

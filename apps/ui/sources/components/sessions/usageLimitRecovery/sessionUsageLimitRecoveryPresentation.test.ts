@@ -12,6 +12,7 @@ import {
     presentMultiProviderPoolRecovery,
     type SessionUsageLimitRecoveryTranslate,
 } from './sessionUsageLimitRecoveryPresentation';
+import { translateUsageLimitRecoveryPresentationKey } from './translateUsageLimitRecoveryPresentationKey';
 
 const translateUsageLimitRecoveryKeyForTest: SessionUsageLimitRecoveryTranslate = (key, ..._params) => key;
 
@@ -92,7 +93,7 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
         });
         const presentation = buildSessionUsageLimitRecoveryPresentation({
             featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', recoveryState,
-            settings: { v: 1, mode: 'ask' }, nowMs: issue.occurredAt, translate: t,
+            settings: { v: 1, mode: 'ask' }, nowMs: issue.occurredAt, translate: translateUsageLimitRecoveryPresentationKey,
         });
 
         expect(presentation).toMatchObject({ waiting: true, banner: { mode: 'cancel' } });

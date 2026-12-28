@@ -85,6 +85,7 @@ describe('Native todo host composition', () => {
             defaultModelGet: vi.fn(async () => null),
             mcpAdd: vi.fn(async () => ({ status: 'connected' as const })),
             mcpRemove: vi.fn(async () => undefined),
+            resetCatalogActivation() {},
         } satisfies OpenCodeServerClient;
         const runtime = createOpenCodeServerRuntime({
             ctx, directory: '/repo', happierSessionId: 'happy-session-1', client,

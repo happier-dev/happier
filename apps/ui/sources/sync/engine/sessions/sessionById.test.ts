@@ -2232,6 +2232,7 @@ describe('fetchAndApplySessionById', () => {
         getSessionEncryption: () => ({
           decryptMetadata,
           decryptMetadataPayload,
+          decryptAgentState: () => agentStateDeferred.promise,
           decryptAgentStateResult,
         }),
       },
@@ -2324,6 +2325,7 @@ describe('fetchAndApplySessionById', () => {
         getSessionEncryption: () => ({
           decryptMetadata: async () => null,
           decryptMetadataPayload,
+          decryptAgentState: async () => (await decryptAgentStateResult()).value,
           decryptAgentStateResult,
         }),
       },

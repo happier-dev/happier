@@ -82,7 +82,7 @@ describe("sessionRoutes session turns (integration)", () => {
                     } as const;
                     const refuse = () => mutate({ ...turn, action: "fail", mutationId: "refuse", observedAt: refusalAt, issue });
                     const stop = () => mutate({ ...turn, action: "cancel", reason: "explicit_stop", mutationId: "stop", observedAt: stopAt });
-                    await mutate({ ...turn, action: "begin", provider: "claude", mutationId: "begin", observedAt: 100 });
+                    await mutate({ ...turn, action: "begin", agentId: "claude", mutationId: "begin", observedAt: 100 });
 
                     if (order === "Stop first") {
                         await stop();
@@ -97,7 +97,7 @@ describe("sessionRoutes session turns (integration)", () => {
                     });
 
                     const next = { ...turn, turnId: "next-turn" };
-                    await mutate({ ...next, action: "begin", provider: "claude", mutationId: "next-begin", observedAt: 400 });
+                    await mutate({ ...next, action: "begin", agentId: "claude", mutationId: "next-begin", observedAt: 400 });
                     const newIssue = { ...issue, occurredAt: 500 };
                     await mutate({ ...next, action: "fail", mutationId: "next-refuse", observedAt: 500, issue: newIssue });
                     expect(await readPage()).toMatchObject({

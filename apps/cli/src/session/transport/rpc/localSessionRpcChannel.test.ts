@@ -507,11 +507,11 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       } finally {
         stop.abort();
         await successor.retire();
-        await removeSessionMarkerIfOwned(replacementMarker);
+        await removeSessionMarkerIfOwned({ trackingKey: replacementMarker.trackingKey, happySessionId: replacementMarker.happySessionId });
       }
     } finally {
       await predecessor.retire();
-      await removeSessionMarkerIfOwned(marker);
+      await removeSessionMarkerIfOwned({ trackingKey: marker.trackingKey, happySessionId: marker.happySessionId });
     }
   });
 
@@ -845,7 +845,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       const replacementMarker = { ...marker, trackingKey: mintSessionTrackingKey() };
       await writeSessionMarker(replacementMarker);
       setLaunch(credentialRevision);
-      const exit = { ...marker, replacementHostPid: replacementMarker.pid };
+      const exit = { trackingKey: marker.trackingKey, happySessionId: marker.happySessionId, replacementHostPid: replacementMarker.pid };
       expect(await removeSessionMarkerIfOwned(exit)).toBe(true);
       expect((await listSessionMarkers()).map(row => row.trackingKey)).toContain(replacementMarker.trackingKey);
       expect(replacement.answer('Answer from the replacement')).toEqual({ text: 'Answer from the replacement' });

@@ -67,7 +67,7 @@ import { registerMachineProviderRpcHandlers } from '@/api/machine/rpcHandlers.pr
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createLegacyProfileMigrationRpcServices } from '@/providers/migrations/rpc';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
-import { resolveProviderRuntimeCatalogSelectionObservation } from '@/providers/spawn/runtimeCatalog';
+import { resolveProviderRuntimeCatalogSelectionObservation, type ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
 import * as providerContributions from '@/providers/registry/contributions';
 import {
   resolveProviderProbeAuthorization,
@@ -253,7 +253,7 @@ it('retains the active probe-only model for a local launch after the managed gat
       machineId, accountSettings: snapshot.settings, providerSettings, registry: contributes,
       dnsEvidenceByEndpointUrl: new Map(),
       resolveManagedPurposeBindingIntent, runtimeStateStore: services.runtimeStore,
-      readModelProjection: (request, readSignal) => services.projectModels(request, readSignal),
+      readModelProjection: ((request, readSignal) => services.projectModels(request, readSignal)) satisfies ProviderRuntimeModelProjectionReader,
       signal,
     }));
 
@@ -338,7 +338,9 @@ it.each(['allowed', 'catalog-only'] as const)(
   'reopens a saved Codex model after a successful empty custom catalog probe with policy %s', async manualModelPolicy => {
     const runtime = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
     try {
-      await runtime.registry.acquireAgentCatalogEntry('codex');
+      const acquireAgentCatalogEntry = runtime.registry.acquireAgentCatalogEntry;
+      if (!acquireAgentCatalogEntry) throw new Error('Expected the runtime fixture to support Agent catalog acquisition');
+      await acquireAgentCatalogEntry('codex');
       const { lease, happyHomeDir, registry: { contributes: registry } } = runtime;
       const machineId = 'machine-a';
       const agentTargetKey = 'agent:happier.agent.codex/codex';

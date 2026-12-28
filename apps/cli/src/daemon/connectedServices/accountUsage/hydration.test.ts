@@ -406,7 +406,10 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
           enabled: true,
           awaitReadiness: async () => {},
           createCoordinator: () => ({ listStatusReadAccounts: async () => [qualifiedGroupSource.ref] }),
-          hydrate,
+          hydrate: async () => {
+            await hydrate();
+            return {};
+          },
           startLoop,
           retryIntervalMs: 1,
           onHydrationRetry,
