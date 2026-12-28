@@ -166,7 +166,9 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             const start = binding && readRestrictedSpawnSessionIdentityV1(binding);
             const moves = binding?.movesSession;
             // The Session stands on this Machine already, or still on the one this start moves it from.
-            const leaves = placement && moves && placement.machineId === moves.fromMachineId && placement.installationId === moves.fromInstallationId;
+            const alreadyThere = placement?.machineId === target.machineId && placement.installationId === target.installationId;
+            const leaves = placement && moves && !alreadyThere
+                && placement.machineId === moves.fromMachineId && placement.installationId === moves.fromInstallationId;
             if (placement && binding && start && 'authentication' in binding
                 && (binding.authentication.kind === 'account' && actor.presentUserIssuer
                     || actor.enrolledStepIssuer && binding.enrolledWorkflowRunStep !== undefined
@@ -182,7 +184,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                 && binding.custodianAccountId === admission.custodianAccountId && binding.serverIdentityId === placement.homeId
                 && binding.target.kind === 'machine' && binding.target.machineId === target.machineId
                 && binding.machineId === target.machineId && binding.installationId === target.installationId
-                && (leaves || placement.machineId === target.machineId && placement.installationId === target.installationId)
+                && (leaves || alreadyThere)
                 && !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin
                 && !binding.managedContinuation && !binding.managedAdmission && !binding.handoffContinuation && !binding.nativeCredentialSpawnChild
                 && binding.accountEncryptionMode === session.encryptionMode

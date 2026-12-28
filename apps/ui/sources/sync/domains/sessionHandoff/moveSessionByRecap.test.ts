@@ -42,7 +42,7 @@ function sessionWorld(metadata: Record<string, unknown> = {}, facts: Partial<Ses
         updateMetadata: async update => { steps.push('write'); stored = update(stored); },
         startThere: async (...args) => {
             const refused = 'movesSession' in args[1] ? await args[1].movesSession.leave() : null;
-            if (refused) return refused;
+            if (refused !== null && typeof refused !== 'number') return refused;
             steps.push('start'); started.push(args); return { ok: true, sessionId: 'movesSession' in args[1] ? 'session-1' : 'copy-1' };
         },
         resumeHere: async (...args) => { steps.push('resume'); resumed.push(args); return null; },
@@ -82,7 +82,7 @@ describe('moveSessionByRecap', () => {
             startThere: async (start, from) => {
                 expect(start.start.directory).toEqual({ kind: 'managed' });
                 if (!('movesSession' in from)) throw new Error('Expected to move the existing Session');
-                expect(await from.movesSession.leave()).toBeNull();
+                expect(await from.movesSession.leave()).toBe(7);
                 if (published) world.write({ ...world.metadata(), machineId: BENS, path: destinationPath });
                 return { ok: true, sessionId: 'session-1' };
             },
@@ -189,7 +189,8 @@ describe('moveSessionByRecap', () => {
             targetPath: '/target',
             startThere: async (_moved, from) => {
                 if (!('movesSession' in from)) throw new Error('Expected a move');
-                return await from.movesSession.leave() ?? refused;
+                const left = await from.movesSession.leave();
+                return typeof left === 'number' ? refused : left;
             },
             resumeHere: async (session, target) => {
                 if (target.machineId !== source) return refused;
@@ -246,7 +247,7 @@ describe('moveSessionByRecap', () => {
 
     it('keeps a plain Direct Session on the native path even with only Can use', async () => {
         const world = sessionWorld({}, { encryptionMode: 'plain', currentStorageState: 'machine_only' });
-        expect(await world.move(BENS, { readForeignMachineRole: () => 'use' })).toBeNull();
+        expect(await world.move(BENS, { readForeignMachineRole: id => id === BENS ? 'use' : undefined })).toBeNull();
         expect(world.steps).toEqual([]);
     });
 
@@ -262,6 +263,19 @@ describe('moveSessionByRecap', () => {
     it.each([[OWN, BENS], [BENS, OWN]])('keeps the native move for a plain Session with Can manage %s → %s', async (source, target) => {
         const world = sessionWorld({ machineId: source }, { encryptionMode: 'plain' });
         expect(await world.move(target)).toBeNull();
+        expect(world.steps).toEqual([]);
+    });
+
+    it('moves a plain Session between two Full guest computers by recap', async () => {
+        const world = sessionWorld({ machineId: BENS }, { encryptionMode: 'plain' });
+        expect(await world.move('machine-grace', { readForeignMachineRole: () => 'manage' })).toMatchObject({ ok: true });
+        expect(world.started[0]?.[1]).toMatchObject({ movesSession: { sessionId: 'session-1', dataKey: null } });
+        expect(world.metadata().machineId).toBe('machine-grace');
+    });
+
+    it('refuses a Direct Session between two Full guest computers before stopping it', async () => {
+        const world = sessionWorld({ machineId: BENS }, { encryptionMode: 'plain', currentStorageState: 'machine_only' });
+        expect(await world.move('machine-grace', { readForeignMachineRole: () => 'manage' })).toMatchObject({ ok: false, errorCode: 'handoff_guest_unsupported' });
         expect(world.steps).toEqual([]);
     });
 

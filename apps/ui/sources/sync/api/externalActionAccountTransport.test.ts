@@ -836,11 +836,11 @@ describe('captured Account Action response decoding', () => {
                 access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' },
             } : null).json(),
         }) });
-        const leave = vi.fn(async () => null);
+        const leave = vi.fn(async () => 0);
         const requestId = 'older-encrypted-move';
         const result = await executeOriginalAccountMachineAction({
             account, actionId: 'session.spawn_new', requestId, authority: 'present_user', machineId,
-            movesSession: { sessionId: 'older-session', dataKey: new Uint8Array(32).fill(19), recap: { maxSeedChars: 9000 }, leave },
+            movesSession: { sessionId: 'older-session', sourceMachineId: 'machine-own', dataKey: new Uint8Array(32).fill(19), recap: { maxSeedChars: 9000 }, leave },
             input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                 creationKey: requestId, executionTarget: { serverId, machineId },
                 directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
@@ -906,10 +906,10 @@ describe('captured Account Action response decoding', () => {
         const recapId = 'moved-session';
         homes.answer(serverId, `POST /v1/access-keys/${recapId}/${machineId}`, { body: { success: true } });
         homes.answer(serverId, `POST /v1/sessions/${recapId}/machine-secret-grants`, { body: { ok: true, grants: [] } });
-        const leave = vi.fn(async () => null);
+        const leave = vi.fn(async () => 0);
         const run = (requestId: string, movesSessionId?: string) => executeOriginalAccountMachineAction({
             account: account!, actionId, requestId, authority: 'present_user', machineId,
-            ...(movesSessionId ? { movesSession: { sessionId: movesSessionId, dataKey: null, recap: { maxSeedChars: 9000 }, leave } } : {}),
+            ...(movesSessionId ? { movesSession: { sessionId: movesSessionId, sourceMachineId: 'old', dataKey: null, recap: { maxSeedChars: 9000 }, leave } } : {}),
             input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                 creationKey: requestId, executionTarget: { serverId, machineId },
                 directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
@@ -1557,7 +1557,7 @@ describe('captured Account Action response decoding', () => {
         try {
             const result = executeOriginalAccountMachineAction({ account: captured, actionId: root.actionId, requestId: root.requestId,
                 authority: 'present_user', machineId, restrictedSpawnBeforeActionSelection: beforeRules, signal: cancellation.signal,
-                ...(moves ? { movesSession: { sessionId, dataKey: movedKey, recap: { maxSeedChars: 9000 }, leave: async () => null, onSecretsSent } } : {}),
+                ...(moves ? { movesSession: { sessionId, sourceMachineId: 'machine-own', dataKey: movedKey, recap: { maxSeedChars: 9000 }, leave: async () => 0, onSecretsSent } } : {}),
                 ...(crewStart ? { invocation: { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
                     admittedSessionRolesV1: crewStart } } : {}),
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({

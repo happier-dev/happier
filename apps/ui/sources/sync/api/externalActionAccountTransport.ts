@@ -22,7 +22,7 @@ import { isMachineTerminalStreamActionIdV1 } from '@happier-dev/protocol/actions
 import { readRequesterProviderMachineActionRoleV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, projectSessionSpawnHomeV2, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
     projectSessionSentSecretsV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRequesterRunTeamCredentialSelectionV1, readRestrictedSpawnTeamSelectionV1,
     type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
@@ -672,8 +672,9 @@ export type MovedSessionStart = Readonly<{
     sessionId: string;
     dataKey: Uint8Array | null;
     recap: NonNullable<RestrictedSessionStartValuesV1['recap']>;
-    /** Stops the Session where it runs now. The Home signs the start against its last message, so this comes just before. */
-    leave(): Promise<ActionExecuteFailure | null>;
+    /** The source the App will stop when Home confirms it still holds the Session. */
+    sourceMachineId: string;
+    leave(): Promise<ActionExecuteFailure | number>;
     /** The Saved Secrets this start sends. The Session's own record names them once it runs there. */
     onSecretsSent?(secrets: SessionSentSecretsV1): void;
 }>;
@@ -685,6 +686,11 @@ export type CopiedSessionStart = Readonly<{
     /** Where the copy comes from, for its person's own devices alone. */
     ownerMetadata: Pick<Metadata, 'forkV1' | 'forkInitialPromptV1'>;
 }>;
+
+// Placement is published only after the receiving daemon accepts the start.
+function acceptedMove(sessionId: string): ActionExecuteResult {
+    return { ok: true, result: { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, sessionId } satisfies SessionSpawnNewResultV1 };
+}
 
 type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSessionStartRecovery & Readonly<{
     account: LazyActionAccountContext;
@@ -1329,15 +1335,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ...(params.movesSession ? { movesSessionId: params.movesSession.sessionId } : {}),
             ...(params.startsWithoutSignIn || plainRecapMove ? { startsWithoutSignIn: true as const } : {}),
             ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}) });
-        const notLeft = await params.movesSession?.leave();
-        if (notLeft) return notLeft;
         // Runs beside the Home's admission, so an own computer waits for no extra round trip.
         const ownSignInPin = custody && !foreignGuest && params.invocation && custody.accountMode === 'e2ee' && !codecMaterial && !deploymentReadCarrier
             ? settleRead(readOwnSignInExecutorKeyPin(account, receivingMachineId, params.signal, admitted?.machine)) : undefined;
-        const mint = await account.request(bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), {
+        const signStart = () => account.request(bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), {
             method: 'POST', headers, body: JSON.stringify(mintRequest),
             ...(params.signal ? { signal: params.signal } : {}),
         }, { includeAuth: true, retry: 'none', requestOrigin: ACTION_MINT_ORIGIN, requestTraceId: binding.requestId });
+        const mint = await signStart();
         let minted: unknown;
         try { minted = await mint.json(); } catch { return failure('admission_unavailable'); }
         account.assertCurrent();
@@ -1352,9 +1357,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             }
             return { ...projected, effectAttempted: false };
         }
-        const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(minted);
+        let authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(minted);
         if (!authorization.success) return failure('admission_unavailable');
-        const root = authorization.data.binding;
+        let root = authorization.data.binding;
         const signedForeign = root.custodianAccountId !== root.accountId;
         const sharedCopySource = custody?.accountMode === 'e2ee' && projectOpen?.kind === 'copy_once'
             && root.workspaceSyncAdmission && root.workspaceSyncAdmission.source.custodianAccountId !== root.accountId;
@@ -1379,7 +1384,6 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const resumeReceipt = resumeRunId ? params.runResumeReceipt : undefined;
         const writeRefusal = readRestrictedDeploymentDatabaseWriteRefusalV1(root);
         if (writeRefusal) return { ...writeRefusal, effectAttempted: false };
-        const { installationRecipient, ...signedAuthorization } = authorization.data;
         if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
             || root.movesSession?.sessionId !== params.movesSession?.sessionId
             || plainRecapMove && root.restrictedTarget !== true
@@ -1390,6 +1394,36 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             return failure('admission_unavailable');
         }
         if (!sameStrictJsonValue(root.requesterRunTeamCredential?.selection ?? null, runTeamSelection)) return failure('admission_unavailable');
+        const move = root.movesSession;
+        const priorMove = move?.fromMachineId === root.machineId ? move : undefined;
+        if (move && !priorMove && params.movesSession) {
+            if (move.fromMachineId !== params.movesSession.sourceMachineId) {
+                return { ...failure('target_unavailable'), effectAttempted: false };
+            }
+            const leftAtSeq = await params.movesSession.leave();
+            if (typeof leftAtSeq !== 'number') return leftAtSeq;
+            if (leftAtSeq > move.atSeq) {
+                // An answer written during Stop belongs to the source's recap, before this Machine starts.
+                const signedAfterStop = await signStart();
+                const body: unknown = await signedAfterStop.json().catch(() => null);
+                account.assertCurrent();
+                if (!signedAfterStop.ok) {
+                    const refusal = ExternalActionHttpErrorSchema.safeParse(body);
+                    return refusal.success ? { ...projectExternalActionHttpFailureV1(refusal.data), effectAttempted: false }
+                        : failure('admission_unavailable');
+                }
+                const refreshed = ExternalActionExecutionAuthorizationV1Schema.safeParse(body);
+                const from = refreshed.data?.binding.movesSession;
+                if (!refreshed.success || !from || from.atSeq < leftAtSeq
+                    || !sameStrictJsonValue({ ...refreshed.data.binding, movesSession: { ...from, atSeq: move.atSeq } }, root)
+                    || !sameStrictJsonValue(refreshed.data.installationRecipient, authorization.data.installationRecipient)) {
+                    return failure('admission_unavailable');
+                }
+                authorization = refreshed;
+                root = refreshed.data.binding;
+            }
+        }
+        const { installationRecipient, ...signedAuthorization } = authorization.data;
         let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
         let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
         let workflowRunBirth: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunBirth'];
@@ -1653,6 +1687,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         installationXWingPublicKey: verified.expected.installationXWingPk },
                         spawnInput.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStartValues?.provider));
                     if (sentSecrets) moved?.onSecretsSent?.(sentSecrets);
+                    if (priorMove) return acceptedMove(priorMove.sessionId);
                     const scopedInstallation = !moved
                         ? { machineId: verified.expected.machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(startRecipient.installationPublicKey) }
                         : undefined;
@@ -1674,6 +1709,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
                 }
             }
+            if (priorMove) return acceptedMove(priorMove.sessionId);
             if (!spawnInput) return failure('admission_unavailable');
             // Each account picked for this start, read once as this person and cut to what its mode may lend,
             // before anything starts on the other Machine.

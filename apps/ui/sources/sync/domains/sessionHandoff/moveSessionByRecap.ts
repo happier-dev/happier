@@ -41,7 +41,8 @@ export function movesSessionByRecap(input: Readonly<{
 }>): boolean {
     if (getSessionStorageKind(input.session) === 'direct') return false;
     return input.session.encryptionMode === 'plain'
-        ? !input.copy && (input.restricted || input.sourceRole === 'use' || input.targetRole === 'use')
+        ? !input.copy && (input.restricted || input.sourceRole === 'use' || input.targetRole === 'use'
+            || Boolean(input.sourceRole && input.targetRole))
         : Boolean(input.copy || input.sourceRole || input.targetRole);
 }
 
@@ -107,6 +108,9 @@ export async function moveSessionByRecap(input: Readonly<{
     const sourceRole = input.readForeignMachineRole(sourceMachineId);
     const targetRole = input.readForeignMachineRole(targetMachineId);
     const restricted = input.isForeignMachineRestricted(sourceMachineId) || input.isForeignMachineRestricted(targetMachineId);
+    if (!copy && sourceMachineId !== targetMachineId && sourceRole && targetRole && getSessionStorageKind(session) === 'direct') {
+        return failure('handoff_guest_unsupported');
+    }
     if (!movesSessionByRecap({ session, sourceRole, targetRole, restricted, copy: copy !== undefined })) return null;
     if (!copy && sourceMachineId === targetMachineId) return failure('invalid_parameters', 'The Session already runs on this computer.');
     if (input.workspaceAction && input.workspaceAction.kind !== 'none') {
@@ -190,13 +194,13 @@ export async function moveSessionByRecap(input: Readonly<{
         const dataKey = plain ? null : await input.readDataKey();
         if (!plain && !dataKey) return failure('content_unavailable');
         let sentSecrets: SessionSentSecretsV1 | undefined;
-        const started = await input.startThere(moved, { movesSession: { sessionId: session.id, dataKey, recap, onSecretsSent: secrets => { sentSecrets = secrets; }, leave: async () => {
+        const started = await input.startThere(moved, { movesSession: { sessionId: session.id, sourceMachineId, dataKey, recap, onSecretsSent: secrets => { sentSecrets = secrets; }, leave: async () => {
             const refused = await stop();
             if (refused) return refused;
             // Its own computer still has the Agent's conversation up to here, and goes on from it when the Session comes back.
             if (!sourceRole) await input.updateMetadata(current => current.path ? { ...current,
                 moveRecapV1: { v: 1, machineId: sourceMachineId, path: current.path, seenSeq: session.seq } } : current);
-            return null;
+            return session.seq ?? 0;
         } } });
         if (!started.ok) return await recoverRefusedMove(started);
         await input.updateMetadata(place, sentSecrets ?? null);

@@ -5087,11 +5087,11 @@ describe("external Action execution authorization", () => {
                 registerInstallationKey, readMachine, startAgentSession };
         }
 
-        async function movableSession(configure?: (routes: Parameters<typeof artifactsRoutes>[0]) => void) {
+        async function movableSession(configure?: (routes: Parameters<typeof artifactsRoutes>[0]) => void, level: 'view' | 'admin' = 'view') {
             const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, computeSessionSecretGrantRequestDigestV1, sealMachineSessionSecretGrantV1 } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
             const { sealRestrictedSpawnSessionDataKeyV1, bindRestrictedSessionSocketSigningPathV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
             const { sessionPendingRoutes } = await import('@/app/api/routes/session/pendingRoutes');
-            const shared = await sharedFullMachine('plain', 'account', 'view', { configure: routes => {
+            const shared = await sharedFullMachine('plain', 'account', level, { configure: routes => {
                 sessionPendingRoutes(routes);
                 configure?.(routes);
             } });
@@ -5299,6 +5299,33 @@ describe("external Action execution authorization", () => {
                 // Gone from there: that Machine forgets the start it kept, so no later message starts the Session on it.
                 expect(await move.reads(sessionId, signed)).toEqual([404, 403, 403, 403]);
                 expect(await db.machineSecretGrant.count({ where: { sessionId } })).toBe(0);
+            } finally { await move.app.close(); }
+        });
+
+        it('moves an encrypted Session to a Full computer using its Session key and the requester sign-in', async () => {
+            const move = await movableSession(undefined, 'admin');
+            try {
+                const sessionId = await move.sessionOn(move.own);
+                const signed = await move.start(sessionId);
+                expect(signed.authorization.binding).toMatchObject({ restrictedSessionSpawnCodec: true, sealsRequesterSignIn: true,
+                    movesSession: { sessionId, fromMachineId: move.own.machineId, fromInstallationId: move.own.installationId } });
+                expect(await move.reads(sessionId, signed)).toEqual([404, 403, 403, 403]);
+                expect((await move.deliver(sessionId, signed)).statusCode).toBe(200);
+                expect(await move.placement(sessionId)).toMatchObject(move.there);
+                expect(await move.reads(sessionId, signed)).toEqual([200, 200, 200, 200]);
+            } finally { await move.app.close(); }
+        });
+
+        it('finishes a move on the same installation after Home accepted its placement', async () => {
+            const move = await movableSession();
+            try {
+                const sessionId = await move.sessionOn(move.own);
+                expect((await move.deliver(sessionId, await move.start(sessionId))).statusCode).toBe(200);
+                const retry = await move.start(sessionId);
+                expect(retry.authorization.binding.movesSession).toMatchObject({ sessionId, fromMachineId: move.there.machineId,
+                    fromInstallationId: move.there.installationId });
+                expect((await move.deliver(sessionId, retry)).statusCode).toBe(200);
+                expect(await move.placement(sessionId)).toMatchObject(move.there);
             } finally { await move.app.close(); }
         });
 

@@ -2030,7 +2030,9 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
       && !value.sessionActionOrigin && !value.sessionActionSource && !value.workflowActionOrigin
       && !value.managedAdmission && !value.managedContinuation && !value.sessionPresetAcquisition
       && !value.nativeCredentialSpawnChild && !value.handoffAdmission && !value.handoffContinuation && !value.handoffPreflight;
-    if ((!value.restrictedSessionSpawnCodec && !plainScopedMove) || value.movesSession.fromMachineId === value.machineId) {
+    const movedToOldInstallation = value.movesSession.fromMachineId === value.machineId
+      && value.movesSession.fromInstallationId !== value.installationId;
+    if ((!value.restrictedSessionSpawnCodec && !plainScopedMove) || movedToOldInstallation) {
       context.addIssue({ code: 'custom', path: ['movesSession'], message: 'Only a scoped Session start moves a Session' });
     }
   }
