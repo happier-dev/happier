@@ -521,6 +521,12 @@ export const CHANNEL_COLLECTION_MIGRATIONS = {
     toSchemaVersion: 38,
     // Existing receipts remain valid when the optional Session start failure is admitted.
     migrate: (value) => value,
+  }, {
+    id: 'channel-state-v38-to-v39',
+    fromSchemaVersion: 38,
+    toSchemaVersion: 39,
+    // Every retained start failure is also valid without the copied reason lists.
+    migrate: (value) => value,
   }],
   [CHANNEL_DELIVERIES_COLLECTION_ID]: [{
     id: 'channel-deliveries-v1-to-v2',

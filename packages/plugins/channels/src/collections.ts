@@ -1428,8 +1428,8 @@ const STATE_RECORDS: readonly StateRecordDefinition[] = [
  */
 export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
   id: CHANNEL_STATE_COLLECTION_ID,
-  schemaVersion: 38,
-  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37],
+  schemaVersion: 39,
+  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38],
   // V21 publishes the V20 document with its reused subschemas under `$defs`
   // (same validation, a fraction of the size every reader compiles).
   // V22 admits due unclassified PR captures so interrupted batching can resume.
@@ -1441,6 +1441,7 @@ export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
   // V29 admits thread recovery receipts and carry-forward custody.
   // V30 retains the Bot pause refusal in terminal ingress.
   // V38 retains the Session startup failure on accepted configured Fix receipts.
+  // V39 keeps that failure as the Session owner wrote it, without a copy of its growing reason lists.
   schema: shareRepeatedCollectionSchemas({
     type: 'object',
     properties: {
