@@ -5859,10 +5859,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             favoriteModelSelections,
             setFavoriteModelSelections,
             acpSessionModeOptions,
-            acpSessionModeProbeState: {
-                phase: acpSessionModeProbeState.phase,
-                onRefresh: acpSessionModeProbeState.onRefresh,
-            },
+            acpSessionModeProbeState,
             acpSessionModeId: launchSessionModeId,
             setAcpSessionModeId: setDraftSessionMode,
             acpConfigOptions: acpConfigOptions ?? undefined,
@@ -6072,10 +6069,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             acpModelConfigOptionId,
             acpConfigOptionOverrides: sessionConfigOptionOverrides,
             setAcpConfigOptionOverride: setDraftConfigOption,
-            acpSessionModeProbeState: {
-                phase: acpSessionModeProbeState.phase,
-                onRefresh: acpSessionModeProbeState.onRefresh,
-            },
+            acpSessionModeProbeState,
             acpConfigOptionsProbeState: {
                 ...acpConfigOptionsProbeState,
                 phase: acpConfigOptionsProbeState.phase,

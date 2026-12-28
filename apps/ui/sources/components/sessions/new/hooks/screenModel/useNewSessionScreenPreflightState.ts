@@ -27,6 +27,7 @@ type ModelOptionsProbeState = ReturnType<typeof useNewSessionPreflightModelsStat
 type AcpSessionModeProbeState = Readonly<{
     phase: 'idle' | 'loading' | 'refreshing';
     onRefresh?: () => void;
+    onOpen?: () => void;
 }>;
 
 type AcpConfigOptionsProbeState = ReturnType<typeof useNewSessionPreflightConfigOptionsState>['probe'];
@@ -151,6 +152,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
             cwd: params.cwd,
             probeContext: controlsProbeContext,
             enabled: machineProbesEnabled && !params.cloudSession && !params.runtimeDescriptorV1,
+            canProbeWhenOpened: probesEnabled && !params.cloudSession && !params.runtimeDescriptorV1,
         });
     const { configOptions: acpConfigOptions, unavailable: acpConfigOptionsUnavailable, modelConfigOptionId: acpModelConfigOptionId, probe: acpConfigOptionsProbe } = useNewSessionPreflightConfigOptionsState({
         backendTarget: operationalBackendTarget,
@@ -165,8 +167,9 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         () => ({
             phase: acpSessionModeProbe.phase,
             onRefresh: acpSessionModeProbe.onRefresh,
+            onOpen: acpSessionModeProbe.onOpen,
         }),
-        [acpSessionModeProbe.onRefresh, acpSessionModeProbe.phase],
+        [acpSessionModeProbe.onOpen, acpSessionModeProbe.onRefresh, acpSessionModeProbe.phase],
     );
 
     return {

@@ -104,6 +104,7 @@ export type SessionAuthoringControlsInput = Readonly<{
     /** Capability facts, not handlers: the caller keeps its own mutation owner. */
     canChangeModel: boolean;
     canChangeSessionMode: boolean;
+    canDiscoverSessionModes?: boolean;
     canChangeConfigOption: boolean;
     acpSessionModeOptionsOverride?: ReadonlyArray<SessionModeOptionOverride> | null;
     acpSessionModeSelectedIdOverride?: string | null;
@@ -340,13 +341,14 @@ export function useSessionAuthoringControls(
         }));
     }, [agentId, modePermissionMode, sessionModeChipControl]);
 
+    const showModeDiscovery = canChangeSessionMode && input.canDiscoverSessionModes === true;
     const shouldRenderSessionModeChip = React.useMemo(() => {
         return shouldRenderChipForOptions({
             optionCount: sessionModePickerOptions.length,
             showWhenNoOptions: false,
-            showWhenSingleOption: false,
+            showWhenSingleOption: showModeDiscovery,
         });
-    }, [sessionModePickerOptions.length]);
+    }, [sessionModePickerOptions.length, showModeDiscovery]);
 
     const sessionModeChipPresentation = React.useMemo(() => {
         return sessionModeChipControl ? resolveSessionModeChipPresentation(sessionModeChipControl) : null;
@@ -355,11 +357,12 @@ export function useSessionAuthoringControls(
     const sessionModeChipInteraction = React.useMemo(() => {
         if (!sessionModeChipControl) return null;
         const selectableOptionIds = sessionModePickerOptions.map((option) => option.id);
+        if (showModeDiscovery) return { kind: 'picker' as const, selectableOptionIds };
         return resolveChipOptionInteraction({
             currentOptionId: sessionModeChipControl.selectedId,
             selectableOptionIds,
         });
-    }, [sessionModeChipControl, sessionModePickerOptions]);
+    }, [sessionModeChipControl, sessionModePickerOptions, showModeDiscovery]);
 
     const selectedModelForControls = React.useMemo(() => {
         const modelId = effectiveModelPolicy.selectedModelId;

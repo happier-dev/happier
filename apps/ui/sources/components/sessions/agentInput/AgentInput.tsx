@@ -548,7 +548,7 @@ interface AgentInputProps {
     /**
      * Optional: show a probe/loading state + refresh control in the ACP mode picker.
      */
-    acpSessionModeOptionsOverrideProbe?: OptionPickerProbeState;
+    acpSessionModeOptionsOverrideProbe?: OptionPickerProbeState & Readonly<{ onOpen?: () => void }>;
     acpConfigOptionsOverride?: ReadonlyArray<AcpConfigOption>;
     acpModelConfigOptionIdOverride?: string | null;
     acpConfigOptionsOverrideProbe?: OptionPickerProbeState;
@@ -1794,6 +1794,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         modelOptionsOverride: props.modelOptionsOverride ?? null,
         canChangeModel: !armedComposerTarget && Boolean(props.onModelModeChange),
         canChangeSessionMode: !armedComposerTarget && Boolean(props.onAcpSessionModeChange),
+        canDiscoverSessionModes: Boolean(props.acpSessionModeOptionsOverrideProbe?.onOpen),
         canChangeConfigOption: !armedComposerTarget && Boolean(props.onAcpConfigOptionChange),
         acpSessionModeOptionsOverride: props.acpSessionModeOptionsOverride ?? null,
         acpSessionModeSelectedIdOverride: props.acpSessionModeSelectedIdOverride ?? null,
@@ -3383,6 +3384,11 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         activeExtraCollapsedPopoverChip,
         closeSelectionOverlay,
     });
+
+    const onSessionModePickerOpen = props.acpSessionModeOptionsOverrideProbe?.onOpen;
+    React.useEffect(() => {
+        if (showSessionModePicker) onSessionModePickerOpen?.();
+    }, [onSessionModePickerOpen, showSessionModePicker]);
 
     const onAgentPickerVisibilityChange = props.onAgentPickerVisibilityChange;
     React.useEffect(() => {

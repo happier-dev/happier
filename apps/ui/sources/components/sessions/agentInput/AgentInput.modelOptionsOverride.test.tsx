@@ -683,6 +683,29 @@ describe('AgentInput (modelOptionsOverride)', () => {
         expect(onAcpSessionModeChange).toHaveBeenCalledWith('plan');
     });
 
+    it('opens the Mode picker and requests discovery when only the default is known', async () => {
+        const onOpen = vi.fn();
+        const onAcpSessionModeChange = vi.fn();
+        const props: React.ComponentProps<typeof AgentInput> = {
+            value: '', placeholder: 'Message', onChangeText: () => {}, onSend: () => {},
+            autocompleteKinds: [], autocompleteSuggestions: async () => [],
+            agentType: 'opencode', onAcpSessionModeChange,
+            acpSessionModeOptionsOverride: [{ id: 'default', name: 'Default' }],
+        };
+        const screen = await renderScreen(<AgentInput {...props}
+            acpSessionModeOptionsOverrideProbe={{ phase: 'idle', onOpen }}
+        />);
+        expect(onOpen).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('agent-input-session-mode-chip');
+        expect(onOpen).toHaveBeenCalledTimes(1);
+        expect(onAcpSessionModeChange).not.toHaveBeenCalled();
+        await screen.update(<AgentInput {...props} acpSessionModeOptionsOverride={[
+            { id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }, { id: 'build', name: 'Build' },
+        ]} />);
+        await screen.pressByTestIdAsync('selection-list:session-mode-root:option:plan');
+        expect(onAcpSessionModeChange).toHaveBeenCalledWith('plan');
+    });
+
     it.each([null, 'default'] as const)('distinguishes unset permissions from native Default in preflight (%s)', async (selectedModeId) => {
         const onAcpSessionModeChange = vi.fn();
         const screen = await renderScreen(React.createElement(AgentInput, {

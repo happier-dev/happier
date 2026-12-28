@@ -17,6 +17,7 @@ type AcpConfigOptionsProbe = NonNullable<NewSessionSimplePanelProps['acpConfigOp
 type ModelOptionsProbeState = ModelOptionsProbe;
 
 type AcpSessionModeProbeState = Readonly<{
+    onOpen?: () => void;
     phase: AcpSessionModeProbe['phase'];
     onRefresh: AcpSessionModeProbe['onRefresh'];
 }>;
