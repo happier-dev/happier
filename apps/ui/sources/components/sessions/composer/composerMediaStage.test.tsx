@@ -134,7 +134,7 @@ describe('Composer draft media stage', () => {
             const screen = await renderScreen(
                 <InjectedAuthProvider credentials={connection.credentials}><ModalProvider><DraftRow /></ModalProvider></InjectedAuthProvider>,
                 { createNodeMock: ({ props }) => props.testID === firstThumbnail || props.testID === secondThumbnail
-                    ? { focus: () => focused(props.testID) } : null },
+                    ? { focus: () => focused(String(props.testID)) } : null },
             );
             try {
                 await screen.pressByTestIdAsync(secondThumbnail);

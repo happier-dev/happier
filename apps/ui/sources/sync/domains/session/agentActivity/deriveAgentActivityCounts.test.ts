@@ -1,3 +1,4 @@
+import type { SessionAgentActivityHeadlineV1 } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { describe, expect, it } from 'vitest';
 
 import { countHeadlineLiveAgents, deriveAgentActivityCounts, type AgentActivityCountable } from './deriveAgentActivityCounts';
@@ -12,13 +13,13 @@ function agent(overrides: Partial<AgentActivityCountable> = {}): AgentActivityCo
 
 describe('deriveAgentActivityCounts', () => {
     it('counts a live helper in the unopened Session list until its runtime is lost', () => {
-        const headline = {
+        const headline: SessionAgentActivityHeadlineV1 = {
             v: 1, backendId: 'claude', updatedAt: 2_000,
             activeEntries: [{
                 entryId: 'subagent:run_1:helper', kind: 'subagent', status: 'running',
                 runId: 'run_1', title: 'Helper', updatedAt: 2_000,
             }],
-        } as const;
+        };
 
         expect(countHeadlineLiveAgents(headline, () => null)).toBe(1);
         expect(countHeadlineLiveAgents(headline, () => 3_000)).toBe(0);
