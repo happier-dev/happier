@@ -90,7 +90,7 @@ function AnomalyNumber(props: Readonly<{ label: string; value: number; testID: s
         <Text style={workflowEditorStyles.conditionLead}>{props.label}</Text>
         <TextInput testID={props.testID}
             style={[workflowEditorStyles.inlineValue, workflowEditorStyles.conditionLiteral]}
-            accessibilityLabel={props.label} keyboardType="decimal-pad"
+            accessibilityLabel={props.label} keyboardType={props.allowNegative ? 'default' : 'decimal-pad'}
             value={text}
             onChangeText={(next) => {
                 setText(next);

@@ -45,8 +45,9 @@ import {
   type WorkflowValueReference,
 } from './workflowReferenceV1.js';
 import { readWorkflowWorkspaceProducerRef } from './workflowWorkspaceV1.js';
-import { createWorkflowResultFieldLocator, findWorkflowBlock, findWorkflowStepFailureOwnerId, walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
-import { readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
+import { readWorkflowMetricSeriesValueTypeV1 } from './workflowMetricSeriesV1.js';
+import { createWorkflowResultFieldLocator, findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
+import { projectWorkflowBlockResultFields, readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowRoleV1Schema } from '../prompts/roles/rolesV1.js';
 import { MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
@@ -496,7 +497,7 @@ function validateValueReference(
       if (!declared || declared.payloadSchema === null) {
         state.issues.push({ ...issue('missing_reference', path, 'The Event declaration is unavailable in this workflow trigger set.', blockId), severity: 'warning' });
       } else {
-        const pointer = '/' + reference.path.map(segment => String(segment).replace(/~/g, '~0').replace(/\//g, '~1')).join('/');
+        const pointer = joinPath('', ...reference.path);
         if (reference.path.length === 0 || reference.path.some(segment => typeof segment !== 'string')
           || (options?.allowStructuredTriggerEvent
             ? resolveAutomationEventPayloadSchemaPathV1(declared.payloadSchema, pointer).length === 0
@@ -634,6 +635,45 @@ function validateValueReference(
   }
 }
 
+function isDeclaredNumberOperand(state: WalkState, reference: WorkflowValueReference): boolean {
+  switch (reference.kind) {
+    case 'literal':
+      return typeof reference.value === 'number';
+    case 'loop_trailing_count':
+    case 'session_context_field':
+      return true;
+    case 'input': {
+      const input = state.workflowInputByName.get(reference.name);
+      return input?.valueType === 'number' && !input.multiple && !reference.path?.length;
+    }
+    case 'iteration':
+      return reference.field !== 'stopReason';
+    case 'item':
+      return reference.field !== 'value';
+    case 'trigger_event': {
+      const schema = state.triggerEvents?.find(candidate => sameStrictJsonValue(candidate.event, reference.event))?.payloadSchema;
+      if (!schema || reference.path.length === 0 || reference.path.some(segment => typeof segment !== 'string')) return false;
+      const candidates = resolveAutomationEventPayloadSchemaPathV1(schema, joinPath('', ...reference.path));
+      return candidates.length > 0 && candidates.every(candidate =>
+        candidate.some(part => part.type === 'number' || part.type === 'integer'));
+    }
+    case 'result': {
+      const location = state.locateResultField(reference);
+      if (location === null) return false;
+      const producer = getWorkflowDraftBlockIndex(state.definition).blocksById.get(location.producerBlockId);
+      if (!producer) return false;
+      if (producer.kind === 'action' && readWorkflowMetricSeriesValueTypeV1(producer.actionId, reference.path.slice(location.pathIndex))) {
+        return true;
+      }
+      if (location.pathIndex !== reference.path.length - 1) return false;
+      const result = projectWorkflowBlockResultFields(producer);
+      return result?.kind === 'fields' && result.fields.some(field => field.name === location.field && field.type === 'number');
+    }
+    default:
+      return false;
+  }
+}
+
 function validateCondition(
   state: WalkState,
   condition: WorkflowCondition,
@@ -655,6 +695,9 @@ function validateCondition(
     if (isWorkflowSeriesCondition(current) && (!allowDirectNotificationAnomaly || current !== condition)) {
       state.issues.push(issue('invalid_condition', path,
         'A metric series condition must directly guard a notification Action.', blockId));
+    } else if (current.kind === 'compare' && current.right.kind === 'literal' && typeof current.right.value === 'string'
+      && isDeclaredNumberOperand(state, current.left)) {
+      state.issues.push(issue('invalid_condition', path, 'A number comparison needs a number.', blockId));
     } else if (current.kind === 'compare' && current.operator !== 'eq' && current.operator !== 'neq') {
       const left = current.left;
       const right = current.right;

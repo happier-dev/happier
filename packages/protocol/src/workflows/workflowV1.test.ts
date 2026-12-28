@@ -2,6 +2,8 @@ import * as z from 'zod/mini';
 import { describe, expect, it } from 'vitest';
 import Ajv from 'ajv';
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '../actions/actionIds.js';
+import { formatQualifiedPluginActionId } from '../plugins/actions/invocation.js';
 
 import {
   WorkflowDefinitionSchema,
@@ -1236,6 +1238,57 @@ describe('workflow container policies', () => {
           right: { kind: 'literal', value: 3 },
         },
       })],
+    });
+    expect(codesOf(result)).toContain('invalid_condition');
+  });
+
+  it('allows text for text and untyped inputs and still opens a saved number comparison', () => {
+    const definition = {
+      version: 1,
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      inputs: [{ name: 'measurement', valueType: 'number', required: false },
+        { name: 'label', valueType: 'string', required: false },
+        { name: 'details', valueType: 'json', required: false }],
+      blocks: [textStep('work', 'Work', { onlyWhen: {
+        kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'measurement' },
+        right: { kind: 'literal', value: '-' },
+      } })],
+    };
+    expect(WorkflowDefinitionSchema.safeParse(definition).success).toBe(true);
+    expect(codesOf(validateWorkflowDefinition(definition))).toContain('invalid_condition');
+    for (const left of [{ kind: 'input', name: 'label' }, { kind: 'input', name: 'details', path: ['unknown'] }]) {
+      const blocks = [textStep('work', 'Work', { onlyWhen: {
+        kind: 'compare', operator: 'eq', left, right: { kind: 'literal', value: '-' },
+      } })];
+      expect(validateWorkflowDefinition({ ...definition, blocks }).valid).toBe(true);
+    }
+  });
+
+  it('refuses text for a declared numeric Event operand but accepts it when the declaration is unavailable', () => {
+    const event = { pluginId: 'example.measurements', localId: 'recorded' };
+    const definition = {
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [textStep('work', 'Work', { onlyWhen: {
+        kind: 'compare', operator: 'neq', left: { kind: 'trigger_event', event, path: ['count'] },
+        right: { kind: 'literal', value: '.' },
+      } })],
+    };
+    const validated = validateWorkflowDefinition(definition, {
+      triggerEvents: [{ event, payloadSchema: { type: 'object', properties: { count: { type: 'integer' } } } }],
+    });
+    expect(codesOf(validated)).toContain('invalid_condition');
+    expect(validateWorkflowDefinition(definition).valid).toBe(true);
+  });
+
+  it('refuses a text literal for a numeric metric series period value', () => {
+    const source = { kind: 'action', id: 'series',
+      actionId: formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1), input: {} };
+    const result = validateWorkflowDefinition({
+      defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+      blocks: [source, textStep('work', 'Work', { onlyWhen: {
+        kind: 'compare', operator: 'gt', left: { kind: 'result', producer: { blockId: 'series' },
+          path: ['periods', 'last', 'value'] }, right: { kind: 'literal', value: '' },
+      } })],
     });
     expect(codesOf(result)).toContain('invalid_condition');
   });

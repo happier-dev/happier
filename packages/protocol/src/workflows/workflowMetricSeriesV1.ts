@@ -1,3 +1,5 @@
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '../actions/actionIds.js';
+import { formatQualifiedPluginActionId } from '../plugins/actions/invocation.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
@@ -29,6 +31,16 @@ export const WorkflowMetricSeriesV1Schema = lazyZodSchema(() => z.looseObject({
     completeness: z.looseObject({ complete: z.boolean() }) }),
 }));
 export type WorkflowMetricSeriesV1 = z.infer<typeof WorkflowMetricSeriesV1Schema>;
+
+const metricSeriesActionId = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1);
+
+export function readWorkflowMetricSeriesValueTypeV1(actionId: string, path: readonly (string | number)[]): 'number' | undefined {
+  if (actionId === metricSeriesActionId && path.length === 3 && path[0] === 'periods'
+    && (typeof path[1] === 'number' || path[1] === 'last') && path[2] === 'value') {
+    return CompletePeriodsSchema.def.element.shape.value.type;
+  }
+  return undefined;
+}
 
 export const WorkflowMetricSeriesUnavailableReasonV1Schema = z.enum([
   'range_out_of_bounds', 'range_parameters_not_declared', 'period_measure_mapping_required',

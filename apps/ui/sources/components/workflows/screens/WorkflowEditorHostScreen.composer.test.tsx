@@ -1896,6 +1896,14 @@ describe('editor workflow composer', () => {
                 expect(definitionWrites()).toHaveLength(0);
                 expect(screen.findHostByTestId(fieldId)?.props.value).toBe(unfinished);
             }
+            if (onlyWhen.kind === 'threshold') {
+                for (const partial of ['-', '-0', '-0.', '-0.5']) {
+                    await type(partial);
+                    expect(screen.findHostByTestId(fieldId)?.props.value).toBe(partial);
+                    await blur();
+                    expect(screen.findHostByTestId(fieldId)?.props.value).toBe(partial);
+                }
+            }
             await type(completed);
             await blur();
             await act(async () => {
@@ -1907,6 +1915,31 @@ describe('editor workflow composer', () => {
         } finally {
             await screen.unmount();
         }
+    });
+
+    it.each(['', '-', '.'])('refuses to save a number comparison left at %j', async (unfinished) => {
+        const { WorkflowBlockListEditor } = await import('../editor/WorkflowBlockListEditor');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000077';
+        await seedSavedDefinition(definitionId, createWorkflowDefinitionFixture({
+            inputs: [{ name: 'count', valueType: 'number', required: true }],
+            blocks: [{ kind: 'if', id: 'check', when: { kind: 'compare', operator: 'gt', left: { kind: 'input', name: 'count' },
+                right: { kind: 'literal', value: 5 } }, then: [{ kind: 'finish', id: 'end', outcome: 'no_work' }], otherwise: [] }] }));
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findAllByType(WorkflowBlockListEditor).length).toBeGreaterThan(0));
+            const body = () => screen.findByType(WorkflowEditorBody);
+            const current = body().props.draftStore.get();
+            await act(async () => {
+                body().props.onChange({ ...current, blocks: current.blocks.map(block =>
+                    block.kind === 'if' && block.id === 'check' && block.when.kind === 'compare'
+                        ? { ...block, when: { ...block.when, right: { kind: 'literal', value: unfinished } } } : block) });
+            });
+            await act(async () => {
+                expect(await body().props.mountedDraftActions!.execute('workflow.authoring.draft.save', {})).toMatchObject({ status: 'refused' });
+            });
+            expect(definitionWrites()).toHaveLength(0);
+        } finally { await screen.unmount(); }
     });
 
     it('recovers a trigger-only example insertion after reopening the saved Workflow', async () => {
