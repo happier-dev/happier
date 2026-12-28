@@ -224,6 +224,7 @@ env:
   # Speed up CI: UI postinstall vendors large web-only assets (Monaco/Kokoro/Skia web).
   # Tests and native builds do not require these assets.
   HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
+  HAPPIER_CI_REUSE_INSTALLED_PACKAGES: "1"
 
 jobs:
   ci_plan:
@@ -3644,6 +3645,7 @@ jobs:
         with:
           ref: ${{ inputs.checkout_sha || github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
