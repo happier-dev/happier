@@ -465,6 +465,8 @@ export class ConnectedServiceRefreshCoordinator {
     for (const binding of unique.values()) {
       // Joining a running renewal would hold back the checks of every other account.
       if (this.inFlightRefreshes.has(bindingKey(binding))) continue;
+      // The delivery timer paces retries of an undelivered rotation; a tick would undercut it.
+      if (this.undeliveredRotations.get(bindingKey(binding))?.timer) continue;
       try {
         await this.maybeRefreshBinding(binding, now);
       } catch (error) {
@@ -2130,7 +2132,7 @@ export class ConnectedServiceRefreshCoordinator {
         this.scheduleRotationDelivery(binding);
         throw error;
       });
-      if (current && this.resolveUndeliveredRotation(binding, current)) this.scheduleRotationDelivery(binding);
+      if (!current || this.resolveUndeliveredRotation(binding, current)) this.scheduleRotationDelivery(binding);
       return {
         status: 'lease_not_acquired',
         credential: current?.record ?? null,
@@ -2227,6 +2229,8 @@ export class ConnectedServiceRefreshCoordinator {
       !observedSource
       || observedSource.revisionSemantics !== 'revisioned'
       || observedSource.record.kind !== 'oauth'
+      // Changed context around a spent refresh token is no login another daemon renewed.
+      || this.resolveUndeliveredRotation(binding, observedSource)
     ) return null;
     const observedExpiresAt = observedSource.mode === 'plain'
       ? observedSource.record.expiresAt

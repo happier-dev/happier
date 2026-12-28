@@ -34,8 +34,9 @@ function createRelay() {
     kind: 'connected_service_credential', material, payload, randomBytes: (length) => randomBytes(length),
   });
   const state = { ciphertext: seal(record('a0', 'r0', START + 10_000)), revision: 1, mode: 'store' as SaveMode, expiresAt: START + 10_000 };
-  const outage = { missing: false };
+  const outage = { missing: false, leaseTaken: false };
   const onLease: { run: (() => void) | null } = { run: null };
+  const onSave: { run: (() => void) | null } = { run: null };
   const saves: Array<{ ciphertext: string; expiresAt: number }> = [];
   const revisionId = () => `csr_${String(state.revision).padStart(22, '0')}`;
   const metadata = () => ({ kind: 'oauth', providerEmail: null, providerAccountId: 'acct', expiresAt: state.expiresAt });
@@ -48,11 +49,14 @@ function createRelay() {
     acquireConnectedServiceRefreshLease: vi.fn(async (input: { ownerId?: string }) => {
       onLease.run?.();
       onLease.run = null;
+      if (outage.leaseTaken) return { acquired: false, leaseUntil: Date.now() + 1_000 };
       return { acquired: true, leaseUntil: START + 60_000, ownerId: input.ownerId ?? 'machine-1', credentialRevision: revisionId() };
     }),
     registerConnectedServiceCredentialSealed: vi.fn(async (input: {
       sealed: { ciphertext: string }; metadata: { expiresAt: number }; expectedCredentialRevision: string;
     }) => {
+      onSave.run?.();
+      onSave.run = null;
       saves.push({ ciphertext: input.sealed.ciphertext, expiresAt: input.metadata.expiresAt });
       if (state.mode === 'lose_request') throw new Error('timeout of 30000ms exceeded');
       if (input.expectedCredentialRevision !== revisionId()) {
@@ -68,7 +72,7 @@ function createRelay() {
     listConnectedServiceProfiles: vi.fn(async () => ({ ...binding, profiles: [] })),
   };
   return {
-    api, state, outage, onLease,
+    api, state, outage, onLease, onSave,
     /** Another daemon adds provider context: new revision and time, same (already revoked) refresh token. */
     touchContext() { state.ciphertext = seal(record('a0', 'r0', state.expiresAt, START + state.revision)); state.revision += 1; },
     /** The first save, given up by the client, reaches the server after all. */
@@ -108,11 +112,15 @@ describe('rotated credential whose storage is not confirmed', () => {
   });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-  async function createCoordinator(api: unknown) {
+  async function createCoordinator(
+    api: unknown,
+    overrides: Partial<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]> = {},
+  ) {
     return new ConnectedServiceRefreshCoordinator({
       api: api as ApiClient, credentials, machineIdProvider: () => 'machine-1', ownerIdProvider: () => 'machine-1:daemon-a',
       activeServerDir: await mkdtemp(join(tmpdir(), 'happier-undelivered-')), baseDir: await mkdtemp(join(tmpdir(), 'happier-undelivered-')),
       refreshWindowMs: 60_000, refreshLeaseMs: 120_000, now: () => Date.now(), logRefreshDiagnostic: vi.fn(),
+      ...overrides,
     });
   }
 
@@ -283,5 +291,54 @@ describe('rotated credential whose storage is not confirmed', () => {
       .resolves.toMatchObject({ status: 'refreshed', credential: { oauth: { accessToken: 'a1' } } });
     expect(relay.storedRefreshToken()).toBe('r1');
     expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not hand out the revoked credential when its context changes while another daemon holds the lease', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api, {
+      leaseContentionWaitMaxMs: 1_000, sleepMs: async () => { relay.touchContext(); },
+    });
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    relay.outage.leaseTaken = true;
+    const contended = await coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding);
+    expect(contended?.credential ?? null).toBeNull();
+
+    relay.outage.leaseTaken = false;
+    relay.state.mode = 'store';
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(relay.storedRefreshToken()).toBe('r1');
+  });
+
+  it('keeps delivering when the credential is briefly unreadable after a conflicting save', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.onSave.run = () => { relay.touchContext(); relay.outage.missing = true; };
+    await coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding);
+    expect(relay.storedRefreshToken()).toBe('r0');
+    relay.outage.missing = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(relay.storedRefreshToken()).toBe('r1');
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the slow retry pace while a session of the account is ticked every minute', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    coordinator.registerSpawnTarget({
+      pid: 123, agentId: 'claude', materializationKey: 'delivery-pace',
+      connectedServicesBindingsRaw: {
+        v: 1, bindingsByServiceId: { 'claude-subscription': { source: 'connected', profileId: 'work' } },
+      },
+    });
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    await vi.advanceTimersByTimeAsync(90 * 60_000);
+    const saves = relay.api.registerConnectedServiceCredentialSealed.mock.calls.length;
+    for (let minute = 0; minute < 30; minute += 1) {
+      await coordinator.tickOnce().catch(() => {});
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    expect(relay.api.registerConnectedServiceCredentialSealed.mock.calls.length - saves).toBeLessThanOrEqual(3);
   });
 });
