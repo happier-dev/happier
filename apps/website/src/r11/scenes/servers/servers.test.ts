@@ -15,6 +15,6 @@ it('has every chapter a jump link or a saved link points to', () => {
 
 it('reads completely before a script runs', () => {
     document.body.innerHTML = renderEditorialHtml('servers', servers);
-    for (const text of ['home-server', 'shop-prod is ready.', 'Root can’t sign in over SSH. Keys only', 'The key is gone.', 'Happier sets it up', 'You bring it', 'What the agent reads', 'Its own service', 'Closed to everything but SSH and the web', 'Production waits for your approval', 'Nothing went dark', 'never over the internet', 'GB free of 80']) expect(document.body.textContent).toContain(text);
+    for (const text of ['home-server', 'Nothing exists until you say yes.', 'Root can’t sign in over SSH. Keys only', 'The key is gone.', 'Happier sets it up', 'You bring it', 'Only 22, 80 and 443', 'Needs your approval', 'Wants a restart. Asks you', 'The database', 'What the agent reads', 'Its own service', 'Closed to everything but SSH and the web', 'Production waits for your approval', 'Nothing went dark', 'never over the internet', 'GB free of 80']) expect(document.body.textContent).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
