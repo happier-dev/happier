@@ -434,9 +434,10 @@ function NotifyReportRow(props: Readonly<{
     block: WorkflowActionLeafV1;
     onChange: (next: WorkflowEditorDraft) => void;
     testIDPrefix: string;
-}>): React.ReactElement {
+}>): React.ReactElement | null {
     const { draft, block } = props;
     const offer = readWorkflowNotifyReportOffer(draft, block);
+    if (offer === null) return null;
     return (
         <Item
             testID={`${props.testIDPrefix}-only-reported-row`}

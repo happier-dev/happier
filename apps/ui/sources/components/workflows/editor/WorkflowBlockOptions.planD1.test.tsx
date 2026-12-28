@@ -2,6 +2,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import type {
     WorkflowBlock,
@@ -135,6 +136,37 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
             subject={{ kind: 'block', blockId: agent.id }} presentation="pane"
             onChange={onChange} testIDPrefix="opts" />);
         expect(screen.findAllByTestId('opts-insert-notify')).toHaveLength(0);
+    });
+
+    it('keeps a direct metric guard and omits the Notify report switch', async () => {
+        const agent = stepBlock('review');
+        const series: WorkflowCodeLeafV1 = {
+            kind: 'code', id: 'series', input: [],
+            code: 'return { periods: [{ period: { from: 0, to: 1 }, value: 60 }], provenance: { queryRef: "series", completeness: { complete: true } } };',
+        };
+        const notice: Extract<WorkflowBlock, { kind: 'action' }> = {
+            kind: 'action', id: 'notify', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
+            input: { message: { kind: 'result', producer: { blockId: agent.id, scope: { kind: 'current' } }, path: [] } },
+            onlyWhen: {
+                kind: 'threshold', direction: 'above', threshold: 50, seasonality: 'none', cooldownMs: 0,
+                series: { kind: 'result', producer: { blockId: series.id, scope: { kind: 'current' } }, path: [] },
+            },
+        };
+        const draft = createWorkflowEditorDraft({
+            draftId: 'd-metric-notify', name: 'Report on a metric', blocks: [series, agent, notice],
+            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+        });
+        expect(validateWorkflowEditorDraft(draft)).toMatchObject({
+            valid: true,
+            normalizedDefinition: { blocks: [expect.anything(), expect.anything(), expect.objectContaining({ onlyWhen: notice.onlyWhen })] },
+        });
+        const onChange = vi.fn<(next: typeof draft) => void>();
+        const screen = await renderScreen(<WorkflowBlockOptions draft={draft} block={notice}
+            subject={{ kind: 'block', blockId: notice.id }} presentation="pane"
+            onChange={onChange} testIDPrefix="opts" />);
+        expect(screen.findByTestId('opts-only-when')).not.toBeNull();
+        expect(screen.findByTestId('opts-only-reported')).toBeNull();
+        expect(onChange).not.toHaveBeenCalled();
     });
 
     it('omits the Notify shortcut when an Agent returns a structured decision', async () => {

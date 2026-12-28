@@ -2808,6 +2808,50 @@ describe('editor workflow composer', () => {
         expect(definitionWrites()).toHaveLength(0);
     });
 
+    it.each(['anomaly', 'ordinary'] as const)('saves and runs the draft with its %s Notify guard', async (guard) => {
+        const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
+        const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000001';
+        const agent = savedAgentDefinition().blocks[0]!;
+        const producer = { blockId: agent.id, scope: { kind: 'current' as const } };
+        const notice: Extract<WorkflowBlock, { kind: 'action' }> = {
+            kind: 'action', id: 'notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
+            input: { message: { kind: 'result', producer, path: [] } },
+            onlyWhen: guard === 'anomaly' ? {
+                kind: 'anomaly', series: { kind: 'result', producer: { blockId: 'series', scope: { kind: 'current' } }, path: [] },
+                robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none', cooldownMs: 0,
+            } : { kind: 'exists', value: { kind: 'literal', value: true } },
+        };
+        const definition = createWorkflowDefinitionFixture({ defaults: savedAgentDefinition().defaults, blocks: [
+            { kind: 'code', id: 'series', input: [], code: 'return { periods: [], provenance: { queryRef: "series", completeness: { complete: true } } };' },
+            agent, notice,
+        ] });
+        await seedSavedDefinition(definitionId, definition);
+        runStart.mockImplementation(async request => ({
+            admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId }),
+        }));
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-editor-name')).not.toBeNull());
+        const setProject = screen.findByType(WorkflowEditorBody).props.onChangeProjectTarget;
+        if (!setProject) throw new Error('Expected Workflow placement control');
+        await act(async () => { setProject({ machineId: 'machine-1', directory: '/repo' }); });
+        await act(async () => { screen.changeTextByTestId('workflow-editor-name', 'Saved Notify'); });
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await waitForHomeGovernance(async () => {
+            const saved = await getWorkflowDefinition({ definitionId });
+            expect(saved.metadata.title).toBe('Saved Notify');
+            expect(saved.definition.blocks.find(block => block.id === notice.id)).toMatchObject({ onlyWhen: notice.onlyWhen });
+        });
+
+        await act(async () => { screen.changeTextByTestId('workflow-editor-name', 'Unsaved Notify'); });
+        await screen.pressByTestIdAsync('workflow-editor-run-now');
+        await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
+        expect(startRequests()[0]).toMatchObject({ metadata: { title: 'Unsaved Notify' }, source: {
+            kind: 'inline', definition: { blocks: expect.arrayContaining([expect.objectContaining({ id: notice.id, onlyWhen: notice.onlyWhen })]) },
+        } });
+    });
+
     it('runs a Workflow whose only place is a saved cloud computer', async () => {
         appliedHome.serverUrl = 'https://workflow.example';
         appliedHome.serverId = (await addComposerHome('Workflow Home', appliedHome.serverUrl)).id;
