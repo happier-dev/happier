@@ -52,8 +52,7 @@ const BILLING_RESET_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
 type How = 'grant' | 'token';
 type Done =
   | Readonly<{ kind: 'grant'; limit: string; expiresAt: number }>
-  | Readonly<{ kind: 'token'; token: string; claimExpiresAt: number }>
-  | Readonly<{ kind: 'tokenReplay' }>;
+  | Readonly<{ kind: 'token'; token: string; claimExpiresAt: number }>;
 
 /**
  * Reset limits (lab `abSheets-RL`): one more full limit of one monthly allowance, on top of this period's. Applied now
@@ -108,11 +107,7 @@ export function HomeBillingResetSheet(
       return;
     }
     const value = await write.run(() => issueHomeBillingResetToken(input));
-    if (value) {
-      setDone('token' in value
-        ? { kind: 'token', token: value.token, claimExpiresAt: value.claimExpiresAt }
-        : { kind: 'tokenReplay' });
-    }
+    if (value) setDone({ kind: 'token', token: value.token, claimExpiresAt: value.claimExpiresAt });
   }, [chosen, how, limit, note, requestKey, subject.accountId, subject.scope, write]);
 
   const primary =

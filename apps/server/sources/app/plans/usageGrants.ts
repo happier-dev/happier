@@ -1,5 +1,6 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 
+import { readLegacyServerMasterSecret } from '@/modules/serverKeyring';
 import type { Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 import { portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
@@ -99,6 +100,14 @@ export async function applyUsageGrantsInTx(tx: Tx, input: BatchGrantInput): Prom
     return grants.map(grant => ({ ownerId: grant.ownerId, ownerKind: grant.accountId ? 'account' : 'team' }));
 }
 
+/** The same request names the same token, so a repeat after a lost answer shows it again without storing it. */
+function usageResetToken(requestId: string | undefined, env: NodeJS.ProcessEnv): string {
+    if (requestId === undefined) return randomBytes(32).toString('base64url');
+    const secret = readLegacyServerMasterSecret(env);
+    if (!secret) throw new Error('HANDY_MASTER_SECRET is required');
+    return createHmac('sha256', secret).update('happier.usage-reset-token.v1\0').update(requestId).digest('base64url');
+}
+
 /** Issues one Account-bound token; only its hash is stored. */
 export async function issueUsageResetTokenInTx(tx: Tx, input: Readonly<{
     accountId: string;
@@ -107,12 +116,13 @@ export async function issueUsageResetTokenInTx(tx: Tx, input: Readonly<{
     now: Date;
     claimExpiresAt?: Date;
     requestId?: string;
+    env: NodeJS.ProcessEnv;
 }>) {
+    const token = usageResetToken(input.requestId, input.env);
     if (input.requestId !== undefined) {
         const existing = await readUsageResetRequestInTx(tx, input.requestId);
-        if (existing) return { grantId: existing.id };
+        if (existing) return { token, grantId: existing.id, claimExpiresAt: existing.expiresAt!, replayed: true };
     }
-    const token = randomBytes(32).toString('base64url');
     const claimExpiresAt = input.claimExpiresAt ?? new Date(input.now.getTime() + 90 * 86_400_000);
     const grant = await tx.usageGrant.create({ data: {
         id: input.requestId, ownerKind: 'account', ownerId: input.accountId, accountId: input.accountId,
@@ -120,7 +130,7 @@ export async function issueUsageResetTokenInTx(tx: Tx, input: Readonly<{
         expiresAt: claimExpiresAt, tokenHash: createHash('sha256').update(token).digest('hex'),
     }, select: { id: true } });
     await markAccountChangedForPlanInTx(tx, input.accountId);
-    return { token, grantId: grant.id, claimExpiresAt };
+    return { token, grantId: grant.id, claimExpiresAt, replayed: false };
 }
 
 export type RedeemUsageResetResult =

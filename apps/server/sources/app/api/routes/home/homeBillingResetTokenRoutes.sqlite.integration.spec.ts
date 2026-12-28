@@ -15,6 +15,7 @@ afterAll(async () => { await harness.close(); });
 
 it('issues one Account-bound reset token to an owner, stores only its hash, and audits without plaintext', async () => {
     harness.resetEnv();
+    process.env.HANDY_MASTER_SECRET = 'reset-token-test-secret';
     process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
     const owner = await db.account.create({ data: { publicKey: `reset-owner-${randomUUID()}`, homeRole: 'owner' } });
     const member = await db.account.create({ data: { publicKey: `reset-member-${randomUUID()}`, homeRole: 'member' } });
@@ -49,7 +50,7 @@ it('issues one Account-bound reset token to an owner, stores only its hash, and 
         const issuedChange = await readPlanChange(target.id);
         const replay = await issue(owner.id);
         expect(replay.statusCode).toBe(200);
-        expect(replay.json()).toEqual({ grantId: body.grantId });
+        expect(replay.json()).toEqual(body);
         expect(await db.usageGrant.count({ where: { accountId: target.id } })).toBe(1);
         expect(await readPlanChange(target.id)).toEqual(issuedChange);
         expect(issuedChange).not.toBeNull();

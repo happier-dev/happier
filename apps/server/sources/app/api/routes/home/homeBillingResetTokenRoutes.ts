@@ -42,11 +42,10 @@ export function registerHomeBillingResetTokenRoutes(app: Fastify): void {
             });
             if (authorized.status === 'rejected') return authorized;
             const issued = await issueUsageResetTokenInTx(tx, {
-                accountId: authorized.result.accountId, meter, amount, now: new Date(),
+                accountId: authorized.result.accountId, meter, amount, now: new Date(), env,
                 requestId: usageResetRequestId('token', request.userId, authorized.result.accountId, key),
             });
-            if (issued.token === undefined) return { status: 'ok' as const, result: { grantId: issued.grantId } };
-            await recordHomeAdministrationEventInTx(tx, {
+            if (!issued.replayed) await recordHomeAdministrationEventInTx(tx, {
                 actor: { kind: 'account', accountId: request.userId },
                 target: { kind: 'account', id: authorized.result.accountId },
                 detail: { action: 'billing.reset.token.issue', summary: {
