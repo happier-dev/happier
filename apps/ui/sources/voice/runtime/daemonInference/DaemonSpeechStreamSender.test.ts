@@ -873,10 +873,13 @@ describe('DaemonSpeechStreamSender', () => {
     }
   });
 
-  it('cancels when the admitted finish RPC exceeds its configured deadline', async () => {
+  it.each([false, true])('preserves the finish deadline when cancellation rejects: %s', async cancelRejects => {
     vi.useFakeTimers();
     const finishResponse = deferred<DaemonVoiceInferenceSttStreamFinishResponse>();
-    const cancel = vi.fn(async () => ({ ok: true as const, streamId: 'stream-1', generation: 1 }));
+    const cancel = vi.fn(async () => {
+      if (cancelRejects) throw Object.assign(new Error('cancel transport failed'), { code: 'transport_unavailable' });
+      return { ok: true as const, streamId: 'stream-1', generation: 1 };
+    });
     const sender = createDaemonSpeechStreamSender({
       requestId: 'request-1',
       finishTimeoutMs: 10,

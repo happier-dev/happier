@@ -1,4 +1,4 @@
-import { getModelPackCatalogEntry, listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
+import { getModelPackCatalogEntry, listModelPackCatalogEntries, modelPackSupportsRecognitionLanguage, normalizeModelPackRecognitionLanguage } from '@happier-dev/protocol/modelPacks/catalog';
 
 import { createVoiceInferenceError, normalizePackId } from './voiceInferenceWorker.shared';
 
@@ -7,14 +7,14 @@ export function resolveSttPackId(packId: string | null, language: string | null,
   const selectedPackId = normalizePackId(packId);
   if (!selectedPackId) throw createVoiceInferenceError('model_not_installed');
   const selected = getModelPackCatalogEntry(selectedPackId);
-  const requestedLanguage = language?.trim().toLowerCase().split(/[-_]/)[0];
+  const requestedLanguage = normalizeModelPackRecognitionLanguage(language);
   // Public plugin packs own their runtime descriptors; the built-in catalog
   // cannot supply or infer language facts for those independent contributions.
   if (!requestedLanguage || !selected) return selectedPackId;
 
   const matches = (entry: NonNullable<typeof selected>) => entry.kind === 'stt_sherpa'
     && (!streaming || entry.streamingCapable)
-    && entry.languages?.some(code => code.toLowerCase() === requestedLanguage) === true;
+    && modelPackSupportsRecognitionLanguage(entry, requestedLanguage);
   if (matches(selected)) return selectedPackId;
   const matching = listModelPackCatalogEntries('stt_sherpa')
     .find(entry => entry.publicationStatus === 'published' && matches(entry));

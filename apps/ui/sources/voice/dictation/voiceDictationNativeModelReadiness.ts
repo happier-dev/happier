@@ -6,6 +6,7 @@ import type { VoiceReadinessFact } from '@/voice/registry/readiness';
  */
 export async function readVoiceDictationNativeModelReadiness(
   _packId: string | null,
+  _language: string | null = null,
 ): Promise<VoiceReadinessFact> {
   return 'unknown';
 }

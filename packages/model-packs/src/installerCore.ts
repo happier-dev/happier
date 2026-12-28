@@ -236,6 +236,13 @@ function throwIfAborted(signal: AbortSignal): void {
 
 // Source measurements on the 254 small Kokoro assets justify six simultaneous transfers.
 const MAX_PARALLEL_FILE_DOWNLOADS = 6;
+
+/** Additional storage for hosts that buffer a full native response before appending it to staging. */
+export function getModelPackConcurrentTransferBytes(files: ModelPackStagingPlan['files']): number {
+  return files.map(file => file.sizeBytes).sort((a, b) => b - a)
+    .slice(0, MAX_PARALLEL_FILE_DOWNLOADS).reduce((total, size) => total + size, 0);
+}
+
 // GitHub release edges can retain a failing exact URL; retry with a distinct query.
 const TRANSIENT_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
 

@@ -272,6 +272,14 @@ export function getModelPackCatalogEntry(packId: string): ModelPackCatalogEntry 
   return CATALOG_BY_ID.get(packId) ?? null;
 }
 
+export function normalizeModelPackRecognitionLanguage(language: string | null): string {
+  return language?.trim().toLowerCase().split(/[-_]/)[0] ?? '';
+}
+
+export function modelPackSupportsRecognitionLanguage(entry: ModelPackCatalogEntry, language: string): boolean {
+  return entry.languages?.some(code => code.toLowerCase() === language) === true;
+}
+
 export function isPublishedModelPackCatalogEntry(
   entry: ModelPackCatalogEntry | null | undefined,
 ): entry is ModelPackCatalogEntry {

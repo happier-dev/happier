@@ -697,6 +697,44 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
     } finally { warn.mockRestore(); }
   });
 
+  it('returns an append failure during Send without returning the recognized prefix', async () => {
+    const append = createDeferred<void>();
+    const cleanup = createDeferred<void>();
+    chunkEvents = [{ type: 'final', seq: 0, text: 'recognized prefix', language: 'en', modelPackId: 'pack' }];
+    rpc.mockImplementation(async request => {
+      if (request.method === methods.chunk && DaemonVoiceInferenceSttStreamChunkRequestSchema.parse(request.payload).seq === 1) {
+        await append.promise;
+        return DaemonVoiceInferenceSttStreamChunkResponseSchema.parse({
+          ok: false, errorCode: 'request_timeout', error: 'append timed out', retryable: true,
+        });
+      }
+      if (request.method === methods.cancel) await cleanup.promise;
+      return respond(request);
+    });
+    const runtime = controller();
+    const params = startParams();
+    await runtime.start(params);
+    try {
+      emitPcm();
+      await vi.waitFor(() => expect(params.sink.onFinal).toHaveBeenCalledWith('recognized prefix'));
+      emitPcm();
+      await vi.waitFor(() => expect(requests('chunk')).toHaveLength(2));
+      const stopping = runtime.stop();
+      append.resolve();
+      await network.waitForRpcRequest(request => request.method === methods.cancel);
+      cleanup.resolve();
+      await expect(stopping).resolves.toEqual({ error: expect.objectContaining({
+        kind: 'provider_error', reason: 'daemon_streaming_stt_pcm_chunk_failed',
+        failureCause: expect.objectContaining({ errorCode: 'request_timeout' }),
+      }) });
+      expect(params.sink.onError).not.toHaveBeenCalled();
+      expect(requests('finish')).toHaveLength(0);
+    } finally {
+      append.resolve();
+      cleanup.resolve();
+    }
+  });
+
   it('cancels the active daemon stream when PCM chunk delivery fails during capture', async () => {
     rpc.mockImplementation(async request => request.method === methods.chunk
       ? DaemonVoiceInferenceSttStreamChunkResponseSchema.parse({ ok: false, errorCode: 'request_timeout', error: 'daemon_voice_inference_substream_response_timeout', retryable: true })

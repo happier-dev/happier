@@ -80,6 +80,7 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     session_encryption_not_found: 'session.sharing.failedToDecrypt',
     machine_offline: 'settingsProviders.errors.machineOfflineTitle',
     model_incompatible: 'voice.readiness.model_incompatible',
+    runtime_unavailable: 'voice.readiness.model_incompatible',
     daemon_streaming_stt_model_not_installed: 'voice.readiness.model_missing',
     daemon_streaming_stt_pack_missing: 'voice.readiness.model_missing',
     daemon_voice_inference_model_not_installed: 'voice.readiness.model_missing',

@@ -78,6 +78,7 @@ const selectPlanIncludesVoice = (entry: AccountPlanEntry) => (entry.data?.limits
 type DictationReadinessCheck = Readonly<{
   providerId: string;
   nativeModelPackId: string | null;
+  nativeRecognitionLanguage: string | null;
   status: 'checking' | 'checked';
   nativeLocalNeuralModel: VoiceReadinessFact | null;
   rawCredentialAuthorization: 'ready' | 'approval_required' | 'unknown' | null;
@@ -154,6 +155,7 @@ export function useVoiceDictationReadinessModel(props: Readonly<{
   const isCurrentReadinessCheck = readinessCheck !== null
     && readinessCheck.providerId === nativeModelSelection.providerId
     && readinessCheck.nativeModelPackId === nativeModelSelection.packId
+    && readinessCheck.nativeRecognitionLanguage === nativeModelSelection.language
     && readinessCheck.rawAuthorizationKey === rawAuthorizationKey;
   const isCheckingReadiness = readinessCheck?.status === 'checking';
   const checkedReadiness = isCurrentReadinessCheck && readinessCheck?.status === 'checked'
@@ -205,11 +207,12 @@ export function useVoiceDictationReadinessModel(props: Readonly<{
   };
   const checkSetup = React.useCallback(() => {
     if (nativeModelCheckInFlight.current || isCheckingReadiness) return;
-    const { providerId, packId } = nativeModelSelection;
+    const { providerId, packId, language } = nativeModelSelection;
     if (!packId && !selectedRawSpeechContribution) {
       setReadinessCheck({
         providerId,
         nativeModelPackId: null,
+        nativeRecognitionLanguage: language,
         status: 'checked',
         nativeLocalNeuralModel: null,
         rawCredentialAuthorization: selectedRawSpeechTargets === null ? 'unknown' : null,
@@ -224,17 +227,19 @@ export function useVoiceDictationReadinessModel(props: Readonly<{
     setReadinessCheck({
       providerId,
       nativeModelPackId: packId,
+      nativeRecognitionLanguage: language,
       status: 'checking',
       nativeLocalNeuralModel: null,
       rawCredentialAuthorization: null,
       rawAuthorizationKey,
     });
-    void inspectVoiceDictationSettingsReadiness({ packId, rawTarget: selectedRawSpeechTarget }).then(({ nativeLocalNeuralModel, rawCredentialAuthorization }) => {
+    void inspectVoiceDictationSettingsReadiness({ packId, language, rawTarget: selectedRawSpeechTarget }).then(({ nativeLocalNeuralModel, rawCredentialAuthorization }) => {
       nativeModelCheckInFlight.current = false;
       setReadinessCheck((current) => (
         current?.status === 'checking'
         && current.providerId === providerId
         && current.nativeModelPackId === packId
+        && current.nativeRecognitionLanguage === language
           ? {
               ...current,
               status: 'checked',
@@ -326,7 +331,7 @@ export function useVoiceDictationReadinessModel(props: Readonly<{
     engineOptions: engineChoices, selectedId, theme, providerControlRef, selectEngine, providerSpec, providerSpecs, selectedStt, pipelineStt,
     dictation, setDictation, setReadinessCheck, localAdapter, openMenu, setOpenMenu,
     isCheckingReadiness, checkSetup, checkedReadiness, recoveryActionHandler, handleRecoveryAction,
-    readinessCheckKey: JSON.stringify([nativeModelSelection.providerId, nativeModelSelection.packId, rawAuthorizationKey]),
+    readinessCheckKey: JSON.stringify([nativeModelSelection.providerId, nativeModelSelection.packId, nativeModelSelection.language, rawAuthorizationKey]),
     isCurrentReadinessCheck,
     readiness,
   };

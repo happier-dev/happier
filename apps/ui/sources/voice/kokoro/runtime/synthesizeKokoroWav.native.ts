@@ -190,23 +190,18 @@ async function getSpeakerCountForAssetsDir(opts: {
   const cached = readCachedSpeakerCountForAssetsDir(key);
   if (cached !== undefined) return cached;
 
-  try {
-    const voices = await awaitAbortableOperation(
-      () => opts.native.listVoices({ assetsDir: key, frontend: opts.frontend }),
-      { signal: opts.signal, timeoutMs: opts.timeoutMs },
-    );
-    const count = Array.isArray(voices) ? voices.length : null;
-    // Cache ONLY a successful, meaningful count. A transient failure (abort,
-    // timeout, native error) or a non-array result must never be cached: a
-    // poisoned `null` would otherwise pin the wrong speaker count for this
-    // assets dir for the process lifetime and degrade every later synth.
-    if (count !== null) {
-      cacheSpeakerCountForAssetsDir(key, count);
+  const voices = await awaitAbortableOperation(async () => {
+    try {
+      return await opts.native.listVoices({ assetsDir: key, frontend: opts.frontend });
+    } catch {
+      return null;
     }
-    return count;
-  } catch {
-    return null;
+  }, { signal: opts.signal, timeoutMs: opts.timeoutMs });
+  const count = Array.isArray(voices) ? voices.length : null;
+  if (count !== null) {
+    cacheSpeakerCountForAssetsDir(key, count);
   }
+  return count;
 }
 
 function getOptionalNativeModuleFromWorkspace(): KokoroNativeModuleLike | null {

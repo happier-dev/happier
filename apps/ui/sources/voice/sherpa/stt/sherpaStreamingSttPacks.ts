@@ -1,4 +1,4 @@
-import { getDefaultModelPackId, getModelPackCatalogEntry, listModelPackCatalogEntries, type ModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
+import { getDefaultModelPackId, getModelPackCatalogEntry, listModelPackCatalogEntries, modelPackSupportsRecognitionLanguage, normalizeModelPackRecognitionLanguage, type ModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 import { formatModelPackDisplayName } from '@/voice/modelPacks/formatDisplayName';
 import { t } from '@/text';
 import { z } from 'zod/mini';
@@ -19,6 +19,15 @@ const SherpaStreamingSttPackOptionSchema = z.object({
 
 export function supportsNativeSherpaStreamingStt(entry: ModelPackCatalogEntry): boolean {
   return entry.kind === 'stt_sherpa' && entry.streamingCapable && entry.runtimeFamily === 'sherpa_zipformer_streaming';
+}
+
+export function readNativeSherpaSttPackRefusal(packId: string, language: string | null): 'model_incompatible' | 'runtime_unavailable' | null {
+  const entry = getModelPackCatalogEntry(packId);
+  // Custom packs have no language or runtime facts in the built-in catalog.
+  if (!entry) return null;
+  if (!supportsNativeSherpaStreamingStt(entry)) return 'model_incompatible';
+  const requestedLanguage = normalizeModelPackRecognitionLanguage(language);
+  return requestedLanguage && !modelPackSupportsRecognitionLanguage(entry, requestedLanguage) ? 'runtime_unavailable' : null;
 }
 
 /** A model that hears a whole recorded utterance at once. Only the computer runs these. */

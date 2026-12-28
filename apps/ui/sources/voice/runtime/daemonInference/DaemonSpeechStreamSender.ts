@@ -17,6 +17,7 @@ import {
 
 import { daemonSpeechStreamDiagnostics, type DaemonSpeechStreamTransportKind } from './daemonSpeechStreamDiagnostics';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
+import { readSafeVoiceRuntimeFailureCode, recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
 
 import {
   createDaemonSpeechStreamRpcCompatibilityCarrierAdapter,
@@ -248,7 +249,10 @@ export class DaemonSpeechStreamSender {
       return response;
     } catch (error) {
       if ((error as { code?: unknown } | null)?.code === 'daemon_speech_stream_finish_timeout') {
-        await this.cancel();
+        await this.cancel().catch((cleanupError: unknown) => {
+          recordVoiceRuntimeFailure('daemon_streaming_stt', 'provider_error', 'cancel_failed',
+            readSafeVoiceRuntimeFailureCode(cleanupError) ?? 'cancel_failed');
+        });
       }
       throw error;
     }

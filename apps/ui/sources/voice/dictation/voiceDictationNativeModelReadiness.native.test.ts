@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
+import { getDefaultModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import { createMemFs, createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
 import { ensureModelPackInstalled } from '@/voice/modelPacks/installer.native';
 
@@ -46,5 +47,12 @@ describe('readVoiceDictationNativeModelReadiness (native)', () => {
     } finally {
       inspectFile.mockRestore();
     }
+  });
+
+  it('distinguishes an unsupported recognition language from a missing install', async () => {
+    const packId = getDefaultModelPackId('stt_sherpa');
+    await expect(readVoiceDictationNativeModelReadiness(packId, 'fr')).resolves.toBe('incompatible');
+    await expect(readVoiceDictationNativeModelReadiness(packId, 'en-US')).resolves.toBe('missing');
+    await expect(readVoiceDictationNativeModelReadiness(packId, null)).resolves.toBe('missing');
   });
 });

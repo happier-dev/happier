@@ -91,12 +91,13 @@ export function projectVoiceRawSpeechReadinessTargets(settings: Pick<Settings, '
 
 export async function inspectVoiceDictationSettingsReadiness(input: Readonly<{
     packId: string | null;
+    language: string | null;
     rawTarget: Pick<VoiceRawSpeechReadinessTarget, 'contribution' | 'rawGrants'> | null;
     signal?: AbortSignal;
 }>) {
     const rawTarget = input.rawTarget;
     const [nativeLocalNeuralModel, rawCredentialAuthorization] = await Promise.all([
-        input.packId ? readVoiceDictationNativeModelReadiness(input.packId) : Promise.resolve(null),
+        input.packId ? readVoiceDictationNativeModelReadiness(input.packId, input.language) : Promise.resolve(null),
         rawTarget ? Promise.all(rawTarget.rawGrants.map(grant => inspectRawCredentialAuthorizationReadiness(rawTarget.contribution, grant, input.signal)))
             .then(values => values.some(value => value === 'unknown') ? 'unknown' as const : values.some(value => value === 'approval_required') ? 'approval_required' as const : 'ready' as const)
             : Promise.resolve(null),
@@ -220,7 +221,7 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     if (rawTargets === null) throw Object.assign(new Error('connected_purpose_catalog_unavailable'), { code: 'connected_purpose_catalog_unavailable' });
     if (purpose === 'dictation') {
         const selection = resolveVoiceDictationNativeLocalNeuralModelSelection({ registry, settings, platform });
-        const inspection = await inspectVoiceDictationSettingsReadiness({ packId: selection.packId, rawTarget: rawTargets?.[0] ?? null, signal: context.signal });
+        const inspection = await inspectVoiceDictationSettingsReadiness({ ...selection, rawTarget: rawTargets?.[0] ?? null, signal: context.signal });
         const readiness = resolveVoiceDictationReadiness({ registry, settings, platform, connectedPurposes, hostedVoiceEnabled: hostedEnabled,
             executionMachineId: machine.machineId, executionMachineSelectionKind: machine.selectionKind, localAvailability,
             nativeLocalNeuralModel: inspection.nativeLocalNeuralModel ?? undefined, resolveSavedSecret,

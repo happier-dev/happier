@@ -6,6 +6,7 @@ import type {
 
 import {
   resolveLocalVoiceAdapterSettingsFromVoice,
+  resolveLocalVoiceRecognitionLanguage,
 } from '@/voice/local/localVoiceSettings';
 import {
   projectVoiceReadinessRequirement,
@@ -52,6 +53,7 @@ type VoiceDictationProviderProjection = Readonly<{
 export type VoiceDictationNativeLocalNeuralModelSelection = Readonly<{
   providerId: string;
   packId: string | null;
+  language: string | null;
 }>;
 
 function projectVoiceDictationProvider(input: Readonly<{
@@ -110,6 +112,7 @@ export function resolveVoiceDictationNativeLocalNeuralModelSelection(input: Read
   return Object.freeze({
     providerId: projection.providerId,
     packId: projection.nativeLocalNeuralPackId,
+    language: projection.nativeLocalNeuralPackId ? resolveLocalVoiceRecognitionLanguage(input.settings, 'dictation') : null,
   });
 }
 
