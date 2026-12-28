@@ -41,7 +41,7 @@ import { deepestIssue,
 } from '../artifacts/designWorkV1.js';
 import {
     DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema,
-    projectDesignMarkdown, projectDesignTokensCss,
+    projectDesignMarkdown, projectDesignTokensCss, replaceDesignSystem,
 } from '../artifacts/designSystemV1.js';
 import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, projectDesignSceneTokenModes, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { designViewports, designViewportSize, designWithFrameViewport } from '../ui/editor/designWorkProjection.js';
@@ -1042,11 +1042,11 @@ export const designActions = {
             if (artifact.header.kind !== artifactKind || !lineage.success || lineage.data.source.sourceId !== source.sourceId
                 || lineage.data.source.itemId !== source.itemId) fail('design_invalid_edit', 'Select a copy of this Store listing.');
             const result = completed(await context.services.actions.execute(REGISTRY_ITEMS_READ_ACTION_ID_V1, { kind, ...source }, { signal: context.signal }));
-            const { snapshot, media, content } = openPinnedStoreDesign(result, kind, source);
+            const { media, content } = openPinnedStoreDesign(result, kind, source);
             const nextSnapshot = content.kind === DESIGN_WORK_ARTIFACT_KIND_V1
                 ? JSON.stringify(restoreDesignWork(decodeDesignWorkContent(artifact, currentBytes, { includeAssets: false }).work,
                     content, artifact.revision.bodyVersion + 1))
-                : snapshot;
+                : JSON.stringify(replaceDesignSystem(decodeDesignSystemContent(artifact.body, currentBytes), content));
             const nextBytes = media ? encodeDesignPackageV1({ snapshot: nextSnapshot, assets: [...media.assets.values()], fontFaces: media.fontFaces }) : undefined;
             const saved = { ...artifact, header: { ...artifact.header,
                 storeLineage: { source, baseContentHash: computeSha256HexDigest(nextBytes ?? new TextEncoder().encode(nextSnapshot)) },

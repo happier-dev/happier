@@ -1,6 +1,7 @@
 import { z } from 'zod/v4';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { designCssCustomPropertyPattern, designId, DesignLayerTreeV1Schema, isDesignCssValue } from './designMarkup.js';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { designCssCustomPropertyPattern, designId, DesignLayerTreeV1Schema, isDesignCssValue, sameDesignLayerTree } from './designMarkup.js';
 
 import { DesignParametersV1Schema, type DesignParameterV1 } from './designParameterSchema.js';
 
@@ -96,6 +97,23 @@ export const DesignSystemV1Schema = z.strictObject({
     });
 });
 export type DesignSystemV1 = z.infer<typeof DesignSystemV1Schema>;
+
+/** Store snapshots have independent block revisions. Preserve the revision history seen by local placements. */
+export function replaceDesignSystem(current: DesignSystemV1, incoming: DesignSystemV1): DesignSystemV1 {
+    if (!incoming.blocks || !current.blocks?.length) return incoming;
+    const previousBlocks = new Map(current.blocks.map(block => [block.id, block]));
+    return {
+        ...incoming,
+        blocks: incoming.blocks.map(block => {
+            const previous = previousBlocks.get(block.id);
+            if (!previous) return block;
+            const { revision, layerTree, ...details } = block;
+            const { revision: previousRevision, layerTree: previousTree, ...previousDetails } = previous;
+            const unchanged = sameDesignLayerTree(previousTree, layerTree) && pluginJsonValuesEqual(previousDetails, details);
+            return { ...block, revision: unchanged ? previousRevision : Math.max(revision, previousRevision + 1) };
+        }),
+    };
+}
 
 export function projectDesignTokenModeSelector(id: string): string {
     const escapedId = id.replace(/[\u0000-\u0020"\\]/gu, char => `\\${char.codePointAt(0)!.toString(16)} `);

@@ -18,6 +18,10 @@ import { TransferSessionStore } from '../../../../transfers/src/node/transferSes
 import { configuration } from '../../../../../apps/cli/src/configuration';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
+import { freezePublishedDesignSystemV1 } from '../artifacts/publishedDesignContentV1.js';
+import { projectDesignLibraryPlacements } from '../ui/editor/designLibraryPlacements.js';
 import { DEFAULT_DESIGN_BREAKPOINTS } from '../artifacts/designSystemV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import * as design from '../manifest.js';
@@ -123,8 +127,8 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                 });
             }
             if (id === 'registries.items.read') {
-                const { version } = value as { version: string };
-                expect(value).toEqual({ kind: 'designTemplate', sourceId: 'community', itemId: 'review', version });
+                const { kind, version } = value as { kind: string; version: string };
+                expect(value).toEqual({ kind, sourceId: 'community', itemId: 'review', version });
                 expect(['4', '5']).toContain(version);
                 const contentBase64 = readStoreVersion?.(version) ?? (() => {
                     const preview = [...created.values()].find(item => item.header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1);
@@ -135,8 +139,8 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                     });
                     return encodeBase64(body);
                 })();
-                return { item: { summary: { sourceId: 'community', itemId: 'review', kind: 'designTemplate',
-                    title: 'Review', version }, payload: { kind: 'designTemplate', version, contentBase64 },
+                return { item: { summary: { sourceId: 'community', itemId: 'review', kind,
+                    title: 'Review', version }, payload: { kind, version, contentBase64, ...(kind === 'designSystem' ? { state: 'published' } : {}) },
                     fetchedAt: 1 } };
             }
             if (id === 'artifact.get') {
@@ -315,6 +319,48 @@ it('replaces a Store copy at its reviewed revision and leaves it intact after a 
     expect(created.size).toBe(2);
     await expect(kit.invokeAction(DESIGN_ACTION_IDS.restore, replacement, caller)).rejects.toMatchObject({ code: 'version_mismatch' });
     expect(created.get(artifactId)).toBe(saved);
+});
+
+it('offers a refresh when Store replacement brings different content at the placed revision', async () => {
+    const block = {
+        id: 'hero', title: 'Hero', revision: 2,
+        layerTree: { roots: ['hero'], nodes: { hero: {
+            kind: 'element' as const, namespace: 'html' as const, tag: 'section', children: [],
+            attributes: { title: 'Publisher' }, styles: {},
+        } } },
+    };
+    const unchanged = { ...block, id: 'footer', title: 'Footer', revision: 1 };
+    const system = {
+        v: 1 as const, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [],
+        provenance: [], specimens: [], assets: [], blocks: [block, unchanged],
+    };
+    const { kit, created, snapshot } = await setup({
+        readStoreVersion: () => encodeBase64(freezePublishedDesignSystemV1(system, undefined)),
+    });
+    onTestFinished(() => kit.dispose());
+    const caller = { accountScope, surface: 'ui' } as const;
+    const source = { sourceId: 'community', itemId: 'review', version: '4' };
+    const { artifactId } = await kit.invokeAction(DESIGN_ACTION_IDS.storeAdopt, { kind: 'designSystem', source }, caller) as { artifactId: string };
+    const adopted = created.get(artifactId)!;
+    const localTree = { ...block.layerTree, nodes: { hero: {
+        ...block.layerTree.nodes.hero, attributes: { title: 'Local' },
+    } } };
+    created.set(artifactId, { ...adopted, body: JSON.stringify({ ...system,
+        blocks: [{ ...block, layerTree: localTree }, { ...unchanged, revision: 3 }],
+    }) });
+    const work = DesignWorkV1Schema.parse(JSON.parse(snapshot));
+    const localPlacement = stampDesignBlockProvenance(localTree, { systemId: artifactId, blockId: block.id, revision: 2 });
+    const placed = { ...work, frames: { frame: { ...work.frames.frame!, layerTree: localPlacement } } };
+    await kit.invokeAction(DESIGN_ACTION_IDS.restore, {
+        ref: { serverId: accountScope.serverId, artifactId }, expectedRevision: adopted.revision,
+        store: { kind: 'designSystem', source: { ...source, version: '5' } },
+    }, caller);
+    const saved = created.get(artifactId)!;
+    const savedSystem = JSON.parse(saved.body as string) as typeof system;
+    const libraries = new Map([[artifactId, { bodyVersion: saved.revision.bodyVersion, blocks: savedSystem.blocks }]]);
+    expect(projectDesignLibraryPlacements(placed, libraries).behind).toMatchObject([{ blockId: 'hero', latest: 3 }]);
+    expect(savedSystem.blocks[0]?.layerTree).toEqual(block.layerTree);
+    expect(savedSystem.blocks[1]?.revision).toBe(3);
 });
 
 it('preserves repo conflicts and routes an edit from its own admitted read', async () => {
