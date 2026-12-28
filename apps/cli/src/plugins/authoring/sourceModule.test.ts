@@ -9,6 +9,7 @@ import { defineComposerReference, definePlugin, type JsonValue } from '@happier-
 import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contributions';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { serializeCanonicalPluginManifest } from '@/plugins/manifest/serialize';
 import { classifyPluginAuthorDaemonBuild } from './toolchain';
 import { resolvePluginAuthorWorkspaceLoadOptions } from './hostSdkResolution';
@@ -594,6 +595,61 @@ describe('plugin author source module owner', () => {
       ]));
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('checks targeted renderer paths during authoring and still admits the installed manifest', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-targeted-renderers-'));
+    try {
+      const manifest = {
+        schemaVersion: 2, id: 'example.source', version: '0.1.0', displayName: 'Source',
+        engines: { happier: '>=0.0.0' }, runtime: { apiVersion: 1 },
+        entrypoints: { daemon: './plugin.js' },
+        hostAccess: { optional: [], required: [] },
+        contributes: {
+          ui: { renderers: ['detail', 'fallback'].map(id => ({
+            id, kind: 'declarative', root: { kind: 'text', text: id },
+          })) },
+          targetedPluginContributions: [{
+            id: 'example', target: { pluginId: 'happier.triage', pointId: 'sources' },
+            protocol: { id: 'happier.triage/sources', version: 1 }, operations: {},
+            surfaces: { detail: { renderer: 'detail', fallbackRenderers: ['fallback'] } },
+          }],
+        },
+      };
+      const contribution = manifest.contributes.targetedPluginContributions[0]!;
+      const evaluate = async (id: string) => {
+        const entry = join(directory, `${id}.ts`);
+        await writeFile(entry, `export const manifest = ${JSON.stringify(manifest)}; export function activate() {}`);
+        return evaluatePluginAuthorSource({ locator: entry });
+      };
+      await expect(evaluate('declared')).resolves.toMatchObject({ manifest: { contributes: {
+        targetedPluginContributions: [{ surfaces: contribution.surfaces }],
+      } } });
+      for (const [renderer, fallback, path] of [
+        ['missing', 'fallback', 'renderer'],
+        ['detail', 'missing', 'fallbackRenderers.0'],
+      ] as const) {
+        contribution.surfaces = { detail: { renderer, fallbackRenderers: [fallback] } };
+        expect(ingestCanonicalPluginManifest(manifest, {
+          sourceProvenance: 'registryCustodied', purpose: 'installedRead',
+        })).toMatchObject({ ok: true, manifest: { contributes: {
+          targetedPluginContributions: [{ surfaces: contribution.surfaces }],
+        } } });
+        expect(ingestCanonicalPluginManifest(manifest, {
+          sourceProvenance: 'localSource', purpose: 'authoring',
+        })).toMatchObject({ ok: false, diagnostics: [{
+          code: 'plugin_manifest_dangling_reference',
+          path: ['contributes', 'targetedPluginContributions', 0, 'surfaces', 'detail',
+            ...path.split('.').map(segment => segment === '0' ? 0 : segment)],
+        }] });
+        await expect(evaluate(path)).rejects.toMatchObject({
+          code: 'plugin_author_manifest_invalid',
+          message: expect.stringContaining(`contributes.targetedPluginContributions.0.surfaces.detail.${path}:`),
+        });
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
     }
   });
 

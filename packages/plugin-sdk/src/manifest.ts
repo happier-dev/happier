@@ -921,7 +921,7 @@ export type PluginManifestParseResult =
  * installation, trust, or currentness state.
  */
 export function parsePluginManifest(input: unknown): PluginManifestParseResult {
-  const parsed = ingestPluginManifestV2(input);
+  const parsed = ingestPluginManifestV2(input, { mode: 'author' });
   if (!parsed.ok) return parsed;
   const diagnostics = validatePublicPluginManifestPolicy(parsed.manifest);
   if (diagnostics.length > 0) return { ok: false, diagnostics };

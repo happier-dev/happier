@@ -303,6 +303,38 @@ function extractRuleReferences(
   });
 }
 
+const rendererChainReferences = (
+  binding: unknown,
+  path: readonly (string | number)[],
+): PluginContributionReferenceCandidateV2[] => {
+  if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return [];
+  const record = binding as Readonly<Record<string, unknown>>;
+  const fallbackRenderers = Array.isArray(record.fallbackRenderers)
+    ? record.fallbackRenderers
+    : [];
+  return [
+    ...(record.renderer === undefined ? [] : [{
+      targetFamily: 'ui.renderers',
+      reference: record.renderer,
+      path: [...path, 'renderer'],
+    }]),
+    ...fallbackRenderers.map((renderer, index) => ({
+      targetFamily: 'ui.renderers',
+      reference: renderer,
+      path: [...path, 'fallbackRenderers', index],
+    })),
+  ];
+};
+
+/** Targeted Surface bindings are checked at author admission; hosts resolve them when used. */
+export function readTargetedContributionSurfaceRendererReferences(
+  contribution: Readonly<Record<string, unknown>>,
+): PluginContributionReferenceCandidateV2[] {
+  return Object.entries(readRecord(contribution.surfaces)).flatMap(([role, binding]) => (
+    rendererChainReferences(binding, ['surfaces', role])
+  ));
+}
+
 function extractNestedReferences(family: string, value: Readonly<Record<string, unknown>>): PluginContributionReferenceCandidateV2[] {
   if (family === 'storeKinds') {
     const operations = value.operations;
@@ -458,28 +490,6 @@ function extractNestedReferences(family: string, value: Readonly<Record<string, 
       return openSurfaceDestinationReferences(record.destination, [...path, 'destination']);
     }
     return [];
-  };
-  const rendererChainReferences = (
-    binding: unknown,
-    path: readonly (string | number)[],
-  ): PluginContributionReferenceCandidateV2[] => {
-    if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return [];
-    const record = binding as Readonly<Record<string, unknown>>;
-    const fallbackRenderers = Array.isArray(record.fallbackRenderers)
-      ? record.fallbackRenderers
-      : [];
-    return [
-      ...(record.renderer === undefined ? [] : [{
-        targetFamily: 'ui.renderers',
-        reference: record.renderer,
-        path: [...path, 'renderer'],
-      }]),
-      ...fallbackRenderers.map((renderer, index) => ({
-        targetFamily: 'ui.renderers',
-        reference: renderer,
-        path: [...path, 'fallbackRenderers', index],
-      })),
-    ];
   };
   const composerAttachmentOperationReferences = (
     operations: unknown,

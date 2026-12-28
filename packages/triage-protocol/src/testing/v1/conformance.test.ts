@@ -44,7 +44,7 @@ type MutableSourceManifest = {
             operations: Record<string, string>;
             protocol: { id: string; version: number };
             descriptor?: unknown;
-            surfaces?: Record<string, { renderer?: string }>;
+            surfaces?: Record<string, { renderer?: string; fallbackRenderers?: string[] }>;
         }>;
     };
 };
@@ -438,6 +438,17 @@ describe('Triage sources V1 contribution conformance', () => {
         const result = checkTriageSourceContributionV1(manifest);
         expect(result.ok).toBe(false);
         expect(result.ok === false && result.errors.join(' ')).toContain('incompatible surface');
+    });
+
+    it('reports the path of a missing detail fallback renderer', () => {
+        const manifest = mutableManifest();
+        manifest.contributes.targetedPluginContributions[0]!.surfaces!.detail!.fallbackRenderers = ['missing'];
+
+        const result = checkTriageSourceContributionV1(manifest);
+        expect(result.ok).toBe(false);
+        expect(result.ok === false && result.errors.join(' ')).toContain(
+            'contributes.targetedPluginContributions.0.surfaces.detail.fallbackRenderers.0',
+        );
     });
 
     it('rejects a surface role this protocol does not define', () => {
