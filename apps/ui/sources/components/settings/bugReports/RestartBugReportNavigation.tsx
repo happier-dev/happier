@@ -7,9 +7,11 @@ import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/
 /** Recovery enters through the same retained-destination owner as ordinary navigation. */
 export function RestartBugReportNavigation(props: Readonly<{ pending: boolean; onDispatched: () => void }>) {
     const router = useDestinationRouter();
-    const workspaceAdmitted = useOptionalWorkspaceNavigation(value => value?.active === true && !value.inputPending);
+    const readyOnWeb = useOptionalWorkspaceNavigation(value =>
+        Boolean(value && !value.inputPending && (value.active || value.phone)),
+    );
     // The native stack owns navigation independently of the workspace.
-    const ready = Platform.OS !== 'web' || workspaceAdmitted;
+    const ready = Platform.OS !== 'web' || readyOnWeb;
     React.useEffect(() => {
         if (!props.pending || !ready) return;
         try {

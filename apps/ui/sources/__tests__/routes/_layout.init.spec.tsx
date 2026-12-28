@@ -202,6 +202,61 @@ describe('app/_layout boot and admission', () => {
         expect(routerPushMock.mock.calls[0]?.[0]).toBe('/settings/report-issue');
     });
 
+    it('opens the saved report once from Home on a phone browser and stays on Home after Back', async () => {
+        options.mockedPlatformOS = 'web';
+        fixture.shellChromeState.isTablet = false;
+        bootCredentialsState.authenticated = true;
+        const { PHONE_HOME_ROUTE } = await import('@/components/navigation/shell/PhoneHomeLogoButton');
+        const reportPath = '/settings/report-issue';
+        options.mockedPathname = PHONE_HOME_ROUTE;
+        window.history.replaceState(null, '', PHONE_HOME_ROUTE);
+        await fixture.prepareRootFixture();
+
+        const { Dimensions } = await import('react-native');
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 480, height: 900, scale: 1, fontScale: 1 });
+        const { useOptionalWorkspaceNavigation } = await import('@/components/appShell/workspace/WorkspaceNavigationContext');
+        options.shellRouteProbe = function WorkspaceBootProbe() {
+            const stackOwnsHome = useOptionalWorkspaceNavigation(value => Boolean(value?.phone && !value.active));
+            return React.createElement('WorkspaceBootProbe', { testID: 'workspace-boot-probe', stackOwnsHome });
+        };
+        const mirrorPath = () => { options.mockedPathname = window.location.pathname; };
+        window.addEventListener('popstate', mirrorPath);
+        const pushState = vi.spyOn(window.history, 'pushState');
+        const reportPushes = () => pushState.mock.calls.filter(([, , href]) => href === reportPath);
+
+        try {
+            // Expo owns the stack while Home is on screen.
+            await routerPushMock.withImplementation((href: string) => {
+                window.history.pushState(null, '', href);
+                mirrorPath();
+            }, async () => {
+                const { persistRestartBugReportIntent } = await import('@/utils/system/restartBugReportIntent');
+                await persistRestartBugReportIntent({ v: 1, createdAtMs: Date.now(), reason: 'crash' });
+                const screen = await fixture.renderSettledRootLayout();
+                try {
+                    await vi.waitFor(() => expect(window.location.pathname).toBe(reportPath));
+                    expect(reportPushes()).toHaveLength(1);
+
+                    window.history.back();
+                    await vi.waitFor(() => {
+                        expect(window.location.pathname).toBe(PHONE_HOME_ROUTE);
+                        expect(screen.findByTestId('workspace-boot-probe')?.props.stackOwnsHome).toBe(true);
+                    });
+                    const { flushHookEffects } = await import('@/dev/testkit');
+                    await flushHookEffects();
+                    expect(window.location.pathname).toBe(PHONE_HOME_ROUTE);
+                    expect(reportPushes()).toHaveLength(1);
+                } finally {
+                    await screen.unmount();
+                }
+            });
+        } finally {
+            pushState.mockRestore();
+            window.removeEventListener('popstate', mirrorPath);
+            dimensions.mockRestore();
+        }
+    });
+
     it.each(['/', '/settings'])('retains a crash report boot destination from %s through the nested Settings navigator mount', async initialPath => {
         options.mockedPlatformOS = 'web';
         options.mockedPathname = initialPath;
