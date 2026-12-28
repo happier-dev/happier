@@ -65,6 +65,8 @@ type ResolveSimulatorLiveStreamIdentityParams = Readonly<{
     targetMachineId?: string | null;
     viewerId?: string | null;
     viewerSocketId?: string | null;
+    /** Project the source across a physical reconnect, while relay admission stays disabled. */
+    allowSocketGap?: boolean;
     caps?: MachineLiveStreamCapsV1;
     createStreamId?: CreateSimulatorLiveStreamId;
 }>;
@@ -95,7 +97,7 @@ function deriveSimulatorLiveStreamIdentity(
     const targetMachineId = normalize(params.targetMachineId);
     const viewerId = normalize(params.viewerId);
     const viewerSocketId = normalize(params.viewerSocketId);
-    if (!simulatorId || !sourceMachineId || !targetMachineId || !viewerId || !viewerSocketId) return null;
+    if (!simulatorId || !sourceMachineId || !targetMachineId || !viewerId || (!viewerSocketId && !params.allowSocketGap)) return null;
 
     const resource = params.resources.find((candidate) => candidate.simulatorId === simulatorId);
     if (!resource || resource.capture.status === 'unavailable') return null;
@@ -111,7 +113,7 @@ function deriveSimulatorLiveStreamIdentity(
         targetMachineId,
         viewerId,
         viewerSocketId,
-        streamId: createStreamId({ sourceMachineId, targetMachineId, viewerId, viewerSocketId, streamFamily }),
+        streamId: viewerSocketId ? createStreamId({ sourceMachineId, targetMachineId, viewerId, viewerSocketId, streamFamily }) : '',
         streamFamily,
         sourceCodecs: resource.capture.supportedCodecs,
         caps,

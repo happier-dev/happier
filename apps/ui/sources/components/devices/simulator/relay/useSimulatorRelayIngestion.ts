@@ -200,7 +200,12 @@ export function useSimulatorRelayIngestion(
             capabilities: viewerCapabilitiesRef.current,
             ...(latestRef.current.preferredCodec ? { preferredCodec: latestRef.current.preferredCodec } : {}),
         };
-        if (retainPicture) {
+        const codec = resolveMachineLiveStreamCodecPreference({
+            sourceCodecs: openEvent.sourceCodecs,
+            viewerCodecs: openEvent.capabilities.supportedCodecs,
+            preferredCodec: openEvent.preferredCodec,
+        });
+        if (retainPicture && codec.ok) {
             // Socket re-established: freeze the last-known-good frame and let the next
             // inbound frame transition back to `playing` (never reset the decoder).
             dispatch({ type: 'reconnecting', streamId, reasonCode: 'stream_reopening',
@@ -210,11 +215,6 @@ export function useSimulatorRelayIngestion(
         }
         const opened = { identityKey: streamIdentityKey, sourceIdentityKey, transport, viewerSocketId, attempt };
         openedStreamRef.current = opened;
-        const codec = resolveMachineLiveStreamCodecPreference({
-            sourceCodecs: latestRef.current.sourceCodecs,
-            viewerCodecs: viewerCapabilitiesRef.current.supportedCodecs,
-            ...(latestRef.current.preferredCodec ? { preferredCodec: latestRef.current.preferredCodec } : {}),
-        });
         if (!codec.ok) return;
 
         const controlEnvelope = (
@@ -370,7 +370,7 @@ export function useSimulatorRelayIngestion(
         previousOpenRef.current = completion;
 
         return dispose;
-    }, [attempt, enabled, transport, serverId, sessionId, simulatorId, sourceMachineId, targetMachineId, streamId, streamFamily, sourceId, sourceOccurrenceId]);
+    }, [attempt, enabled, transport, serverId, sessionId, simulatorId, sourceMachineId, targetMachineId, streamId, streamFamily, sourceId, sourceOccurrenceId, viewerSocketId]);
 
     const onFrameDecoded = React.useCallback(() => dispatch({ type: 'frame_decoded', streamId }), [streamId]);
     const playerStatesBySimulatorId = React.useMemo<UseSimulatorRelayIngestionResult['playerStatesBySimulatorId']>(() => {

@@ -486,18 +486,30 @@ describe('useSimulatorRelayIngestion', () => {
         await hook.unmount();
     });
 
-    it('does not advertise H264 when the browser lacks the encoded chunk constructor', async () => {
+    it.each(['Retry', 'hide and show'])('settles an incompatible H264 stream after %s', async (reopen) => {
         // Native/browser globals are the platform SDK boundary, not negotiation policy.
         Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
         vi.stubGlobal('VideoDecoder', class {});
         vi.stubGlobal('EncodedVideoChunk', undefined);
         const fake = createFakeTransport();
         const startDaemonRelay = vi.fn(baseInput(fake.transport).startDaemonRelay!);
-        const hook = await renderHook(() => useSimulatorRelayIngestion({
-            ...baseInput(fake.transport), sourceCodecs: ['h264.avcc'], startDaemonRelay,
-        }));
-        expect(hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]?.phase).toBe('error');
-        expect(startDaemonRelay).not.toHaveBeenCalled();
+        const hook = await renderHook(({ enabled }) => useSimulatorRelayIngestion({
+            ...baseInput(fake.transport), enabled, sourceCodecs: ['h264.avcc'], startDaemonRelay,
+        }), { initialProps: { enabled: true } });
+        const expectIncompatible = () => expect(hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID])
+            .toMatchObject({ phase: 'error', diagnostic: { reasonCode: 'no_common_codec' } });
+        try {
+            expectIncompatible();
+            for (let attempt = 0; attempt < 2; attempt++) {
+                if (reopen === 'Retry') await act(async () => { hook.getCurrent().retry(); });
+                else {
+                    await hook.rerender({ enabled: false });
+                    await hook.rerender({ enabled: true });
+                }
+                expectIncompatible();
+            }
+            expect(startDaemonRelay).not.toHaveBeenCalled();
+        } finally { await hook.unmount(); }
     });
 
     it('renews the signed stream grant without starting another capture and stops renewing after close', async () => {

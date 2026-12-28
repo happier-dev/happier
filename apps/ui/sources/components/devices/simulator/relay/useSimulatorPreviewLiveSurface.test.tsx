@@ -118,24 +118,25 @@ beforeEach(async () => {
     storage.getState().applySettingsLocal({ experiments: true });
     storage.getState().applyMachines([createMachineFixture({ id: 'daemon_1', storageMode: 'plain', activeAt: Date.now() })]);
 });
-function imageFrameEnvelope(streamId: string, sequence = 1): MachineLiveStreamRelayEnvelopeV1 {
+function imageFrameEnvelope(streamId: string, sequence = 1, viewerSocketId = 'viewer-socket-1'): MachineLiveStreamRelayEnvelopeV1 {
     return MachineLiveStreamDecodedEnvelopeV1Schema.parse({
-        v: 1, sourceMachineId: 'daemon_1', targetMachineId: 'daemon_1', viewerSocketId: 'viewer-socket-1',
+        v: 1, sourceMachineId: 'daemon_1', targetMachineId: 'daemon_1', viewerSocketId,
         message: { kind: 'frame', frame: { v: 1, streamId, sequence, timestampMs: 1_000 + sequence,
             payloadKind: 'image_keyframe', payloadEncoding: 'binary_base64', payloadBase64: 'AQID', payloadSizeBytes: 3 } },
     });
 }
-function createSocket(socketId = 'viewer-socket-1') {
+function createSocket(initialSocketId = 'viewer-socket-1') {
+    let socketId = initialSocketId;
     const sent: MachineLiveStreamRelayEnvelopeV1[] = [];
     const listeners = new Set<(envelope: MachineLiveStreamRelayEnvelopeV1) => void>();
     const socket: ServerScopedMachineLiveStreamRelaySocket = {
-        scopeUserId: 'account-a', machineId: 'daemon_1', viewerId: 'viewer_1', socketId,
+        scopeUserId: 'account-a', machineId: 'daemon_1', viewerId: 'viewer_1', get socketId() { return socketId; },
         onSocketIdChange: () => () => {},
         sendEnvelope: envelope => { sent.push(envelope); },
         onEnvelope: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         disconnect: async () => {},
     };
-    return { socket, sent, listenerCount: () => listeners.size,
+    return { socket, sent, setSocketId: (next: string) => { socketId = next; }, listenerCount: () => listeners.size,
         deliver: (envelope: unknown) => {
             const parsed = MachineLiveStreamDecodedEnvelopeV1Schema.parse(envelope);
             for (const listener of listeners) listener(parsed);
@@ -295,7 +296,7 @@ describe('useSimulatorPreviewLiveSurface', () => {
             await screen.unmount();
         }
     });
-    it('keeps an admitted pool viewer attached when picker discovery returns empty', async () => {
+    it('keeps an admitted pool viewer attached across empty discovery and a replacement socket', async () => {
         const fake = createSocket();
         const { useSimulatorPreviewLiveSurface } = await import('./useSimulatorPreviewLiveSurface');
         const { qualifyPooledSimulatorResourceIdV1 } = await import('@happier-dev/protocol/devices/simulator/v1');
@@ -341,10 +342,10 @@ describe('useSimulatorPreviewLiveSurface', () => {
             return { protocolVersion: 1, result: { ok: true, streamId: start.startRequest.streamId } };
         });
         vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-        const hook = await renderHook(() => useSimulatorPreviewLiveSurface({
-            runtime: { machineId: 'daemon_1', serverId: home.id, viewerId: 'viewer_1', selectedSimulatorId: pooled.simulatorId },
+        const hook = await renderHook(({ selectedSimulatorId }) => useSimulatorPreviewLiveSurface({
+            runtime: { machineId: 'daemon_1', serverId: home.id, viewerId: 'viewer_1', selectedSimulatorId },
             relay: { socket: fake.socket, createStreamId },
-        }));
+        }), { initialProps: { selectedSimulatorId: pooled.simulatorId } });
         try {
             await vi.waitFor(() => expect(daemonStarts).toHaveLength(1));
             const streamId = daemonStarts[0]!.startRequest.streamId;
@@ -364,10 +365,25 @@ describe('useSimulatorPreviewLiveSurface', () => {
             expect(hook.getCurrent().viewModel?.controls.canControl).toBe(false);
             expect(leaseIntents).toEqual(['simulator.lease.acquire', 'simulator.lease.release']);
             expect(discoveryCount).toBe(2);
-            await act(async () => fake.deliver({ v: 1, sourceMachineId: 'daemon_1', targetMachineId: 'daemon_1',
-                viewerSocketId: 'viewer-socket-1', message: { kind: 'control', control: { v: 1, streamId, kind: 'stop',
-                    reasonCode: 'capture_source_unavailable' } } }));
+            fake.setSocketId('');
+            await hook.rerender({ selectedSimulatorId: pooled.simulatorId });
+            expect(hook.getCurrent().viewModel).toMatchObject({
+                resource: pooled, devices: [], stream: { phase: 'reconnecting', lastFrameUrl: 'data:image/jpeg;base64,AQID' },
+            });
+            expect(daemonStarts).toHaveLength(1);
+            fake.setSocketId('replacement-viewer-socket');
+            await hook.rerender({ selectedSimulatorId: pooled.simulatorId });
+            await vi.waitFor(() => expect(daemonStarts).toHaveLength(2));
+            const replacement = daemonStarts[1]!.startRequest;
+            expect(replacement.viewerSocketId).toBe('replacement-viewer-socket');
+            await act(async () => fake.deliver(imageFrameEnvelope(replacement.streamId, 2, 'replacement-viewer-socket')));
+            expect(hook.getCurrent().viewModel).toMatchObject({ resource: pooled, stream: { phase: 'playing' } });
+            await hook.rerender({ selectedSimulatorId: 'different-simulator' });
             expect(hook.getCurrent().viewModel).toMatchObject({ resource: null, devices: [] });
+            expect(fake.sent).toContainEqual(expect.objectContaining({
+                viewerSocketId: 'replacement-viewer-socket',
+                message: { kind: 'control', control: expect.objectContaining({ kind: 'stop', streamId: replacement.streamId }) },
+            }));
         } finally {
             await hook.unmount();
             vi.useRealTimers();

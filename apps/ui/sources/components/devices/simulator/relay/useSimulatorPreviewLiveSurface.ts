@@ -124,6 +124,7 @@ export function useSimulatorPreviewLiveSurface(
         targetMachineId: socket?.machineId,
         viewerId: socket?.viewerId,
         viewerSocketId: socket?.socketId,
+        allowSocketGap: true,
         ...(input.relay?.caps ? { caps: input.relay.caps } : {}),
         ...(input.relay?.createStreamId ? { createStreamId: input.relay.createStreamId } : {}),
         // Re-derive when the underlying runtime facts version changes (effect-bumped below) or
@@ -140,7 +141,7 @@ export function useSimulatorPreviewLiveSurface(
 
     const streamId = useMachineLiveStreamId(identity?.streamId ?? '');
     const ingestion = useSimulatorRelayIngestion({
-        enabled: relayEnabled && identity !== null,
+        enabled: relayEnabled && Boolean(identity?.viewerSocketId),
         transport,
         serverId: input.runtime.serverId,
         sourceMachineId: identity?.sourceMachineId ?? '',
@@ -171,7 +172,8 @@ export function useSimulatorPreviewLiveSurface(
     ]);
 
     const selectedResource = selectedResourceRef.current;
-    const attachmentPhase = identity ? ingestion.playerStatesBySimulatorId[identity.simulatorId]?.phase : undefined;
+    const admittedPlayer = identity ? ingestion.playerStatesBySimulatorId[identity.simulatorId] : undefined;
+    const attachmentPhase = admittedPlayer?.phase;
     const attachedResource = relayEnabled && selectedResource?.pool
         && (attachmentPhase === 'opening' || attachmentPhase === 'playing' || attachmentPhase === 'reconnecting' || attachmentPhase === 'degraded')
         ? selectedResource : undefined;
@@ -182,7 +184,7 @@ export function useSimulatorPreviewLiveSurface(
         ...input.runtime,
         attachedResource,
         playerStatesBySimulatorId:
-            viewerSocketUnavailablePlayerStates
+            (attachmentPhase === 'reconnecting' ? undefined : viewerSocketUnavailablePlayerStates)
             ?? input.runtime.playerStatesBySimulatorId
             ?? ingestion.playerStatesBySimulatorId,
     });
