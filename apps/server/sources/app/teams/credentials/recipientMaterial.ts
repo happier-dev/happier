@@ -594,7 +594,8 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     // transaction, so the binding admission does not qualify it again.
     const admitted = await admitTeamCredentialOperationBindingInTx(tx, {
         qualifiedAtAdmission: true,
-        consumer: sessionId ? { kind: "session", sessionId }
+        consumer: consumer.kind === "session" ? consumer
+            : sessionId ? { kind: "session", sessionId }
             : { ...consumer, resourceId: input.resourceId },
         accountId: input.recipientAccountId,
         expectedResourceRevision: input.expectedResourceRevision,

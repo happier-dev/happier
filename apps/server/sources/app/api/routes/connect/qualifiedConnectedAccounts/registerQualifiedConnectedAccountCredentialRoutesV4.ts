@@ -563,7 +563,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             });
         }
         const response = projectConnectedAccountCredentialDeleteResponse(result);
-        return reply.code(response.statusCode).send(response.body);
+        return response.statusCode === 200 ? reply.code(200).send(response.body) : reply.code(409).send(response.body);
     });
 
     app.post("/v4/connect/qualified/credential/refresh-lease", {
