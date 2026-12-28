@@ -52,10 +52,41 @@ describe('presentConnectSheet result lifecycle', () => {
         await expect(result).resolves.toEqual({ kind: 'dismissed' });
     });
 
-    it('returns the canonical key reference without copying key material', async () => {
-        const result = presentConnectSheet({ service: { kind: 'key', suggestedName: 'Inference key' }, intent: 'link' });
-        vi.mocked(Modal.show).mock.calls.at(-1)![0].props?.onResult({ kind: 'selected', secretRef: 'shared:inference' });
-        await expect(result).resolves.toEqual({ kind: 'selected', secretRef: 'shared:inference' });
+    it.each([
+        { matches: 1, preselected: true },
+        { matches: 2, preselected: false },
+    ])('opens a token link with $matches compatible saved secrets', async ({ matches, preselected }) => {
+        const { createSecretSettingsTestHarness } = await import('@/components/settings/secrets/secretSettingsTestHarness');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const { ConnectSheetContent } = await import('./ConnectSheetContent');
+        const { renderScreen } = await import('@/dev/testkit');
+        const home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [{
+            id: 'database', name: 'Database password', kind: 'password',
+            encryptedValue: { _isSecretValue: true, value: 'sample-password' }, createdAt: 1, updatedAt: 1,
+        }] }) });
+        try {
+            const first = await home.addOwnerResource('plain', 'first-token');
+            const second = matches === 2 ? await home.addOwnerResource('plain', 'second-token') : null;
+            const result = presentConnectSheet({ scope: home.scope, service: { kind: 'key', keyKind: 'token' }, intent: 'link' });
+            const modal = vi.mocked(Modal.show<typeof ConnectSheetContent>).mock.calls.at(-1)![0];
+            const screen = await renderScreen(<ConnectSheetContent {...modal.props!} onClose={() => modal.onRequestClose?.()} />);
+            try {
+                await vi.waitFor(() => expect(screen.findByTestId(`connect-key-sheet:saved:${first.entry.ref}`)).not.toBeNull());
+                const selection = `connect-key-sheet:selected:${first.entry.ref}`;
+                expect(Boolean(screen.findHostByTestId(selection))).toBe(preselected);
+                if (second) {
+                    const primary = screen.findByTestId('connect-key-sheet:use');
+                    expect(primary?.props.disabled).toBe(true);
+                    await screen.pressByTestIdAsync(`connect-key-sheet:saved:${second.entry.ref}`);
+                }
+                await screen.pressByTestIdAsync('connect-key-sheet:use');
+                await expect(result).resolves.toEqual({ kind: 'selected', secretRef: (second ?? first).entry.ref });
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            await home.dispose();
+        }
     });
 
     it('opens every Connect flow as the centred dialog (a phone sheet), whatever control opened it', () => {
