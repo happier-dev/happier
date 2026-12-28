@@ -5358,18 +5358,20 @@ it('preserves the typed reason from a mixed Parallel result across occurrence re
   }
 });
 
-it('preserves an omitted Run Role override when replaying an edited Workflow', async () => {
+it.each(['Run Role override', 'saved Role'] as const)('checks the %s when replaying an edited Workflow', async (roleSource) => {
   const directory = await projectDirectory();
   const roleId = 'local-reviewer';
-  const roleOverrides = [{ roleId, secondOpinion: 'encouraged' as const }];
+  const savedRole = roleSource === 'saved Role';
+  const roleOverrides = savedRole ? [] : [{ roleId, secondOpinion: 'encouraged' as const }];
   const role = {
     roleId, name: 'Local reviewer', runsAs: { kind: 'session' as const },
     engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
     instructions: roleInstructionsFromTextV1('Check the original assumptions.'),
   };
+  let savedInstructions = role.instructions;
   const definition: WorkflowDefinitionV1 = {
     version: 1, inputs: [], defaults: { conversation: retainedConversationDefaults().conversation, roleId },
-    roles: [role], blocks: [
+    ...(savedRole ? {} : { roles: [role] }), blocks: [
       step('first'),
       step('second', { input: [{ kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] }] }),
     ],
@@ -5381,9 +5383,15 @@ it('preserves an omitted Run Role override when replaying an edited Workflow', a
     resolveAccountId: async () => accountId,
     storage: { execute: (operation, options) => (operation.runId === sourceRunId ? source : storage).execute(operation, options) },
     definitions: { get: async () => ({ definitionId: sourceArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
-      definition, metadata: { title: 'Workflow for Role override replay' } }) },
+      definition, metadata: { title: 'Workflow for Role replay' } }) },
     resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
-    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    resolveMaterializationContext: async () => ({
+      ...(savedRole ? { roleSelection: { settingsRoles: { [roleId]: {
+        name: role.name, engine: role.engine, runsAs: role.runsAs, instructions: savedInstructions,
+        workspaceWrites: 'allow' as const, secondOpinion: 'off' as const, enabled: true,
+      } } } } : {}),
+      effects: { resolveTargetAvailability: async () => true },
+    }),
     prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
   }).execute({
     actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse(input),
@@ -5430,7 +5438,7 @@ it('preserves an omitted Run Role override when replaying an edited Workflow', a
       envelope: parseWorkflowStoredContentEnvelopeV1(destination.acceptedEnvelope()!),
     })).toMatchObject({ kind: 'available', content: { roleOverrides,
       materializedLeaves: expect.arrayContaining([expect.objectContaining({ blockId: 'second',
-        role: expect.objectContaining({ secondOpinion: 'encouraged' }) })]),
+        role: expect.objectContaining({ secondOpinion: savedRole ? 'off' : 'encouraged' }) })]),
     } });
     await expect(start(input, destination)).resolves.toMatchObject({ run: { id: runId } });
   }
@@ -5439,6 +5447,21 @@ it('preserves an omitted Run Role override when replaying an edited Workflow', a
     runId, source: { kind: 'inline', sourceArtifactId, definition: revised, replay: { intent: 'from_occurrence', runId: sourceRunId,
       sourceAttemptId: rowFor(source, 'second')!.id, fromOccurrencePath: { blockId: 'second', scope: [] } } }, roleOverrides,
   }, storage);
+  if (savedRole) {
+    savedInstructions = roleInstructionsFromTextV1('Check the revised documentation.');
+    const repeatId = randomUUID();
+    const repeat = createWorkflowRunStorageTestkit({ runId: repeatId, machineId, origin: { kind: 'direct' } });
+    await start({ runId: repeatId, source: { kind: 'inline', definition, replay: { runId: sourceRunId } } }, repeat);
+    const repeatedInputs = sessionInputBoundary();
+    await expect(execute(repeat, repeatedInputs)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(repeatedInputs.enqueue.mock.calls[0]?.[0].text).toContain('Check the original assumptions.');
+
+    const editedId = randomUUID();
+    const edited = createWorkflowRunStorageTestkit({ runId: editedId, machineId, origin: { kind: 'direct' } });
+    await expect(replayWith([], edited, editedId)).rejects.toMatchObject({ code: 'workflow_seed_cut_invalid' });
+    expect(edited.acceptedEnvelope()).toBeFalsy();
+    return;
+  }
   const sameChoiceId = randomUUID();
   const sameChoice = createWorkflowRunStorageTestkit({ runId: sameChoiceId, machineId, origin: { kind: 'direct' } });
   await replayWith([{ roleId, secondOpinion: 'encouraged', workspaceWrites: 'allow' }], sameChoice, sameChoiceId);
@@ -5451,6 +5474,89 @@ it('preserves an omitted Run Role override when replaying an edited Workflow', a
   const changed = createWorkflowRunStorageTestkit({ runId: changedId, machineId, origin: { kind: 'direct' } });
   await expect(replayWith([{ roleId, secondOpinion: 'off' }], changed, changedId)).rejects.toMatchObject({ code: 'workflow_seed_cut_invalid' });
   expect(changed.acceptedEnvelope()).toBeFalsy();
+});
+
+it('replays an edited Workflow from its failed step after a conditional Role loses its default Agent', async () => {
+  const directory = await projectDirectory();
+  const roleId = 'local-reviewer';
+  const defaultAgentKey = buildBackendTargetKeyV2(agentTarget);
+  const laterAgent = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+  const laterAgentKey = buildBackendTargetKeyV2(laterAgent);
+  const sourceArtifactId = 'def-1';
+  const sourceRunId = randomUUID();
+  const runId = randomUUID();
+  const source = createWorkflowRunStorageTestkit({ runId: sourceRunId, machineId, origin: { kind: 'direct' } });
+  const destination = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+  const first = step('first', { execution: { roleId } });
+  const second = step('second', { execution: { agentTarget: laterAgent },
+    input: [{ kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] }] });
+  const condition = { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true }, right: { kind: 'literal', value: true } } as const;
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { conversation: retainedConversationDefaults().conversation },
+    blocks: [{ kind: 'if', id: 'check', when: condition, then: [first, second], otherwise: [] }] };
+  const settingsRoles = { [roleId]: {
+    name: 'Local reviewer', runsAs: { kind: 'session' as const }, instructions: roleInstructionsFromTextV1('Check the assumptions.'),
+    workspaceWrites: 'allow' as const, secondOpinion: 'off' as const, enabled: true,
+  } };
+  let availableAgentTargetKeys = [defaultAgentKey, laterAgentKey];
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: (operation, options) => (operation.runId === sourceRunId ? source : destination).execute(operation, options) },
+    definitions: { get: async () => ({ definitionId: sourceArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+      definition, metadata: { title: 'Workflow for conditional Role replay' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({
+      roleSelection: { settingsRoles, defaultEngine: { agentTargetKey: defaultAgentKey }, availableAgentTargetKeys },
+      effects: { resolveTargetAvailability: async ({ selection }) =>
+        !selection.agentTarget || availableAgentTargetKeys.includes(buildBackendTargetKeyV2(selection.agentTarget)) },
+    }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const start = (input: unknown) => owner.execute({
+    actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse(input),
+    context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } },
+  });
+  const execute = (storage: WorkflowRunStorageTestkit, sessionInput: ReturnType<typeof sessionInputBoundary>) => {
+    const { id, revision } = storage.run();
+    return workflowDaemonProcess({ storage, sessionInput, directory })({
+      runId: id, attempt: 0, expectedRevision: revision, accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()!,
+    });
+  };
+  await start({ runId: sourceRunId, source: { kind: 'inline', sourceArtifactId, definition } });
+  const originalInputs = sessionInputBoundary({ second: 'failed' });
+  originalInputs.observe.mockImplementationOnce(async request => {
+    await request.onInputMaterialized?.(Date.now());
+    return { ok: true, sessionId: request.sessionId, localId: request.localId,
+      result: { kind: 'final_text', text: 'answer from the source Run' } };
+  });
+  await expect(execute(source, originalInputs)).resolves.toMatchObject({ state: 'interrupted', reason: 'session_input_failed' });
+  expect(originalInputs.enqueue.mock.calls).toHaveLength(2);
+  expect(originalInputs.enqueue.mock.calls[0]?.[0].text).toContain('Check the assumptions.');
+  expect(originalInputs.enqueue.mock.calls[1]?.[0].text).toContain('answer from the source Run');
+  expect(rowFor(source, 'first')?.lifecycle).toBe('completed');
+  const failed = rowFor(source, 'second')!;
+  expect(failed.lifecycle).toBe('failed');
+
+  availableAgentTargetKeys = [laterAgentKey];
+  const revised = { ...definition, blocks: [{ kind: 'if', id: 'check', when: condition, then: [first, step('second', {
+    ...second, document: { text: 'revised second', references: [], attachments: [] },
+  })], otherwise: [] }] };
+  await expect(start({ runId, source: { kind: 'inline', sourceArtifactId, definition: revised,
+    replay: { intent: 'from_occurrence', runId: sourceRunId, sourceAttemptId: failed.id,
+      fromOccurrencePath: { blockId: 'second', scope: [] } } } })).resolves.toMatchObject({ run: { id: runId } });
+  const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+    mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+    envelope: parseWorkflowStoredContentEnvelopeV1(destination.acceptedEnvelope()!),
+  });
+  expect(accepted.kind).toBe('available');
+  if (accepted.kind !== 'available') throw new Error(accepted.kind);
+  const unavailable = accepted.content.materializedLeaves.find(leaf => leaf.blockId === 'first');
+  expect(unavailable).toMatchObject({ unavailableEngine: { code: 'target_unavailable', reason: 'engine_unavailable', roleId } });
+  expect(unavailable?.role).toBeUndefined();
+  const replayInputs = sessionInputBoundary();
+  await expect(execute(destination, replayInputs)).resolves.toMatchObject({ state: 'succeeded' });
+  expect(replayInputs.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['revised second']);
+  expect(replayInputs.enqueue.mock.calls[0]?.[0].text).toContain('answer from the source Run');
 });
 
 it('replays a parallel item with only the finished sibling carried forward', async () => {

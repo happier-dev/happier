@@ -2407,9 +2407,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           throw workflowError('invalid_input');
         }
       }
-      // Changed Role choices for this Run can't reuse an answer that a Role gave with its earlier choices.
-      if (occurrenceReplay && openedSeed && seededSource
-        && !sameStrictJsonValue(roleOverrides ?? [], seededSource.accepted.roleOverrides ?? [])) {
+      // A reused answer must come from the same effective Role, including saved Role choices.
+      if (occurrenceReplay && openedSeed && seededSource) {
         const { snapshot } = materialized;
         const rows = new Map(openedSeed.facts.map(({ index, progress }) => [index.id, { index, progress: { ...progress,
           kind: 'happier.workflow-progress.v1' as const, logicalInvocationRecordId: index.id } }]));
@@ -2419,10 +2418,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             frozenChildren: openedSeed.frozenChildren, inputs: openedSeed.inputs, invocation,
             readInvocation: async id => rows.get(id), keyOfInvocation: row => row.index.id });
           if (!structure) throw workflowError('workflow_seed_cut_invalid');
-          const [earlier, next] = [seededSource.accepted, snapshot].map(accepted => {
-            const leaf = accepted.materializedLeaves.find(leaf => leaf.sourceKey === structure.sourceKey && leaf.blockId === structure.leaf.id);
-            const role = leaf && resolveWorkflowAcceptedStepSelectionV1(leaf, structure.frame.item?.value,
-              structure.sourceKey === '$root' ? accepted.inputs : structure.inputs).role;
+          const selections = [seededSource.accepted, snapshot].map(accepted => ({
+            leaf: accepted.materializedLeaves.find(leaf => leaf.sourceKey === structure.sourceKey && leaf.blockId === structure.leaf.id),
+            inputs: structure.sourceKey === '$root' ? accepted.inputs : structure.inputs,
+          }));
+          // A conditional step can lose its Agent after its answer was saved. Replay does not run it again.
+          if (selections.some(({ leaf }) => leaf?.unavailableEngine)) continue;
+          const [earlier, next] = selections.map(({ leaf, inputs }) => {
+            const role = leaf && resolveWorkflowAcceptedStepSelectionV1(leaf, structure.frame.item?.value, inputs).role;
             return role && { ...role, changedAt: undefined };
           });
           if (!sameStrictJsonValue(earlier, next, { omitUndefinedObjectMembers: true })) {
