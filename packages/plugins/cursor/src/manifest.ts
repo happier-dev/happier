@@ -108,7 +108,7 @@ export const CURSOR_PLUGIN = definePlugin({
             accountDirectSave: { fieldKeys: { token: 'apiKey' } },
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             outcomeReconciliation: 'none',
-            fields: [{ id: 'token', title: { key: 'plugins.cursor.text.cursorApiKey', fallback: 'Cursor API key' }, schema: { type: 'string', minLength: 1 }, secret: true }],
+            fields: [{ id: 'token', title: { key: 'plugins.cursor.text.cursorApiKey', fallback: 'Cursor API key' }, schema: { type: 'string', minLength: 1, pattern: '\\S' }, secret: true }],
           }, {
             id: 'native-import', kind: 'manual', title: { key: 'plugins.cursor.text.importCursorLogin', fallback: 'Import Cursor login' }, credentialOrigin: 'native_import', outcomeReconciliation: 'none',
             accessOnlyExport: CURSOR_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
