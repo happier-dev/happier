@@ -60,7 +60,7 @@ export function useAnalyticsViewDetail(input: ReturnType<typeof AnalyticsViewWid
         code: 'unavailable', message: 'Resource execution is unavailable', ...(cause === undefined ? {} : { readinessCause: cause }),
     } : undefined, [pending, ready, cause]);
     return {
-        value: snapshot.freshness === 'fresh' ? snapshot.value : undefined,
+        value: unavailable ? undefined : snapshot.value,
         error: unavailable ?? snapshot.error,
         refresh,
     };

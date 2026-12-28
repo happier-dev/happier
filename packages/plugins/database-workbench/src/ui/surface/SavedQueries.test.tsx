@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { act, isValidElement, Profiler, useMemo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '../../../../../../apps/cli/src/testkit/async/deferred.js';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protocol';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, encodeAnalyticsViewArtifact, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
@@ -1368,9 +1369,12 @@ describe('saved queries in the Console', () => {
         publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
       },
     });
+    let databaseAvailable = true;
+    let viewAvailable = true;
     const execute: ActionsService['execute'] = (async (action: string | { localId: string }) => {
-      if (action === 'artifact.get') return artifact;
+      if (action === 'artifact.get') return viewAvailable ? artifact : { artifact: null };
       if (typeof action === 'object' && action.localId === databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1)) {
+        if (!databaseAvailable) throw new PluginError({ code: 'database_connection_unavailable' });
         return approval ? { kind: 'approval_request_created', artifactId: 'source-approval', actionId: 'action.invoke' }
           : { ok: true, operation: 'statement.run', results: [{
               columns: [
@@ -1401,8 +1405,15 @@ describe('saved queries in the Console', () => {
       }))));
       return { digest: `sha256:${computeSha256HexDigest(bytes)}`, contentType: 'application/json', bytes };
     };
-    const page = await createPluginUiTestkit({
-      identity: { instanceId: 'saved-chart-access', mountNonce: 'saved-chart-access' },
+    const firstDigest = createDeferred<string>();
+    const readFromHost = vi.fn(async () => {
+      const result = await readResource();
+      firstDigest.resolve(result.digest);
+      return result;
+    });
+    const watched = vi.fn(async () => ({ digest: await firstDigest.promise }));
+    const openPage = (mountId: string) => createPluginUiTestkit({
+      identity: { instanceId: mountId, mountNonce: mountId },
       authorPlugin: { id: ANALYTICS_VIEWS_PLUGIN_ID, version: '0.0.0' },
       surface: renderSavedView,
       surfaceContext: createSurfaceContextFixture({
@@ -1414,14 +1425,49 @@ describe('saved queries in the Console', () => {
       launchInput: { artifactId },
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {
-        readResource,
-        watchResource: async () => ({ digest: `sha256:${'0'.repeat(64)}` }),
+        readResource: readFromHost,
+        watchResource: watched,
         publishCurrentUiContext: () => {},
       },
     });
+    const page = await openPage('saved-chart-access');
     cleanups.push(() => page.dispose());
-    await vi.waitFor(async () => expect(await page.queryByText(approval ? 'Waiting for approval' : 'Daily orders')).toBeDefined());
+    await vi.waitFor(async () => expect(await page.queryByText(approval ? 'Waiting for approval' : 'Daily orders')).toBeTruthy());
     expect(Boolean(await page.queryByRole('button', { name: 'Edit chart' }))).toBe(edit);
+    if (edit) {
+      await vi.waitFor(() => expect(watched).toHaveBeenCalled());
+      await act(async () => { await watched.mock.results[0]?.value; });
+      const ref = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_DETAIL_RESOURCE_ID };
+      databaseAvailable = false;
+      const beforeOutage = readFromHost.mock.calls.length;
+      await act(async () => {
+        page.invalidateResource(ref, `sha256:${'1'.repeat(64)}`);
+        await vi.waitFor(() => expect(readFromHost.mock.calls.length).toBeGreaterThan(beforeOutage));
+        await expect(readFromHost.mock.results.at(-1)?.value).rejects.toMatchObject({ code: 'database_connection_unavailable' });
+      });
+      expect(document.body.textContent).toContain('Plugin content may be out of date');
+      expect(await page.queryByText('Daily orders')).toBeTruthy();
+      expect(await page.queryByText('Data as of')).toBeTruthy();
+
+      const reopened = await openPage('saved-chart-reopened-during-outage');
+      try {
+        await vi.waitFor(async () => expect(await reopened.queryByText('Couldn’t open this Data View')).toBeTruthy());
+        expect(await reopened.queryByText('Daily orders')).toBeFalsy();
+      } finally {
+        await reopened.dispose();
+      }
+
+      viewAvailable = false;
+      const beforeRemoval = readFromHost.mock.calls.length;
+      await act(async () => {
+        page.invalidateResource(ref, `sha256:${'2'.repeat(64)}`);
+        await vi.waitFor(() => expect(readFromHost.mock.calls.length).toBeGreaterThan(beforeRemoval));
+        await expect(readFromHost.mock.results.at(-1)?.value).rejects.toMatchObject({ code: 'analytics_view_not_found' });
+      });
+      await vi.waitFor(async () => expect(await page.queryByText('Couldn’t open this Data View')).toBeTruthy());
+      expect(await page.queryByText('Daily orders')).toBeFalsy();
+      expect(await page.queryByText('Data as of')).toBeFalsy();
+    }
   });
 
   it('reads the addressed Data View and its dates after a browser reload dropped the launch input', async () => {

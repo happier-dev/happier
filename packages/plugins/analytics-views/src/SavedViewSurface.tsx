@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { DATABASE_WORKBENCH_CHART_EDITOR_V1, readAnalyticsViewDetailLocationV1 } from '@happier-dev/database-protocol/v1';
 import {
-    Action, Button, defineUiSurface, EmptyState, ErrorState, LoadingState, Screen, ScrollArea, Stack,
+    Action, Button, defineUiSurface, EmptyState, ErrorState, FreshnessLine, LoadingState, Screen, ScrollArea, Stack,
     usePluginTheme, usePluginTranslation, usePublishCurrentUiContext,
 } from '@happier-dev/plugin-ui';
 import { renderInertDeclarativeView } from '@happier-dev/plugin-ui/declarative';
@@ -36,9 +36,11 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     if (error?.code === 'analytics_view_source_approval_required') {
         return <EmptyState titleKey="happier.plugin-ui.approvalPending.title" title="Waiting for approval" />;
     }
-    if (error) return <ErrorState title="Couldn’t open this Data View" resourceError={error} onRetry={refresh} />;
+    if (!result && error) return <ErrorState title="Couldn’t open this Data View" resourceError={error} onRetry={refresh} />;
     if (!result) return <LoadingState title="Opening Data View" />;
     return <Screen><ScrollArea><Stack gap="medium">
+        {error ? <FreshnessLine tone="warning" reasonKey="happier.plugin-ui.state.stale" reason="Plugin content may be out of date"
+            action={{ label: t('happier.plugin-ui.state.retry', 'Retry'), onPress: () => { void refresh(); } }} /> : null}
         {renderInertDeclarativeView(result.root, theme, labels)}
         {result.canEditChart && result.detail.sourceKind === 'database-query' && result.detail.chartSelection ? <>
             <Button title={t('plugins.database.savedQuery.editViewChart', 'Edit chart')} variant="secondary"

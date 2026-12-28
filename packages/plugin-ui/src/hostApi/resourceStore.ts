@@ -326,6 +326,9 @@ const LOST_RESOURCE_READ_AUTHORITY_CODES: ReadonlySet<string> = new Set([
   'plugin_generation_stale',
   'plugin_surface_retired',
   'plugin_resource_not_found',
+  'artifact_not_found',
+  'analytics_view_not_found',
+  'database_saved_query_revision_unavailable',
 ]);
 
 function readLostResourceReadAuthorityCode(error: PluginUiResourceError): string | undefined {
