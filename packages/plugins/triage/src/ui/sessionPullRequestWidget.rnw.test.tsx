@@ -421,6 +421,20 @@ describe('Companion PR glance controls', () => {
     } finally { release(); }
   });
 
+  it('can unlink a merged pull request directly from Companion', async () => {
+    const linked = snapshot.pullRequests[0]!;
+    const calls: unknown[] = [];
+    const fixture = await mountGlance(({ input }) => {
+      calls.push(input);
+      return { kind: 'removed' };
+    }, { resource: { ...snapshot, pullRequests: [{ ...linked,
+      link: { ...linked.link, state: 'merged' }, watch: { ...linked.watch, reason: 'terminal' },
+    }] } });
+    await expect(fixture.queryByRole('button', { name: 'Watch mode: Notify' })).resolves.toBeUndefined();
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Unlink from this session' })); });
+    expect(calls).toEqual([{ kind: 'unlink', sessionId: SESSION_ID, bindingId: 'binding-1', expectedRevision: 7 }]);
+  });
+
   it('changes the mode through the Watch Action at the revision it shows, and unlinks through the binding Action', async () => {
     const calls: { action: unknown; input: unknown }[] = [];
     const fixture = await mountGlance((call) => {

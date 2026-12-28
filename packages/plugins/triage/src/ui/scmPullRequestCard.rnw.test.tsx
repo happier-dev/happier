@@ -318,6 +318,31 @@ describe('Git pane PR card', () => {
     expect(watches).toBe(1);
   });
 
+  it('can unlink a closed pull request directly from Git', async () => {
+    const linked = bound.pullRequests[0]!;
+    const calls: unknown[] = [];
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'closed-pr', mountNonce: 'closed-pr-mount' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' }, surface: renderSurface,
+      launchInput: { homeServerId: 'home-1', pullRequest: { ...pullRequest, state: 'closed' } },
+      surfaceContext: createSurfaceContextFixture({ target: { kind: 'session', sessionId: SESSION_ID },
+        accountScope: { serverId: 'home-1', accountId: 'viewer-1' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {
+        readResource: () => ({ contentType: 'application/json', digest: `sha256:${'a'.repeat(64)}`,
+          bytes: new TextEncoder().encode(JSON.stringify({ ...bound, pullRequests: [{ ...linked,
+            link: { ...linked.link, state: 'closed' }, watch: { ...linked.watch, reason: 'terminal' },
+          }] })) }),
+        watchResource: () => ({ digest: `sha256:${'a'.repeat(64)}` }),
+        executeAction: ({ input }) => { calls.push(input); return { kind: 'removed' }; },
+      },
+    });
+    mounted.push(fixture);
+    await expect(fixture.queryByRole('button', { name: 'Watch mode: Off' })).resolves.toBeUndefined();
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Unlink from this session' })); });
+    expect(calls).toEqual([{ kind: 'unlink', sessionId: SESSION_ID, bindingId: 'binding-1', expectedRevision: 1 }]);
+  });
+
   it('selects one of several linked PRs before showing its card, the one that needs the person first', async () => {
     const second = { ...bound.pullRequests[0]!, bindingId: 'binding-2',
       link: { provider: 'github', repository: 'acme/widgets', number: 43, url: 'https://github.com/acme/widgets/pull/43' },
