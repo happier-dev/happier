@@ -634,6 +634,21 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
         let disposed = false;
         let unlisten: (() => void) | null = null;
         const overlayActions = createDesktopActivityOverlayActionHandler(actionExecutor);
+        const openOverlayRoute = (getRoute: () => ReturnType<typeof admitInternalRouteHref>, requestId: string | null) => {
+            acknowledgeDesktopActivityOverlayInteraction(requestId);
+            fireAndForget((async () => {
+                try {
+                    await showDesktopMainWindow({ userInitiated: true });
+                    router.push(getRoute());
+                    setDetailAddresses(null);
+                    emitDirectActionInteractionResult(requestId, { ok: true });
+                } catch (error) {
+                    emitDirectActionInteractionError(requestId, error);
+                }
+            })(), {
+                tag: 'DesktopActivityOverlayRuntime.showMainWindow.beforeRoute',
+            });
+        };
         void listenDesktopWindowAction((payload) => {
             if (disposed) {
                 return;
@@ -682,7 +697,7 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
             if (actionIdentifier.startsWith(ACTIVITY_ITEM_OPEN_TARGET_PREFIX)) {
                 if (!currentSnapshot.items?.some(item => item.interactionTarget === actionIdentifier)) return;
                 const route = resolveActivityItemOpenRoute(actionIdentifier, context.admittedItems);
-                if (route) router.push(route);
+                if (route) openOverlayRoute(() => route, readRequestIdFromInteraction(payload));
                 return;
             }
             const sharedCommand = resolveActivityInteractionCommand({
@@ -762,19 +777,8 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
             }
 
             const routeRequestId = command.kind === 'openSession' ? requestId : null;
-            acknowledgeDesktopActivityOverlayInteraction(routeRequestId);
-            fireAndForget((async () => {
-                try {
-                    await showDesktopMainWindow();
-                    router.push(admitInternalRouteHref(command.route));
-                    setDetailAddresses(null);
-                    emitDirectActionInteractionResult(routeRequestId, { ok: true });
-                } catch (error) {
-                    emitDirectActionInteractionError(routeRequestId, error);
-                }
-            })(), {
-                tag: 'DesktopActivityOverlayRuntime.showMainWindow.beforeRoute',
-            });
+            const route = command.route;
+            openOverlayRoute(() => admitInternalRouteHref(route), routeRequestId);
         }).then((dispose) => {
             if (disposed) {
                 dispose();

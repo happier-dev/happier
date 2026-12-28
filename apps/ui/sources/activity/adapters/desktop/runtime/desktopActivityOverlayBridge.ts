@@ -179,8 +179,8 @@ export async function moveDesktopActivityOverlay(move: DesktopActivityOverlayMov
     await invokeDesktopHost<void>('desktop_activity_overlay_move', move);
 }
 
-export async function showDesktopMainWindow(): Promise<void> {
-    await invokeDesktopHost<void>('desktop_show_main_window');
+export async function showDesktopMainWindow(options?: Readonly<{ userInitiated: true }>): Promise<void> {
+    await invokeDesktopHost<void>('desktop_show_main_window', options);
 }
 
 export async function emitDesktopActivityOverlayInteraction(payload: DesktopActivityOverlayInteractionPayload): Promise<void> {

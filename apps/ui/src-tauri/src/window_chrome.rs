@@ -1722,10 +1722,17 @@ pub async fn desktop_close_window(window: Window) -> Result<bool, String> {
 
 #[cfg(desktop)]
 #[tauri::command]
-pub async fn desktop_show_main_window(app: tauri::AppHandle) -> Result<bool, String> {
+pub async fn desktop_show_main_window(
+    app: tauri::AppHandle,
+    user_initiated: Option<bool>,
+) -> Result<bool, String> {
     let has_main_window = app.get_webview_window(MAIN_WINDOW_LABEL).is_some();
-    // The renderer's own request: it moves focus only inside an already active Happier.
-    show_main_window(&app, MainWindowRevealRequest::App).map_err(|error| error.to_string())?;
+    let request = if user_initiated.unwrap_or(false) {
+        MainWindowRevealRequest::User
+    } else {
+        MainWindowRevealRequest::App
+    };
+    show_main_window(&app, request).map_err(|error| error.to_string())?;
     Ok(has_main_window)
 }
 

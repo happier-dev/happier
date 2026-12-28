@@ -184,7 +184,11 @@ it.each([...( ['directory', 'home'] as const).flatMap(journey => (['success', 'c
             return id;
         }
         if (command === 'plugin:event|unlisten') { listeners.get(String(args?.event))?.delete(Number(args?.eventId)); return; }
-        if (command === 'desktop_show_main_window') { order.push('main-focused'); return; }
+        if (command === 'desktop_show_main_window') {
+            expect(args?.userInitiated).toBeUndefined();
+            order.push('main-focused');
+            return;
+        }
         if (command === 'desktop_app_windows_teardown') {
             expect(args).toEqual({ scopes: [{ serverId: resolveServerProfileScopeId(homeB), accountId: 'outgoing-account' }] });
             // Observe the native storage boundary without re-entering the
