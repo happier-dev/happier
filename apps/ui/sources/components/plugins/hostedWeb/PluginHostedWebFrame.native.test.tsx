@@ -287,6 +287,12 @@ describe('PluginHostedWebFrame native Artifact adoption', () => {
         expect(readyFrame?.props.accessibilityLabel).toBeUndefined();
         expect(artifactFrameProps.at(-1)?.title).toBe('Preview');
         expect(screen.findByTestId('plugin-hosted-web-frame-loading')).toBeNull();
+
+        onLoadError.mockClear();
+        const readyArtifact = artifactFrameProps.at(-1);
+        const blocked = { nativeEvent: { url: 'https://example.test/blocked' } };
+        (readyArtifact?.onBlockedNavigation as ((event: unknown) => void) | undefined)?.(blocked);
+        expect(onLoadError).toHaveBeenCalledExactlyOnceWith(blocked);
     });
 
     it('forwards only an Artifact guest go-back command and its current history fact to the native Artifact frame', async () => {

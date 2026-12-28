@@ -197,7 +197,8 @@ const NativeArtifactHostedWebFrame = React.memo(function NativeArtifactHostedWeb
                     {...(hasOnUnavailable ? { onUnavailable: handleUnavailable } : {})}
                     {...(props.onNativeArtifactLoadStart ? { onLoadStart: props.onNativeArtifactLoadStart } : {})}
                     {...(props.onNativeArtifactLoadEnd ? { onLoadEnd: props.onNativeArtifactLoadEnd } : {})}
-                    {...(props.onNativeArtifactLoadError ? { onLoadError: props.onNativeArtifactLoadError } : {})}
+                    onLoadError={props.onNativeArtifactLoadError}
+                    onBlockedNavigation={props.onNativeArtifactLoadError}
                     {...(props.onNativeArtifactHistoryStateChange
                         ? { onHistoryStateChange: props.onNativeArtifactHistoryStateChange }
                         : {})}

@@ -96,6 +96,8 @@ describe('HostedArtifactFrame native adapter', () => {
             return detach;
         });
         const onMessage = vi.fn();
+        const onBlockedNavigation = vi.fn();
+        const onLoadError = vi.fn();
 
         const { HostedArtifactFrame } = await import('./HostedArtifactFrame.native');
         let root: renderer.ReactTestRenderer | null = null;
@@ -108,6 +110,8 @@ describe('HostedArtifactFrame native adapter', () => {
                     allowedNavigationOrigins={['https://callback.example.test']}
                     attachHostMessages={attachHostMessages}
                     onMessage={onMessage}
+                    onBlockedNavigation={onBlockedNavigation}
+                    onLoadError={onLoadError}
                     testID="hosted-artifact-frame"
                 />,
             );
@@ -136,6 +140,8 @@ describe('HostedArtifactFrame native adapter', () => {
                     allowedNavigationOrigins={['https://callback.example.test']}
                     attachHostMessages={attachHostMessages}
                     onMessage={onMessage}
+                    onBlockedNavigation={onBlockedNavigation}
+                    onLoadError={onLoadError}
                     testID="hosted-artifact-frame"
                 />,
             );
@@ -168,6 +174,9 @@ describe('HostedArtifactFrame native adapter', () => {
             await Promise.resolve();
         });
         await vi.waitFor(() => expect(openExternalUrlMock).toHaveBeenCalledWith('https://callback.example.test/complete'));
+        expect(onBlockedNavigation).not.toHaveBeenCalled();
+        expect(onLoadError).not.toHaveBeenCalled();
+        expect(detach).not.toHaveBeenCalled();
 
         await act(async () => {
             root?.unmount();
