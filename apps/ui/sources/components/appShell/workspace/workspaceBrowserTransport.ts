@@ -19,7 +19,7 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
     createId: () => string;
     accept: (href: string, entry?: WorkspaceNavigationEntry, position?: number) => boolean | void;
     /** Settles the shared decision against the still-current destination, including cancellation. */
-    guard?: (direction: -1 | 1, proceed: () => void, intent?: 'history') => boolean | Promise<boolean>;
+    guard?: (direction: -1 | 1, proceed: () => void, intent?: 'traversal') => boolean | Promise<boolean>;
     needsGuard?: (direction: -1 | 1) => boolean;
 }>): WorkspaceUrlTransport & Readonly<{
     enterHref: (href: string, replace: boolean, admitted?: boolean) => void;
@@ -127,7 +127,7 @@ export function createWorkspaceBrowserTransport(input: Readonly<{
                     authorizedPosition = decision.sourcePosition + decision.delta;
                     input.history.go(decision.delta);
                 };
-                const result = input.guard ? input.guard(direction, proceed, decision.delta === -1 ? 'history' : undefined) : proceed();
+                const result = input.guard ? input.guard(direction, proceed, decision.delta === -1 ? 'traversal' : undefined) : proceed();
                 // Keep editing/refused Save end this traversal. A later gesture
                 // must get its own direction and continuation, not this target.
                 void Promise.resolve(result).then(() => {

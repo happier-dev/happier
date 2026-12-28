@@ -14,7 +14,7 @@ import { t } from '@/text';
 
 import { isNewSessionModalRoute } from '@/components/sessions/new/navigation/newSessionPresentation';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
-import { getActiveUnsavedChangesGuard, runGuardedNavigation, runGuardedTabNavigation } from '@/utils/navigation/runGuardedNavigation';
+import { getActiveUnsavedChangesGuard, runGuardedNavigation, runGuardedTabNavigation, type NavigationDepartureIntent } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { hrefForDestinationRef, isApprovalInstanceRef, isProjectDestinationKnownGone, readDestinationInstanceTitle, resolveCurrentAppDestination, resolveDestinationRefFromHref, type CompactAppDestination, type DestinationRef } from '../destinations/compactAppDestinationCatalog';
 import { desktopSessionTargetForDestination, type AppWindowRecord } from '@/desktop/window/appWindowBoot';
@@ -305,7 +305,7 @@ export function WorkspaceProvider(props: Readonly<{
         if (!isCurrentUiOwner()) return;
         runNavigation(() => { if (isCurrentUiOwner()) operation(); }, undefined, keepsTab);
     }, [isCurrentUiOwner]);
-    const guardTraversal = React.useCallback((direction: -1 | 1, proceed: () => void, intent?: 'history') => {
+    const guardTraversal = React.useCallback((direction: -1 | 1, proceed: () => void, intent?: NavigationDepartureIntent) => {
         if (!isCurrentUiOwner()) return false;
         return runGuardedNavigation(() => {
             if (!isCurrentUiOwner()) return;

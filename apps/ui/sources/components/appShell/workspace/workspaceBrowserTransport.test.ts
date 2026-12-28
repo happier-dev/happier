@@ -314,7 +314,7 @@ describe('workspace browser URL transport', () => {
             history: browser, getHref: () => entries[position].href,
             mirror: () => {}, createId: () => `id:${++nextId}`,
             accept: (href) => { accepted.push(href); },
-            guard: (_direction: -1 | 1, proceed: () => void, intent?: 'history') => {
+            guard: (_direction: -1 | 1, proceed: () => void, intent?: 'traversal') => {
                 guarded = runUnsavedChangesGuard(guard, proceed, intent);
                 return guarded;
             },
