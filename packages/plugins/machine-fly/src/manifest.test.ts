@@ -262,10 +262,10 @@ describe('public fly machine provisioner', () => {
     expect(h.requests).toHaveLength(2);
     expect(h.requests.every(request => request.method === 'GET')).toBe(true);
   });
-  it.each([403, 503])('preserves native effect refusal versus uncertain delivery for HTTP %i', async status => {
+  it.each([401, 403, 503])('preserves native effect refusal versus uncertain delivery for HTTP %i', async status => {
     const runtime = await activated({ status: 'insufficient_capacity', error: 'private native message', details: { token: 'private credential' } }, status);
-    const expected = { kind: status === 403 ? 'refused' : 'unknown',
-      nativeCause: { httpStatusClass: status === 403 ? '4xx' : '5xx', code: 'insufficient_capacity' } };
+    const expected = { kind: status === 503 ? 'unknown' : 'refused',
+      nativeCause: { httpStatusClass: status === 503 ? '5xx' : '4xx', code: 'insufficient_capacity' } };
     const power = MachineProvisionerPowerResultV1Schema.parse(await runtime.handlers.get('power')!({ resource, intent: 'stop' }, runtime.context));
     const destroy = MachineProvisionerPowerResultV1Schema.parse(await runtime.handlers.get('destroy')!({ resource }, runtime.context));
     const write = MachineProvisionerPutFileResultV1Schema.parse(await runtime.handlers.get('put-file')!({ resource, guestPath: '/data/setup', bytesBase64: 'AA==' }, runtime.context));
@@ -273,8 +273,9 @@ describe('public fly machine provisioner', () => {
       expect(result).toMatchObject(expected);
       expect(JSON.stringify(result)).not.toContain('private');
     }
+    if (status !== 503) expect(destroy).toMatchObject({ code: 'credential_unavailable' });
   });
-  it.each([403, 503])('preserves owned-volume DELETE failure after confirmed Machine absence (HTTP %i)', async status => {
+  it.each([401, 403, 503])('preserves owned-volume DELETE failure after confirmed Machine absence (HTTP %i)', async status => {
     const runtime = await activated(request => request.url.endsWith('/volumes/vol-owned') && request.method === 'GET'
       ? { id: 'vol-owned', state: 'created', attached_machine_id: null }
       : { status: 'volume_placement_capacity', error: 'private reflected input' },
@@ -283,20 +284,24 @@ describe('public fly machine provisioner', () => {
     const result = MachineProvisionerPowerResultV1Schema.parse(await runtime.handlers.get('destroy')!({ resource: {
       ...resource, volume: { id: 'vol-owned', ownership: 'created' },
     } }, runtime.context));
-    expect(result).toMatchObject({ kind: status === 403 ? 'refused' : 'unknown',
-      nativeCause: { httpStatusClass: status === 403 ? '4xx' : '5xx', code: 'volume_placement_capacity' } });
+    expect(result).toMatchObject({ kind: status === 503 ? 'unknown' : 'refused',
+      ...(status === 503 ? {} : { code: 'credential_unavailable' }),
+      nativeCause: { httpStatusClass: status === 503 ? '5xx' : '4xx', code: 'volume_placement_capacity' } });
     expect(runtime.requests.some(request => request.url.endsWith('/volumes/vol-owned') && request.method === 'DELETE')).toBe(true);
     expect(JSON.stringify(result)).not.toContain('private');
   });
-  it('keeps an accepted effect unknown when only its confirmation read is refused', async () => {
-    const runtime = await activated({ status: 'unknown', error: 'private native message' }, request => request.method === 'GET' ? 403 : 200);
+  it.each([401, 403])('keeps an accepted effect unknown when its confirmation read returns HTTP %i', async status => {
+    const runtime = await activated({ status: 'unknown', error: 'private native message' }, request => request.method === 'GET' ? status : 200);
     for (const [role, input] of [['power', { resource, intent: 'stop' }], ['destroy', { resource }]] as const) {
       expect(MachineProvisionerPowerResultV1Schema.parse(await runtime.handlers.get(role)!(input, runtime.context)))
-        .toMatchObject({ kind: 'unknown', nativeCause: { httpStatusClass: '4xx', code: 'unknown' } });
+        .toMatchObject({ kind: 'unknown', ...(role === 'destroy' ? { code: 'credential_unavailable' } : {}),
+          nativeCause: { httpStatusClass: '4xx', code: 'unknown' } });
     }
   });
-  it.each(['volume-read', 'volume-confirmation', 'app-machines', 'app-volumes', 'app-identity', 'app-inventory', 'app-delete', 'app-confirmation'] as const)
-    ('retains native uncertainty through the %s attachment cleanup boundary', async phase => {
+  it.each([
+    ['volume-read', 503], ['volume-confirmation', 503], ['app-machines', 503], ['app-volumes', 503], ['app-identity', 503],
+    ['app-inventory', 503], ['app-delete', 503], ['app-confirmation', 503], ['app-delete', 401], ['app-delete', 403], ['app-confirmation', 403],
+  ] as const)('preserves the %s cleanup result for HTTP %i', async (phase, status) => {
       let volumeDeleted = false;
       let appDeleted = false;
       const fails = (request: { url: string; method?: string }) => {
@@ -321,13 +326,17 @@ describe('public fly machine provisioner', () => {
           addOns: { totalCount: 0 }, secrets: [], services: [], allocations: [], hasDeploymentSource: false } } };
         if (request.url.endsWith('/apps/managed') && request.method === 'DELETE') appDeleted = true;
         return { id: 'owned-app', name: 'managed' };
-      }, request => fails(request) ? 503
+      }, request => fails(request) ? status
         : request.method === 'GET' && (request.url.endsWith('/machines/machine-1')
           || request.url.endsWith('/volumes/vol-owned') && volumeDeleted || request.url.endsWith('/apps/managed') && appDeleted) ? 404 : 200);
       const result = MachineProvisionerPowerResultV1Schema.parse(await runtime.handlers.get('destroy')!({ resource: {
         ...resource, app: { name: 'managed', ownership: 'created', id: 'owned-app' }, volume: { id: 'vol-owned', ownership: 'created' },
       } }, runtime.context));
-      expect(result).toMatchObject({ kind: 'unknown', nativeCause: { httpStatusClass: '5xx', code: 'unknown' } });
+      expect(result).toMatchObject({ kind: phase === 'app-delete' && status !== 503 ? 'refused' : 'unknown',
+        ...(status === 503 ? {} : { code: 'credential_unavailable' }),
+        nativeCause: { httpStatusClass: status === 503 ? '5xx' : '4xx', code: 'unknown' } });
+      const failedRequest = runtime.requests.find(fails);
+      expect(failedRequest?.credentialBinding).toMatchObject({ kind: 'connectedAccountPurpose', purpose: 'cloud-api' });
       expect(JSON.stringify(result)).not.toContain('private');
     });
   it.each(['bootstrap', 'exec', 'process-config'] as const)('carries native failure through the public PluginError for %s', async role => {
@@ -544,7 +553,7 @@ describe('public fly machine provisioner', () => {
     const failure = await cleanup!({ nativeOperation: { launch,
       operation: { app: launch.app, volume: { id: 'vol-owned', ownership: 'created' }, requestId: 'managed-1', phase: 'volume' },
     } }, runtime.context).catch((error: unknown) => error);
-    expect(failure).toMatchObject({ name: 'PluginError', code: 'volume-observation-unavailable',
+    expect(failure).toMatchObject({ name: 'PluginError', code: status === 403 ? 'credential_unavailable' : 'volume-observation-unavailable',
       details: { nativeCause: { httpStatusClass: status === 403 ? '4xx' : '5xx', code: 'unknown' } } });
     expect(JSON.stringify(failure)).not.toContain('private');
     expect(runtime.requests.every(request => request.method === 'GET')).toBe(true);

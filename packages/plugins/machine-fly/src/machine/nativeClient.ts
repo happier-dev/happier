@@ -77,7 +77,8 @@ const effectFailure = (result: Exclude<HttpResult, { kind: 'ok' }>) => result.ki
   ? { ...result, kind: 'refused' as const } : result;
 function cleanupFailure(cleanup: FlyCleanup, result: HttpResult, reason: string, effect = false): FlyCleanup {
   const failure = effect && result.kind !== 'ok' ? effectFailure(result) : result;
-  return { ...cleanup, kind: effect && failure.kind === 'refused' ? 'refused' : 'unknown', reason,
+  const credentialRefusal = 'status' in failure ? readMachineProvisionerCredentialRefusal(failure.status) : undefined;
+  return { ...cleanup, kind: effect && failure.kind === 'refused' ? 'refused' : 'unknown', reason: credentialRefusal ?? reason,
     ...('nativeCause' in failure && failure.nativeCause ? { nativeCause: failure.nativeCause } : {}) };
 }
 // Official Machines OpenAPI ErrorResponse/main.statusCode, fetched 2026-10-25:

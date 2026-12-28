@@ -579,7 +579,8 @@ describe('Fly exact native resource adapter', () => {
     expect(await success.adapter.destroy(owned)).toMatchObject({ machine: 'absent', volume: 'retained', app: 'absent', complete: true });
     expect(success.calls[5].url).toBe('https://api.fly.io/graphql');
     const failed = http([...replies.slice(0, 6), { status: 403, body: { error: 'vendor-token' } }]);
-    expect(await failed.adapter.destroy(owned)).toMatchObject({ machine: 'absent', app: 'retained', complete: false, reason: 'app-deletion-unconfirmed' });
+    expect(await failed.adapter.destroy(owned)).toMatchObject({ machine: 'absent', app: 'retained', complete: false,
+      kind: 'refused', reason: 'credential_unavailable', nativeCause: { httpStatusClass: '4xx' } });
   });
 
   it('treats pending_destroy volumes as absent so destroy proceeds to delete the owned Fly app', async () => {
