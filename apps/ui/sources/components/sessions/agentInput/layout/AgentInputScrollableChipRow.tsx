@@ -10,6 +10,7 @@ import {
     resolveHorizontalScrollEdgeMaskStyle,
 } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
+import { isEligibleFocusTarget } from '@/keyboard/webFocusableElements';
 import { t } from '@/text';
 
 import { attachActionBarMouseDragScroll } from './attachActionBarMouseDragScroll';
@@ -89,9 +90,10 @@ function sameChipRailCutEdges(a: ChipRailCutEdges, b: ChipRailCutEdges): boolean
         && a.end?.solidUntilPx === b.end?.solidUntilPx && a.end?.clearFromPx === b.end?.clearFromPx;
 }
 
-function composerRailControls(node: any): any[] {
-    if (!node || typeof node.querySelectorAll !== 'function') return [];
-    return Array.from(node.querySelectorAll('button,[role="button"],[role="switch"]'));
+function composerRailControls(node: HTMLElement | null): HTMLElement[] {
+    if (!node) return [];
+    return Array.from(node.querySelectorAll<HTMLElement>('button,[role="button"],[role="switch"]'))
+        .filter((control) => isEligibleFocusTarget(control));
 }
 
 export type AgentInputScrollableChipRowProps = Readonly<{
@@ -302,11 +304,10 @@ export function AgentInputScrollableChipRow(props: AgentInputScrollableChipRowPr
         if (Platform.OS !== 'web') return;
         const key = readKeyboardKey(event);
         if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return;
-        const node = getScrollNode() as any;
+        const node = getScrollNode() as HTMLElement | null;
         const controls = composerRailControls(node);
         if (controls.length === 0) return;
-        const active = (globalThis as any).document?.activeElement;
-        const currentIndex = controls.indexOf(active);
+        const currentIndex = controls.findIndex((control) => control === node?.ownerDocument.activeElement);
         const nextIndex = key === 'Home'
             ? 0
             : key === 'End'
