@@ -10,6 +10,7 @@ import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDe
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
+import { PendingActivationAuthorizationV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { ManagedOpaquePresetReadV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -47,16 +48,21 @@ const queued = { id: 'wake-message', localId: 'wake-message', messageRole: 'user
     text: 'Run the tests', displayText: 'Run the tests' } as unknown as PendingMessage;
 const session = createSessionFixture({ id: 's1', serverId: 'home-a', active: false, activeAt: 5,
     access: createSessionAccessFixture('owner'),
-    pendingActivationAuthorization: { status: 'failed', requestId: 'wake-message', requestedAt: 200,
-        failureCode: 'runtime_start_failed', managedWakeTargetV1: target } as never });
+    pendingActivationAuthorization: PendingActivationAuthorizationV1Schema.parse({ status: 'failed', requestId: 'wake-message', requestedAt: 200,
+        failureCode: 'runtime_start_failed', managedWakeTargetV1: target }) });
 
 let disposeScope: (() => void) | null = null;
 afterEach(() => { disposeScope?.(); disposeScope = null; execute.mockReset(); reachability.reachable = true; standardCleanup(); });
 
-async function renderRow(resumingAt: number | null, continuationRefused = false, targetUnavailable = false, managedRead: unknown = runningGuest) {
+async function renderRow(resumingAt: number | null, continuationRefused = false, targetUnavailable = false, managedRead: unknown = runningGuest, ordinary: 'retry' | 'resume' | null = null) {
     disposeScope = (await activateStorageAccountScope(scope)).dispose;
     storage.setState(state => ({
-        sessions: { ...state.sessions, s1: { ...session, resumingAt, ...(continuationRefused ? {
+        sessions: { ...state.sessions, s1: { ...session, resumingAt, ...(ordinary ? {
+            pendingActivationAuthorization: ordinary === 'retry'
+                ? PendingActivationAuthorizationV1Schema.parse({ status: 'failed', requestId: queued.localId,
+                    requestedAt: queued.createdAt, failureCode: 'runtime_start_failed' })
+                : null,
+        } : {}), ...(continuationRefused ? {
             activeAt: 300, pendingActivationAuthorization: null, pendingBlockedCount: 1,
             lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
                 code: 'codex_continuation_unreachable', occurredAt: 400,
@@ -74,7 +80,7 @@ async function renderRow(resumingAt: number | null, continuationRefused = false,
     const render = vi.fn((wake: Readonly<{ sentence: string | null; retry: React.ReactNode }>) =>
         <>{wake.sentence}{wake.retry}</>);
     const screen = await renderScreen(<InboxManagedWakeSessionRow session={storage.getState().sessions.s1!} serverId="home-a" render={render} />);
-    if (!continuationRefused && !targetUnavailable) await vi.waitFor(() => expect(execute).toHaveBeenCalledWith('machines.managed.get', expect.anything(), expect.anything()));
+    if (!continuationRefused && !targetUnavailable && !ordinary) await vi.waitFor(() => expect(execute).toHaveBeenCalledWith('machines.managed.get', expect.anything(), expect.anything()));
     return screen;
 }
 
@@ -156,6 +162,17 @@ describe('Inbox row for a failed managed wake', () => {
         const opens = execute.mock.calls.filter(([actionId]) => actionId === 'session.open');
         expect(opens).toHaveLength(1);
         expect(opens[0]![1]).toMatchObject({ sessionId: 's1', intent: 'resume' });
+    });
+
+    it.each(['retry', 'resume'] as const)('uses the ordinary computer to %s retained input', async (action) => {
+        const screen = await renderRow(null, false, false, undefined, action);
+        const button = screen.tree.root.findAll(node => node.props.testID === 'inbox.session.s1.wake_retry'
+            && typeof node.props.action === 'function')[0]!;
+        await act(async () => { await button.props.action(); });
+        const opens = execute.mock.calls.filter(([actionId]) => actionId === 'session.open');
+        expect(opens).toEqual([['session.open', expect.objectContaining({ sessionId: 's1', serverId: scope.serverId, intent: 'resume' }),
+            expect.objectContaining({ serverId: scope.serverId, expectedAccountId: scope.accountId })]]);
+        expect(execute.mock.calls.some(([actionId]) => actionId === 'machines.managed.get')).toBe(false);
     });
 
     it('offers no Retry while the Session is already resuming', async () => {
