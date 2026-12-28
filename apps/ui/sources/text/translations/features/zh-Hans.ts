@@ -1564,6 +1564,7 @@ const deploymentPlatformLinkTranslations = {
     needsGit: ({ platform }) => `${platform} 还看不到你的仓库`,
     needsGitBody: '授予访问权限后再次检查。',
     repositoryAccessUnobservable: ({ platform }) => `创建项目前无法验证 ${platform} 的仓库访问权限`,
+    repositoryAccessUnobservableBody: ({ platform }) => `${platform} 仅在 Pages 项目创建后才会显示 Git 连接。请在该平台授予访问权限并创建项目，然后在此处关联项目。若要在此处创建项目，请选择“上传”。`,
     repositoryRequired: '此来源需要仓库',
     repositoryRequiredBody: '请为此来源连接仓库，然后重新检查。',
     grant: '授予访问权限',

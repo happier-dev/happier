@@ -31,13 +31,14 @@ it('prepares and links a direct upload without requiring provider Git access', a
   } finally { await kit.dispose(); }
 });
 
-it('adopts the exact existing Pages project, discloses native mode/build configuration and links without another provider read', async () => {
+it('adopts the exact existing Pages project, discloses native mode/build configuration and rechecks Git access', async () => {
   const requests: HttpRequest[] = [];
+  let source = { type: 'github', config: { owner: 'other', repo_name: 'provider-repo' } };
   const http = createPluginHttpFixture({ async request(request) {
     requests.push(request);
     return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
       result: { id: 'project-id', name: 'existing-pages', production_branch: 'main',
-        source: { type: 'github', config: { owner: 'other', repo_name: 'provider-repo' } },
+        source,
         build_config: { build_command: 'npm run build', destination_dir: 'dist', root_dir: 'web' },
         deployment_configs: { production: { env_vars: { PRIVATE: { value: 'private-provider-value' } } } } } })) };
   } });
@@ -58,6 +59,15 @@ it('adopts the exact existing Pages project, discloses native mode/build configu
       ['GET', 'https://api.cloudflare.com/client/v4/accounts/account/pages/projects/existing-pages'],
     ]);
     expect(requests[0].credentialBinding).toMatchObject({ purpose: 'deploy.manage', method: 'GET' });
+
+    source = { type: 'gitlab', config: { owner: 'example', repo_name: 'app' } };
+    await expect(kit.invokeAction('pages-inspect', { ...preparation, repository })).resolves.toMatchObject({
+      repositoryAccess: { status: 'ready', repository },
+    });
+    expect(requests.map(request => [request.method, request.url])).toEqual([
+      ['GET', 'https://api.cloudflare.com/client/v4/accounts/account/pages/projects/existing-pages'],
+      ['GET', 'https://api.cloudflare.com/client/v4/accounts/account/pages/projects/existing-pages'],
+    ]);
   } finally { await kit.dispose(); }
 });
 

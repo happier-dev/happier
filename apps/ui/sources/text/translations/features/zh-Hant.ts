@@ -1585,6 +1585,7 @@ const deploymentPlatformLinkTranslations = {
     needsGit: ({ platform }) => `${platform} 還看不到你的儲存庫`,
     needsGitBody: '授予存取權限後再次檢查。',
     repositoryAccessUnobservable: ({ platform }) => `建立專案前無法驗證 ${platform} 的存取儲存庫權限`,
+    repositoryAccessUnobservableBody: ({ platform }) => `${platform} 只會在 Pages 專案建立後顯示 Git 連線。請在該平台授予存取權並建立專案，再到這裡連結專案。若要在這裡建立專案，請選擇「上傳」。`,
     repositoryRequired: '此來源需要儲存庫',
     repositoryRequiredBody: '請為此來源連接儲存庫，然後重新檢查。',
     grant: '授予存取權限',

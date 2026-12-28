@@ -1575,6 +1575,7 @@ const deploymentPlatformLinkTranslations = {
     needsGit: ({ platform }) => `${platform} はまだリポジトリにアクセスできません`,
     needsGitBody: 'アクセスを許可してから、もう一度確認してください。',
     repositoryAccessUnobservable: ({ platform }) => `作成前に ${platform} のリポジトリへのアクセスを確認できません`,
+    repositoryAccessUnobservableBody: ({ platform }) => `${platform} の Git 接続は、Pages プロジェクトの作成後に確認できます。プラットフォームでアクセスを許可してプロジェクトを作成し、ここでリンクしてください。ここで作成する場合は「アップロード」を選択します。`,
     repositoryRequired: 'このソースにはリポジトリが必要です',
     repositoryRequiredBody: 'このソースにリポジトリを接続してから、もう一度確認してください。',
     grant: 'アクセスを許可',

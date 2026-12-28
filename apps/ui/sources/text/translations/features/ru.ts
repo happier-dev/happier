@@ -1586,6 +1586,7 @@ const deploymentPlatformLinkTranslations = {
     needsGit: ({ platform }) => `${platform} пока не видит ваш репозиторий`,
     needsGitBody: 'Дайте ему доступ и проверьте снова.',
     repositoryAccessUnobservable: ({ platform }) => `Доступ ${platform} к репозиторию нельзя проверить до создания проекта`,
+    repositoryAccessUnobservableBody: ({ platform }) => `${platform} показывает подключение Git только после создания проекта Pages. Предоставьте доступ и создайте проект на платформе, затем привяжите его здесь. Чтобы создать проект здесь, выберите «Загрузка».`,
     repositoryRequired: 'Для этого источника нужен репозиторий',
     repositoryRequiredBody: 'Подключите репозиторий к этому источнику и проверьте снова.',
     grant: 'Дать доступ',

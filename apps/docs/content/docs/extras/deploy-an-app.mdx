@@ -143,11 +143,14 @@ real-team release check.
 
 ## Upload a site to Cloudflare Pages
 
-In unreleased 0.3 development, Setup requires verified repository access to
-review a new Pages project with Git integration. If Setup cannot verify
-access, choose **Upload** or link an existing Pages project.
+In unreleased 0.3 development, Setup can check the Git connection once a Pages
+project exists. For Git integration, choose **Give access** in Setup to open
+[Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages).
+In Cloudflare, choose **Create application**, **Continue to Pages**, then
+**Import an existing Git repository**. Authorize GitHub or GitLab and create
+the project. Return to Happier and link the existing Pages project.
 
-Choose **Cloudflare Pages** and **Upload**. When creating a Pages project in
+To create the project in Happier, choose **Cloudflare Pages** and **Upload**. When creating a Pages project in
 Setup, check **Output folder** before continuing. Happier can suggest a folder
 when it finds a single folder containing an `index.html`. If Setup needs a
 folder, enter the path relative to the repository, such as `site`.

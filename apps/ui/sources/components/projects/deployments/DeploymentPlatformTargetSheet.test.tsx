@@ -1664,12 +1664,13 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
   receiverRpc.call.mockResolvedValue({ protocolVersion: 1, projection });
   const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
   const noticeReply = createDeferred<void>();
+  const { isPluginError } = await import('@happier-dev/plugin-sdk/errors');
   const inspectPlatformTarget = vi.fn<ReturnType<typeof createDeploymentActions>['inspectPlatformTarget']>(async (_id, input) => {
     if (uploadCard) await noticeReply.promise;
     try { return { ok: true, value: await kit.invokeAction(target.actions.inspect, input as JsonValue) }; }
     catch (error) {
-      const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'invalid_parameters';
-      return { ok: false, code };
+      if (!isPluginError(error)) throw error;
+      return { ok: false, code: error.code, details: error.data?.details };
     }
   });
   const prepared = vi.fn();
@@ -1781,9 +1782,10 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
       await waitForHomeGovernance(() => expect(choice()).toBeDefined());
       await act(async () => choice()!.props.onPatch({ ...choice()!.props.input, sourceMethod: 'gitIntegration' }));
       await waitForHomeGovernance(() => {
-        expect(screen.root.findAllByType(SurfaceStateCard)).toContainEqual(expect.objectContaining({
-          props: expect.objectContaining({ diagnosticCode: 'repository_access_unobservable' }),
-        }));
+        const card = screen.root.findAllByType(SurfaceStateCard)
+          .find(node => node.props.diagnosticCode === 'repository_access_unobservable');
+        expect(card?.props.action?.label).toBe('Give access');
+        expect(card?.props.secondaryAction).toBeUndefined();
       });
       expect(prepared).toHaveBeenLastCalledWith(null);
       await act(async () => choice()!.props.onPatch({ ...choice()!.props.input, sourceMethod: 'upload' }));

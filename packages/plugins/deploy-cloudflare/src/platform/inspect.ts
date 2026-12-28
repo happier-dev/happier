@@ -5,6 +5,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { workersPrepare, workerPrepareInput, workerLinkSchema } from './workersActions.js';
 import { pagesPrepare, pagesPrepareInput, pagesLinkSchema } from './pagesPrepare.js';
 import { cloudflareRoleSchema } from './targetSelection.js';
+import { cloudflareGitGrantUrl } from './pagesSource.js';
 
 import { targetOptionInputHints, targetProductInputHints } from './targetOptions.js';
 import { cloudflareReviewNotice } from './reviewNotice.js';
@@ -36,7 +37,8 @@ function withPreCreateNotice(action: typeof workersPrepare & { inputSchema: Plug
         // Pages creates its Git link when it creates the project. The requester’s Forge
         // read does not authenticate as that Pages App installation.
         if (target === 'pages' && sourceMethod === 'gitIntegration') {
-          throw new PluginError({ code: 'repository_access_unobservable', retryable: false });
+          throw new PluginError({ code: 'repository_access_unobservable', retryable: false,
+            details: { grantUrl: cloudflareGitGrantUrl('pages') } });
         }
         return { preparedNative: {
           reviewNotice: cloudflareReviewNotice(target, sourceMethod),

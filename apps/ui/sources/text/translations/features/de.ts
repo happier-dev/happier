@@ -1581,6 +1581,7 @@ const deploymentPlatformLinkTranslations = {
     needsGit: ({ platform }) => `${platform} sieht dein Repository noch nicht`,
     needsGitBody: 'Gib ihm Zugriff und prüfe dann erneut.',
     repositoryAccessUnobservable: ({ platform }) => `Der Repository-Zugriff von ${platform} kann vor der Erstellung nicht geprüft werden`,
+    repositoryAccessUnobservableBody: ({ platform }) => `${platform} zeigt die Git-Verbindung erst an, wenn das Pages-Projekt existiert. Gewähre dort Zugriff, erstelle das Projekt und verknüpfe es anschließend hier. Wähle „Hochladen“, um hier ein Projekt zu erstellen.`,
     repositoryRequired: 'Diese Quelle benötigt ein Repository',
     repositoryRequiredBody: 'Verbinde ein Repository mit dieser Quelle und prüfe erneut.',
     grant: 'Zugriff geben',

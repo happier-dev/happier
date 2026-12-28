@@ -87,6 +87,7 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   needsGit: (params: { platform: string }) => string;
   needsGitBody: string;
   repositoryAccessUnobservable: (params: { platform: string }) => string;
+  repositoryAccessUnobservableBody: (params: { platform: string }) => string;
   repositoryRequired: string;
   repositoryRequiredBody: string;
   grant: string;
@@ -276,6 +277,7 @@ export const deploymentPlatformLinkTranslations = {
     needsGit: ({ platform }) => `${platform} can’t see your repository yet`,
     needsGitBody: 'Give it access, then check again.',
     repositoryAccessUnobservable: ({ platform }) => `Can’t verify ${platform} repository access before Create`,
+    repositoryAccessUnobservableBody: ({ platform }) => `${platform} only exposes the Git connection after a Pages project exists. Give access and create the project there, then link it here. To create a project here, choose Upload.`,
     repositoryRequired: 'This Source needs a repository',
     repositoryRequiredBody: 'Connect a repository to this Source, then check again.',
     grant: 'Give access',
