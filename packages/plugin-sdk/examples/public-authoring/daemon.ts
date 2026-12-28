@@ -475,7 +475,11 @@ export const runExternalSessionDigest: ActionRegistrationHandler = async (value,
     if (page.nextCursor) await external.closeList(page.nextCursor);
     const readable = page.items.filter((item) => item.capabilities.includes('transcript'));
     if (readable.length === 0) {
-        return { outcome: 'no_readable_candidate', reason: null, entries: [] };
+        return {
+            outcome: page.nextCursor ? 'incomplete' : 'no_readable_candidate',
+            reason: null,
+            entries: [],
+        };
     }
 
     const entries: ExternalSessionDigestEntry[] = [];
