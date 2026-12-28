@@ -742,14 +742,13 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
         const roundSaves = new Map<number, Promise<DesignPanelCandidateSelection>>();
         let lastRoundSave: Promise<ArtifactRevisionV1 | undefined> = Promise.resolve(undefined);
         let improveTerminal: Pick<DesignImprovementView, 'ended' | 'failure'> | undefined;
-        const brief = typeof accepted.brief === 'string' && accepted.brief ? accepted.brief : undefined;
         const listEngines = designPanelEngineList(input.executeAction, { sessionId: session.sessionId }, lifetime.signal, {
             readSessionEngine: input.readSessionEngine, used: [...engines, accepted.judgeEngine],
         });
         function improveSetup(target: Parameters<typeof designImproveSetup>[0]['target']) {
             return designImproveSetup({ executeAction: input.executeAction, sessionId: session.sessionId, signal: lifetime.signal, target,
                 ...(input.presentFailure ? { presentFailure: input.presentFailure } : {}),
-                from: improvement && brief ? { brief } : { previous: current } });
+                from: { previous: current } });
         }
         async function readDisplayed(ref: DesignPanelVariantRef, round?: DesignImprovementRoundIdentity): Promise<DisplayedDesignRevision> {
             return await input.readDisplayedRevision?.(ref, round ? { ...options, round } : options) ?? { revision: ref.revision };

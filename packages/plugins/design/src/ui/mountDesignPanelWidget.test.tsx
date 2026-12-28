@@ -34,7 +34,7 @@ import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV
 import { createPricingHeroResult } from '../testkit/designResults.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { publishedDiscussions } from '../testkit/publishedDiscussions.js';
-import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
+import { DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
 import { DESIGN_DETAILS_ID, DESIGN_PANEL_CARD_ID, designPlacements } from './designPage.js';
 import { mountDesignPanelWidget, type DesignPanelVariantRef } from './mountDesignPanelWidget.js';
 import { designDisplayedRevision } from './designDisplayedRevision.js';
@@ -2753,11 +2753,18 @@ describe('Design Panel journeys from the mounted card', () => {
     it.each([
         { entry: 'Explore again', takeParts: true, text: 'Keep this part and show a clearer comparison' },
         { entry: 'Explore other approaches', takeParts: false, text: '' },
-    ])('starts a new linked round only after sending $entry', async ({ entry, takeParts, text }) => {
+        { entry: 'Explore other approaches', takeParts: false, text: '', improving: true },
+    ])('starts a new linked round only after sending $entry (improving: $improving)', async ({ entry, takeParts, text, improving }) => {
         const native = await createDesignMixFixture({ targetSession });
         onTestFinished(native.dispose);
         const secondRun = 'c0dd63be-eb6b-47b6-9c75-4f1439f529ac';
+        const originalRun = '1833d86b-52f5-4db4-b68e-a43779904022';
         const destination = pinned('destination');
+        const system = { ref: { serverId: targetSession.serverId, artifactId: 'selected-design-system' }, revision: { headerVersion: 4, bodyVersion: 7 } };
+        const engine = { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+        const improveRef = formatWorkflowDefinitionRefV1({
+            kind: 'plugin', contribution: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PANEL_IMPROVE_WORKFLOW.id },
+        });
         const other = pinned('first');
         const roundTwo = pinned('second');
         const otherWork = native.rows.get(other.ref.artifactId)!;
@@ -2772,7 +2779,8 @@ describe('Design Panel journeys from the mounted card', () => {
         const obs = (id: string) => {
             const inputs = admitted.get(id);
             if (!inputs) throw new Error('No Panel was admitted for this board item');
-            const loaded = get({ finished: true, inputs, output: panelResult(id === runId ? [destination, other] : [roundTwo]) });
+            const loaded = get({ finished: true, inputs, ...(inputs.improve ? { sourceRef: improveRef }
+                : { output: panelResult(id === secondRun ? [roundTwo] : [destination, other]) }) });
             return { ...loaded, run: { ...loaded.run, id } };
         };
         const executeNative = async (id: string, value: unknown) => {
@@ -2792,9 +2800,15 @@ describe('Design Panel journeys from the mounted card', () => {
             accountScope: scoped, plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
             sessionTargetsV1: { targets: [targetSession] }, services: { actions: { execute: executeNative } },
         } as unknown as PluginAccountActionContext);
-        await start({ runId, sessionId: targetSession.sessionId, brief: 'Explain the plans',
+        await start({ runId: improving ? originalRun : runId, sessionId: targetSession.sessionId, brief: 'Explain the plans',
             target: { ref: destination.ref, revision: destination.revision, frames: [{ frameId, frameRevision: 1 }] },
-            engines: [{ agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }] });
+            ...(improving ? { system } : {}), engines: [engine] });
+        if (improving) {
+            await start({ runId, sessionId: targetSession.sessionId, previous: { runId: originalRun, round: 1 },
+                improve: { ref: destination.ref, revision: destination.revision, frameId, rounds: 1 },
+                engines: [engine], judgeEngine: engine });
+        }
+        const beforeSend = improving ? [originalRun, runId] : [runId];
         const draft: ComposerSnapshotV1 = {
             revision: 1, text,
             ref: { kind: 'session', sessionId: targetSession.sessionId }, references: [], attachments: [], layout: 'wrap',
@@ -2826,6 +2840,9 @@ describe('Design Panel journeys from the mounted card', () => {
                 return { status: 'applied', revision: draft.revision + 1 };
             },
             focusComposer: async () => ({ status: 'focused' }),
+            ...(improving ? { readResource: async () => ({ bytes: new TextEncoder().encode(JSON.stringify(
+                WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1, invocationDetails: [] }),
+            )) }) } : {}),
         });
         if (!takeParts) {
             refuseBadge = true;
@@ -2835,7 +2852,7 @@ describe('Design Panel journeys from the mounted card', () => {
             );
             expect(first.element.querySelector('[role=alert]')?.textContent).toContain('The current Session cannot verify this Design badge.');
             expect(attachment).toBeUndefined();
-            expect([...admitted.keys()]).toEqual([runId]);
+            expect([...admitted.keys()]).toEqual(beforeSend);
             refuseBadge = false;
         }
         if (takeParts) {
@@ -2845,7 +2862,7 @@ describe('Design Panel journeys from the mounted card', () => {
             await first.pick(['ArrowDown', 'ArrowDown', ' ']);
         }
         await first.click(entry);
-        expect([...admitted.keys()]).toEqual([runId]);
+        expect([...admitted.keys()]).toEqual(beforeSend);
         expect(attachment).toBeDefined();
         if (!attachment) return;
         const sent = SessionInputHandoffInputV1Schema.parse({
@@ -2870,7 +2887,7 @@ describe('Design Panel journeys from the mounted card', () => {
             return { ok: true, result: { status: 'accepted', localId: 'explore-send' } };
         } }, { resolvedSession: targetSession });
         expect(admitted.get(secondRun)).toMatchObject({ previous: { runId, round: 1 }, previousBoardItemId: runId,
-            note: draft.text, request: {
+            note: draft.text, ...(improving ? { system } : {}), request: {
                 brief: takeParts ? 'Generate a clearer plan comparison' : 'Explain the plans',
                 references: takeParts ? [{ ...destination, nodeIds: ['card'] }, { ...other, nodeIds: ['copy'] }] : [],
             } });
@@ -2886,6 +2903,7 @@ describe('Design Panel journeys from the mounted card', () => {
         await second.click('Previous exploration');
         expect(second.element.querySelector('[role=alert]')?.textContent).toContain('The previous exploration could not be shown');
         await act(async () => second.close());
+        if (improving) return;
         const reopened = await mountJourney(runId, { executeAction });
         expect(reopened.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Existing design');
         expect(reopened.element.querySelector('[aria-label="Previous exploration"]')).toBeNull();

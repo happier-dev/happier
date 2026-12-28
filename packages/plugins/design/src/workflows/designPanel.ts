@@ -272,6 +272,7 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
         defaults: {},
         inputs: [
             { name: 'brief', valueType: 'string', required: false, default: '' },
+            { name: 'system', valueType: 'json', required: false },
             { name: 'improve', valueType: 'json', required: true },
             { name: 'rounds', valueType: 'number', required: true },
             { name: 'engines', valueType: 'json', required: true, optionsSourceId: 'execution.backends.enabled' },

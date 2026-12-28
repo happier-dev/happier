@@ -94,7 +94,7 @@ export function designPanelRegenerationInput(accepted: unknown, sessionId: strin
     return projectNativeJsonValueForTransport(next);
 }
 
-/** What the next round takes from an improved design: its brief and engines, and the design as it is saved now. */
+/** What the next round takes from an improved design: its brief, reference system and engines, and the design as it is saved now. */
 async function readImprovedDesignInput(context: PluginAccountActionContext, accepted: Record<string, unknown>,
     { ref, frameId }: z.output<typeof DesignPanelImproveInputSchema>, designs: number): Promise<ReturnType<typeof readDesignPanelAcceptedInput>> {
     const { work, artifact } = await openWork(context, { kind: 'artifact', ...ref }, { includeAssets: false });
@@ -105,6 +105,7 @@ async function readImprovedDesignInput(context: PluginAccountActionContext, acce
     const brief = typeof accepted.brief === 'string' ? accepted.brief.trim() : '';
     return { brief: brief || (typeof artifact.header.title === 'string' ? artifact.header.title : ''),
         target: { ref, revision: artifact.revision, frames: [{ frameId, frameRevision: frame.frameRevision }] },
+        ...(accepted.system == null ? {} : { system: accepted.system }),
         engines: Array.from({ length: designs }, () => engine), judgeEngine: accepted.judgeEngine };
 }
 
@@ -142,21 +143,25 @@ export const designPanelStartAction = {
             }
             const serverId = session?.serverId ?? context.accountScope?.serverId;
             if (improve && session) {
-                if (improve.ref.serverId !== session.serverId) {
+                if (improve.ref.serverId !== session.serverId || (explicit.system && explicit.system.ref.serverId !== session.serverId)) {
                     throw new PluginError({ code: 'session_target_unavailable', message: 'Select a Session and Design references on the same Home.' });
                 }
                 if (explicit.engines?.length !== 1 || explicit.judgeEngine == null) {
                     throw new PluginError({ code: 'invalid_input', message: 'Choose one engine to improve the design and a Judge engine.' });
                 }
                 let brief = explicit.brief;
-                if (brief === undefined && previous) {
+                let system = explicit.system;
+                if (previous && (brief === undefined || system === undefined)) {
                     const prior = await context.services.actions.execute(WORKFLOW_RUN_GET_ACTION_ID_V1,
                         { runId: previous.runId, includeUsage: false }, { signal: context.signal });
                     const { acceptedContext } = readDesignPanelRunResult(prior, previous.runId, session.sessionId, context.plugin.id);
-                    if (typeof acceptedContext.inputs.brief === 'string') brief = acceptedContext.inputs.brief;
-                    else {
-                        const round = readDesignPanelAcceptedInput(acceptedContext.inputs);
-                        brief = [round.brief, round.note].filter(Boolean).join('\n\n');
+                    system ??= panelInputs.shape.system.parse(acceptedContext.inputs.system ?? undefined);
+                    if (brief === undefined) {
+                        if (typeof acceptedContext.inputs.brief === 'string') brief = acceptedContext.inputs.brief;
+                        else {
+                            const round = readDesignPanelAcceptedInput(acceptedContext.inputs);
+                            brief = [round.brief, round.note].filter(Boolean).join('\n\n');
+                        }
                     }
                 }
                 if (note?.trim()) brief = [brief, note].filter(Boolean).join('\n\n');
@@ -166,6 +171,7 @@ export const designPanelStartAction = {
                         pluginVersion: context.plugin.version },
                     inputs: { improve, rounds: improve.rounds, brief: brief ?? '', engines: explicit.engines.map(selectEngine),
                         judgeEngine: selectEngine(explicit.judgeEngine), ...(engineLabels ? { engineLabels } : {}),
+                        ...(system ? { system } : {}),
                         publication: await publishDesignPanel(context, runId, session) },
                     executionTarget: { kind: 'session' },
                 }, { sessionAddress: session, signal: context.signal });
