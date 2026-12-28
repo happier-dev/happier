@@ -3,7 +3,7 @@ import { SessionHandoffCapabilityV3Schema, SessionHandoffExistingStateCheckRespo
 import { SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema, SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { SessionHandoffWorkspaceCaptureRequestV3 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createRpcCallError, isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
+import { createRpcCallError, isRpcError, isRpcMachineAdmissionUnavailable, isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readMachineRpcFailureReply } from '@happier-dev/protocol/rpcErrors';
 
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareExternalActionHandoffPreflightAuthorization, type ExternalActionHandoffAuthorizationRefusalReason,
@@ -102,13 +102,14 @@ export function createSessionHandoffPreflightMachineRpc(deps: Readonly<{
           ...(externalAction ? { externalAction, authorityCeiling: 'account_automation' as const } : {}),
           ...(signal ? { signal } : {}),
         });
-        if (result && typeof result === 'object' && !('ok' in result)
-          && 'error' in result && typeof result.error === 'string') {
-          throw createRpcCallError({ error: result.error,
-            errorCode: 'errorCode' in result && typeof result.errorCode === 'string' ? result.errorCode : undefined });
-        }
+        const failure = readMachineRpcFailureReply(result);
+        if (failure) throw failure;
         return result;
       } catch (error) {
+        if (isRpcError(error) && isRpcMachineAdmissionUnavailable(error.rpcErrorCode, error.failureCause)) {
+          throw createRpcCallError({ error: 'Machine unavailable', errorCode: 'machine_unavailable',
+            failureCause: error.failureCause, effectAttempted: false });
+        }
         // A TARGET without capture also has no capture-required ingress rule;
         // its Sync phases keep their existing placement there.
         if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3

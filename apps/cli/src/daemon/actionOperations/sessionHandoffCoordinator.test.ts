@@ -6,6 +6,7 @@ import { createWorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSy
 import { admitSessionHandoffExistingState, createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
 import type { SessionHandoffStatus } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 
 const allFilesPolicyInput = {
   v: 1 as const,
@@ -95,6 +96,24 @@ function createDeps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('tracked session handoff coordinator', () => {
+  it.each([
+    ['machine_unavailable', 'machine_unavailable'],
+    ['custodian_only', 'RPC_FORBIDDEN'],
+  ])('reports target preflight failure %s as %s', async (causeCode, errorCode) => {
+    const failureCause = { phase: 'rpc.admission.machine', errorClass: 'RpcError', errorCode: causeCode, httpStatus: 403 };
+    const refusal = createRpcCallError({ error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', failureCause, effectAttempted: false });
+    const rpc = createSessionHandoffPreflightMachineRpc({
+      callMachine: async () => { throw refusal; },
+    });
+    await expect(rpc({
+      credentials: { token: 'fixture', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+      machineId: 'target-machine',
+      method: RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
+      request: { sessionId: 'session-1', sourceMachineId: 'source-machine', targetMachineId: 'target-machine',
+        targetPath: '/repo', sourceSessionStorageMode: 'persisted' },
+    })).rejects.toMatchObject({ rpcErrorCode: errorCode, failureCause, effectAttempted: false });
+  });
+
   it('probes both peers concurrently before checking the target existing state', async () => {
     const calls: Array<{ machineId: string; method: string }> = [];
     let inFlight = 0;
