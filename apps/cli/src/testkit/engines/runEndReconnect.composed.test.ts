@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema, EphemeralUpdateSchema, SessionTurnMutationV1Schema } from '@happier-dev/protocol';
-import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { CURRENT_PENDING_INPUT_PROTOCOL_VERSION, SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY } from '@happier-dev/protocol/clientCompatibility/primitives';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -224,14 +224,22 @@ it('relays the latest attached Run state when the link silently drops the termin
                     expect({ prompt: engine.vendor.prompts.at(-1)?.text, error: state.error, status: state.status, missingPaths: [...missingPaths].filter(path => path.includes('pending')) })
                         .toEqual({ prompt: expect.stringContaining(text), error: undefined, status: 'running', missingPaths: [] });
                 }, { timeout: 5_000 });
-                const unsubscribeRoster = subscribeRunningExecutionRunRoster(address, () => {}, async () => [], () => true);
+                let unsubscribeRoster: (() => void) | undefined;
                 const roster = () => readRunningExecutionRunRosterSnapshot(address);
                 try {
                     await vi.waitFor(() => expect(client.getEphemeralStreamConnectionEpoch()).toBe(1), { timeout: 15_000 });
-                    await vi.waitFor(() => expect(roster().loading).toBe(false), { timeout: 15_000 });
 
                     const online = await start('Answer while connected', 'bounded');
                     await waitForPrompt(online, 'Answer while connected');
+                    unsubscribeRoster = subscribeRunningExecutionRunRoster(address, () => {}, async () => {
+                        if (blackHole) return null;
+                        const result = await ask(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}, 'session.read');
+                        return ExecutionRunListResponseSchema.parse(result).runs;
+                    }, () => true);
+                    await vi.waitFor(() => expect(roster()).toMatchObject({
+                        loading: false, failed: false,
+                        runs: [expect.objectContaining({ runId: online, status: 'running' })],
+                    }), { timeout: 5_000 });
                     await engine.vendor.say('Online answer');
                     await engine.vendor.finishTurn();
                     await vi.waitFor(async () => expect({
@@ -324,7 +332,7 @@ it('relays the latest attached Run state when the link silently drops the termin
                     expect(JSON.stringify(delivered)).not.toContain('Offline answer');
                     await vi.waitFor(() => expect(JSON.stringify(appTranscript)).toContain('Offline answer'), { timeout: 5_000 });
                 } finally {
-                    unsubscribeRoster();
+                    unsubscribeRoster?.();
                     await client.close();
                 }
             });
