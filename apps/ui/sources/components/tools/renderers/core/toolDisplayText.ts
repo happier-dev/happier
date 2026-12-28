@@ -8,6 +8,8 @@ import { toolTextBlock, type ToolDisplayTextBlock, type ToolDisplayTextContext }
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { deriveToolMessageDisplay } from '@/components/sessions/transcript/toolCalls/deriveToolMessageDisplay';
+import { applyLoadedToolOutput } from '@/components/tools/shell/views/useDetachedToolOutput';
+import type { SessionToolOutputRead } from '@/sync/api/session/sessionToolOutput';
 import { projectTurnChangesCardDisplayText } from '@/components/sessions/files/turnChanges/turnChangesCardDisplayText';
 
 export type ToolFindTextContext = ToolDisplayTextContext & Readonly<{
@@ -17,13 +19,14 @@ export type ToolFindTextContext = ToolDisplayTextContext & Readonly<{
     toolViewTimelineChromeMode?: Settings['toolViewTimelineChromeMode'];
     canOpenFiles?: boolean;
     canNavigate?: boolean;
+    loadedToolOutput?: Extract<SessionToolOutputRead, { status: 'available' }>;
 }>;
 
 /** Project the transcript display owner: a turn recap, or the normalized tool shell and body. */
 export function projectToolFindText(tool: ToolCall, context: ToolFindTextContext = {}): readonly ToolDisplayTextBlock[] {
     const { turnChanges } = deriveToolMessageDisplay({ tool });
     if (turnChanges) return projectTurnChangesCardDisplayText(turnChanges.files);
-    const normalized = normalizeToolCallForRendering(tool);
+    const normalized = normalizeToolCallForRendering(applyLoadedToolOutput(tool, context.loadedToolOutput));
     const header = resolveToolHeaderTextPresentation({ tool: normalized, metadata: context.metadata ?? null });
     const blocks: ToolDisplayTextBlock[] = [{ id: 'tool-title', text: header.title, format: 'plain', kind: 'toolTitle' }];
     if (header.subtitle) blocks.push({ id: 'tool-subtitle', text: header.subtitle, format: 'plain', kind: 'toolTitle' });

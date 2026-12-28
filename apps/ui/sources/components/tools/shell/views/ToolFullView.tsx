@@ -33,7 +33,7 @@ import { presentRunFailure } from '@/components/tools/renderers/workflow/subAgen
 import { ChainTranscriptList } from '@/components/sessions/transcript/ChainTranscriptList';
 import { SessionTranscriptSourceProvider, useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { toolDetailsTranscriptSource } from '@/components/sessions/transcript/source/toolDetailsTranscriptSource';
-import { useDetachedToolOutput } from './useDetachedToolOutput';
+import { applyLoadedToolOutput, detachedToolOutputStatusText, useDetachedToolOutput } from './useDetachedToolOutput';
 import { TranscriptNicknameSidechainScope } from '@/components/sessions/transcript/references/TranscriptNicknameReferences';
 import { createAppSidechainHistoryLoader } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { resolveToolTranscriptSidechainId } from './resolveToolTranscriptSidechainId';
@@ -98,9 +98,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     // baked-in `layout.maxWidth` would freeze the user's content-width preference.
     const contentMaxWidthStyle = useLayoutMaxWidthStyle();
     const { currentTool, toolForRendering } = React.useMemo(() => {
-        const currentTool = detachedOutput?.status === 'available' ? { ...tool, result: detachedOutput.result }
-            : detachedOutput?.status === 'expired' ? { ...tool, toolOutputAvailability: detachedOutput, result: undefined }
-            : tool;
+        const currentTool = applyLoadedToolOutput(tool, detachedOutput);
         return {
             currentTool,
             toolForRendering: resolveInactiveSessionToolCallFailure({
@@ -113,6 +111,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
 
     const renderedHeader = typeof header === 'function' ? header(toolForRendering) : header;
     const outputExpired = toolForRendering.toolOutputAvailability?.status === 'expired';
+    const detachedStatus = detachedToolOutputStatusText(detachedOutput);
 
     const permissionTerminalErrorMessage = React.useMemo(() => {
         return resolveToolPermissionTerminalErrorMessage({
@@ -369,10 +368,9 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                     </TextSelectabilityScope>
                 </PageContentColumn>
             )}
-            {!outputExpired && (detachedOutput?.status === 'loading' || detachedOutput?.status === 'unavailable' || detachedOutput?.status === 'corrupt') ? (
+            {!outputExpired && detachedStatus ? (
                 <ItemGroup title={t('tools.fullView.output')} testID="tool-details-detached-output-status">
-                    <Item title={t(detachedOutput.status === 'loading' ? 'common.loading'
-                        : detachedOutput.status === 'corrupt' ? 'common.error' : 'common.unavailable')} mode="info" showChevron={false} />
+                    <Item title={detachedStatus} mode="info" showChevron={false} />
                 </ItemGroup>
             ) : null}
             {permissionTerminalError || permissionFooter ? (

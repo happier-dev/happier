@@ -6,6 +6,7 @@ import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
 import { CommandView } from '@/components/sessions/transcript/CommandView';
 import { LIVE_TOOL_OUTPUT_MAX_CHARS } from '@happier-dev/protocol/activity/liveToolOutput';
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
+import { isRecord } from '@happier-dev/protocol/actions/happierActionToolResult';
 import { extractStdStreams, tailTextWithEllipsis } from "@happier-dev/session-core/tools";
 import { CodeView } from '@/components/ui/media/CodeView';
 import { t } from '@/text';
@@ -13,6 +14,7 @@ import type { ToolViewProps } from '../core/_registry';
 import { toolTextBlock, type ToolDisplayTextProjector } from '../core/toolDisplayTextTypes';
 import { ToolFindText, useToolFindState } from '../core/ToolFindText';
 import { parseToolUseError } from '@/utils/errors/toolErrorParser';
+import { resolveToolErrorSummary } from '../../shell/presentation/resolveToolErrorSummary';
 import { readHatchPetProgressPresentation } from '@/components/sessions/transcript/references/transcriptHatchPetProgress';
 import { HatchPetProgressCard } from './HatchPetProgressCard';
 
@@ -26,12 +28,15 @@ function getBashDisplay(tool: ToolCall, full: boolean) {
     const cwd = input?.cwd;
 
     // A running command shows what it has printed so far; its result replaces that.
-    const parsedStreams = state === 'unavailable' ? null
+    const detached = tool.toolOutputAvailability !== undefined;
+    const parsedStreams = state === 'unavailable' || tool.toolOutputAvailability?.status === 'expired' ? null
         : extractStdStreams(result) ?? (state === 'running' ? extractStdStreams(input?._acp) : null);
+    const storedOutput = !detached && state !== 'running' && isRecord(result) && typeof result.output === 'string'
+        ? result.output : null;
     let unparsedOutput: string | null = null;
     let error: string | null = null;
     
-    if (result && state === 'completed') {
+    if (result && state === 'completed' && !detached && !storedOutput) {
         const parsedMaybe = maybeParseJson(result);
         if (typeof parsedMaybe === 'string') {
             unparsedOutput = parsedMaybe;
@@ -47,17 +52,20 @@ function getBashDisplay(tool: ToolCall, full: boolean) {
             }
         }
     } else if (state === 'error') {
-        error = typeof result === 'string' ? result : parseToolUseError(result).errorMessage;
+        error = detached ? resolveToolErrorSummary(tool) : typeof result === 'string' ? result : parseToolUseError(result).errorMessage;
     }
 
-    const stdout = parsedStreams?.stdout || unparsedOutput;
+    const streamStdout = parsedStreams?.stdout;
+    const stdout = storedOutput && streamStdout && !storedOutput.includes(streamStdout)
+        ? storedOutput + '\n' + streamStdout
+        : storedOutput || streamStdout || unparsedOutput;
     const stderr = parsedStreams?.stderr || null;
     const trimmedStderr = stderr?.trim();
     return {
         command, rawCommandTrimmed, didStripPrelude,
         workingDirectory: typeof cwd === 'string' && cwd.trim() ? t('tools.bashView.cwd', { cwd }) : null,
-        stdout: stdout?.trim() ? stdout : null,
-        stdoutIsStream: Boolean(parsedStreams?.stdout),
+        stdout: stdout?.trim() && stdout.trim() !== error?.trim() ? stdout : null,
+        stdoutIsStream: Boolean(storedOutput || streamStdout),
         stderr: trimmedStderr && trimmedStderr !== error?.trim() ? stderr : null,
         error,
     };

@@ -221,12 +221,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         if (forceExpandedForPendingUserAction) return;
         const next = !isExpanded;
         setIsExpanded(next);
-        // Only show the persistent "expanded" chevron when the tool started collapsed and the user expanded it.
-        if (initialIsExpandedRef.current === false && next === true) {
-            setExpandedByUser(true);
-        } else {
-            setExpandedByUser(false);
-        }
+        setExpandedByUser(next);
     }, [forceExpandedForPendingUserAction, isExpanded]);
 
     const onPress = primaryTapAction === 'open' ? handleOpen : handleToggleExpand;
@@ -425,7 +420,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
 
     const disclosure =
         primaryTapAction === 'expand' && !forceExpandedForPendingUserAction
-            ? expandedByUser && isExpanded
+            ? !initialIsExpandedRef.current && expandedByUser && isExpanded
                 ? ({ behavior: 'persistent', state: 'expanded' } as const)
                 : !isExpanded
                     ? ({ behavior: 'hover', state: 'collapsed' } as const)
@@ -547,6 +542,9 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
                         ) : null}
                         <ToolInlineBody
                             mode="timeline"
+                            readDetachedOutput={isBodyVisible && (expandedByUser || (isExpanded && toolViewTimelineFeedDefaultExpanded === true)
+                                || collapsedDetailLevel === 'summary' || collapsedDetailLevel === 'full')}
+                            findBodyBlockId={findBodyReveal ? find?.reveal?.blockId : undefined}
                             errorDisplay={errorDisplay}
                             tool={toolForRendering}
                             normalizedToolName={normalizedToolName}

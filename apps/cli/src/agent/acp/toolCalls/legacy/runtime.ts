@@ -338,8 +338,9 @@ export class LegacyAcpToolRuntime {
         emit = this.options.emit,
     ): void {
         if (emission.kind === 'ignored') return;
-        const message = projectLegacyAcpToolCallMessage(emission.call, emission.kind === 'late-enrichment');
+        const { message, progress } = projectLegacyAcpToolCallMessage(emission.call, emission.kind === 'late-enrichment');
         emit(childObservations ? { ...message, childObservations } : message);
+        if (progress) emit(progress);
         if (emission.kind !== 'progress' && emission.publishResult && emission.result) {
             const value = readLegacyAcpToolResultValue(emission.result);
             const callKind = emission.call.kind ?? null;

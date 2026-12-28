@@ -34,6 +34,7 @@ import { resolveHistoricalTranscriptAgentId, useSessionTranscriptAgentAttributio
 import type { TranscriptFindCorpus, TranscriptFindModel } from './useTranscriptFind';
 import { TranscriptFindProvider } from './TranscriptFindContext';
 import { TranscriptFindRuler, type TranscriptFindMessageLayout } from './TranscriptFindRuler';
+import { readLoadedToolOutput, useLoadedToolOutputSnapshot } from '@/components/tools/shell/views/useDetachedToolOutput';
 import type { TranscriptFindTextContext } from './transcriptFindText';
 import { TRANSCRIPT_TOP_GUTTER_PX } from '../_constants';
 
@@ -256,6 +257,8 @@ function TranscriptFindActive(props: Props & Readonly<{
     const reviewComments = React.useMemo(() => new Map(reviewRunIds.map((id, index) => [id, reviewSnapshots[index]])),
         [reviewRunIds, reviewSnapshots]);
     const readReviewComments = React.useCallback((runId: string) => reviewComments.get(runId), [reviewComments]);
+    const outputScope = connection === 'live' && props.visible ? accountScope : null;
+    const loadedOutputSnapshot = useLoadedToolOutputSnapshot(outputScope, props.sessionId, props.visible);
     const displayContexts = React.useMemo(() => {
         const next = new Map<string, TranscriptFindTextContext>();
         for (const message of messages) {
@@ -272,6 +275,7 @@ function TranscriptFindActive(props: Props & Readonly<{
                 ...(usesSessionMessages && props.source.navigate === null ? { readReviewComments } : {}),
                 ...(message.kind === 'tool-call' ? { metadata, accountScope, permissionDisabledReason,
                     toolViewTimelineChromeMode,
+                    loadedToolOutput: readLoadedToolOutput(outputScope, props.sessionId, message.tool),
                     historicalAgentId: resolveHistoricalTranscriptAgentId(attribution, message.seq,
                         props.forkMessageMetadataById?.[message.id]?.originSessionId ?? props.sessionId),
                     messages: message.children,
@@ -283,7 +287,7 @@ function TranscriptFindActive(props: Props & Readonly<{
         return next;
     }, [messages, thinkingDisplayMode, debugInformationEnabled, sessionRestart, props.sessionId, props.serverId, props.source.navigate,
         canSendMessages, canOpenFiles, workspacePath, readReviewComments, workflowDetails, metadata, accountScope,
-        permissionDisabledReason, attribution, props.forkMessageMetadataById, toolViewTimelineChromeMode, workflowCards.titlesByMessageId]);
+        permissionDisabledReason, attribution, props.forkMessageMetadataById, toolViewTimelineChromeMode, workflowCards.titlesByMessageId, outputScope, loadedOutputSnapshot]);
     const corpus = React.useMemo<TranscriptFindCorpus>(() => ({
         messages, history, displayContexts,
         hasPendingText: workflowCards.pending || workflowMessages.some((message) => !workflowDetails.get(message.id) || workflowDetails.get(message.id)?.state === 'loading')

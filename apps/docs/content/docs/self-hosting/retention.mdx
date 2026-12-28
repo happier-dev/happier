@@ -78,7 +78,14 @@ sweeps. Main transcript messages, whose `sidechainId` is empty, are never select
 
 Detached tool output bodies use `HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__MODE` and
 `HAPPIER_SERVER_RETENTION__TOOL_OUTPUTS__DAYS`. Expiry leaves the surrounding transcript
-messages and tool metadata in place. Pins protect the main transcript from inactivity retention.
+messages and tool metadata in place. For commands recorded with detached output, the transcript
+keeps the terminal state and a short, one-line reason for reported failures. The App loads output
+when an open command body is mounted near the viewport, including when display settings open it,
+or when you choose **Open details**. Hidden, collapsed, title-only, and compact rows skip the read.
+Find searches failure reasons and already-loaded output. After expiry the failure reason remains,
+and the open body and details show that output expired and give the applied retention period.
+A public link shows the stored transcript, including the short failure reason, which can contain a path or a host name.
+Pins protect the main transcript from inactivity retention.
 Subagent transcripts and detached outputs age out on their own schedules, including in pinned sessions.
 Named plans can set each of the three periods independently.
 

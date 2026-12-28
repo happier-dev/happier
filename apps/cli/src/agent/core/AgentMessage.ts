@@ -82,6 +82,8 @@ export interface ToolCallMessage {
 export interface ToolProgressMessage {
   type: 'tool-progress';
   callId: ToolCallId;
+  /** Stable identity of the call whose live snapshot is being updated. */
+  callLocalId?: string;
   progress: unknown;
 }
 

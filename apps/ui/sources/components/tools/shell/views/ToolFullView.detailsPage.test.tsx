@@ -51,6 +51,10 @@ installToolShellCommonModuleMocks({
 
 const { ToolFullView } = await import('./ToolFullView');
 const { ToolTimelineRow } = await import('./ToolTimelineRow');
+const { ToolView } = await import('./ToolView');
+const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+const { SessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
+
 const { ToolInlineBody } = await import('./ToolInlineBody');
 const { resolveToolErrorSummary } = await import('../presentation/resolveToolErrorSummary');
 const { ToolDetailsPageHeader } = await import('../presentation/ToolDetailsPageHeader');
@@ -222,6 +226,62 @@ describe('ToolFullView as the tool-details page', () => {
     await screen.pressByTestIdAsync('tool-details-debug-toggle');
     expect(screen.getTextContent()).toContain('"_raw"');
     expect(screen.getTextContent()).toContain('"_happier"');
+  });
+
+  it.each([
+    { surface: 'card', level: 'title', openAtMount: false },
+    { surface: 'card', level: 'compact', openAtMount: false },
+    { surface: 'feed', level: 'default', openAtMount: false },
+    { surface: 'feed', level: 'default', openAtMount: true },
+    { surface: 'card', level: 'summary', openAtMount: true },
+    { surface: 'card', level: 'full', openAtMount: true },
+  ] as const)('reads one visible command in $surface at $level (open at mount: $openAtMount)', async ({ surface, level, openAtMount }) => {
+    let finishRead: (value: { status: 'available'; result: { stdout: string } }) => void = () => {
+      throw new Error('Expected the exact output reader to start');
+    };
+    const loadToolOutput = vi.fn(() => new Promise<{ status: 'available'; result: { stdout: string } }>(resolve => { finishRead = resolve; }));
+    const source = {
+      ...createTestSessionTranscriptSource({ sessionId: 's1',
+        authorship: { viewerScope: { serverId: 'home-1', accountId: 'viewer' }, hasOtherNamedCollaborator: false } }),
+      loadToolOutput,
+      useConnectionState: () => 'live' as const,
+    };
+    const tool = makeToolCall({ id: 'shell-read', name: 'Bash', state: 'error', input: { command: 'echo click-command-row' },
+      result: { exitCode: 2, errorMessage: 'retained failure reason' }, toolOutputMessageId: 'shell-read-result',
+      toolOutputAvailability: { status: 'available' } });
+    const detailsSource = { ...source, loadToolOutput: () => loadToolOutput() };
+    function row(current: typeof tool) {
+      const displaySettings = { ...settingsDefaults, toolViewTapAction: 'expand',
+        toolViewDetailLevelDefault: level, toolViewTimelineFeedDefaultExpanded: surface === 'feed' && openAtMount } as const;
+      const props = { tool: current, metadata: null, displaySettings, messageId: 'call-row', sessionId: source.sessionId };
+      return surface === 'card' ? <ToolView {...props} /> : <ToolTimelineRow {...props} />;
+    }
+    const neighbor = { ...tool, id: 'shell-neighbor', toolOutputMessageId: 'shell-neighbor-result' };
+    const screen = await renderScreen(<>{row(tool)}{openAtMount ? null : row(neighbor)}</>, source);
+    expect(screen.getTextContent()).toContain('retained failure reason');
+    if (!openAtMount) {
+      expect(loadToolOutput).not.toHaveBeenCalled();
+      await screen.update(<>{row(tool)}{null}</>);
+      await screen.pressByTestIdAsync(surface === 'card' ? 'tool-view-header-primary' : 'tool-timeline-row');
+    }
+    expect(loadToolOutput).toHaveBeenCalledTimes(1);
+    expect(screen.getTextContent()).toContain('common.loading');
+    await screen.update(<>{row(tool)}<SessionTranscriptSourceProvider source={detailsSource}>
+      <ToolFullView tool={tool} owningMessageId="call-row" />
+    </SessionTranscriptSourceProvider></>);
+    expect(loadToolOutput).toHaveBeenCalledTimes(1);
+
+    await act(async () => finishRead({ status: 'available', result: { stdout: 'one detached command output' } }));
+    expect(screen.getTextContent()).toContain('one detached command output');
+    const expiredTool = { ...tool, toolOutputAvailability: { status: 'expired', days: 30 } as const };
+    await screen.update(<>{row(expiredTool)}{null}</>);
+    expect(screen.getTextContent()).toContain('retained failure reason');
+    expect(screen.getTextContent()).toContain('tools.fullView.outputExpired(days=30)');
+    expect(screen.getTextContent()).not.toContain('one detached command output');
+    await screen.update(<ToolFullView tool={expiredTool} owningMessageId="call-row" />);
+    expect(screen.getTextContent()).toContain('retained failure reason');
+    expect(screen.findByTestId('tool-details-result-expired')).toBeTruthy();
+    expect(loadToolOutput).toHaveBeenCalledTimes(1);
   });
 
   it('reopens the exact Shell result on reconnect and drops expired output behind the cursor', async () => {

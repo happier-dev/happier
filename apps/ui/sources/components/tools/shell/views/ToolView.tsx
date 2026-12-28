@@ -147,6 +147,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     const viewerCanAnswer = interaction.canApprovePermissions && sourceInteraction.canApprovePermissions && transcriptSource.actions !== null;
     const { theme } = useUnistyles();
     const [isExpanded, setIsExpanded] = React.useState(false);
+    const [expandedByUser, setExpandedByUser] = React.useState(false);
     const find = useTranscriptFindRow(messageId);
     const findBodyReveal = find?.reveal && find.reveal.blockId !== 'tool-title';
     const findRevealId = findBodyReveal ? find?.reveal?.requestId : undefined;
@@ -210,8 +211,9 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     }, [pendingLandingToken]);
 
     const handleToggleExpanded = React.useCallback(() => {
-        setIsExpanded((v) => !v);
-    }, []);
+        setIsExpanded(!isExpanded);
+        setExpandedByUser(!isExpanded);
+    }, [isExpanded]);
 
     const normalizedToolName = headerModel.normalizedToolName;
     const matchingApprovalRequests = React.useMemo(() => {
@@ -576,6 +578,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                         ) : null}
                         <ToolInlineBody
                             mode="card"
+                            readDetachedOutput={isBodyVisible && (expandedByUser || collapsedDetailLevel === 'summary' || collapsedDetailLevel === 'full')}
                             errorDisplay={errorDisplay}
                             tool={toolForRendering}
                             normalizedToolName={normalizedToolName}
@@ -584,7 +587,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
                             sessionId={sessionId}
                             serverId={props.serverId}
                             messageId={messageId}
-                            findBodyBlockId={props.findBodyBlockId}
+                            findBodyBlockId={props.findBodyBlockId ?? (findBodyReveal ? find?.reveal?.blockId : undefined)}
                             interaction={interaction}
                             detailLevel={renderBodyDetailLevel}
                             setHeaderActions={setHeaderActions}

@@ -81,7 +81,7 @@ export class AcpToolCallAccumulator {
             if (tombstonesByTurn && tombstone) {
                 const wasCompacted = record.payloadCompacted;
                 const call = snapshotAcpToolCall(record);
-                const result = snapshotAcpToolResult(record);
+                const result = snapshotAcpToolResult(record, call);
                 const publishResult = claimAcpToolResultPublication(record, result);
                 if (wasCompacted) {
                     compactAcpToolCallRecord(record);
@@ -333,7 +333,8 @@ export class AcpToolCallAccumulator {
         }
 
         this.unindexActiveRecord(providerCallKey, record);
-        const result = snapshotAcpToolResult(record);
+        const call = snapshotAcpToolCall(record);
+        const result = snapshotAcpToolResult(record, call);
         const publishResult = claimAcpToolResultPublication(record, result);
         setCallForTurn(this.tombstones, providerCallKey, record.turnId, Object.freeze({
             record,
@@ -343,7 +344,7 @@ export class AcpToolCallAccumulator {
         this.terminalCount += 1;
         return Object.freeze({
             kind: 'terminal',
-            call: snapshotAcpToolCall(record),
+            call,
             result,
             publishResult,
             revision: record.revision,

@@ -1,3 +1,5 @@
+import { SessionTurnReasonMaxLengthV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+
 import type { ToolCall } from '../messages/index.js';
 import { defaultToolTitleCatalog } from './toolTitleCatalog.js';
 import { inferToolNameForRendering } from './toolNameInference.js';
@@ -20,4 +22,13 @@ export function resolveToolRowPresentation(tool: ToolCall, declinedApproval: Dec
             knownTitle: definition?.({ tool, metadata: null }),
             unknownTitle: defaultToolTitleTranslation('tools.common.unknownToolTitle') });
     return { title, statusKind: resolveToolStatusIndicatorKind(tool, declinedApproval) };
+}
+
+/** The first line of a failure reason, using the persisted Session Turn reason limit. */
+export function firstToolFailureLine(text: string): string {
+    const trimmed = text.trim();
+    const newline = trimmed.search(/[\r\n]/u);
+    const line = newline < 0 ? trimmed : trimmed.slice(0, newline).trimEnd();
+    if (line.length <= SessionTurnReasonMaxLengthV1) return line;
+    return line.slice(0, SessionTurnReasonMaxLengthV1).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
 }

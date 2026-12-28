@@ -35,7 +35,8 @@ export const SessionTurnInputIdV1Schema = lazyZodSchema(() => z.string().check(z
 const SessionTurnAgentIdV1Schema = AgentIdV1Schema;
 const SessionTurnAgentTurnIdV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(SessionIndexedIdentifierMaxLengthV1)));
 const SessionTurnObservedAtV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
-const SessionTurnReasonV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
+export const SessionTurnReasonMaxLengthV1 = 256;
+const SessionTurnReasonV1Schema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(SessionTurnReasonMaxLengthV1)));
 export const SessionTurnProviderCheckpointMaxJsonBytesV1 =
   AgentSessionProviderCheckpointMaxJsonBytesV1;
 export const SessionTurnProviderCheckpointV1Schema =

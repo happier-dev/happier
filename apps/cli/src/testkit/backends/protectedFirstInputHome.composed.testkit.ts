@@ -571,6 +571,12 @@ export async function createProtectedFirstInputHomeHarness() {
                     await publishPendingChanged();
                     return inputId;
                 },
+                async readTranscriptPage(query = new URLSearchParams()) {
+                    const response = await pendingApp.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/messages?${query}`,
+                        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                },
                 readTranscript: async () => decodeStoredSessionMessages(await db.sessionMessage.findMany({ where: { sessionId }, orderBy: { seq: 'asc' } })),
                 openTranscriptContent(content: unknown): unknown {
                     if (birthSession?.encryptionMode !== 'e2ee') return content;

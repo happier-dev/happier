@@ -1549,6 +1549,16 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         turn.hasVisibleOutput = true;
         emitBackendToolCall(message, turnId, turn);
         return;
+      case 'tool-progress': {
+        const origin = message.callLocalId ? emittedToolCalls.get(message.callLocalId) : undefined;
+        if (origin?.turnId !== turnId) return;
+        const progress = AgentRuntimeJsonValueV1Schema.safeParse(message.progress);
+        if (progress.success) {
+          publish({ kind: 'tool-progress', turnId, toolCallId: message.callId, progress: progress.data,
+            ...(origin.sidechainId ? { sidechainId: origin.sidechainId } : {}) });
+        }
+        return;
+      }
       case 'tool-result':
         turn.hasVisibleOutput = true;
         await emitBackendToolResult(message, turn);

@@ -36,6 +36,8 @@ import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/derive
 import { useTranscriptFindRow } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { sliceFindRanges } from '@/components/ui/text/FindHighlightedText';
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
+import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { applyLoadedToolOutput, detachedToolOutputStatusText, useDetachedToolOutput } from './useDetachedToolOutput';
 import { SessionActionConfirmationPromptCard } from '@/components/tools/shell/userActions/SessionActionConfirmationPromptCard';
 
 type ToolInlineBodyMode = 'card' | 'timeline';
@@ -103,7 +105,7 @@ export function ToolCodeViewWithClamp(props: Readonly<{
     );
 }
 
-export const ToolInlineBody = React.memo(function ToolInlineBody(props: {
+type ToolInlineBodyProps = {
     mode: ToolInlineBodyMode;
     tool: ToolCall;
     normalizedToolName: string;
@@ -119,6 +121,7 @@ export const ToolInlineBody = React.memo(function ToolInlineBody(props: {
         permissionDisabledReason?: TranscriptPermissionDisabledReason;
     };
     findBodyBlockId?: string;
+    readDetachedOutput?: boolean;
     errorDisplay?: ToolInlineErrorDisplay;
     detailLevel: 'summary' | 'full';
     executionRun?: ExecutionRunPromptResponseTarget;
@@ -126,7 +129,29 @@ export const ToolInlineBody = React.memo(function ToolInlineBody(props: {
     declinedApprovalShown?: boolean;
     sectionSpacing?: 'default' | 'compact';
     setHeaderActions: (node: React.ReactNode | null) => void;
-}) {
+};
+
+export const ToolInlineBody = React.memo(function ToolInlineBody(props: ToolInlineBodyProps) {
+    if (props.tool.toolOutputAvailability && (props.readDetachedOutput || props.findBodyBlockId)) {
+        return <DetachedInlineToolBody {...props} />;
+    }
+    return <ToolInlineBodyContent {...props} />;
+});
+
+function DetachedInlineToolBody(props: ToolInlineBodyProps) {
+    const source = useSessionTranscriptSource();
+    const output = useDetachedToolOutput(source, props.tool, props.readDetachedOutput === true);
+    const tool = React.useMemo(() => applyLoadedToolOutput(props.tool, output), [props.tool, output]);
+    const status = props.readDetachedOutput ? detachedToolOutputStatusText(output) : null;
+    return (
+        <>
+            <ToolInlineBodyContent {...props} tool={tool} />
+            {status ? <ToolSectionView title={t('tools.fullView.output')}><Text>{status}</Text></ToolSectionView> : null}
+        </>
+    );
+}
+
+function ToolInlineBodyContent(props: ToolInlineBodyProps) {
     const { tool, normalizedToolName } = props;
     // A Session can change Agent without changing identity, so the row's own
     // Agent — not the Session's current one — owns how this body renders.
@@ -351,4 +376,4 @@ export const ToolInlineBody = React.memo(function ToolInlineBody(props: {
             </ToolSectionSpacingProvider>
         </TextSelectabilityScope>
     );
-});
+}

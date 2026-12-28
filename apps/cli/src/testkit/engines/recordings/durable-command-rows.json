@@ -1,0 +1,265 @@
+{
+  "openCodeSuccess": [
+    {
+      "type": "session.tool.input.started",
+      "data": {
+        "sessionID": "$conversation",
+        "assistantMessageID": "$assistant",
+        "id": "toolu_001i0n39rm",
+        "name": "shell"
+      }
+    },
+    {
+      "type": "session.tool.called",
+      "data": {
+        "sessionID": "$conversation",
+        "assistantMessageID": "$assistant",
+        "id": "toolu_001i0n39rm",
+        "input": {
+          "command": "echo made > made.txt && cat made.txt",
+          "description": "Write a file"
+        },
+        "executed": false
+      }
+    },
+    {
+      "type": "session.tool.success",
+      "data": {
+        "sessionID": "$conversation",
+        "assistantMessageID": "$assistant",
+        "id": "toolu_001i0n39rm",
+        "content": [
+          {
+            "type": "text",
+            "text": "made\n"
+          }
+        ],
+        "metadata": {
+          "status": "completed",
+          "truncated": false,
+          "exit": 0
+        },
+        "executed": false
+      }
+    }
+  ],
+  "pi": [
+    {
+      "type": "tool_execution_start",
+      "toolCallId": "toolu_o7icpzue4c",
+      "toolName": "bash",
+      "args": {
+        "command": "echo made > made.txt && cat made.txt"
+      }
+    },
+    {
+      "type": "tool_execution_end",
+      "toolCallId": "toolu_o7icpzue4c",
+      "toolName": "bash",
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "made\n"
+          }
+        ],
+        "structuredContent": {
+          "output": "made\n",
+          "truncated": false,
+          "exit_code": 0,
+          "wall_time_seconds": 0
+        }
+      },
+      "isError": false,
+      "durationMs": 33
+    }
+  ],
+  "kilo": [
+    {
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "toolu_9cvyotjd94",
+        "title": "bash",
+        "kind": "execute",
+        "status": "pending",
+        "locations": [
+          {
+            "path": "$workspace"
+          }
+        ],
+        "rawInput": {
+          "cwd": "$workspace"
+        }
+      }
+    },
+    {
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "toolu_9cvyotjd94",
+        "status": "in_progress",
+        "kind": "execute",
+        "title": "echo made > made.txt && cat made.txt",
+        "locations": [
+          {
+            "path": "$workspace"
+          }
+        ],
+        "rawInput": {
+          "command": "echo made > made.txt && cat made.txt",
+          "description": "Write a file",
+          "cwd": "$workspace"
+        }
+      }
+    },
+    {
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "toolu_9cvyotjd94",
+        "status": "completed",
+        "title": "Write a file",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "made\n"
+            }
+          }
+        ],
+        "rawOutput": {
+          "output": "made\n",
+          "metadata": {
+            "output": "made\n",
+            "exit": 0,
+            "description": "Write a file",
+            "truncated": false,
+            "approval": {
+              "source": "manual"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "claude": [
+    {
+      "type": "assistant",
+      "message": {
+        "id": "msg_j87wlmw77f",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-opus-5-5",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_1xbx0xbxx4",
+            "name": "Bash",
+            "input": {
+              "command": "echo a > made.txt",
+              "description": "x"
+            }
+          }
+        ],
+        "stop_reason": null,
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 1000,
+          "cache_creation_input_tokens": 0,
+          "cache_read_input_tokens": 0,
+          "output_tokens": 1
+        },
+        "context_management": null
+      },
+      "parent_tool_use_id": null,
+      "uuid": "cdbd524e-425e-477c-b949-c48f99d4897b",
+      "session_id": "$conversation"
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "tool_use_id": "toolu_1xbx0xbxx4",
+            "type": "tool_result",
+            "content": "(Bash completed with no output)",
+            "is_error": false
+          }
+        ]
+      },
+      "parent_tool_use_id": null,
+      "uuid": "180694c5-8b99-4d23-b70d-01524782198b",
+      "tool_use_result": {
+        "stdout": "",
+        "stderr": "",
+        "interrupted": false,
+        "isImage": false,
+        "noOutputExpected": false
+      },
+      "session_id": "$conversation"
+    }
+  ],
+  "museFailure": [
+    {
+      "method": "item/started",
+      "params": {
+        "item": {
+          "itemId": "01a1bf89-3840-72d2-ae67-8b66a43da495",
+          "callId": "call_01a1bf89349273248ff4c3c06f761dfa",
+          "kind": "toolCall",
+          "revision": 1,
+          "tool": "bash",
+          "args": "{\"command\":\"printf NORMAL\",\"description\":\"Print NORMAL\"}",
+          "status": "inProgress"
+        }
+      }
+    },
+    {
+      "method": "item/completed",
+      "params": {
+        "item": {
+          "itemId": "01a1bf89-3840-72d2-ae67-8b66a43da495",
+          "callId": "call_01a1bf89349273248ff4c3c06f761dfa",
+          "kind": "toolCall",
+          "revision": 3,
+          "tool": "bash",
+          "args": "{\"command\":\"printf NORMAL\",\"description\":\"Print NORMAL\"}",
+          "status": "failed",
+          "failureReason": "process exited with status 1",
+          "visibleOutput": "{\n  \"chunk_id\": \"exec-1-1\",\n  \"command\": \"printf NORMAL\",\n  \"description\": \"Print NORMAL\",\n  \"exit_code\": 1,\n  \"terminal_status\": \"failed\",\n  \"terminal_reason\": \"process exited with status 1\",\n  \"output\": \"bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\\n\",\n  \"original_output_bytes\": 61,\n  \"original_output_tokens\": 16,\n  \"truncated\": false\n}"
+        }
+      }
+    }
+  ],
+  "museSuccess": [
+    {
+      "method": "item/started",
+      "params": {
+        "item": {
+          "itemId": "01a1bf89-80ff-76e1-984c-c2f22e0c6b68",
+          "callId": "call_01a1bf897ee472d7b5ee4e46a20d6042",
+          "kind": "toolCall",
+          "revision": 1,
+          "tool": "bash",
+          "args": "{\"command\":\"printf ALLOW > ../allow-marker\",\"description\":\"Write allow marker outside workspace\",\"sandbox_permissions\":\"require_escalated\"}",
+          "status": "inProgress"
+        }
+      }
+    },
+    {
+      "method": "item/completed",
+      "params": {
+        "item": {
+          "itemId": "01a1bf89-80ff-76e1-984c-c2f22e0c6b68",
+          "callId": "call_01a1bf897ee472d7b5ee4e46a20d6042",
+          "kind": "toolCall",
+          "revision": 3,
+          "tool": "bash",
+          "args": "{\"command\":\"printf ALLOW > ../allow-marker\",\"description\":\"Write allow marker outside workspace\",\"sandbox_permissions\":\"require_escalated\"}",
+          "status": "completed",
+          "visibleOutput": "{\n  \"chunk_id\": \"exec-2-1\",\n  \"command\": \"printf ALLOW > ../allow-marker\",\n  \"description\": \"Write allow marker outside workspace\",\n  \"exit_code\": 0,\n  \"terminal_status\": \"completed\",\n  \"output\": \"\",\n  \"original_output_bytes\": 0,\n  \"original_output_tokens\": 0,\n  \"truncated\": false\n}"
+        }
+      }
+    }
+  ]
+}

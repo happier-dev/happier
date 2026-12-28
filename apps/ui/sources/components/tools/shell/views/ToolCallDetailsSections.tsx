@@ -1,3 +1,4 @@
+import { detachedToolOutputStatusText } from './useDetachedToolOutput';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -25,6 +26,7 @@ import {
   resolveToolCallOutcome,
 } from '@/components/tools/shell/presentation/resolveToolCallOutcome';
 import { ToolError } from '@/components/tools/shell/presentation/ToolError';
+import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
 import { resolveToolErrorDetailsDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
 import { readAcpToolResultText } from '@/components/tools/shell/presentation/toolResultDisplayText';
 import type { DeclinedApprovalDisposition } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
@@ -134,6 +136,7 @@ const GenericToolCallDetailsSections = React.memo(
   function GenericToolCallDetailsSections(props: ToolCallDetailsSectionsProps) {
     const { tool } = props;
     const expiredOutput = tool.toolOutputAvailability?.status === 'expired' ? tool.toolOutputAvailability : null;
+    const retainedReason = expiredOutput && tool.name === 'Bash' ? resolveToolErrorSummary(tool) : null;
     const actionId = readHappierActionCallId(tool.name, tool.input);
     const args = React.useMemo(
       () =>
@@ -256,8 +259,9 @@ const GenericToolCallDetailsSections = React.memo(
 
         {expiredOutput ? (
           <ItemGroup title={t('tools.structuredResult.result')} testID="tool-details-result-expired">
+            {retainedReason ? <Item title={retainedReason} mode="info" showChevron={false} /> : null}
             <Item
-              title={t('tools.fullView.outputExpired', { days: expiredOutput.days })}
+              title={detachedToolOutputStatusText(expiredOutput) ?? undefined}
               mode="info"
               showChevron={false}
             />

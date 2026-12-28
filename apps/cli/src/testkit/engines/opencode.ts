@@ -625,12 +625,16 @@ export const withOpenCodeEngine = (
           if (reply !== 'once') throw new Error(`OpenCode replied to the recorded permission with ${reply}`);
         }
         const running = readTurn();
-        const recorded = fillRecording<{ type: string; properties: Row }>(frames, {
+        const recorded = fillRecording<{ type: string; properties: Row; data?: Row }>(frames, {
           conversation: running.sessionID, workspace: cwd, user: running.user.info.id, assistant: running.assistant.info.id,
           userPart: String(running.user.parts[0]?.id ?? ''), prompt: String(running.user.parts[0]?.text ?? ''),
         });
         const emit = () => {
-          for (const { type, properties } of recorded) {
+          for (const { type, properties, data } of recorded) {
+            if (v2 && data) {
+              running.server.emit(type, data);
+              continue;
+            }
             if (type === 'permission.asked') {
               recordedApproval = new Promise(resolve => answers.set(properties.id as string, { request: properties, reply: resolve }));
             } else if (type === 'message.updated') {
