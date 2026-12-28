@@ -6391,7 +6391,7 @@ class Sync {
                 });
             } catch (error) {
                 const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-                if (code === 'action-conflict' || code === 'not-found') {
+                if (code === 'action-conflict' || code === 'not-found' || code === 'already-sent') {
                     try {
                         await fetchAndApplyPendingMessagesV2({
                             sessionId, recipient, encryption, request, outboxScope,

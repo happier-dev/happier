@@ -139,6 +139,7 @@ describe('registered UI Pending recovery Action delivery', () => {
         { deliveryIntent: 'interrupt_and_send', outcome: 'updated' },
         { deliveryIntent: 'steer_now', outcome: 'delivering' },
         { deliveryIntent: 'interrupt_and_send', outcome: 'committed' },
+        { deliveryIntent: 'interrupt_and_send', outcome: 'already-sent' },
         { deliveryIntent: 'interrupt_and_send', outcome: 'removed' },
     ] as const)('answers $deliveryIntent on the exact Home when the Pending input is $outcome', async ({ deliveryIntent, outcome }) => {
         const serverIdentityId = 'srv_pending_recovery';
@@ -185,9 +186,12 @@ describe('registered UI Pending recovery Action delivery', () => {
                 localId: message.localId, content: { t: 'plain', v: message.rawRecord }, status: 'queued',
                 deliveryState: 'delivering', position: 1, createdAt: 1, updatedAt: 2,
             }] : [];
-            homes.answer(serverId, `PATCH ${path}`, outcome === 'delivering'
-                ? { status: 409, body: { error: 'action-conflict' } } : { status: 404, body: { error: 'not-found' } });
-            homes.answer(serverId, 'GET /v2/sessions/session/pending', { body: { pending: deliveryRow } });
+            const patchResponse = outcome === 'delivering' ? { status: 409, body: { error: 'action-conflict' } }
+                : outcome === 'already-sent' ? { status: 409, body: { error: 'already-sent' } }
+                : { status: 404, body: { error: 'not-found' } };
+            homes.answer(serverId, `PATCH ${path}`, patchResponse);
+            const pendingSnapshot = '/v2/sessions/session/pending?includeDiscarded=1&includeNativeAnswers=1';
+            homes.answer(serverId, `GET ${pendingSnapshot}`, { body: { pending: deliveryRow, pendingVersion: 2 } });
             const lookup = '/v2/sessions/session/messages/by-local-id/input';
             homes.answer(serverId, `GET ${lookup}`, outcome === 'committed'
                 ? { body: { message: { id: 'committed', seq: 1, localId: message.localId, createdAt: 1, updatedAt: 2,
@@ -204,7 +208,12 @@ describe('registered UI Pending recovery Action delivery', () => {
                 expect(Modal.confirm).not.toHaveBeenCalled();
             }
             expect(Modal.alert).toHaveBeenCalledTimes(outcome === 'removed' ? 1 : 0);
-            expect(homes.requestsFor(lookup)).toEqual(outcome === 'delivering' ? [] : [expect.objectContaining({ serverId })]);
+            if (outcome === 'already-sent') {
+                expect(homes.requestsFor(pendingSnapshot)).toMatchObject([{ serverId, method: 'GET' }]);
+                expect(storage.getState().sessionPending.session?.messages).toEqual([]);
+            }
+            expect(homes.requestsFor(lookup)).toEqual(outcome === 'delivering' || outcome === 'already-sent'
+                ? [] : [expect.objectContaining({ serverId })]);
         }
         expect(homes.requestsFor(path)).toMatchObject([{ serverId }]);
         expect(homes.requestsFor('/v1/actions/session.open')).toEqual([]);

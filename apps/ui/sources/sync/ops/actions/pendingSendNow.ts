@@ -48,17 +48,19 @@ export function createUiPendingSendNowAction(
             return { ok: false, errorCode: 'pending_message_not_loaded', error: 'pending_message_not_loaded',
                 ...(deliveryUnderway ? { details: deliveryObserved } : {}) };
         }
-        if (input.deliveryIntent === 'deliver_and_resume') return await deliverHeldOriginal(input, target);
         const owner = { serverId: account.serverId, accountLifetime: account.accountLifetime,
             ...(input.targetExecutionRunId ? { targetExecutionRunId: input.targetExecutionRunId } : {}) };
         let result: Awaited<ReturnType<typeof sync.sendPendingMessageNow>>;
         try {
+            if (input.deliveryIntent === 'deliver_and_resume') return await deliverHeldOriginal(input, target);
             result = await sync.sendPendingMessageNow(input.sessionId, {
                 localId, createdAt: target.createdAt, rawRecord: target.rawRecord, text: target.text,
                 displayText: target.displayText, deliveryIntent: input.deliveryIntent,
             }, owner);
         } catch (error) {
             const code = readRecord(error).code;
+            // The Home matched the exact retained input to a provider-accepted transcript entry.
+            if (code === 'already-sent') return { type: 'committed', persistence: 'transcript_committed' };
             if ((code === 'not-found' || code === 'action-conflict')
                 && await observeDeliveryAfterRefusal(async () => (await resolveInput()).target)) {
                 return { ok: false, errorCode: code, error: error instanceof Error ? error.message : code,
