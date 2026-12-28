@@ -94,6 +94,8 @@ describe('session file-store directory resolver', () => {
     const legacySessionDir = join(homeDir, 'legacy-sessions');
     const settingsSessionDir = join(homeDir, 'settings-sessions');
     const grantedAgentDir = join(homeDir, 'granted-agent');
+    const workspaceSettingsDir = join(cwd, product.configDirName);
+    const workspaceSessions = join(cwd, 'workspace-sessions');
     await mkdir(defaultAgentDir, { recursive: true });
     await mkdir(envAgentDir, { recursive: true });
     await mkdir(legacySessionDir, { recursive: true });
@@ -117,6 +119,18 @@ describe('session file-store directory resolver', () => {
       resolvedFrom: 'legacySessionDirEnv',
     });
 
+    await mkdir(workspaceSettingsDir, { recursive: true });
+    await writeFile(join(envAgentDir, 'settings.json'), JSON.stringify({ sessionDir: settingsSessionDir }));
+    await writeFile(join(workspaceSettingsDir, 'settings.json'), JSON.stringify({ sessionDir: 'workspace-sessions' }));
+    const selected = { product, homeDir, cwd, env: { GENERIC_FILE_AGENT_DIR: envAgentDir } };
+    const workspace = {
+      agentDir: await realpath(envAgentDir),
+      sessionsRoot: workspaceSessions,
+      resolvedFrom: 'settingsSessionDir',
+    };
+    await expect(resolver.resolveSessionFileStoreDirs(selected)).resolves.toMatchObject(workspace);
+    expect(resolver.resolveSessionFileStoreDirsSync(selected)).toMatchObject(workspace);
+
     await expect(resolver.resolveSessionFileStoreDirs({
       product,
       homeDir,
@@ -127,8 +141,8 @@ describe('session file-store directory resolver', () => {
       },
     })).resolves.toMatchObject({
       agentDir: await realpath(envAgentDir),
-      sessionsRoot: join(await realpath(envAgentDir), 'sessions'),
-      resolvedFrom: 'agentDirEnv',
+      sessionsRoot: await realpath(legacySessionDir),
+      resolvedFrom: 'legacySessionDirEnv',
     });
 
     await expect(resolver.resolveSessionFileStoreDirs({

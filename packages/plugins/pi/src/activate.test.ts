@@ -1354,7 +1354,7 @@ describe('activate', () => {
       agentDir: string;
       flatDir: string;
       write(dir: string, id: string, hour: number, cwd?: string): Promise<string>;
-      start(agentArgs: readonly string[], options?: Readonly<{ resume?: string; environment?: NodeJS.ProcessEnv }>): Promise<unknown>;
+      start(agentArgs: readonly string[], options?: Readonly<{ resume?: string; environment?: NodeJS.ProcessEnv; piAgentDir?: string }>): Promise<unknown>;
     }>) => Promise<void>): Promise<void> {
       const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-pi-continue-')));
       const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
@@ -1379,7 +1379,8 @@ describe('activate', () => {
             const result = await buildSessionOptions({
               isExplicitCliSubcommand: true,
               parsed: { agentArgs, directory: cwd, ...(options.resume ? { resume: options.resume } : {}) },
-              settings: {}, pluginSettings: {},
+              settings: {},
+              pluginSettings: options.piAgentDir ? { account: { piAgentDir: options.piAgentDir } } : {},
               environment: { HOME: root, PI_CODING_AGENT_DIR: agentDir, ...options.environment },
               startOrigin: 'terminal',
             });
@@ -1439,6 +1440,36 @@ describe('activate', () => {
           delete environment.PI_CODING_AGENT_SESSION_DIR;
         }
         await expect(start(['--continue'], { environment })).resolves.toEqual({ resume: 'here', startNotice: undefined });
+      });
+    });
+
+    it('continues from workspace settings with an alternate agent directory and an empty fallback', async () => {
+      await withPiFolders(async ({ cwd, agentDir, flatDir, write, start }) => {
+        await mkdir(join(agentDir, 'sessions'), { recursive: true });
+        await mkdir(join(cwd, '.pi'));
+        await writeFile(join(cwd, '.pi', 'settings.json'), JSON.stringify({ sessionDir: '../sessions with spaces' }));
+        await write(flatDir, 'older_here', 8);
+        await write(flatDir, 'latest_here', 10);
+        await write(flatDir, 'other_project', 12, `${cwd}-other`);
+        await expect(start(['--continue'])).resolves.toEqual({ resume: 'latest_here', startNotice: undefined });
+      });
+    });
+
+    it('uses the account-selected agent settings and lets an explicit session directory win', async () => {
+      await withPiFolders(async ({ cwd, agentDir, flatDir, write, start }) => {
+        const piAgentDir = join(cwd, 'account-agent');
+        const explicitDir = join(cwd, 'explicit-sessions');
+        await mkdir(piAgentDir);
+        await writeFile(join(piAgentDir, 'settings.json'), JSON.stringify({ sessionDir: flatDir }));
+        await write(folderOf(agentDir, cwd), 'ambient_agent', 14);
+        await write(folderOf(piAgentDir, cwd), 'fallback', 13);
+        await write(flatDir, 'account_agent', 10);
+        await write(explicitDir, 'explicit', 8);
+
+        await expect(start(['--continue'], { piAgentDir })).resolves.toEqual({ resume: 'account_agent', startNotice: undefined });
+        await expect(start(['--continue'], {
+          piAgentDir, environment: { PI_CODING_AGENT_SESSION_DIR: explicitDir },
+        })).resolves.toEqual({ resume: 'explicit', startNotice: undefined });
       });
     });
 

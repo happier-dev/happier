@@ -1114,11 +1114,7 @@ export async function findNewestPiSessionInFolder(params: Readonly<{
 }>): Promise<Readonly<{ directory: string; sessionId: string | null }>> {
   // Pi names the directory after its physical cwd; Windows keeps the path as it was given.
   const cwd = process.platform === 'win32' ? resolve(params.cwd) : canonicalizePathSync(params.cwd);
-  // Pi's session directory variable wins over its agent directory.
-  const env = params.env.PI_CODING_AGENT_SESSION_DIR
-    ? { ...params.env, PI_CODING_AGENT_DIR: undefined }
-    : params.env;
-  const source = resolvePiExternalSessionSource({ source: { kind: 'piAgentDir' }, env, cwd })!;
+  const source = resolvePiExternalSessionSource({ source: { kind: 'piAgentDir' }, env: params.env, cwd })!;
   const shared = usesCustomPiSessionRoot(source);
   const directory = shared ? source.sessionsRoot : join(source.sessionsRoot, formatPiSessionDirectoryForCwd(cwd));
   const entries = await readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
