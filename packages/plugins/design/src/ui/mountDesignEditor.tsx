@@ -211,7 +211,8 @@ export type DesignEditorMountInput = Readonly<{
   copyToRepo?: Readonly<{
     /** The checkout this Work was opened from; without one the person chooses. */
     checkout?: CopyRepoCheckout;
-    chooseCheckout(): Promise<CopyRepoCheckout | undefined>;
+    chooseCheckout(signal?: AbortSignal): Promise<CopyRepoCheckout | undefined>;
+    hasCheckout?(signal: AbortSignal): Promise<boolean>;
     onCopied(ref: DesignRepoRef): Promise<void>;
   }>;
   /** The host's pushed room for this work (`hostApi.watchPresence`); absent where the host does not offer it. */
@@ -2958,7 +2959,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             ...(canWrite() ? {
               onInsertImage: insertImage,
               importAssets: { signal: input.signal, executeAction: input.executeAction, onImport: insertLocalAssets },
-              ...(mediaCheckout ? { onImportRepoFolder: importRepoFolder } : {}),
+              ...(mediaCheckout ? { onImportRepoFolder: (path: string, mode: DesignSvgImportMode) => importRepoFolder(mediaCheckout, path, mode) }
+                : input.copyToRepo?.hasCheckout ? { chooseRepoFolderImport: chooseRepoFolderImport, hasRepoFolderCheckout: input.copyToRepo.hasCheckout } : {}),
               onInsertMediaSource: (item, target, workAssetId) => insertMediaSourceItem(item, target, { workAssetId }),
               insertSources,
               ...(artifact ? {
@@ -3246,9 +3248,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
-  async function importRepoFolder(path: string, svgMode: DesignSvgImportMode) {
-    if (!mediaCheckout || !editable() || !canWrite()) return false;
-    const source = { kind: 'repo-folder', workspaceId: mediaCheckout.workspaceId, machineId: mediaCheckout.machineId, path,
+  async function chooseRepoFolderImport(signal: AbortSignal) {
+    const checkout = await input.copyToRepo?.chooseCheckout(signal);
+    if (!checkout || signal.aborted) return;
+    return (path: string, mode: DesignSvgImportMode) => importRepoFolder(checkout, path, mode);
+  }
+
+  async function importRepoFolder(checkout: Pick<CopyRepoCheckout, 'workspaceId' | 'machineId'>, path: string, svgMode: DesignSvgImportMode) {
+    if (!editable() || !canWrite()) return false;
+    const source = { kind: 'repo-folder', workspaceId: checkout.workspaceId, machineId: checkout.machineId, path,
       ...(svgMode === 'keep-original' ? { svgMode } : {}) };
     let imported = false;
     let failure: { cause: unknown } | undefined;

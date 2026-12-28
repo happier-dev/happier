@@ -350,6 +350,8 @@ export type DesignCanvasEditorProps = Readonly<{
     onImport(items: DesignAssetImportSelection['items'], target: DesignLayerInsertTarget): Promise<readonly string[] | undefined>;
   }>;
   onImportRepoFolder?: (path: string, svgMode: DesignSvgImportMode) => Promise<boolean>;
+  chooseRepoFolderImport?: (signal: AbortSignal) => Promise<((path: string, svgMode: DesignSvgImportMode) => Promise<boolean>) | undefined>;
+  hasRepoFolderCheckout?: (signal: AbortSignal) => Promise<boolean>;
   onInsertMediaSource?: (
     item: DesignMediaSourceIntakeItem,
     target?: DesignLayerInsertTarget,
@@ -1898,8 +1900,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           return inserted;
         }} />
       </div> : null}
-      {props.onImportRepoFolder ? <DesignAssetImportForm onImport={props.onImportRepoFolder} onClose={closeAssetImport} />
-        : <button type="button" className="dce-btn ghost" onClick={closeAssetImport}>{say('plugins.design.ui.close', 'Close')}</button>}
+      <DesignAssetImportFolder onImport={props.onImportRepoFolder} chooseImport={props.chooseRepoFolderImport}
+        hasCheckout={props.hasRepoFolderCheckout} onClose={closeAssetImport} />
     </div>) : null;
   const libraryBehind = props.library?.behind.length ? props.library.behind : undefined;
 
@@ -2711,6 +2713,45 @@ function DesignZoomControl({ store, onFit, onActualSize, side = 'below' }: {
       <button type="button" className="dce-ib" aria-label={say('plugins.design.ui.zoomIn', 'Zoom in')} onClick={zoom(DESIGN_ZOOM_STEP)}><DesignIcon name="plus" /></button>
     </div>
   );
+}
+
+function DesignAssetImportFolder({ onImport, chooseImport, hasCheckout, onClose }: Readonly<{
+  onImport?: DesignCanvasEditorProps['onImportRepoFolder'];
+  chooseImport?: DesignCanvasEditorProps['chooseRepoFolderImport'];
+  hasCheckout?: DesignCanvasEditorProps['hasRepoFolderCheckout'];
+  onClose(): void;
+}>) {
+  const [available, setAvailable] = useState(false);
+  const [chosenImport, setChosenImport] = useState<typeof onImport>();
+  const [choosing, setChoosing] = useState(false);
+  const [error, setError] = useState<string>();
+  const lifetime = useRef<AbortController>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    void hasCheckout?.(controller.signal).then(result => {
+      if (!controller.signal.aborted) setAvailable(result);
+    }, () => {});
+    return () => controller.abort();
+  }, [hasCheckout]);
+  const importer = onImport ?? chosenImport;
+  if (importer) return <DesignAssetImportForm onImport={importer} onClose={onClose} />;
+  return <div className="dce-libsave-body">
+    {available && chooseImport ? <p className="dce-lbl">{say('plugins.design.ui.repoFolder', 'Repo folder')}</p> : null}
+    {error ? <p role="alert">{error}</p> : null}
+    {available && chooseImport ? <button type="button" className="dce-btn secondary" disabled={choosing} onClick={() => {
+      const signal = lifetime.current?.signal;
+      if (!signal || signal.aborted) return;
+      setChoosing(true);
+      setError(undefined);
+      void chooseImport(signal).then(importFolder => {
+        if (!signal.aborted && importFolder) setChosenImport(() => importFolder);
+      }, reason => {
+        if (!signal.aborted) setError(errorMessage(reason, say('plugins.design.ui.theRepoFolderCouldNot', 'The repo folder could not be imported.')));
+      }).finally(() => { if (!signal.aborted) setChoosing(false); });
+    }}>{say('plugins.design.ui.chooseCheckout', 'Choose checkout')}</button> : null}
+    <button type="button" className="dce-btn ghost" onClick={onClose}>{say('plugins.design.ui.close', 'Close')}</button>
+  </div>;
 }
 
 function DesignAssetImportForm({ onImport, onClose }: Readonly<{

@@ -9,7 +9,7 @@ import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginErr
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, DiscussionListResultV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema, hasResourceAccessLevelV1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginUiActionOperationHostReadResultV1ProtocolSchema, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { ProjectPagesListOutputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectSourceV1Schema, readProjectDesignSystemAttachmentV1 } from '@happier-dev/plugin-sdk/actions';
+import { ProjectsListOutputV1Schema, ProjectPagesListOutputV1Schema, PROJECT_SOURCE_READ_ACTION_ID_V1, ProjectSourceV1Schema, readProjectDesignSystemAttachmentV1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { designBrowserMedia } from '../render/designBrowserMedia.js';
@@ -794,9 +794,12 @@ export async function mountDesignPage(context: RenderContext) {
                     } : {}),
                     copyToRepo: {
                         ...(studioProject?.checkout?.serverId === serverId ? { checkout: studioProject.checkout } : {}),
-                        chooseCheckout: async () => {
+                        hasCheckout: async (chooserSignal: AbortSignal) =>
+                            ProjectsListOutputV1Schema.parse(await executeAction('projects.list', { serverId, includeUnlisted: true },
+                                { signal: chooserSignal })).items.some(item => item.machineId !== undefined),
+                        chooseCheckout: async (chooserSignal = signal) => {
                             const selected = await hostApi.selectActionInput({ hostAction: { action: 'externalActionTarget', projection: 'projectCheckout' },
-                                projectQuery: { kind: 'saved' } }, options);
+                                projectQuery: { kind: 'saved' } }, { signal: chooserSignal });
                             return selected.kind === 'projectCheckout' ? selected.checkout : undefined;
                         },
                         onCopied: (ref: DesignRepoRef) => openRepoLocation(ref, designStudioWorkPath(artifactId)),

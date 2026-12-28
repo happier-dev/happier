@@ -3903,3 +3903,31 @@ it('saves separately attributed imported collections as separate Asset Packs', a
   expect(packs.map(pack => pack.credit.text)).toEqual(['First', 'Second']);
   expect(packs.map(pack => pack.items.length)).toEqual([1, 1]);
 });
+
+it.each([1440, 390])('imports a repository folder into a Home Design at %ipx after choosing a checkout', async width => {
+  const checkout = { serverId: 'home', workspaceId: 'chosen-workspace', machineId: 'chosen-machine', rootPath: '/work/chosen' };
+  const selectActionInput = vi.fn<PluginUiHostApi['selectActionInput']>()
+    .mockResolvedValueOnce({ kind: 'cancelled' })
+    .mockResolvedValueOnce({ kind: 'projectCheckout', checkout });
+  const studio = await mountStudio({ subPath: 'work/scratch', width, selectActionInput, projects: [{
+    serverId: 'home', rootPath: checkout.rootPath, label: 'Design', machineId: checkout.machineId, workspaceAddress: checkout,
+    projectKey: { serverId: 'home', id: checkout.workspaceId }, project: { serverId: 'home', projectKey: 'design' }, hidden: false, pinned: false, listed: true, reachable: true, worktrees: [],
+  }], async workAction(id) {
+    if (id === DESIGN_ACTION_IDS.assetsImportRepoFolder) {
+      return { artifactId: 'scratch', revision: { headerVersion: 2, bodyVersion: 2 }, assetIds: ['imported-picture'] };
+    }
+    throw new Error(id);
+  } });
+  const uploads = await openInsertPanel(studio.root, 'uploads');
+  await act(async () => insertChoice(uploads, 'Import assets…').click());
+  await act(async () => button(studio.root, 'Choose checkout').click());
+  expect(studio.root.querySelector('input[type="file"][aria-label="Import assets"]')).toBeTruthy();
+  expect(studio.root.querySelector('form[aria-label="Import assets"]')).toBeNull();
+  await act(async () => button(studio.root, 'Choose checkout').click());
+  const form = studio.root.querySelector<HTMLFormElement>('form[aria-label="Import assets"]')!;
+  form.querySelector<HTMLInputElement>('input')!.value = 'brand/icons';
+  await act(async () => button(form, 'Import').click());
+  expect(studio.executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.assetsImportRepoFolder,
+    expect.objectContaining({ artifactId: 'scratch', source: { kind: 'repo-folder',
+      workspaceId: checkout.workspaceId, machineId: checkout.machineId, path: 'brand/icons' } }), expect.anything());
+});
