@@ -141,6 +141,33 @@ describe('webTranscriptKeyboardOwner', () => {
         for (const unregister of unregisters) unregister();
     });
 
+    it('scrolls the transcript that was clicked when the click focuses the pane around it', () => {
+        const pane = document.createElement('section');
+        pane.tabIndex = -1;
+        const control = document.createElement('button');
+        const scrollers = [document.createElement('div'), document.createElement('div')];
+        pane.append(control, ...scrollers);
+        document.body.append(pane);
+        const inputs = scrollers.map(() => vi.fn());
+        const unregisters = scrollers.map((scroller, index) => registerWebTranscriptKeyboardOwner({
+            document,
+            onViewportKeyboardInput: inputs[index]!,
+            resolveScroller: () => scroller,
+        }));
+
+        scrollers[1]!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        pane.focus();
+        pane.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'PageUp' }));
+        expect(inputs.map((input) => input.mock.calls)).toEqual([[], [['toward-start']]]);
+        expect(document.activeElement).toBe(scrollers[1]);
+
+        control.focus();
+        control.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: ' ' }));
+        expect(inputs[1]).toHaveBeenCalledTimes(1);
+        expect(document.activeElement).toBe(control);
+        for (const unregister of unregisters) unregister();
+    });
+
     it('returns focus only to the exact mounted, registered transcript scroller', () => {
         const scroller = document.createElement('div');
         const unrelatedScroller = document.createElement('div');
