@@ -38,10 +38,10 @@ it('observes requester Follow only for receiver changes, reconnect and matching 
     if (path === '/v2/account/session-follow-preferences') return { status: 200,
       data: { assigned: false, direct: false, team: false, group: false } };
     if (path.endsWith('/follows/sessions')) {
+      expect(options?.params).toMatchObject({ projection: 'recovery' });
       await beforeSourceList?.();
       return { status: 200, data: { sources: runAttached ? [{
-        source: runSource, destinationSessionId, relation: 'follower', policy: { preset: 'quiet' },
-        deliveryState: 'eligible', sourceAvailability: 'available', hasPendingUpdates: true,
+        source: runSource, deliveryState: 'eligible',
       }] : [] } };
     }
     throw new Error(`Unexpected GET ${path}`);
