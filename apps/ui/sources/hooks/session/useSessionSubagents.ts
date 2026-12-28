@@ -48,7 +48,6 @@ export function useSessionSubagents(params: Readonly<{
     serverId?: string | null;
     session: Session | null;
     messages: readonly Message[];
-    executionRunRosterEnabled?: boolean;
     externalSessionRuntime?: UseExternalSessionRuntimeResult;
 }>): Readonly<{
     subagents: readonly SessionSubagent[];
@@ -88,7 +87,7 @@ export function useSessionSubagents(params: Readonly<{
     const executionRunRoster = {
         sessionId: normalizedSessionId,
         serverId: sessionServerId,
-        enabled: params.executionRunRosterEnabled !== false && executionRunPollingEnabled
+        enabled: executionRunPollingEnabled
             && params.session !== null && params.session.metadataProjection !== 'displayOnly',
     };
     const runningExecutionRuns = useSessionRunningExecutionRuns({ ...executionRunRoster, refreshKey: executionRunPollingRefreshKey });

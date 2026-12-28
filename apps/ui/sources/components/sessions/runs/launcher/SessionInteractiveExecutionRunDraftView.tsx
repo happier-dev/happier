@@ -1321,7 +1321,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 ...(choice.setup ? presentMachineAgentSetupListRow(choice.setup) : {}),
                 ...(intent !== 'review' && selectedChoice?.targetKey === choice.targetKey
                     && (draftModelSelection || options.inheritedDraftSelection || teamCredential.selected)
-                    ? { subtitle: exactModelPresentation.subtitle } : {}),
+                    ? { subtitle: (draftModelSelection ? null : resolveInheritedModelLabel(options.inheritedDraftSelection))
+                        ?? exactModelPresentation.subtitle } : {}),
                 ...(setup ? {} : { onSelect: () => selectBackend(choice.targetKey) }),
             };
         })] } }],
@@ -1332,7 +1333,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             testIDPrefix: 'run-start', choose: chooseContextualWorkspace },
     }), [accountLifetime, checkingCapabilities, reviewInventory.status, choosingReviewWorkspace, crewRow, crewRowId, draftModelSelection, editable, exactModelPresentation.subtitle, intent, machine.name, reviewMachines,
         options.backendChoices, options.inheritedDraftSelection, options.selectedBackendTargetKeys, selectBackend, machineId,
-        selectedChoice?.targetKey, serverId, session, reviewInheritedModel, setActionInput, teamCredential.selected, whereTarget, workspace, chooseContextualWorkspace]);
+        selectedChoice?.targetKey, serverId, session, reviewInheritedModel, resolveInheritedModelLabel, setActionInput, teamCredential.selected, whereTarget, workspace, chooseContextualWorkspace]);
     const contextualComposer = useContextualStartComposer(contextualSource,
         choosingReviewWorkspace ? RUN_GLOBAL_REVIEW_ADMISSIBLE
             : props.sessionId === null && !props.comparisonReview ? RUN_DETACHED_ADMISSIBLE : RUN_SESSION_ADMISSIBLE);

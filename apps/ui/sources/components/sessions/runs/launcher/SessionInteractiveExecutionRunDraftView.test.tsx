@@ -3449,6 +3449,27 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(outboundText()).toContain('Why did this fail?');
         expect(emittedStarts[0]).toMatchObject({ launchOrigin: { discussionId: 'discussion_1', draftCorrelationId: 'selection_1' } });
     });
+    it('reads the selected messages as text on the card while the Agent keeps their Markdown', async () => {
+        const selection = '**You:**\n\nWhich **marker** is first?\n\n**Sam:**\n\nThe one in `kiwi_seven`';
+        await mount({ initialText: selection, launchOrigin: { kind: 'discussion', serverId: 'server-a', discussionId: 'discussion_1', messageIds: ['message_1', 'message_2'], draftCorrelationId: 'selection_1' } });
+        const card = screen.findHostByTestId('execution-run-draft-context-chip')!.findAll(node => typeof node.type === 'string')
+            .flatMap(node => node.children.filter(child => typeof child === 'string'));
+        expect(card).toContain('You:\nWhich marker is first?\nSam:\nThe one in kiwi_seven');
+        await send('Why?');
+        expect(outboundText()).toContain(JSON.stringify(selection).slice(1, -1));
+    });
+    it.each([['House model', [{ id: 'house-model', name: 'House model' }]], ['house-model', []]] as const)(
+        'names the Session model an Agent has not listed yet as %s, not as unavailable', async (label, availableModels) => {
+        getStorage().setState(state => ({ sessions: { ...state.sessions, session_1: { ...state.sessions.session_1!, metadata: {
+            ...state.sessions.session_1!.metadata!, flavor: 'codex',
+            sessionAppliedModelV1: { v: 1, provider: 'codex', modelId: 'house-model', updatedAt: 1 },
+            sessionModelsV1: { v: 1 as const, agentId: 'codex', updatedAt: 1, currentModelId: 'house-model', availableModels: [...availableModels] },
+        } } } }));
+        await mount();
+        await showAgentChoices();
+        await waitFor(() => expect(selectedAgentIds()).toContain(agentRows().find(option => option.testID === 'contextual-start-agent:codex')?.id));
+        expect(agentRows().find(option => option.testID === 'contextual-start-agent:codex')?.subtitle).toBe(label);
+    });
     it('titles the new Run by the captured question', async () => {
         const opened = vi.fn();
         await mount({ onRunStarted: opened });

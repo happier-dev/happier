@@ -552,6 +552,8 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
     declarationContext: ProviderDeclarationContext;
     nativeModels: readonly SessionNativeModelOption[];
     providerGroups: readonly SessionModelProjectionGroup[];
+    /** The Agent has not listed its models yet, so a chosen one missing from them is not unavailable. */
+    nativeCatalogPending?: boolean;
     hiddenNativeModelKeys: ReadonlySet<string>;
     providerProjectionAuthoritative: boolean;
     /** The projection's read failed, rather than not having answered yet. */
@@ -594,6 +596,7 @@ export function buildSessionModelSelectedTriggerPresentation(input: Readonly<{
         agentTargetKey: input.agentTargetKey,
         declarationContext: input.declarationContext,
         nativeModels,
+        nativeCatalogPending: input.nativeCatalogPending,
         providerGroups,
         hiddenNativeModelKeys: input.hiddenNativeModelKeys,
         providerProjectionAuthoritative: input.providerProjectionAuthoritative,

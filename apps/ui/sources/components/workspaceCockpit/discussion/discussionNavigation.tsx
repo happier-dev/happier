@@ -29,6 +29,8 @@ export function useDiscussionNavigation(input: Readonly<{
     phone: boolean;
     items: readonly DetailNavigationItem[];
     surface: DiscussionMobileSurface;
+    /** On a phone Details lies over the page, so no page counts as the one on screen and choosing it again returns to it. */
+    detailsCoverPage: boolean;
     sideVisible: boolean;
     activeCompanionId?: string;
     onSelect: (item: DetailNavigationItem) => void;
@@ -51,9 +53,9 @@ export function useDiscussionNavigation(input: Readonly<{
         selectPage: select,
         companion: { items: companions, activeId: sideId, select, close: () => input.setVisible('side', false) },
         columnState: column => ({
-            visible: column === 'main' ? !input.phone || input.surface === 'chat'
+            visible: column === 'main' ? !input.detailsCoverPage && (!input.phone || input.surface === 'chat')
                 : input.phone ? input.surface !== 'chat' : input.sideVisible,
-            activeTab: column === 'main' ? input.phone && input.surface !== 'chat' ? undefined : 'chat' : sideId ?? undefined,
+            activeTab: column === 'main' ? input.detailsCoverPage || (input.phone && input.surface !== 'chat') ? undefined : 'chat' : sideId ?? undefined,
             setVisible: visible => input.setVisible(column, visible),
         }),
         phoneChrome: execute => {

@@ -674,17 +674,17 @@ type ProposalDocObservation = Readonly<{ client: ArtifactActionsClient; read: Ad
  * re-published a fresh source on every render of a Session-anchored Discussion).
  */
 const DiscussionSourceObserver = React.memo(function DiscussionSourceObserver(props: Readonly<{ scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime; address: SessionAddress;
-    executionRunRosterEnabled: boolean; onChange: (source: DiscussionSource | null) => void }>) {
+    onChange: (source: DiscussionSource | null) => void }>) {
     // A cold anchor is not a denied source. The shared scoped owner acquires and retains
     // current metadata without reading messages or borrowing another Home/Account's Session.
     const shellSession = useSessionViewShellSession(props.address.sessionId, props.address.serverId);
     const { session, contentPending } = useSessionAwareness(props.address.sessionId, props.address.serverId, shellSession ?? undefined,
         { accountLifetime: props.accountLifetime });
-    // Historical Runs cannot make a backend launchable. The roster below owns Discussion demand.
+    // Historical Runs cannot make a backend launchable. No message says that a conversation was started from it,
+    // so only the Session's own roster below can.
     const { canLaunchExecutionRuns } = useSessionExecutionRunLaunchability(props.address.sessionId, session, props.address.serverId,
         { observeRunHistory: false });
-    const { subagents, readExecutionRunEntry } = useSessionAgentActivityRoster({ sessionId: props.address.sessionId, serverId: props.address.serverId,
-        executionRunRosterEnabled: props.executionRunRosterEnabled });
+    const { subagents, readExecutionRunEntry } = useSessionAgentActivityRoster({ sessionId: props.address.sessionId, serverId: props.address.serverId });
     const activity = React.useMemo(() => ({ subagents, readExecutionRunEntry }), [readExecutionRunEntry, subagents]);
     const canSendToSession = session != null && !isSessionWriteKnownDenied(session);
     React.useEffect(() => {
@@ -737,7 +737,7 @@ export function DiscussionDetailsContentView(props: DiscussionSurfaceProps & Rea
         && observedSource.address.sessionId === sourceAddress.sessionId ? observedSource : null;
     return <>
         {props.active && sourceAddress ? <DiscussionSourceObserver scope={props.scope} accountLifetime={props.accountLifetime} address={sourceAddress}
-            executionRunRosterEnabled={runDataDemanded} onChange={setObservedSource} /> : null}
+            onChange={setObservedSource} /> : null}
         <DiscussionContent {...props} repository={repository} snapshot={snapshot} source={source} attachmentReader={attachmentReader}
             pane={pane} railHosted={railHosted} detailsPresented={detailsOpen || phoneDetailsPresented}
             runDataDemanded={runDataDemanded} phoneDetailsPresented={phoneDetailsPresented} />

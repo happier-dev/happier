@@ -987,7 +987,7 @@ it('settles only the uploaded files when an unconfirmed Discussion send is retri
     }
 });
 
-it.each(['linked message', 'summary round', 'open details', 'open phone details'] as const)('loads Discussion Runs only on demand (%s)', async demand => {
+it.each(['linked message', 'summary round', 'open details', 'open phone details'] as const)('loads Workflow Runs only on demand and one Session Run list (%s)', async demand => {
     const sessionId = 'run-source-session';
     const attachedRunRead = vi.fn();
     const { socketRpcCodec } = await import('@happier-dev/sync-client');
@@ -1064,7 +1064,9 @@ it.each(['linked message', 'summary round', 'open details', 'open phone details'
         if (demand === 'open details' || demand === 'open phone details') {
             expect([homes.requestsFor(workflowPath).length, homes.requestsFor(executionPath).length]).toEqual([0, 0]);
             expect(homes.requestsFor(settingsPath)).toHaveLength(0);
-            expect(attachedRunRead).not.toHaveBeenCalled();
+            // The Session's own Run list is the only record of a conversation started from a message.
+            await vi.waitFor(() => expect(attachedRunRead).toHaveBeenCalledTimes(1));
+            expect(homes.requestsFor(workflowPath)).toHaveLength(0);
             await act(async () => {
                 if (demand === 'open phone details') openPhoneDetails();
                 else paneRef.current!.openRight({ tabId: 'discussionDetails' });
@@ -1080,7 +1082,7 @@ it.each(['linked message', 'summary round', 'open details', 'open phone details'
     } finally { await screen.unmount(); }
 });
 
-it.each(['standalone', 'embedded'] as const)('opens a linked Run in the visible %s Discussion details', async surface => {
+it.each(['standalone', 'embedded', 'phone'] as const)('opens a finished conversation from its message in the visible %s Discussion details', async surface => {
     const { socketRpcCodec } = await import('@happier-dev/sync-client');
     const { ExecutionRunPublicStateSchema } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
     const { createPlainV2SessionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
@@ -1091,6 +1093,15 @@ it.each(['standalone', 'embedded'] as const)('opens a linked Run in the visible 
     const { createSessionDiscussionDetailsTab } = await import('@/components/sessions/panes/details/sessionDetailsTabBuilders');
     const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
     const { storage } = await import('@/sync/domains/state/storage');
+    const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
+    const { Dimensions } = await import('react-native');
+    let command: ReturnType<typeof useKeyboardCommand>;
+    let detailsOpen: boolean | undefined;
+    function PhoneControls() {
+        command = useKeyboardCommand();
+        detailsOpen = useAppPaneScope('discussion:committed-thread').scopeState?.details.isOpen;
+        return null;
+    }
     const sessionId = `linked-run-source-${surface}`;
     const discussionId = 'committed-thread';
     const runId = 'linked-run';
@@ -1112,8 +1123,6 @@ it.each(['standalone', 'embedded'] as const)('opens a linked Run in the visible 
     expect((await client.create({ creationLocalId: 'linked-run', messageLocalId: 'linked-root', title: 'Review receipt',
         content: { v: 1, parts: [{ t: 'text', text: 'Is the receipt accurate?' }] } })).kind).toBe('succeeded');
     fixture.stored()!.discussion.anchor = { kind: 'session', sessionId };
-    fixture.stored()!.discussion.roundOutcomeV1 = { runId: 'round', pattern: 'fresh_opinions',
-        answerCount: 0, synthesized: false, settled: false };
     run = ExecutionRunPublicStateSchema.parse({
         runId, callId: 'linked-call', sidechainId: 'linked-call', intent: 'delegate',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
@@ -1137,20 +1146,47 @@ it.each(['standalone', 'embedded'] as const)('opens a linked Run in the visible 
         }, [openDetailsTab]);
         return <SessionDetailsPanel sessionId={sessionId} routeServerId={serverId} scopeId={scopeId} />;
     }
-    const screen = await renderScreen(<AppPaneProvider>{surface === 'embedded' ? <EmbeddedDiscussion /> :
-        <DiscussionPaneHost discussionId={discussionId} scope={scope}
-            main={<DiscussionDetailsView target={target} active standaloneSurface />} />}</AppPaneProvider>);
+    const page = <DiscussionPaneHost discussionId={discussionId} scope={scope} phoneSurface={surface === 'phone' ? 'chat' : null}
+        paneEnabled={surface !== 'phone'} main={<DiscussionDetailsView target={target} active standaloneSurface />} />;
+    const dimensions = surface === 'phone'
+        ? vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 }) : null;
+    if (surface === 'phone') vi.stubGlobal('window', new EventTarget());
+    const screen = await renderScreen(<AppPaneProvider>{surface === 'embedded' ? <EmbeddedDiscussion /> : surface === 'phone'
+        ? <KeyboardShortcutProvider handlers={{}}><PresentedDetailNavigationProvider><PhoneControls />
+            <SurfaceStateSizeProvider size="phone">{page}</SurfaceStateSizeProvider>
+        </PresentedDetailNavigationProvider></KeyboardShortcutProvider> : page}</AppPaneProvider>);
     try {
         const activity = `session-discussion-agent-activity:${runId}`;
         await vi.waitFor(() => expect(screen.findByTestId(activity)).not.toBeNull());
         expect(screen.getTextContent()).not.toContain(answer);
-        await screen.pressByTestIdAsync(activity);
-        await vi.waitFor(() => {
-            const runTab = screen.findAllByType(DetailsSurfaceHost).find(node => node.props.tab.key === `execution-run:${runId}`);
-            expect(runTab?.props).toMatchObject({ active: true, tab: { resource: { runId, sessionId } } });
-            expect(screen.getTextContent()).toContain(answer);
-        });
-    } finally { await screen.unmount(); }
+        const open = async () => {
+            await screen.pressByTestIdAsync(activity);
+            await vi.waitFor(() => {
+                const runTab = screen.findAllByType(DetailsSurfaceHost).find(node => node.props.tab.key === `execution-run:${runId}`);
+                expect(runTab?.props).toMatchObject({ active: true, tab: { resource: { runId, sessionId } } });
+                expect(screen.getTextContent()).toContain(answer);
+            });
+        };
+        await open();
+        if (surface === 'phone') {
+            // The conversation covers the page: Back leads to the message it was started from, and so does Chat.
+            // The covering page stays mounted for its exit motion, which this renderer never finishes; the pane says it closed.
+            expect(detailsOpen).toBe(true);
+            const returned = () => vi.waitFor(() => {
+                expect(detailsOpen).toBe(false);
+                expect(screen.findByTestId(activity)).not.toBeNull();
+            });
+            await screen.pressByTestIdAsync('discussion-details-back');
+            await returned();
+            await open();
+            await act(async () => { expect(command('session.panel.chat.open')).toBe(true); });
+            await returned();
+        }
+    } finally {
+        await screen.unmount();
+        dimensions?.mockRestore();
+        vi.unstubAllGlobals();
+    }
 });
 
 it('loads one-round Debate facts for Agent returns on a cold Discussion and folds around the digest', async () => {

@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
 import { Modal } from '@/modal';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveDiscussionNavigationCustomizer } from '@/components/workspaceCockpit/discussion/discussionNavigationCustomizer';
@@ -14,6 +15,12 @@ import { useMountedScopeActionCommand } from '@/components/approvals/useMountedS
 import { sessionPanelKeyboardCommands } from '@/keyboard/commands';
 import { useRightSidebarKeyboardCommands } from '@/components/appShell/rightSidebar/useRightSidebarKeyboardCommands';
 import { DetailsSplitWorkspace } from '@/components/appShell/panes/details/workspace/DetailsSplitWorkspace';
+import { DETAILS_TAB_STRIP_METRICS } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
+import { PhoneDetailsStartContext } from '@/components/appShell/panes/details/PhoneDetailsStartSheet';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { Icon } from '@/components/ui/icons/Icon';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { t } from '@/text';
 import { DetailsSurfaceHost } from '@/components/appShell/panes/details/surfaces/DetailsSurfaceHost';
 import { createDetailsSurfacePaneCallbacks } from '@/components/appShell/panes/details/surfaces/detailsSurfaceRegistry';
 import { createWorkflowDetailsSurfaceRenderers } from '@/components/workflows/run/WorkflowStartDetails';
@@ -35,7 +42,7 @@ import { DiscussionNavigationContext, DISCUSSION_DESKTOP_NAVIGATION_ADDRESS, dis
     useDiscussionNavigation, selectDiscussionNavigationItem,
 } from '@/components/workspaceCockpit/discussion/discussionNavigation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { SurfaceStateSizeProvider, useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { SidePaneBodyProvider } from '@/components/ui/lists/listPresentation';
 import { PluginSurfaceFocusEligibilityProvider, useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
@@ -88,7 +95,18 @@ function DiscussionDetailsPane(props: Readonly<{ scopeId: string; serverId?: str
         openTab: pane.openDetailsTab, closeTab: pane.closeDetailsTab, replaceTab: pane.replaceDetailsTab,
         pinTab: pane.pinDetailsTab, unpinTab: pane.unpinDetailsTab,
     }), [pane.openDetailsTab, pane.closeDetailsTab, pane.replaceDetailsTab, pane.pinDetailsTab, pane.unpinDetailsTab]);
+    // On a phone Details covers the whole page, its header too, so its strip carries Back as a Session's does.
+    // A Start in its own sheet keeps the sheet's way out.
+    const inStartSheet = React.useContext(PhoneDetailsStartContext) !== null;
+    const phone = useSurfaceStateSize() === 'phone' && !inStartSheet;
+    const insets = useChromeSafeAreaInsets();
+    const { theme } = useUnistyles();
+    const renderBack = React.useCallback(() => <IconButton variant="plain" size={DETAILS_TAB_STRIP_METRICS.actionSizePx}
+        testID="discussion-details-back" accessibilityLabel={t('common.back')} onPress={pane.closeDetails}
+        icon={<Icon name={Platform.OS === 'ios' ? 'caret-left' : 'arrow-left'} size={24} color={theme.colors.chrome.header.foreground} />} />,
+    [pane.closeDetails, theme.colors.chrome.header.foreground]);
     return <DetailsSplitWorkspace pane={detailsPaneApi} closeLastTab={pane.closeDetails}
+        paddingTop={phone ? insets.top : undefined} renderHeaderLeadingActions={phone ? renderBack : null}
         renderTabContent={(tab, presentation) => <DetailsSurfaceHost paneScopeId={props.scopeId} tab={tab} active={presentation.active}
             scope={DISCUSSION_DETAILS_SCOPE} region="details" renderers={renderers} callbacks={callbacks} />} />;
 }
@@ -102,6 +120,9 @@ const selectDiscussionRightPaneState = (scope: Readonly<{ right: Readonly<{ isOp
 
 const selectDiscussionRightOpenAndTab = (scope: Readonly<{ right: Readonly<{ isOpen: boolean; activeTabId: string | null }> }> | null) =>
     scope ? { isOpen: scope.right.isOpen, activeTabId: scope.right.activeTabId } : null;
+
+const selectDetailsOpen = (scope: Readonly<{ details: Readonly<{ isOpen: boolean }> }> | null) => scope?.details.isOpen === true;
+const selectNoDetailsCover = () => false;
 
 function useDiscussionRightSidebarSelection(scopeId: string) {
     const pane = useAppPaneScope(scopeId, selectDiscussionRightPaneState);
@@ -194,14 +215,17 @@ export function DiscussionPaneHost(props: Readonly<{
     const items = useDetailNavigationItems({ scope: 'discussion' });
     const surface = props.phoneSurface ?? 'chat';
     const phone = props.phoneSurface != null;
+    const detailsCoverPage = useAppPaneScope(scopeId, phone ? selectDetailsOpen : selectNoDetailsCover).scopeState === true;
     const select = React.useCallback((item: DetailNavigationItem) => {
         if (phone) {
             const next = discussionSurfaceForItem(item);
-            if (next) props.onSurfaceChange?.(next);
+            if (!next) return;
+            pane.closeDetails();
+            props.onSurfaceChange?.(next);
         } else if (item.navigation.kind === 'companion') pane.openRight({ tabId: item.navigation.companion });
-    }, [phone, props.onSurfaceChange, pane.openRight]);
+    }, [phone, props.onSurfaceChange, pane.closeDetails, pane.openRight]);
     const navigation = useDiscussionNavigation({ discussionId: props.discussionId ?? '', scope: props.scope ?? null,
-        phone, items, surface,
+        phone, items, surface, detailsCoverPage,
         sideVisible: pane.scopeState?.isOpen === true, activeCompanionId: pane.scopeState?.activeTabId ?? undefined,
         onSelect: select, setVisible: (column, visible) => {
             if (phone) { if ((!visible && column === 'side') || (visible && column === 'main')) props.onSurfaceChange?.('chat'); }
