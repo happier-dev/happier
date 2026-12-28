@@ -79,6 +79,9 @@ credentials. Native Machine-login selection still requires its admitted host
 selection to reach the adapter; the absence of a linked account does not grant
 access to the Machine owner's login.
 
+The review runs in its own temporary folder. A `deepsec.config` or `.env` file in
+the repository is not loaded, so its own matchers and keys do not apply here.
+
 In unreleased 0.3 development source, a Claude Provider, a Claude subscription,
 or an explicit Claude Gateway route uses the Claude binary bundled with DeepSec.
 Native Machine-login Runs and Gateway Runs with automatic harness selection check

@@ -245,7 +245,9 @@ function createOutput(params: Readonly<{
     ? 'DeepSec did not report usage for this review.'
     : params.runResult.usageUnavailable === 'unavailable' ? 'DeepSec usage was unavailable for this review.' : undefined;
   const incompletePaths = params.runResult.incompletePaths;
-  const coverageNotice = incompletePaths ? `⚠ ${incompletePaths.map(markdownCode).join(', ')}`.trimEnd() : undefined;
+  const coverageNotice = !incompletePaths ? undefined
+    : incompletePaths.length === 0 ? 'DeepSec did not fully read some files.'
+      : `DeepSec did not fully read ${incompletePaths.length === 1 ? '1 file' : `${incompletePaths.length} files`}: ${incompletePaths.map(markdownCode).join(', ')}`;
   const output: ReviewFindingsV2 = {
     runRef: {
       runId: params.runId,

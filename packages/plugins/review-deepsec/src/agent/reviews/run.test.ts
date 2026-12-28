@@ -393,6 +393,8 @@ describe('runDeepSecReview', () => {
       const run = vi.fn(async (request: Parameters<ExecService['run']>[0]) => {
         const cwd = typeof request.cwd === 'string' ? request.cwd : workspace;
         expect(await readdir(cwd)).not.toContain(config);
+        // DeepSec searches upwards from its folder; the empty config here ends that search.
+        expect(await readFile(join(cwd, 'deepsec.config.mjs'), 'utf8')).toBe('export default { projects: [] };\n');
         if (request.args?.[0] === 'process') {
           const selected: string[] = JSON.parse(await readFile(join(request.env!.DEEPSEC_DATA_ROOT!, 'scan.json'), 'utf8'));
           const reviewRoot = request.args[request.args.indexOf('--root') + 1]!;
@@ -429,6 +431,22 @@ describe('runDeepSecReview', () => {
       exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => processResult() },
       tempFiles: createTempFiles({ readText: async () => exported }),
     })).rejects.toThrow();
+  });
+
+  it('keeps every finding when the model gave a line number that does not exist', async () => {
+    const finding = { title: 'Finding', description: 'Text', severity: 'HIGH' };
+    const result = await runDeepSecReview({
+      cwd: '/repo', mode: 'repository_security_audit',
+      exec: { systemTools: { resolve: async () => resolvedTool }, run: async () => processResult() },
+      tempFiles: createTempFiles({ readText: async path => path.endsWith('-findings.json') ? JSON.stringify([
+        { ...finding, metadata: { filePath: 'src/whole.ts', lineNumbers: [0] } },
+        { ...finding, metadata: { filePath: 'src/some.ts', lineNumbers: [-1, 7, 2.5] } },
+      ]) : '' }),
+    });
+    expect(result).toMatchObject({ status: 'completed', exportedEntries: [
+      { anchor: { kind: 'file', filePath: 'src/whole.ts' } },
+      { anchor: { kind: 'line', filePath: 'src/some.ts', line: 7 } },
+    ] });
   });
 
   it('accepts an explicit empty repository export as zero findings', async () => {

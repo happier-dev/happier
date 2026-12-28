@@ -969,7 +969,7 @@ describe('activate', () => {
 
     const output = readStructuredOutput(events);
     expect(output).toMatchObject({ reviewOutcome: 'partial', findings: [] });
-    expect(output.overviewMarkdown).toContain('src/partly-read.ts');
+    expect(output.overviewMarkdown).toContain('did not fully read 1 file: `src/partly-read.ts`');
     expect(output.overviewMarkdown).not.toContain('src/read.ts');
   });
 

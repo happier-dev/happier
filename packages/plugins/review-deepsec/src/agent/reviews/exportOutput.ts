@@ -47,11 +47,12 @@ export function parseDeepSecExport(json: string): readonly DeepSecExportFinding[
     const description = typeof finding?.description === 'string' ? finding.description.trim() : '';
     const severity = typeof finding?.severity === 'string' ? finding.severity.trim() : '';
     const lines: unknown = metadata?.lineNumbers;
-    if (!filePath || !title || !description || !severity || !Array.isArray(lines)
-      || lines.some(line => typeof line !== 'number' || !Number.isSafeInteger(line) || line < 1)) {
+    if (!filePath || !title || !description || !severity || !Array.isArray(lines)) {
       throw new Error('DeepSec export contained an invalid finding.');
     }
-    const [firstLine, ...otherLines] = [...new Set(lines as number[])].sort((a, b) => a - b);
+    // DeepSec accepts any number from the model, such as 0 for a finding about a whole file.
+    const validLines = lines.filter((line): line is number => Number.isSafeInteger(line) && line >= 1);
+    const [firstLine, ...otherLines] = [...new Set(validLines)].sort((a, b) => a - b);
     const references = otherLines.map(line => markdownCode(`${filePath}:${line}`)).join(', ');
     const prefix = `[${severity}] `;
     return {

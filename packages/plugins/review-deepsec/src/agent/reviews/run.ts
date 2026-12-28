@@ -332,6 +332,9 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       suffix: '.findings.json',
       contents: '',
     });
+    // DeepSec looks for a config in its folder and every folder above, and runs it as code. An own empty
+    // one ends that search, so nobody else's file in a shared temporary folder is started.
+    await params.tempFiles.writeText(join(dirname(exportPath), 'deepsec.config.mjs'), 'export default { projects: [] };\n');
     const work = params.mode === 'repository_security_audit' ? await params.openReviewWork?.() : undefined;
     // Direct reviews also write native project data. Keep it with the temporary
     // report, while repository audits can reuse the host's saved work.
