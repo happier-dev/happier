@@ -1,4 +1,10 @@
 {
+  "forgeCi.jobs.more": "加载更多作业",
+  "forgeCi.artifacts.more": "加载更多构件",
+  "forgeCi.annotations.more": "加载更多注释",
+  "forgeCi.log.more": "加载更多日志",
+  "forgeCi.log.jumpLoadedEnd": "跳到已加载日志的末尾",
+  "forgeCi.log.copyLoaded": "复制已加载的日志",
   "forgeCi.state.rateLimited.title": "{forge} 请求限制",
   "forgeCi.state.rateLimited.reset": "{forge} 正在限制来自 {who} 的请求。可在 {time} 之后恢复请求。",
   "forgeCi.state.rateLimited.waitingTitle": "正在等待 {forge}",

@@ -1,4 +1,10 @@
 {
+  "forgeCi.jobs.more": "Weitere Jobs laden",
+  "forgeCi.artifacts.more": "Weitere Artefakte laden",
+  "forgeCi.annotations.more": "Weitere Anmerkungen laden",
+  "forgeCi.log.more": "Mehr Protokollzeilen laden",
+  "forgeCi.log.jumpLoadedEnd": "Zum Ende des geladenen Protokolls springen",
+  "forgeCi.log.copyLoaded": "Geladenes Protokoll kopieren",
   "forgeCi.state.rateLimited.title": "Anfragelimit von {forge}",
   "forgeCi.state.rateLimited.reset": "{forge} begrenzt Anfragen von {who}. Anfragen sind nach {time} wieder möglich.",
   "forgeCi.state.rateLimited.waitingTitle": "Warten auf {forge}",

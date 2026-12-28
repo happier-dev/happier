@@ -1,4 +1,10 @@
 {
+  "forgeCi.jobs.more": "Carrega més tasques",
+  "forgeCi.artifacts.more": "Carrega més artefactes",
+  "forgeCi.annotations.more": "Carrega més anotacions",
+  "forgeCi.log.more": "Carrega més línies del registre",
+  "forgeCi.log.jumpLoadedEnd": "Ves al final del registre carregat",
+  "forgeCi.log.copyLoaded": "Copia el registre carregat",
   "forgeCi.state.rateLimited.title": "Límit de sol·licituds de {forge}",
   "forgeCi.state.rateLimited.reset": "{forge} està limitant les sol·licituds de {who}. Es podran reprendre després de les {time}.",
   "forgeCi.state.rateLimited.waitingTitle": "Esperant {forge}",

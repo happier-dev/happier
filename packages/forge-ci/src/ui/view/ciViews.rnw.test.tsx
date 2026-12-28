@@ -10,6 +10,7 @@ import {
   createPluginUiTestkit,
   createSurfaceContextFixture,
   type PluginUiTestkit,
+  type PluginUiTestkitHostHandlers,
 } from '@happier-dev/plugin-sdk/testing';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -62,6 +63,7 @@ function boundary(
     run?: Partial<ForgeCiRunV1>;
     job?: Partial<ForgeCiJobV1>;
     cancel?: 'accepted' | 'lost';
+    paged?: boolean;
     rerunToAttempt?: NonNullable<ForgeCiRunV1['currentAttempt']>;
     declined?: 'forceCancelRun' | 'approveForkRun';
   }> = {},
@@ -107,6 +109,21 @@ function boundary(
         run = { ...run, currentAttempt: options.rerunToAttempt, attemptCount: 2, state: RUNNING };
         return { kind: 'accepted', affected: { repository: run.ref.repository, run: run.ref } };
       }
+      if (options.paged && ['listJobs', 'listAnnotations', 'listArtifacts', 'readJobLog'].includes(operation)) {
+        const second = typeof input === 'object' && input !== null && 'cursor' in input;
+        const continuation = second ? null : `${operation}-next`;
+        const requestedJob = operation === 'readJobLog' ? ForgeCiActionInputSchemasV1.readJobLog.parse(input) : null;
+        const jobRef = { ...job.ref, jobId: requestedJob?.jobId ?? 'later-job' };
+        const value = operation === 'readJobLog'
+          ? { kind: 'available', job: jobRef, logId: jobRef.jobId, text: second ? 'later output\n' : 'first output\n',
+              startLine: second ? 2 : 1, startByte: second ? 13 : 0, complete: second, continuation }
+          : { rows: operation === 'listJobs' ? [second ? { ...job, name: 'Later job', ref: jobRef } : job]
+              : operation === 'listArtifacts'
+                ? [{ id: second ? 'later-artifact' : 'first-artifact', run: run.ref, name: second ? 'Later artifact' : 'First artifact', availability: 'available' }]
+                : [{ id: second ? 'later-note' : 'first-note', job: jobRef, checkRunId: job.checkRunId, level: 'error', message: second ? 'Later annotation' : 'First annotation' }],
+              omittedRowCount: 0, projectionTruncated: false, continuation, incomplete: null };
+        return { kind: 'value', value };
+      }
       const value =
         operation === 'readRun'
           ? run
@@ -148,7 +165,7 @@ function boundary(
   return { run, job, calls, inputs, reads, ci, controls, hostOperations };
 }
 
-async function mount(element: React.ReactElement, navigation?: Array<PluginUiPageNavigationV1 | null>, offeredControls?: ReturnType<typeof createPluginUiActionControlTestHost>) {
+async function mount(element: React.ReactElement, navigation?: Array<PluginUiPageNavigationV1 | null>, offeredControls?: ReturnType<typeof createPluginUiActionControlTestHost>, handlers?: PluginUiTestkitHostHandlers) {
   const ci = (element.props as { ci?: ForgeCiBindingV1 }).ci;
   const controls = offeredControls ?? (ci ? boundControls.get(ci) : undefined);
   let fixture!: PluginUiTestkit;
@@ -160,7 +177,7 @@ async function mount(element: React.ReactElement, navigation?: Array<PluginUiPag
       surfaceContext: createSurfaceContextFixture(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({}),
       launchInput: null,
-      handlers: { ...(controls ? { actionControl: controls.handler } : {}), ...(navigation ? { setPageNavigation: ({ navigation: value }: { navigation: PluginUiPageNavigationV1 | null }) => { navigation.push(value); } } : {}) },
+      handlers: { ...handlers, ...(controls ? { actionControl: controls.handler } : {}), ...(navigation ? { setPageNavigation: ({ navigation: value }: { navigation: PluginUiPageNavigationV1 | null }) => { navigation.push(value); } } : {}) },
     });
   });
   mounted.push(fixture);
@@ -308,6 +325,66 @@ describe('rate-limit read recovery', () => {
 });
 
 describe('ForgeCiRunDetailView', () => {
+  it.each(['page', 'pane'] as const)('loads additional CI detail pages in the %s on demand', async presentation => {
+    const b = boundary({ paged: true, job: { annotationsCount: 2, checkRunId: 'check-202' } });
+    const view = createForgeCiMountedViewV1({ mountId: 'paged-ci-details', phone: false });
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200);
+    const clipboard: string[] = [];
+    const downloads: unknown[] = [];
+    function PagedRun() {
+      const [jobId, selectJob] = React.useState<string | null>(presentation === 'page' ? b.job.ref.jobId : null);
+      return <ForgeCiRunDetailView ci={b.ci} selection={b.job.ref.selection} view={view}
+        {...(presentation === 'page' ? { presentation, pageKind: { pluginId: 'fixture.forge', localId: 'ci-run' } } : { presentation })}
+        selectedJobId={jobId} onOpenJob={job => selectJob(job.jobId)} onOpenSummary={() => selectJob(null)} />;
+    }
+    try {
+      const fixture = await mount(<PagedRun />, undefined, b.controls, {
+        writeClipboard: ({ value }) => { clipboard.push(value); },
+        downloadFile: ({ request }) => { downloads.push(request.input); return { success: false, status: 'cancelled' }; },
+      });
+      const press = async (label: string) => {
+        const button = await fixture.queryByRole('button', { name: label });
+        if (!button) throw new Error(`Missing ${label}. Buttons: ${(await fixture.queryAllByRole('button')).map(button => button.name).join(', ')}`);
+        await act(async () => { await fixture.press(button); });
+      };
+      const paginate = async (label: string, operation: string) => {
+        const before = b.calls.length;
+        await press(label);
+        expect(b.calls.slice(before)).toEqual([operation]);
+        expect(b.inputs.at(-1)).toMatchObject({ cursor: `${operation}-next` });
+      };
+      if (presentation === 'pane') {
+        await fixture.getByText('First artifact');
+        await paginate('Load more artifacts', 'listArtifacts');
+        await fixture.getByText('Later artifact');
+        const download = (await fixture.getAllByRole('button', { name: 'Download' })).at(-1)!;
+        await act(async () => { await fixture.press(download); });
+        expect(downloads).toEqual([expect.objectContaining({ artifactId: 'later-artifact' })]);
+        const jobs = (await fixture.getAllByRole('tab')).find(tab => tab.name?.startsWith('Jobs'))!;
+        await act(async () => { await fixture.press(jobs); });
+      }
+      await paginate('Load more jobs', 'listJobs');
+      const later = (await fixture.queryAllByRole('button')).find(button => button.name?.includes('Later job'));
+      expect(later).toBeDefined();
+      await act(async () => { await fixture.press(later!); });
+      await press('Annotations 2');
+      await paginate('Load more annotations', 'listAnnotations');
+      await fixture.getByText('Later annotation');
+      await fixture.getByRole('button', { name: 'Copy loaded log' });
+      await paginate('Load more log', 'readJobLog');
+      await press('Jump to the end');
+      await press('Find in this job’s log');
+      await fixture.getByRole('textbox', { name: 'Find in this job’s log' });
+      const findInput = document.querySelector<HTMLInputElement>('input[aria-label="Find in this job’s log"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(findInput, 'later output');
+        findInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await fixture.getByRole('button', { name: '“later output” · 1 of 1' });
+      await press('Copy log');
+      expect(clipboard).toEqual(['first output\nlater output']);
+    } finally { width.mockRestore(); await act(async () => { view.dispose(); b.reads.retire(); }); }
+  });
   it.each([
     { running: true, operation: 'cancelRun', title: 'Cancel run' },
     { running: false, operation: 'rerunFailed', title: 'Re-run failed jobs' },

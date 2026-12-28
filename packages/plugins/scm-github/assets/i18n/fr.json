@@ -1,4 +1,10 @@
 {
+  "forgeCi.jobs.more": "Charger plus de tâches",
+  "forgeCi.artifacts.more": "Charger plus d’artefacts",
+  "forgeCi.annotations.more": "Charger plus d’annotations",
+  "forgeCi.log.more": "Charger plus de lignes du journal",
+  "forgeCi.log.jumpLoadedEnd": "Aller à la fin du journal chargé",
+  "forgeCi.log.copyLoaded": "Copier le journal chargé",
   "forgeCi.state.rateLimited.title": "Limite de requêtes de {forge}",
   "forgeCi.state.rateLimited.reset": "{forge} limite les requêtes de {who}. Elles pourront reprendre après {time}.",
   "forgeCi.state.rateLimited.waitingTitle": "En attente de {forge}",

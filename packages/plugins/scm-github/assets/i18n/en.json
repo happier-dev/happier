@@ -1,4 +1,10 @@
 {
+  "forgeCi.jobs.more": "Load more jobs",
+  "forgeCi.artifacts.more": "Load more artifacts",
+  "forgeCi.annotations.more": "Load more annotations",
+  "forgeCi.log.more": "Load more log",
+  "forgeCi.log.jumpLoadedEnd": "Jump to the end of the loaded log",
+  "forgeCi.log.copyLoaded": "Copy loaded log",
   "forgeCi.state.rateLimited.title": "{forge} request limit",
   "forgeCi.state.rateLimited.reset": "{forge} is limiting requests from {who}. Requests can resume after {time}.",
   "forgeCi.state.rateLimited.waitingTitle": "Waiting on {forge}",

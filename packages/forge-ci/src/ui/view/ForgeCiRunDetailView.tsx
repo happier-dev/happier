@@ -364,6 +364,7 @@ function ArtifactsSection({
     runId: run.runId,
   });
   const page = useForgeCiQueryValueV1(query);
+  const status = useForgeCiQueryStatusV1(query);
   const downloads = useForgeCiDownloadV1();
   const ref = ci.actionRefs.downloadArtifact;
   const busy = downloads.state.pending;
@@ -373,7 +374,7 @@ function ArtifactsSection({
       action: ref, input: { repository: run.repository, runId: run.runId, artifactId: artifact.id },
     } as Parameters<typeof downloads.download>[2]);
   };
-  if (!page || page.rows.length === 0) return null;
+  if (!page || (page.rows.length === 0 && !page.continuation)) return null;
   const size = (bytes: number | undefined) => formatForgeCiArtifactSizeV1(bytes, locale);
   return (
     <Stack gap="small">
@@ -425,6 +426,10 @@ function ArtifactsSection({
         );
       })}
     </ItemGroup>
+    {query && page.continuation ? (
+      <Button variant="secondary" title={t('forgeCi.artifacts.more', 'Load more artifacts')}
+        busy={status.snapshot?.pending === true} onPress={() => query.loadMore()} />
+    ) : null}
     <ForgeCiDownloadNotice ci={ci} state={downloads.state} />
     </Stack>
   );
@@ -706,10 +711,12 @@ function JobsSection({
   jobs,
   onOpenJob,
   running,
+  continuation,
 }: Readonly<{
   jobs: readonly ForgeCiJobV1[];
   onOpenJob: (job: ForgeCiJobRefV1) => void;
   running: boolean;
+  continuation: ReactNode;
 }>): ReactElement {
   const t = usePluginTranslation();
   return (
@@ -735,6 +742,7 @@ function JobsSection({
           onPress={() => onOpenJob(job.ref)}
         />
       ))}
+      {continuation}
     </ItemGroup>
   );
 }
@@ -952,6 +960,11 @@ function RunDetailBody(
     </Stack>
   );
 
+  const jobsQuery = model.jobsQuery;
+  const moreJobs = jobsQuery && model.jobs?.continuation ? (
+    <Button variant="secondary" title={t('forgeCi.jobs.more', 'Load more jobs')}
+      busy={jobsStatus.snapshot?.pending === true} onPress={() => jobsQuery.loadMore()} />
+  ) : null;
   const summary = (
     <Stack gap="large">
       {run && run.state.phase === 'waiting' && props.deploymentReview ? props.deploymentReview(run) : null}
@@ -969,6 +982,7 @@ function RunDetailBody(
             jobs={jobs}
             onOpenJob={props.onOpenJob}
             running={live}
+            continuation={moreJobs}
           />
         ) : (
           <LoadingState
@@ -1023,6 +1037,7 @@ function RunDetailBody(
                 jobs={jobs}
                 onOpenJob={props.onOpenJob}
                 running={live}
+                continuation={moreJobs}
               />
             ) : (
               <LoadingState
@@ -1076,6 +1091,7 @@ function RunDetailBody(
             />
           );
         })}
+        {moreJobs}
       </NavigationList.Group>
     </NavigationList>
   );
@@ -1102,7 +1118,7 @@ function RunDetailBody(
             <ListDetailLayout list={nav} detail={jobPanel} detailActive
               minListWidth={220} minDetailWidth={480} preferredListRatio={0.24} />
           ) : jobs ? (
-            <JobsSection jobs={jobs} onOpenJob={props.onOpenJob} running={live} />
+            <JobsSection jobs={jobs} onOpenJob={props.onOpenJob} running={live} continuation={moreJobs} />
           ) : (
             <LoadingState title={t('forgeCi.jobs.loading', 'Reading the jobs')} rows={4} layout="line" />
           )}

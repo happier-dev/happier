@@ -1,4 +1,10 @@
 {
+  "forgeCi.jobs.more": "Загрузить ещё задания",
+  "forgeCi.artifacts.more": "Загрузить ещё артефакты",
+  "forgeCi.annotations.more": "Загрузить ещё аннотации",
+  "forgeCi.log.more": "Загрузить ещё строки журнала",
+  "forgeCi.log.jumpLoadedEnd": "Перейти к концу загруженного журнала",
+  "forgeCi.log.copyLoaded": "Копировать загруженный журнал",
   "forgeCi.state.rateLimited.title": "Лимит запросов {forge}",
   "forgeCi.state.rateLimited.reset": "{forge} ограничивает запросы от {who}. Их можно будет возобновить после {time}.",
   "forgeCi.state.rateLimited.waitingTitle": "Ожидание {forge}",

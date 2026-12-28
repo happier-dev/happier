@@ -42,6 +42,7 @@ import type {
   ForgeCiLogLineV1,
 } from '../../runtime/logs/index.js';
 import type { ForgeCiLogGroupV1 } from '../../runtime/logs/groups.js';
+import type { ForgeCiPagedReadLeaseV1 } from '../../runtime/paging.js';
 import {
   forgeCiJobKeyV1,
   forgeCiSelectionKeyV1,
@@ -501,7 +502,7 @@ function AnnotationsBody({
   annotations,
   ci,
 }: Readonly<{
-  query: Parameters<typeof useForgeCiQueryStatusV1>[0];
+  query: ForgeCiPagedReadLeaseV1<'listAnnotations'> | null;
   annotations: ForgeCiReadValueV1<'listAnnotations'> | null;
   ci: ForgeCiBindingV1;
 }>): ReactElement {
@@ -534,7 +535,7 @@ function AnnotationsBody({
       />
     );
   }
-  if (annotations.rows.length === 0) {
+  if (annotations.rows.length === 0 && !annotations.continuation) {
     return (
       <Text
         variant="meta"
@@ -581,6 +582,10 @@ function AnnotationsBody({
           </Stack>
         </Row>
       ))}
+      {query && annotations.continuation ? (
+        <Button variant="secondary" title={t('forgeCi.annotations.more', 'Load more annotations')}
+          busy={status.snapshot?.pending === true} onPress={() => query.loadMore()} />
+      ) : null}
     </Stack>
   );
 }
@@ -788,6 +793,11 @@ function JobBody(
       </Stack>
     );
   }
+  const logQuery = model.logQuery;
+  const moreLog = logQuery && model.log?.kind === 'available' && model.log.continuation ? (
+    <Button variant="secondary" title={t('forgeCi.log.more', 'Load more log')}
+      busy={logStatus.snapshot?.pending === true} onPress={() => logQuery.loadMore()} />
+  ) : null;
   return (
     <LogView
       {...props}
@@ -795,6 +805,7 @@ function JobBody(
       header={header}
       index={model.logIndex}
       view={view}
+      continuation={moreLog}
     />
   );
 }
@@ -838,6 +849,7 @@ function LogView(
       job: ForgeCiJobV1;
       header: ReactNode;
       index: ForgeCiLogIndexV1;
+      continuation: ReactElement | null;
       view: ForgeCiMountedViewV1;
     }>,
 ): ReactElement {
@@ -1015,13 +1027,17 @@ function LogView(
       {lastKey ? (
         <IconButton
           icon={<HappierChevron direction="down" color={theme.colors.secondaryText} />}
-          accessibilityLabel={t('forgeCi.log.jumpEnd', 'Jump to the end')}
+          accessibilityLabel={props.continuation
+            ? t('forgeCi.log.jumpLoadedEnd', 'Jump to the end of the loaded log')
+            : t('forgeCi.log.jumpEnd', 'Jump to the end')}
           onPress={() => setRevealRequest({ key: lastKey })}
         />
       ) : null}
       <IconButton
         icon={<Icon name="copy" size="small" />}
-        accessibilityLabel={t('forgeCi.log.copy', 'Copy log')}
+        accessibilityLabel={props.continuation
+          ? t('forgeCi.log.copyLoaded', 'Copy loaded log')
+          : t('forgeCi.log.copy', 'Copy log')}
         onPress={copyLog}
       />
       {downloadLog ? (
@@ -1150,6 +1166,7 @@ function LogView(
     <List
       items={rows}
       density="flush"
+      footer={props.continuation}
       keyForItem={(row) => row.key}
       renderItem={renderRow}
       accessibilityLabel={t('forgeCi.log.label', 'Log for {job}', {
