@@ -61,6 +61,9 @@ describe('the footer locale switcher only ever links to pages that exist', () =>
             expect(link?.getAttribute('href') ?? null).toBe(
                 localesFor(route).includes('ja') ? pathForLocale('ja', path) : null,
             );
+            // Read before the page in document and keyboard order, as in the App tree, not after its footer.
+            const page = document.getElementById('root')!;
+            if (link) expect(link.compareDocumentPosition(page) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
             expect([...document.querySelectorAll('[data-section="locale-switcher"] a')].map((a) => a.getAttribute('href'))).toEqual(
                 localesFor(route).map((locale) => pathForLocale(locale, path)),
             );
