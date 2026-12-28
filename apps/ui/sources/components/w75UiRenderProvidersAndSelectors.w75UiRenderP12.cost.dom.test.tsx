@@ -134,9 +134,7 @@ describe("W75-P12 UI Context Providers & Keyed Store Scope Cost Contracts", () =
             return null;
         });
 
-        const Runtime = (props: Readonly<{ requested: boolean; onSettled: () => void; children: React.ReactNode }>) => (
-            <>{props.children}</>
-        );
+        const Runtime = () => null;
         const stableChildren = <><RequestCapturer /><FirstRunObserver /></>;
 
         const screen = await renderScreen(

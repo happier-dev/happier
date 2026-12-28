@@ -10,8 +10,8 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
 type Primary = Readonly<{ disabled: boolean; onPress: () => void | Promise<void> }>;
-function Runtime(props: Readonly<{ children: React.ReactNode }>) {
-    return <div data-testid="full-bootstrap">{props.children}</div>;
+function Runtime() {
+    return <div data-testid="full-bootstrap" />;
 }
 
 describe('Add Home local bootstrap entry', () => {

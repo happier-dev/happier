@@ -1,9 +1,11 @@
+import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SystemTaskJsonObject, SystemTaskJsonValue, SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import type { SystemTaskBridgeListenerSet } from '@/components/systemTasks/types';
 import { installPersonalHomeBootstrapNetworkBoundary } from '@/dev/testkit/harness/personalHomeBootstrapNetworkBoundary';
 
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -507,6 +509,69 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
         expect(screen.findByTestId('personal-home-use-another')).toBeNull();
         expect(harness.taskCalls).toEqual([]);
         expect(profiles.getActiveServerSnapshot().serverId).toBe(home.id);
+    });
+
+    it.each(['focused Home', 'route', 'admission'] as const)('preserves the mounted shell across a bootstrap %s change', async (boundary) => {
+        const profiles = await import('@/sync/domains/server/serverProfiles');
+        const { PersonalHomeBootstrapRuntimeMount } = await import('./usePersonalHomeBootstrapRuntime');
+        const { PersonalHomeBootstrapGateRuntime, usePersonalHomeBootReadiness } = await import('./PersonalHomeBootstrapGate');
+        const { PersonalHomeBootstrapAdmission } = await import('./PersonalHomeBootstrapAdmission');
+        const { useRequestPersonalHomeBootstrap } = await import('./personalHomeBootstrapRequest');
+        const ordinary = await profiles.upsertServerProfile({ serverUrl: 'https://existing-home.example', source: 'manual' });
+        const personal = boundary === 'focused Home' ? await profiles.adoptPersonalHomeProfileAndComplete({
+            source: 'desktop-personal-home',
+            descriptor: {
+                serverUrl: harness.canonicalServerUrl,
+                canonicalServerUrl: harness.canonicalServerUrl,
+                homeServerIdentityId: 'srv_home_b_identity',
+            },
+        }) : null;
+        if (personal) await profiles.setActiveServerId(personal.id, { scope: 'device' });
+
+        function Shell() {
+            const [count, setCount] = React.useState(0);
+            const { active } = usePersonalHomeBootReadiness();
+            const request = useRequestPersonalHomeBootstrap();
+            return <>
+                <button data-testid="shell-state" onClick={() => setCount(count + 1)}>{count}</button>
+                <div data-testid={active ? 'bootstrap-active' : 'bootstrap-bypassed'} />
+                <button data-testid="request-bootstrap" onClick={() => request?.()} />
+            </>;
+        }
+        const readFacts = async () => initialFacts;
+        function OfferedRuntime() {
+            return <PersonalHomeBootstrapGateRuntime isDesktopHost isDesktopMainWindow readFacts={readFacts} />;
+        }
+        const app = () => boundary === 'admission' ? (
+            <PersonalHomeBootstrapAdmission admission="offer" runtime={OfferedRuntime}><Shell /></PersonalHomeBootstrapAdmission>
+        ) : (
+            <PersonalHomeBootstrapRuntimeMount><Shell /></PersonalHomeBootstrapRuntimeMount>
+        );
+        const screen = await renderScreen(app());
+        const initiallyActive = boundary !== 'admission';
+        expect(screen.findByTestId(initiallyActive ? 'bootstrap-active' : 'bootstrap-bypassed')).not.toBeNull();
+        await screen.pressByTestIdAsync('shell-state');
+        if (personal) {
+            await act(() => profiles.setActiveServerId(ordinary.id, { scope: 'device' }));
+        } else if (boundary === 'route') {
+            harness.setSegments(['(app)', 'oauth', 'github']);
+            await screen.update(app());
+        } else {
+            await screen.pressByTestIdAsync('request-bootstrap');
+        }
+        expect(screen.findByTestId(initiallyActive ? 'bootstrap-bypassed' : 'bootstrap-active')).not.toBeNull();
+        expect(screen.findByTestId('shell-state')?.props.children).toBe(1);
+
+        if (personal) {
+            await act(() => profiles.setActiveServerId(personal.id, { scope: 'device' }));
+        } else if (boundary === 'route') {
+            harness.setSegments(['(app)', 'index']);
+            await screen.update(app());
+        } else {
+            return;
+        }
+        expect(screen.findByTestId('bootstrap-active')).not.toBeNull();
+        expect(screen.findByTestId('shell-state')?.props.children).toBe(1);
     });
 
     it('keeps explicit recovery/callback routes reachable without bypassing the ordinary shell route', async () => {

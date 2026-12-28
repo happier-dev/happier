@@ -2,6 +2,7 @@ import * as React from 'react';
 import { describe, expect, it } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { PersonalHomeBootstrapAdmission } from './PersonalHomeBootstrapAdmission';
+import { PersonalHomeBootstrapBypass } from './PersonalHomeBootstrapGate';
 import { useRequestPersonalHomeBootstrap } from './personalHomeBootstrapRequest';
 
 function Shell() {
@@ -9,8 +10,8 @@ function Shell() {
     return <button data-testid="create" disabled={!request} onClick={() => request?.()} />;
 }
 
-function Runtime(props: Readonly<{ children: React.ReactNode; requested: boolean; onSettled: () => void }>) {
-    return <div data-testid={props.requested ? 'manual-bootstrap' : 'automatic-bootstrap'}><button data-testid="settle" onClick={props.onSettled} />{props.children}</div>;
+function Runtime(props: Readonly<{ requested: boolean; onSettled: () => void }>) {
+    return <div data-testid={props.requested ? 'manual-bootstrap' : 'automatic-bootstrap'}><button data-testid="settle" onClick={props.onSettled} /><PersonalHomeBootstrapBypass /></div>;
 }
 
 describe('Personal Home bootstrap admission boundary', () => {

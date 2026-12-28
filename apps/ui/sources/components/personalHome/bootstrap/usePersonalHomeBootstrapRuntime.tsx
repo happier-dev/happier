@@ -64,7 +64,7 @@ import type {
     RelayRuntimeStatusSnapshot,
 } from './personalHomeBootstrapTypes';
 import { createThisComputerConnectionError } from './personalHomeComputerErrors';
-import { PersonalHomeBootstrapGate } from './PersonalHomeBootstrapGate';
+import { PersonalHomeBootstrapBypass, PersonalHomeBootstrapGateRuntime } from './PersonalHomeBootstrapGate';
 import { isPersonalHomeBootstrapRuntimeHost } from '@/utils/platform/personalHomeBootstrapHost';
 import { resolvePersonalHomeAdmission } from '@/sync/domains/server/setup/setupSurfacePolicy';
 import { PersonalHomeBootstrapAdmission } from './PersonalHomeBootstrapAdmission';
@@ -791,7 +791,6 @@ function completedProfileInitialFacts(profile: ServerProfile): PersonalHomeFacts
 }
 
 function PersonalHomeBootstrapRuntimeInner(props: Readonly<{
-    children: React.ReactNode;
     initialFacts?: PersonalHomeFacts;
     requested?: boolean;
     onSettled: (profile?: ServerProfile) => void;
@@ -830,8 +829,7 @@ function PersonalHomeBootstrapRuntimeInner(props: Readonly<{
         props.onSettled();
     }, [props.onSettled]);
     return (
-        <PersonalHomeBootstrapGate
-            bypass={false}
+        <PersonalHomeBootstrapGateRuntime
             readFacts={readFacts}
             activeTask={runtime.activeTask}
             operations={runtime.operations}
@@ -841,14 +839,11 @@ function PersonalHomeBootstrapRuntimeInner(props: Readonly<{
             onUseAnotherHome={useAnotherHome}
             onKeepSignedInHome={keepSignedInHome}
             onSignInToExistingRuntime={signInToExistingRuntime}
-        >
-            {props.children}
-        </PersonalHomeBootstrapGate>
+        />
     );
 }
 
 function EligibleDesktopPersonalHomeBootstrapRouteGate(props: Readonly<{
-    children: React.ReactNode;
     requested: boolean;
     onSettled: (profile?: ServerProfile) => void;
 }>): React.ReactElement {
@@ -862,7 +857,7 @@ function EligibleDesktopPersonalHomeBootstrapRouteGate(props: Readonly<{
     ));
     const expoSegments = useSegments();
     if (pathnameBypass || shouldBypassPersonalHomeBootstrapForSegments(expoSegments)) {
-        return <>{props.children}</>;
+        return <PersonalHomeBootstrapBypass />;
     }
 
     const completedProfile = findPersonalHomeBootstrapCompletedProfile(listServerProfiles());
@@ -871,14 +866,11 @@ function EligibleDesktopPersonalHomeBootstrapRouteGate(props: Readonly<{
             initialFacts={completedProfile ? completedProfileInitialFacts(completedProfile) : undefined}
             requested={props.requested}
             onSettled={props.onSettled}
-        >
-            {props.children}
-        </PersonalHomeBootstrapRuntimeInner>
+        />
     );
 }
 
 function EligibleDesktopPersonalHomeBootstrapRuntime(props: Readonly<{
-    children: React.ReactNode;
     requested: boolean;
     onSettled: (profile?: ServerProfile) => void;
 }>): React.ReactElement {
@@ -887,13 +879,11 @@ function EligibleDesktopPersonalHomeBootstrapRuntime(props: Readonly<{
     useServerProfilesGeneration();
     const activeProfile = getServerProfileById(activeSelection.serverId);
     if (!firstRun && !props.requested && isExplicitExistingHomeSelection(activeProfile, activeSelection.isSelectionExplicit)) {
-        return <>{props.children}</>;
+        return <PersonalHomeBootstrapBypass />;
     }
 
     return (
-        <EligibleDesktopPersonalHomeBootstrapRouteGate requested={props.requested} onSettled={props.onSettled}>
-            {props.children}
-        </EligibleDesktopPersonalHomeBootstrapRouteGate>
+        <EligibleDesktopPersonalHomeBootstrapRouteGate requested={props.requested} onSettled={props.onSettled} />
     );
 }
 

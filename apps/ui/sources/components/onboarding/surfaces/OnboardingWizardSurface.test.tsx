@@ -2497,7 +2497,7 @@ describe('OnboardingWizardSurface', () => {
     it('retries local Home provisioning, then opens reachability and the selected Home welcome', async () => {
         const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
         const { PersonalHomeBootstrapAdmission } = await import('@/components/personalHome/bootstrap/PersonalHomeBootstrapAdmission');
-        const { PersonalHomeBootstrapContent, PersonalHomeBootstrapGate } = await import('@/components/personalHome/bootstrap/PersonalHomeBootstrapGate');
+        const { PersonalHomeBootstrapContent, PersonalHomeBootstrapGateRuntime } = await import('@/components/personalHome/bootstrap/PersonalHomeBootstrapGate');
         const homeUrl = 'http://127.0.0.1:43124';
         const homeId = await homes.addHome({ name: 'Provisioned Home', serverUrl: homeUrl, accountId: null, active: false });
         const profile = profiles.getServerProfileById(homeId)!;
@@ -2521,14 +2521,14 @@ describe('OnboardingWizardSurface', () => {
                 if (++attempts === 1) throw new Error('Local runtime setup failed');
             },
         };
-        const Runtime: React.ComponentProps<typeof PersonalHomeBootstrapAdmission>['runtime'] = ({ children, onSettled }) => (
-            <PersonalHomeBootstrapGate isDesktopHost isDesktopMainWindow readFacts={readFacts} operations={operations} onReady={onSettled}>
-                <PersonalHomeBootstrapContent>{children}</PersonalHomeBootstrapContent>
-            </PersonalHomeBootstrapGate>
+        const Runtime: React.ComponentProps<typeof PersonalHomeBootstrapAdmission>['runtime'] = ({ onSettled }) => (
+            <PersonalHomeBootstrapGateRuntime isDesktopHost isDesktopMainWindow readFacts={readFacts} operations={operations} onReady={onSettled} />
         );
         const screen = await renderScreen(
             <PersonalHomeBootstrapAdmission admission="offer" runtime={Runtime}>
-                <OnboardingWizardSurface layout="portrait" isDesktopShell isHomeAuthenticated initialStepId="relay_select" authEntryOptions={baseAuthOptions} />
+                <PersonalHomeBootstrapContent>
+                    <OnboardingWizardSurface layout="portrait" isDesktopShell isHomeAuthenticated initialStepId="relay_select" authEntryOptions={baseAuthOptions} />
+                </PersonalHomeBootstrapContent>
             </PersonalHomeBootstrapAdmission>,
         );
         await pressOnboarding(screen, 'onboarding-wizard-relay:thisComputer');
