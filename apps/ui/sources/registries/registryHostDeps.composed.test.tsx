@@ -1561,8 +1561,8 @@ async function exerciseRequesterRegistry(checkCopyUpdates: boolean) {
     expect(firstApp).toMatchObject({ results: [{ kind: 'app', key: appEnvironment.id, upstream: { state: 'current', latest: appRef.ref } }] });
     expect.soft({ metadata: appMetadataReads, admissions: appAdmissionReads, upstream: appUpstreamReads })
         .toEqual({ metadata: 0, admissions: 1, upstream: 1 });
-    // One UI ingress, two existing protocol-owner parses, and one remote test transport ingress.
-    expect.soft(inputParses).toHaveBeenCalledTimes(4);
+    // One parse each at UI ingress, protocol ingress, and remote test transport ingress.
+    expect.soft(inputParses).toHaveBeenCalledTimes(3);
     // The remote result and protocol result validate their boundaries; the UI trusts that result.
     expect.soft(outputParses).toHaveBeenCalledTimes(2);
     const reopened = await createUiRegistryHostV1(account, port, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
