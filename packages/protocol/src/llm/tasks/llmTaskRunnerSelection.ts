@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import type { AcpConfigOptionOverridesV1 } from '../../sessions/metadata/metadataOverridesV1.js';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '../../providers/catalog/reasoningEffort.js';
-import type { SessionModelRef } from '../../providers/selection/v2.js';
+import { isSessionModelRefSourceBound, type SessionModelRef } from '../../providers/selection/v2.js';
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import type { CapabilitySupport } from '../../providers/capabilities/v1.js';
 import type { ProviderModelDescriptorV1 } from '../../models/descriptor.js';
@@ -147,6 +147,12 @@ export function resolveLlmTaskRunnerV1<C extends LlmTaskRunnerCandidateV1>(param
   const unavailableAgents = params.unavailableAgents ?? [];
   const canEnforcePermission = (candidate: C) => supportsLlmTaskRunnerPermissionV1(permissionMode, candidate.noTools);
   if (!isLlmTaskRunnerAutoV1(choice)) {
+    // A confirmed sign-out applies to this Agent even when the saved model is absent from the catalog.
+    if (!isSessionModelRefSourceBound(choice.modelSelection) && choice.connectedServices == null
+      && unavailableAgents.some(agent => agent.agentTargetKey === choice.modelSelection.agentTargetKey
+        && agent.reason === 'sign_in_required')) {
+      return { ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE', reason: 'no_ready_agent', unavailableAgents };
+    }
     if (permissionMode === 'no_tools') {
       // Tool enforcement belongs to the Agent, across its models and credential routes.
       const selectedAgent = params.candidates.find(candidate => candidate.modelSelection.agentTargetKey === choice.modelSelection.agentTargetKey);

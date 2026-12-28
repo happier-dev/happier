@@ -3,6 +3,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import type { DeploySuggestionCatalogV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 import type { LlmTaskRunnerConfigV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+import { projectLlmTaskRunnerResolutionWireV1, resolveLlmTaskRunnerV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 
 const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
 // The UI transport adapter delegates into the real Action executor; only its host ports are fixtures.
@@ -105,15 +106,21 @@ it.each([
     }
 });
 
-it('uses the first ready online Machine once and checks model output against the held catalog', async () => {
+it('skips a signed-out Machine for a saved native model, then validates the answer on the ready Machine', async () => {
+    const choice = { ...runner, modelSelection: { ...runner.modelSelection, modelId: 'saved-unlisted-model' } };
     const machines: string[] = [];
     let starts = 0;
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
         agentsModelsList: async args => {
             machines.push(args.machineId ?? '');
-            return { items: [], llmTaskRunner: args.machineId === 'signed-out' ? { ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE',
-                reason: 'no_ready_agent', unavailableAgents: [{ agentTargetKey: runner.modelSelection.agentTargetKey, reason: 'sign_in_required' }] }
-                : { ok: true, source: 'auto', runner, title: 'Claude' } };
+            const signedOut = args.machineId === 'signed-out';
+            const resolution = resolveLlmTaskRunnerV1({
+                task: 'deploy_suggestion',
+                choice: args.purpose === 'llm_task_runner' ? args.choice : undefined,
+                candidates: signedOut ? [] : [{ modelSelection: runner.modelSelection, title: 'Claude', noTools: true }],
+                unavailableAgents: signedOut ? [{ agentTargetKey: runner.modelSelection.agentTargetKey, reason: 'sign_in_required' }] : [],
+            });
+            return { items: [], llmTaskRunner: projectLlmTaskRunnerResolutionWireV1(resolution) };
         },
         executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
         executionRunStart: async () => { starts++; return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }; },
@@ -122,7 +129,7 @@ it('uses the first ready online Machine once and checks model output against the
     }));
     execute.mockImplementation(executor.execute);
     const progress: unknown[] = [];
-    const result = await suggestDeploySetup({ serverId: 'home', description: '  Bakery\n', catalog,
+    const result = await suggestDeploySetup({ serverId: 'home', description: '  Bakery\n', catalog, choice,
         onProgress: event => progress.push(event) });
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'recommendations', recommendations: [recommendation],
         dropped: [{ index: 1, reason: 'unknown_id' }], catalog });
