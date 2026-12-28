@@ -75,10 +75,16 @@ export function resolvePendingPermissionRouteForSubAgentTool(params: Readonly<{
     messages: readonly Message[];
     toolMessage: ToolCallMessage;
 }>): string | null {
+    const { tool } = params.toolMessage;
+    if (tool.state !== 'running' || tool.permission?.status === 'pending') return null;
+
     let bestMatch: ToolCallMessage | null = null;
 
     for (const message of params.messages) {
         if (!isPendingPermissionSubagentMessage(message)) continue;
+        // The reducer already places bound approvals on their call or keeps them
+        // on a separate row when that call cannot own the request.
+        if (message.tool.permission?.toolCallId) continue;
         if (!messagesMatchBySubagentMetadata(message, params.toolMessage)) continue;
 
         if (!bestMatch || message.createdAt > bestMatch.createdAt) {
