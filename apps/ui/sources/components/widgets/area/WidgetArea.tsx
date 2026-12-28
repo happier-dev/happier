@@ -97,6 +97,13 @@ import { renderWidgetSizeMenuSection, stepWidgetSizeControl, type WidgetSizeCont
 type WidgetAreaWrite = (operation: Parameters<WidgetAreaLayout<WidgetSurfaceContext>['write']>[0],
     repairInputInSetup?: true) => Promise<WidgetAreaWriteOutcome>;
 
+type WidgetAreaChoice = Readonly<{
+    area: 'main' | 'aside';
+    label: string;
+    title: string;
+    placements: readonly WidgetPlacementV1[];
+}>;
+
 /**
  * How an area lays its widgets out (lab `dashboards` dlayout Q8): a plugin page area is Home's
  * grid — half | full, cards by default; a Project aside is a column like the Companion — order
@@ -171,7 +178,7 @@ export type WidgetAreaProps = Readonly<{
          * One Add that serves both areas of a dashboard (stacked and on a phone): the gallery offers the
          * areas, each with its own title, and adds into the chosen one through the same layout write.
          */
-        areaChoice?: readonly Readonly<{ area: 'main' | 'aside'; label: string; title: string }>[] }>;
+        areaChoice?: readonly WidgetAreaChoice[] }>;
     testID: string;
 }>;
 
@@ -1175,16 +1182,17 @@ function WidgetAreaAddPopover(props: Readonly<{
     groupId?: string;
     /** Overrides the gallery title (a dashboard area names its dashboard and area). */
     title?: string;
-    areaChoice?: readonly Readonly<{ area: 'main' | 'aside'; label: string; title: string }>[];
+    areaChoice?: readonly WidgetAreaChoice[];
     write: WidgetAreaWrite;
     onRequestClose: () => void;
     testID: string;
 }>): React.ReactElement {
     const { write } = props;
     const [chosenArea, setChosenArea] = React.useState(props.area);
-    const area = props.areaChoice ? chosenArea : props.area;
-    const chosen = props.areaChoice?.find((option) => option.area === area);
-    const instances = React.useMemo(() => props.placements.map((placement) => placement.instance), [props.placements]);
+    const chosen = props.areaChoice?.find((option) => option.area === chosenArea);
+    const area = chosen?.area ?? props.area;
+    const placements = chosen?.placements ?? props.placements;
+    const instances = React.useMemo(() => placements.map((placement) => placement.instance), [placements]);
     const labels = React.useMemo(() => AREA_LABELS(props.surfaceName), [props.surfaceName]);
     const addInstance = React.useCallback((instance: WidgetInstanceV1, size?: WidgetSizeV1) => runAcknowledgedWidgetSetupCommand(
         () => write({ actionId: 'widgets.item.add', instance, ...(area ? { area } : {}), ...(size ? { size } : {}),

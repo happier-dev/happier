@@ -144,8 +144,16 @@ function ProjectOverviewDocumentContents(props: Parameters<typeof ProjectOvervie
     // read as one column, so it ends with one "Add widget" (lab HOMEp) whose gallery offers both areas
     // (plan 12 §§2,5: each area stays directly reachable), starting with the main area.
     const stacked = phone || arrangement !== 'columns';
-    const areaChoice = (['main', 'aside'] as const).map((area) => ({ area, title: dashboard(area).addTitle,
-        label: t(area === 'main' ? 'projects.widgets.mainAreaChoice' : 'projects.widgets.sideAreaChoice') }));
+    const areaChoice = (['main', 'aside'] as const).flatMap((area) => {
+        const { state } = projections[area];
+        if (state.status !== 'ready') return [];
+        return [{
+            area,
+            title: dashboard(area).addTitle,
+            label: t(area === 'main' ? 'projects.widgets.mainAreaChoice' : 'projects.widgets.sideAreaChoice'),
+            placements: state.placements,
+        }];
+    });
     const trailingAdd = <WidgetArea {...shared} layout={projections.phone} area="main" display="add"
         dashboard={{ ...dashboard('main'), areaChoice }} testID="project-overview-main" />;
     return <ProjectOverviewLayout bar={props.bar ?? null} identity={identity} onArrangementChange={setArrangement}
