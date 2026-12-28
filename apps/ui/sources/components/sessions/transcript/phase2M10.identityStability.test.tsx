@@ -14,7 +14,7 @@ import { useTranscriptViewportCommandHostWiring } from '@/components/sessions/tr
 import type { TranscriptViewportDriverDeps } from '@/components/sessions/transcript/viewport/driver/types';
 import { createTranscriptUserScrollIntentOwner } from '@/components/sessions/transcript/viewport/driver/userScrollIntentOwner';
 import { useTranscriptNativeEntryRestorePaintRelease } from '@/components/sessions/transcript/viewport/entryRestore/host/useTranscriptNativeEntryRestorePaintRelease';
-import { useTranscriptSessionEntryLifecycle } from '@/components/sessions/transcript/viewport/entryRestore/host/useTranscriptSessionEntryLifecycle';
+import { useTranscriptEntryViewportForRender, useTranscriptSessionEntryLifecycle } from '@/components/sessions/transcript/viewport/entryRestore/host/useTranscriptSessionEntryLifecycle';
 import { useTranscriptNativeMountSettleLifecycle } from '@/components/sessions/transcript/viewport/lifecycle/host/useTranscriptNativeMountSettleLifecycle';
 import { useTranscriptNativeViewportLifecycle } from '@/components/sessions/transcript/viewport/lifecycle/host/useTranscriptNativeViewportLifecycle';
 import { useMainTranscriptRendererFrameHost } from '@/components/sessions/transcript/viewport/shell/useMainTranscriptRendererFrameHost';
@@ -225,7 +225,6 @@ describe('phase2 M10 hook identity stability', () => {
             invalidateViewportAnchorCapture: vi.fn(),
             isLoaded: true,
             isPinnedRef: createRef(true),
-            jumpToSeq: null,
             lastExplicitWebScrollIntentAtMsRef: createRef(Number.NEGATIVE_INFINITY),
             lastNativeRestoreIndexCommandRef: createRef(null),
             lastPinOffsetForIntentRef: createRef(null),
@@ -245,7 +244,6 @@ describe('phase2 M10 hook identity stability', () => {
             resetOlderPaginationForSessionEntry: vi.fn(),
             resetViewportAnchorCaptureForSessionEntry: vi.fn(),
             sameSessionHandoffClaimedViewportRef: createRef(null),
-            sameSessionHandoffViewportForRender: null,
             sessionEntryViewportRef: createRef(null),
             sessionId: 's1',
             sessionOpenLatch,
@@ -255,11 +253,17 @@ describe('phase2 M10 hook identity stability', () => {
             viewportCommandController: { resetForSession: vi.fn() },
             wantsPinnedRef: createRef(true),
             webDomObservation: { reset: vi.fn() },
-        } as unknown as Parameters<typeof useTranscriptSessionEntryLifecycle>[0];
+        } as unknown as Omit<Parameters<typeof useTranscriptSessionEntryLifecycle>[0], 'entryViewportForRender'>;
         const buildParams = () => ({ ...members });
         const hook = await renderHook(
-            (params: Parameters<typeof useTranscriptSessionEntryLifecycle>[0]) =>
-                useTranscriptSessionEntryLifecycle(params),
+            (params: typeof members) => {
+                const entryViewportForRender = useTranscriptEntryViewportForRender({
+                    handoffViewport: null,
+                    jumpToSeq: null,
+                    sessionId: params.sessionId,
+                });
+                return useTranscriptSessionEntryLifecycle({ ...params, entryViewportForRender });
+            },
             { initialProps: buildParams() },
         );
         const first = hook.getCurrent();

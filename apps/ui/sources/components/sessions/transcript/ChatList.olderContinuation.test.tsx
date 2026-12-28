@@ -10,6 +10,9 @@ import {
     withChatListHarnessWebScrollerDom,
 } from '@/dev/testkit/harness/chatListHarness';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { sessionViewportRecordStorageKey } from '@/sync/domains/state/sessionLocalStateKeys';
 import { storage } from '@/sync/domains/state/storage';
 import '@/sync/syncEngine';
 import { sync } from '@/sync/sync';
@@ -34,6 +37,43 @@ vi.mock('@legendapp/list/react-native', async (importOriginal) => {
                 : null),
         },
     }).module;
+});
+
+it('reads a missing saved viewport once across stable ChatList renders', async () => {
+    const initialStorage = storage.getState();
+    const session = createSessionFixture({ id: 'chat-list-unsaved-entry', metadata: null });
+    const surfaceKey = sessionAddressKey({ serverId: 'test-server', sessionId: session.id });
+    const persistence = getPersistenceStorage();
+    const viewportKey = sessionViewportRecordStorageKey(session.id, getActiveServerAccountScope());
+    const readStorage = vi.spyOn(persistence, 'getString');
+    const viewportReadCount = () => readStorage.mock.calls.filter(([key]) => key === viewportKey).length;
+    const transcript = (onViewportChange: () => void) => (
+        <AppSessionTranscriptSourceProvider sessionId={session.id}>
+            <ChatList session={session} sessionSurfaceKey={surfaceKey} onViewportChange={onViewportChange} />
+        </AppSessionTranscriptSourceProvider>
+    );
+    storage.getState().applySessions([session]);
+    storage.getState().applyMessagesLoaded(session.id);
+    try {
+        expect(sync.getSessionViewport(session.id)).toBeNull();
+        expect(viewportReadCount()).toBe(1);
+        readStorage.mockClear();
+
+        const screen = await renderScreen(transcript(() => {}), { flushOptions: { cycles: 0 } });
+        try {
+            const initialReads = viewportReadCount();
+            await screen.update(transcript(() => {}));
+            await screen.update(transcript(() => {}));
+
+            expect({ initialReads, stableRerenderReads: viewportReadCount() - initialReads })
+                .toEqual({ initialReads: 1, stableRerenderReads: 0 });
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        readStorage.mockRestore();
+        storage.setState(initialStorage, true);
+    }
 });
 
 describe('ChatList older continuation scope', () => {

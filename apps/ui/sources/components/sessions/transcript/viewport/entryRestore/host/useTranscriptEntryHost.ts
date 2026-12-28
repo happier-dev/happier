@@ -548,6 +548,8 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
 
     const verifyWebEntryRestoreTransaction = React.useCallback(() => {
         if (Platform.OS !== 'web') return;
+        const entryViewport = deps.sessionEntryViewportRef.current;
+        if (entryViewport?.sessionId !== deps.sessionId || entryViewport.shouldFollowBottom) return;
         if (
             hasObservedScrollSinceSessionEntry()
         ) {
@@ -588,6 +590,7 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         deps.entryRestoreOwner,
         hasObservedScrollSinceSessionEntry,
         deps.pinThresholdPx,
+        deps.sessionEntryViewportRef,
         deps.sessionId,
         deps.resolveWebScrollMetrics,
     ]);

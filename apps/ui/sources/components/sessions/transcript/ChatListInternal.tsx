@@ -87,7 +87,6 @@ import type {
     SessionOpenEntryKind,
     SessionOpenLatchEffect,
 } from '@/components/sessions/transcript/viewport/sessionOpen/types';
-import { resolveSessionEntryViewportState } from '@/components/sessions/transcript/scroll/resolveSessionEntryBottomFollow';
 import type { LastNativeRestoreIndexCommand, ScrollableChatListRef } from '@/components/sessions/transcript/viewport/transcriptScrollableListTypes';
 import { createWebDomScrollObservation, type WebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
 import {
@@ -179,6 +178,7 @@ import {
 } from '@/components/sessions/transcript/viewport/prepend/host/useTranscriptViewportAnchorCaptureHost';
 import { useTranscriptEntryHost } from '@/components/sessions/transcript/viewport/entryRestore/host/useTranscriptEntryHost';
 import {
+    useTranscriptEntryViewportForRender,
     useTranscriptSessionEntryLifecycle,
     type SessionEntryViewportRefValue,
 } from '@/components/sessions/transcript/viewport/entryRestore/host/useTranscriptSessionEntryLifecycle';
@@ -229,7 +229,6 @@ import {
     type EntryRestoreOwnerEffect,
 } from '@/components/sessions/transcript/viewport/entryRestore/entryRestoreOwner';
 import { stampViewportAnchorForEmit as stampViewportAnchorForEmitState } from '@/components/sessions/transcript/viewport/entryRestore/stampViewportAnchorForEmit';
-import { readSessionViewportForEntry } from '@/components/sessions/transcript/viewport/entryRestore/entryRestoreAnchorUtilities';
 import { resolveTranscriptMountSettleTuning } from '@/components/sessions/transcript/viewport/lifecycle/mountSettleTuning';
 import { useTranscriptFirstPaintState, useTranscriptItemsPipeline, useTranscriptToolAutoExpandEffect } from '@/components/sessions/transcript/items/useTranscriptItemsPipeline';
 import { useTranscriptItemRenderer, useTranscriptItemsEdgeSlots } from '@/components/sessions/transcript/rowHost/useTranscriptRowHost';
@@ -333,6 +332,11 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         captureForHandoff: selectCurrentExitSnapshot,
         explicitJump: props.jumpToSeq != null,
         sessionKey: props.sessionSurfaceKey,
+    });
+    const entryViewportForRender = useTranscriptEntryViewportForRender({
+        handoffViewport: sameSessionHandoff.renderViewport,
+        jumpToSeq: props.jumpToSeq ?? null,
+        sessionId: props.sessionId,
     });
     const exitCurrentSession = React.useCallback((options?: Readonly<{ deferEmit?: boolean }>) => {
         const selection = selectCurrentExitSnapshot(options);
@@ -495,7 +499,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     const lastScrollOffsetForIntentRef = React.useRef<number | null>(null);
     const bottomFollowModeStateRef = React.useRef<TranscriptBottomFollowModeState>({
         dragSession: null,
-        mode: resolveSessionEntryViewportState(readSessionViewportForEntry(props.sessionId)).bottomFollowMode,
+        mode: entryViewportForRender.viewport.bottomFollowMode,
     });
     const [bottomFollowModeRevision, bumpBottomFollowModeRevision] = React.useReducer((value: number) => (value + 1) % 1_000_000, 0);
     const commitBottomFollowModeState = React.useCallback((next: TranscriptBottomFollowModeState) => {
@@ -575,7 +579,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     const transcriptScrollPinOffsetThresholdPx = useSetting('transcriptScrollPinOffsetThresholdPx');
     const transcriptToolCallsCollapsedPreviewCountSetting = props.toolChromeCommon.transcriptToolCallsCollapsedPreviewCount;
     const [scrollPin, setScrollPin] = React.useState<TranscriptScrollPinState>(() => ({
-        isPinned: resolveSessionEntryViewportState(readSessionViewportForEntry(props.sessionId)).shouldFollowBottom,
+        isPinned: entryViewportForRender.viewport.shouldFollowBottom,
         newActivityCount: 0,
         lastActivityKey: null,
     }));
@@ -847,6 +851,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         emitViewportChange,
         entryRestoreDeadlineTimeoutRef,
         entryRestoreOwner,
+        entryViewportForRender,
         flushViewportAnchorCaptureRef,
         getItemCount: () => itemsRef.current.length,
         hideOlderLoadSpinner,
@@ -863,7 +868,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         invalidateViewportAnchorCapture,
         isLoaded: props.isLoaded,
         isPinnedRef,
-        jumpToSeq: props.jumpToSeq,
         lastExplicitWebScrollIntentAtMsRef,
         lastNativeRestoreIndexCommandRef,
         lastPinOffsetForIntentRef,
@@ -883,7 +887,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         resetOlderPaginationForSessionEntry,
         resetViewportAnchorCaptureForSessionEntry,
         sameSessionHandoffClaimedViewportRef: sameSessionHandoff.claimedViewportRef,
-        sameSessionHandoffViewportForRender: sameSessionHandoff.renderViewport,
         sessionEntryViewportRef,
         sessionId: props.sessionId,
         sessionOpenLatch,
