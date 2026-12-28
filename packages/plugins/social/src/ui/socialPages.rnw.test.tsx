@@ -415,6 +415,11 @@ describe('Social native surfaces', () => {
     expect(await page.queryByText('Retained release after inventory failure')).toBeDefined();
     expect(accountReads).toBe(2);
     expect(historyReads).toBe(1);
+    await page.press(await buttonNamed(page, 'Retained release after inventory failure'));
+    const detail = byTestId('social.post.detail.retained-inventory-failure');
+    expect(detail?.textContent).toContain('Choose Post now to try again, or cancel the post.');
+    expect(detail?.textContent).not.toContain('Open it to see what to do next');
+    expect(await page.getByRole('button', { name: 'Post now' })).toBeDefined();
   });
 
   it('shows an unconfirmed claim without offering a second send', async () => {
@@ -2115,9 +2120,10 @@ describe('Growth → Social → New post', () => {
     actions: Readonly<Record<string, (input: unknown) => unknown>> = {},
     adapterOptions?: Parameters<typeof createPluginUiRnwSemanticSurfaceAdapter>[0],
     surfaceContext?: Parameters<typeof mountNative>[4],
+    wrapSurface?: (surface: Awaited<typeof import('./SocialPostsSurface.js')>['default']) => ReturnType<typeof defineUiSurface>,
   ) {
     const { default: surface } = await import('./SocialPostsSurface.js');
-    const page = await mountNative(surface, {
+    const page = await mountNative(wrapSurface ? wrapSurface(surface) : surface, {
       ...handlers,
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
@@ -2267,7 +2273,12 @@ describe('Growth → Social → New post', () => {
 
   it('submits one publication and retries only a refused target', async () => {
     const sends: string[][] = [];
-    const page = await liveComposer(['mastodon', 'x', 'bluesky', 'threads'], () => null, {}, {
+    const schedule = vi.fn(() => { throw new PluginError({ code: 'provider_unavailable' }); });
+    const page = await liveComposer(['mastodon', 'x', 'bluesky', 'threads'], () => null, {
+      presentActionFailure: () => ({ reason: 'This isn’t available right now.', nextStep: null, technicalDetails: [] }),
+    }, {
+      [SOCIAL_ACTIONS.scheduledList]: queuedFrom(lumenProject),
+      [SOCIAL_ACTIONS.schedule]: schedule,
       'post-publish': input => {
         const targets = (input as { targets?: { account: ReturnType<typeof accountFor> }[] }).targets ?? [];
         sends.push(targets.map(({ account }) => account.accountId));
@@ -2278,13 +2289,21 @@ describe('Growth → Social → New post', () => {
         }) };
       },
     });
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await page.press(await buttonNamed(page, 'Schedule 4 posts'));
+    await vi.waitFor(() => expect(document.body.textContent).toContain('This isn’t available right now.'));
+    expect(schedule).toHaveBeenCalledOnce();
+    await page.press(await page.getByRole('radio', { name: 'Post now' }));
     await page.press(await buttonNamed(page, 'Post to 4 accounts'));
+    expect.soft(document.body.textContent).not.toContain('This isn’t available right now.');
+    expect.soft(byTestId('social.compose.footer')?.textContent).toContain('1 account’s post was refused. See Networks.');
     expect(sends).toEqual([['mastodon', 'x', 'bluesky', 'threads']]);
     expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
     expect(byTestId('social.compose.target.bluesky')?.textContent).toContain('Bluesky did not accept this post.');
     expect(document.body.textContent).not.toContain('provider_rejected');
     await page.press(await buttonNamed(page, 'Retry 1 account'));
     expect(sends).toEqual([['mastodon', 'x', 'bluesky', 'threads'], ['bluesky']]);
+    expect(byTestId('social.compose.footer')?.textContent).not.toContain('post was refused');
     expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
   });
 
@@ -2320,20 +2339,27 @@ describe('Growth → Social → New post', () => {
 
   it('hands scheduling to a Session and stays open without claiming the post is scheduled', async () => {
     const sends: string[] = [];
-    const sessions: string[] = [];
+    const openSideChat = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSideChat']>>();
+    const schedule = vi.fn();
     const page = await liveComposer(['x'], id => { sends.push(id); return { status: 'published' }; }, {
-      openSideChat: ({ request }) => {
-        if (request.kind === 'seed') sessions.push(request.seed.prompt ?? '');
-      },
-    });
+      openSideChat,
+    }, { [SOCIAL_ACTIONS.schedule]: schedule });
     await page.press(await page.getByRole('radio', { name: 'Schedule' }));
     await page.press(await buttonNamed(page, 'Schedule 1 post'));
     expect(sends).toEqual([]);
-    expect(sessions).toHaveLength(1);
-    expect(sessions[0]).toContain('post-schedule');
+    expect(schedule).not.toHaveBeenCalled();
+    expect(openSideChat).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      request: { kind: 'seed', seed: {
+        prompt: 'Schedule these posts together from this project at the selected time.',
+        skills: ['social-posting'],
+        currentUiContext: expect.objectContaining({ detail: {
+          action: 'happier.social/post-schedule',
+          input: { scheduledAt: expect.any(Number), targets: [{ account: accountFor('x'), parts: [{ text: 'Lumen ships today.' }] }] },
+        } }),
+      } },
+    }));
     expect(byTestId('social.compose')).not.toBeNull();
     expect(byTestId('social.compose.handoff')?.textContent).toContain('not scheduled until');
-    expect(sessions[0]).toContain('post-schedule');
   });
 
   const lumenProject = { machineId: 'machine-1', directory: '/work/lumen' };
@@ -2775,6 +2801,54 @@ describe('Growth → Social → New post', () => {
     expect(byTestId('social.compose.delivery')).not.toBeNull();
     expect(byTestId('social.compose.delivery')?.getAttribute('aria-label')).toBe('Scheduled delivery: From a Machine');
     expect(byTestId('social.compose.cloud')).toBeNull();
+  });
+
+  it('opens the Project adder for a Cloud schedule without a Project', async () => {
+    const workspaceAddress = { serverId: 'home', workspaceId: 'checkout', machineId: 'machine-1', rootPath: '/work/lumen' };
+    const project = {
+      ...workspaceAddress, workspaceAddress, projectKey: { serverId: 'home', id: 'checkout' },
+      project: { serverId: 'home', projectKey: 'checkout' }, hidden: false, pinned: false, listed: true, reachable: true, worktrees: [],
+    };
+    let added = false;
+    const list = vi.fn(() => ({ coverage: 'complete', truncated: false, items: added ? [project] : [] }));
+    const open = vi.fn(() => ({ ok: true }));
+    const schedule = vi.fn(() => ({ targets: [{ account: accountFor('x'),
+      outcome: { status: 'scheduled', scheduledPostId: 'new-post', automationId: 'a-2' } }] }));
+    let setPresented: ((active: boolean) => void) | undefined;
+    const page = await liveComposer(['x'], () => null, {}, {
+      'action.spec.get': () => ({}),
+      'sites/list': () => ({ items: [{ id: 'site-1', displayName: 'Lumen', baseUrl: 'https://lumen.dev', serverId: 'home' }], nextCursor: null }),
+      'secrets.shared.hostedCredentials.list': () => ({ resources: [{ resourceId: 'social-secret', revision: 1, displayName: 'X key', source: 'standalone' }] }),
+      'projects.list': list,
+      'workspace.tabs.open': open,
+      [SOCIAL_ACTIONS.schedule]: schedule,
+    }, { overlays: true }, createSurfaceContextFixture({
+      locale: 'en-US', platform: 'web', accountEncryptionMode: 'plain', accountScope: { serverId: 'home', accountId: 'happier-account' },
+    }), surface => defineUiSurface(context => {
+      const [active, setActive] = useState(true);
+      setPresented = setActive;
+      return surface({ ...context, activity: { active } });
+    }));
+    expect(list).not.toHaveBeenCalled();
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await page.press(await buttonNamed(page, 'Scheduled delivery'));
+    await page.press(await page.findByRole('menuitemradio', { name: 'From Home (Cloud)' }));
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    await page.press(await page.findByRole('button', { name: 'Add a project' }));
+    expect(list).toHaveBeenCalledExactlyOnceWith({ serverId: 'home' });
+    expect(open).toHaveBeenCalledExactlyOnceWith({ href: '/projects/open?serverId=home' });
+    expect(schedule).not.toHaveBeenCalled();
+
+    await act(async () => { setPresented?.(false); });
+    added = true;
+    await act(async () => { setPresented?.(true); });
+    await vi.waitFor(() => expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).not.toBe('true'));
+    expect(list).toHaveBeenCalledTimes(2);
+    await page.press(await buttonNamed(page, 'Schedule 1 post'));
+    expect(schedule).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      project: { machineId: 'machine-1', directory: '/work/lumen', workspaceRefId: 'checkout' },
+      targets: [expect.objectContaining({ parts: [{ text: 'Lumen ships today.' }] })],
+    }));
   });
 
   it.each(['existing', 'new', 'encrypted'] as const)('schedules the first Cloud post from an existing Project and discloses Home access (%s)', async credential => {

@@ -8,11 +8,13 @@ import {
   Button,
   Checkbox,
   ContentInset,
+  ErrorState,
   Heading,
   HostedConnectedAccountCredential,
   type HostedConnectedAccountCredentialPin,
   Item,
   ItemGroup,
+  LoadingState,
   PageHeader,
   Row,
   ScrollArea,
@@ -112,12 +114,15 @@ function imageKey({ artifactId, revision }: ImageReceipt): string {
 export type SocialComposerIntents = Readonly<{
   /** Submit through the Social Actions under the person's Approval settings. */
   submit: (draft: SocialComposerDraft, tracked?: PublishComposeInput) => Promise<SocialComposerSubmission>;
+  beginSubmission?: () => void;
   previewLinks?: (draft: SocialComposerDraft, keys: ReadonlyMap<string, string>) => Promise<PublishComposeInput | null>;
   requestScheduledSites?: () => void;
   /** Open Happier SEO's Growth page on its Add a site form. */
   addSite?: () => void;
   nextSlot?: (accounts: readonly QualifiedConnectedAccountRef[], ...slot: Parameters<ReadSocialSlot>) => Promise<number | null>;
   requestHomeDelivery?: () => void;
+  addProject?: () => Promise<void>;
+  reloadProjects?: () => void;
   /** Open Happier Design to make this post's image; its Send to Social returns to this draft with the image attached. */
   designVisual: (draft: SocialComposerDraft, draftId?: string) => void | Promise<void>;
   draftStore?: SocialDraftStore;
@@ -179,7 +184,8 @@ export type SocialComposerProps = Readonly<{
   slot?: SocialDraftSlot;
   /** Projects a scheduled post can be sent from; empty, scheduling is handed to a Session. */
   projects?: readonly SocialScheduleProject[];
-  cloudProjects?: readonly SocialScheduleProject[];
+  /** Omitted while loading, null if the Home refused the read. */
+  cloudProjects?: readonly SocialScheduleProject[] | null;
   sites?: readonly Readonly<{ id: string; displayName: string }>[];
 }>;
 
@@ -378,7 +384,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const scheduleTime = useSocialScheduleTime(clock.now + 3_600_000);
   const [busy, setBusy] = useState(false);
   const [settled, setSettled] = useState<SocialComposerSubmission['settled']>(() => new Map());
-  const [handedOff, setHandedOff] = useState(false);
+  const [lastSubmission, setLastSubmission] = useState<SocialComposerSubmission | null>(null);
   const [media, setMedia] = useState<readonly SocialComposeMedia[]>(() => initialImages(initialDraft, props.initialMedia ?? []));
   // The last removed image and its place, so Undo restores it exactly; the draft owns it, nothing is saved.
   const [removed, setRemoved] = useState<Readonly<{ entry: SocialComposeMedia; index: number }> | null>(null);
@@ -390,7 +396,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   }));
   const [projectId, setProjectId] = useState<string | null>(null);
   const [sendFrom, setSendFrom] = useState<'machine' | 'cloud'>('machine');
-  const projects = (when === 'schedule' && sendFrom === 'cloud' ? props.cloudProjects ?? props.projects : props.projects) ?? [];
+  const projects = (when === 'schedule' && sendFrom === 'cloud' && props.intents.addProject
+    ? props.cloudProjects : props.projects) ?? [];
   const [siteId, setSiteId] = useState<string | null>(null);
   const [trackingAsked, setTrackingAsked] = useState(false);
   const [trackedPreview, setTrackedPreview] = useState<Readonly<{ input: string; value: PublishComposeInput }> | null>(null);
@@ -591,6 +598,15 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             : designWarnings
               ? t('plugins.social.compose.hint.designWarnings', '{count} ready · Design warnings are under each image', { count: chosen.length })
               : t('plugins.social.compose.hint.ready', '{count} ready', { count: chosen.length });
+  const refusedCount = lastSubmission ? [...lastSubmission.settled.values()].filter(
+    value => typeof value === 'object' && value.status === 'failed',
+  ).length : 0;
+  const refusal = refusedCount === 0 ? null : refusedCount === 1
+    ? t('plugins.social.compose.refused.one', '1 account’s post was refused. See Networks.')
+    : t('plugins.social.compose.refused.many', 'Posts for {count} accounts were refused. See Networks.', {
+      count: formatLocalizedNumber(refusedCount, clock.locale),
+    });
+  const footerNote = refusal ?? hint;
   const primary =
     when === 'now' && settled.size > 0 && chosen.length === 0
       ? null
@@ -1165,6 +1181,20 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                     : t('plugins.social.compose.project.description', 'That project\u2019s Machine sends the post, so it needs to be online at that time.')}
                 />
               </Stack>
+            ) : homeDelivery && props.intents.addProject ? (
+              props.cloudProjects === undefined
+                ? <LoadingState layout="line" title={t('plugins.social.compose.project.loading', 'Reading Projects')} />
+                : props.cloudProjects === null
+                  ? <ErrorState layout="line" title={t('plugins.social.compose.project.readFailed', 'Projects could not be loaded')}
+                      {...(props.intents.reloadProjects ? { onRetry: props.intents.reloadProjects } : {})} />
+                  : <Stack gap="xsmall" align="flex-start">
+                      <Button title={t('plugins.social.compose.project.add', 'Add a project')} variant="secondary" size="small"
+                        disabled={busy}
+                        onPress={async () => {
+                          await autosave.flush();
+                          await props.intents.addProject?.();
+                        }} />
+                    </Stack>
             ) : null}
           </Stack>
         </Stack>
@@ -1280,7 +1310,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           {props.submitFailure}
           <Row gap="small" align="center" testID="social.compose.footer">
             <Stack grow gap="xsmall">
-              {handedOff ? <Text
+              {lastSubmission?.handoff === 'session' ? <Text
                 variant="meta"
                 tone="warning"
                 value={t(
@@ -1289,12 +1319,12 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 )}
                 testID="social.compose.handoff"
               /> : null}
-              {hint === null ? null : <Text
+              {footerNote !== null ? <Text
                 variant="meta"
-                tone={over.length > 0 || missingRequirement ? 'danger' : unlinked.length > 0 || designWarnings ? 'warning' : 'secondary'}
-                value={hint}
+                tone={refusal !== null ? 'warning' : over.length > 0 || missingRequirement ? 'danger' : unlinked.length > 0 || designWarnings ? 'warning' : 'secondary'}
+                value={footerNote}
                 testID="social.compose.hint"
-              />}
+              /> : null}
               {autosave.state === 'empty' ? null : <Text
                 variant="meta"
                 tone={autosave.state === 'failed' ? 'warning' : 'secondary'}
@@ -1309,13 +1339,15 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               disabled={!ready || busy || preparing || trackingBusy || (when === 'schedule' && scheduleTime.finding)}
               onPress={async () => {
                 setBusy(true);
+                setLastSubmission(null);
+                props.intents.beginSubmission?.();
                 try {
                   const preview = trackingInput ? await prepareTracking() : undefined;
                   if (trackingInput && !preview) return;
                   const submission = await props.intents.submit(draft, preview);
                   const next = new Map([...settled, ...submission.settled]);
                   setSettled(next);
-                  setHandedOff(submission.handoff === 'session');
+                  setLastSubmission(submission);
                   await autosave.settle(next.size > 0 && [...next.values()].every(reached) ? null : keptFor(next));
                   const posted = submission.complete ? postedOutcomes(next) : undefined;
                   if (posted) props.intents.close(posted);

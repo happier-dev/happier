@@ -1179,7 +1179,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           {...(props.composerContextHost ? { contextHost: props.composerContextHost } : {})}
           {...composing}
           {...(props.scheduleProjects ? { projects: props.scheduleProjects } : {})}
-          {...(props.cloudProjects ? { cloudProjects: props.cloudProjects } : {})}
+          {...(props.cloudProjects === undefined ? {} : { cloudProjects: props.cloudProjects })}
           {...(props.cloudSites ? { sites: props.cloudSites } : {})}
         />
       </Screen>

@@ -234,8 +234,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       machineId, directory: rootPath, workspaceRefId: workspaceAddress.workspaceId,
     }]);
   }, [projectServerId]);
-  const [projectRead] = useSocialRead(hostApi, scheduleSitesRequested && homeDeliveryRequested && projectServerId ? readProjects : null);
-  const cloudProjects = projectRead?.status === 'fulfilled' ? projectRead.value : EMPTY_PROJECTS;
+  const [projectRead, reloadProjects] = useSocialRead(hostApi, scheduleSitesRequested && homeDeliveryRequested && projectServerId ? readProjects : null);
+  const cloudProjects = projectRead?.status === 'fulfilled' ? projectRead.value
+    : projectRead?.status === 'rejected' ? null : undefined;
   const replies = inbox.loaded ? inbox.items : undefined;
   const published = useMemo(() => projectSocialPublished({
     posts: activeTab === 'calendar' ? rows.filter(row => recordedPublicationTime(row.outcome) !== undefined) : rows,
@@ -268,6 +269,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const composerPublish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
   const composerPreview = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.preview));
   const composerSchedule = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.schedule));
+  const openProjectAdder = useExecutePluginAction('workspace.tabs.open');
   const slot = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.nextSlot));
   const prepare = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.mediaPrepare));
   const autoPlug = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.autoPlug));
@@ -413,9 +415,21 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     })) };
     if (!project) {
       // The Session supplies a project to the same one-Automation schedule request.
-      await openAgent(`Schedule these posts with one post-schedule call using its targets list, from this project: ${JSON.stringify({
-        ...scheduleDraft, scheduledAt, ...(draft.siteId === undefined ? {} : { siteId: draft.siteId }),
-      })}`);
+      await hostApi.openSideChat({
+        kind: 'seed',
+        seed: {
+          prompt: t('plugins.social.compose.schedulePrompt', 'Schedule these posts together from this project at the selected time.'),
+          skills: ['social-posting'],
+          currentUiContext: {
+            navigation: { area: 'social', screen: 'posts', title: t('plugins.social.compose.title', 'New post') },
+            detail: {
+              action: buildQualifiedPluginContributionKey(socialRef(SOCIAL_ACTIONS.schedule)),
+              input: { ...scheduleDraft, scheduledAt, ...(draft.siteId === undefined ? {} : { siteId: draft.siteId }) },
+            },
+            commands: [],
+          },
+        },
+      });
       return { complete: false, settled, handoff: 'session' };
     }
     const result = await composerSchedule.execute({ ...scheduleDraft, scheduledAt, project,
@@ -507,7 +521,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     }}
     onComposerClose={() => setScheduleSitesRequested(false)}
     scheduleProjects={projects}
-    {...(projectServerId ? { cloudProjects } : {})}
+    {...(cloudProjects === undefined ? {} : { cloudProjects })}
     {...(sitesRead?.status === 'fulfilled' ? { cloudSites } : {})}
     {...(plugins ? { plugins } : {})}
     {...(resolvedHandoff ? { initialCompose: true, initialComposeMedia: resolvedHandoff.attached,
@@ -518,6 +532,15 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     composerContextHost={hostApi}
     composer={{
       submit: submitDraft,
+      beginSubmission: () => {
+        composerSchedule.reset();
+        composerPublish.reset();
+        composerPreview.reset();
+      },
+      ...(projectServerId ? {
+        addProject: async () => { await openProjectAdder.execute({ href: `/projects/open?serverId=${encodeURIComponent(projectServerId)}` }); },
+        reloadProjects,
+      } : {}),
       draftStore: drafts.store,
       previewLinks: previewDraft,
       nextSlot: readNextSlot,
@@ -547,6 +570,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       renderMeasured: (campaign, render) => <CampaignSiteVisits key={campaign.tag} host={hostApi} campaign={campaign}>{render}</CampaignSiteVisits>,
     }}
     composerFailure={<>
+      <Action.Failure execution={openProjectAdder.execution} />
       {composerSchedule.execution.status === 'error' && composerSchedule.execution.code === 'growth_social_plan_required'
         ? <Text tone="warning" value={t('plugins.social.compose.cloud.planRequired',
           'Scheduling from Home needs a plan that includes Cloud Social posts. You can still schedule from a Machine.')} />

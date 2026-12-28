@@ -301,6 +301,9 @@ export function QueuedPostDetail(
           post.account,
           post.parts.length,
         );
+  const attentionReason = post.attention?.kind === 'failed'
+    ? t('plugins.social.detail.failed.reason', 'Choose Post now to try again, or cancel the post.')
+    : attention?.reason;
   const preview = published ? (
     <PublishedPostDetail post={published} clock={clock} intents={intents} mark={props.mark} narrow={props.narrow} />
   ) : (
@@ -310,7 +313,7 @@ export function QueuedPostDetail(
           title={attention === null ? when : `${attention.word} · ${when}`}
           titleNumberOfLines={2}
           subtitle={
-            attention?.reason ??
+            attentionReason ??
             (post.machineName === '' ? undefined : t(
               'plugins.social.detail.sender',
               '{machine} sends it; if it is off, the post waits for you.',
