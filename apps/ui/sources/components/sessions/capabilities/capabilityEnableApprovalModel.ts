@@ -80,7 +80,7 @@ export function createCapabilityEnableApprovalController(input: CapabilityEnable
         return result;
     };
     const undoSession = async (execute: () => Promise<ActionExecuteResult>): Promise<ActionExecuteResult> => {
-        if (snapshot.status !== 'session_allowed' || inFlight) return { ok: false, error: 'nothing_to_undo' };
+        if (snapshot.status !== 'session_allowed' || inFlight) return { ok: false, errorCode: 'nothing_to_undo', error: 'nothing_to_undo' };
         const pending = execute().then(receipt => {
             const result = receipt.ok ? SessionCapabilitiesSetOutputV1Schema.safeParse(receipt.result) : null;
             if (result?.success && result.data.ok) publish({ status: 'session_undone', errorCode: null });

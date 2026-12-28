@@ -106,12 +106,12 @@ export function useCapabilityEnableApproval(input: Readonly<{
     const undoSession = React.useCallback(async () => {
         const current = input.approval.execution;
         const parsed = current?.ok ? SessionCapabilitiesSetOutputV1Schema.safeParse(current.result) : null;
-        if (!request || !parsed?.success || !parsed.data.ok) return { ok: false as const, error: 'nothing_to_undo' };
+        if (!request || !parsed?.success || !parsed.data.ok) return { ok: false as const, errorCode: 'nothing_to_undo', error: 'nothing_to_undo' };
         const inverse = buildExistingSessionCapabilitiesActionInput({
             sessionId: request.sessionId, kind: request.kind, id: request.id, state: parsed.data.previous,
         });
         return sharedControllers.run(key, shared => shared.controller.undoSession(() =>
-            shared.execute('session.capabilities.set', inverse))) ?? { ok: false as const, error: 'nothing_to_undo' };
+            shared.execute('session.capabilities.set', inverse))) ?? { ok: false as const, errorCode: 'nothing_to_undo', error: 'nothing_to_undo' };
     }, [input.approval.execution, request, key]);
     const choose = React.useCallback((choice: 'session' | 'always' | 'reject') =>
         sharedControllers.run(key, shared => shared.controller.choose(choice)) ?? Promise.resolve(), [key]);
