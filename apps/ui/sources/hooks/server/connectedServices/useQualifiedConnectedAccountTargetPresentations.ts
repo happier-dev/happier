@@ -76,14 +76,17 @@ export function useQualifiedConnectedAccountTargetPresentations(input: Readonly<
     const readsSynced = syncedSource !== null;
     const refreshSource = React.useCallback(() => {
         if (readsSynced) fireAndForget(sync.refreshProfile(), { tag: 'useQualifiedConnectedAccountTargetPresentations.refresh' });
-        else refresh();
-    }, [readsSynced]);
+        else if (binding?.isCurrent() && readsSource) {
+            setState(current => ({ scopeKey, source: current.scopeKey === scopeKey ? current.source : null, loading: true, error: null }));
+            refresh();
+        }
+    }, [binding, readsSource, readsSynced, scopeKey]);
     React.useEffect(() => {
         if (!binding || !readsSource || syncedSource) return;
         return subscribeHomeAccountChange(event => {
-            if (event.connectedAccountProfileAffects && binding.isCurrent()) refresh();
+            if (event.connectedAccountProfileAffects) refreshSource();
         }, { serverIds: [binding.serverId], reconnect: { readNotCurrent: () => stateRef.current.source === null || stateRef.current.error !== null } });
-    }, [binding, readsSource, syncedSource]);
+    }, [binding, readsSource, refreshSource, syncedSource]);
     React.useEffect(() => {
         if (!binding?.isCurrent() || !readsSource) return;
         const abort = new AbortController();

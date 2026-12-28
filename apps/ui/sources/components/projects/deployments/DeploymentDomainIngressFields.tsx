@@ -25,7 +25,6 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 
 import { useScopedConnectedAccounts } from '@/hooks/server/connectedServices/useScopedConnectedAccounts';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage } from '@/sync/domains/state/storageStore';
 
@@ -98,12 +97,6 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
     { profileScope: true });
   const needsInventory = addressed && props.enabled && props.linkedZone === undefined;
   const { accounts, status, retry } = useScopedConnectedAccounts(scope, needsInventory);
-  React.useEffect(() => {
-    if (!needsInventory || !scope || !lifetime) return;
-    return subscribeHomeAccountChange(event => {
-      if (event.connectedAccountProfileAffects && lifetime.isCurrent()) retry();
-    }, { serverIds: [scope.serverId] });
-  }, [lifetime, needsInventory, retry, scope]);
   const addressedAccounts = addressed
     ? { lifetime: lifetime ?? null, accounts: status === 'ready' ? accounts : undefined, retry } : undefined;
   const firstConnection = useFirstConnection(lifetime ?? null, props.linkedZone === undefined ? provider.service : null,

@@ -137,8 +137,8 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
                 props.profileMatchesTarget ? connectedAccounts.map(account => account.ref) : null]),
             retryLabel: t('common.retry'),
             async resolve(_input, signal, publish) {
-                const background = props.profileMatchesTarget ? null : await backgroundAccounts.read();
-                if (signal.aborted) return { options: [] };
+                const background = props.profileMatchesTarget ? null : await backgroundAccounts.read(scope, signal);
+                if (signal.aborted || (!props.profileMatchesTarget && background === null)) return { options: [] };
                 let failure: unknown = background && background.status !== 'ready'
                     ? repositoryDirectoryFailure(background.errorCode ?? 'profile_unavailable') : undefined;
                 const listed = background?.accounts ?? listedAccounts;

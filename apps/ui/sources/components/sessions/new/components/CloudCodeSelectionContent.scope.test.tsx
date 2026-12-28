@@ -154,10 +154,16 @@ it('recovers the background Home Project repository through the child Retry', as
     });
     let targetProfileReads = 0;
     const firstProfile = createDeferred<Response>();
+    const refreshedProfile = createDeferred<void>();
+    const profileFailure = () => Response.json({ error: 'profile_unavailable' }, { status: 422 });
+    let retryRequested = false;
     const restoreFetch = pushRuntimeFetchOverlay(next => async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
-        if (url.origin === targetUrl && url.pathname === '/v1/account/profile' && ++targetProfileReads === 1) {
-            return firstProfile.promise;
+        if (url.origin === targetUrl && url.pathname === '/v1/account/profile') {
+            targetProfileReads += 1;
+            if (targetProfileReads === 1) return firstProfile.promise;
+            if (!retryRequested) return profileFailure();
+            await refreshedProfile.promise;
         }
         return next(input, init);
     });
@@ -184,13 +190,18 @@ it('recovers the background Home Project repository through the child Retry', as
         });
         await screen.pressByTestIdAsync(projectId);
         const retryId = 'cloud-code-picker:section:project-sources:retry-repo:error:retry';
-        await act(async () => { firstProfile.resolve(Response.json({ error: 'Unavailable' }, { status: 503 })); });
-        await vi.waitFor(() => expect(screen.findByTestId(retryId)).not.toBeNull());
+        await act(async () => { firstProfile.resolve(profileFailure()); });
+        await vi.waitFor(() => expect(screen.findByTestId(retryId), JSON.stringify({ targetProfileReads, text: screen.getTextContent() })).not.toBeNull());
         expect(screen.findByTestId('cloud-code-picker:project-account:retry-repo:option:project-source:retry-repo:0')).not.toBeNull();
         expect(screen.findByTestId('cloud-code-picker:project-account:retry-repo:option:project-public:retry-repo')).not.toBeNull();
         expect(close).not.toHaveBeenCalled();
+        const readsBeforeRetry = targetProfileReads;
+        retryRequested = true;
         await screen.pressByTestIdAsync(retryId);
-        await vi.waitFor(() => expect(targetProfileReads).toBe(2));
+        await vi.waitFor(() => expect(targetProfileReads).toBeGreaterThan(readsBeforeRetry));
+        expect(selected).not.toHaveBeenCalled();
+        expect(homes.httpRequests.filter(request => request.path === appPath && JSON.stringify(request.body).includes('target/repo'))).toHaveLength(1);
+        await act(async () => { refreshedProfile.resolve(); });
         await vi.waitFor(() => expect(selected, JSON.stringify(screen.getTextContent())).toHaveBeenCalledWith(expect.objectContaining({
             source, gitHubApp: { installationId: 'target-app', repositoryId: 1 },
         })));

@@ -25,7 +25,6 @@ import { holdsConnectedAccountForService } from '@happier-dev/protocol/connect/q
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useScopedConnectedAccounts } from '@/hooks/server/connectedServices/useScopedConnectedAccounts';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { SCM_HOSTING_CONNECTED_ACCOUNT_PURPOSE_ID } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
 import { useDaemonScmContributionCatalog } from '@/scm/registry/useDaemonScmContributionCatalog';
 import { useFirstConnection } from '@/components/projects/deployments/useFirstConnection';
@@ -182,12 +181,6 @@ function PresetGitAccountRow(props: Readonly<{
   const readScoped = scope !== null && focusedAccounts === undefined;
   const scoped = useScopedConnectedAccounts(scope, readScoped);
   const { retry } = scoped;
-  React.useEffect(() => {
-    if (!readScoped || !scope || !lifetime) return;
-    return subscribeHomeAccountChange(event => {
-      if (event.connectedAccountProfileAffects && lifetime.isCurrent()) retry();
-    }, { serverIds: [scope.serverId] });
-  }, [lifetime, readScoped, retry, scope]);
   const accounts = focusedAccounts ?? (scoped.status === 'ready' ? scoped.accounts : undefined);
   // The host the row chose while no account is stored yet; a stored account names its own host.
   const [chosenHostId, setChosenHostId] = React.useState<string | null>(null);

@@ -1,12 +1,19 @@
 import * as React from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { buildConnectedServicesAccountChangeV1 } from '@happier-dev/protocol/changes';
 import { SetupNeedsV1Schema } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { profileDefaults } from '@/sync/domains/profiles/profile';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import { CrewSetupNeeds } from './CrewSetupNeeds';
+import { useCrewRecipientSetup } from './useCrewRecipientSetup';
 
 afterEach(standardCleanup);
 
@@ -68,6 +75,61 @@ it.each(['failed', 'cancelled', 'succeeded'] as const)('settles an accepted soft
         await page.pressByTestIdAsync(retry);
         expect(onSetUp).toHaveBeenCalledWith('software', 'gh');
     }
+});
+
+it('updates open draft and saved Crew setup after a connected account push and an Account switch', async () => {
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    onTestFinished(() => homes.reset());
+    await loadSyncSingletonForTests();
+    const accountId = 'crew-owner';
+    const serverId = await homes.addHome({ name: 'Crew Home', serverUrl: 'https://crew-connection.test',
+        accountId, currentAccount: true, active: false });
+    const service = { pluginId: 'happier.service.github', localId: 'github' };
+    const accountNeeds = SetupNeedsV1Schema.parse({ connectedAccounts: [{
+        key: 'github', name: 'GitHub', serviceId: 'happier.service.github/github', requirement: 'required',
+        purpose: 'Read repository issues', skipConsequence: 'Cannot read issues',
+    }], software: [], mcpServers: [] });
+    homes.answer(serverId, 'GET /v1/account/profile', { body: { ...profileDefaults, id: accountId } });
+
+    function OpenSetup({ scope }: { scope: ServerAccountScope }) {
+        const { readiness, retryAccounts } = useCrewRecipientSetup({
+            crewId: 'support', needs: accountNeeds, scope, machineId: null, machineOnline: null,
+        });
+        return <>
+            <CrewSetupNeeds needs={accountNeeds} scope={scope} title="Draft setup" connect testID="draft" />
+            <CrewSetupNeeds needs={accountNeeds} scope={scope} title="Saved setup" connect testID="saved"
+                missing={{ readiness, retryAccounts, installing: new Map(), onSetUp: () => {} }} />
+        </>;
+    }
+    const page = await renderScreen(<OpenSetup scope={{ serverId, accountId }} />);
+    const expectMissing = () => {
+        expect(page.findByTestId('draft.connectedAccounts.github.connect')).toBeTruthy();
+        expect(page.findByTestId('saved.connectedAccounts.github.connect')).toBeTruthy();
+    };
+    await waitForHomeGovernance(expectMissing);
+
+    homes.answer(serverId, 'GET /v1/account/profile', { body: {
+        ...profileDefaults, id: accountId, connectedAccountsV4: [{
+            ref: { service, accountId: 'github-account' }, displayName: 'Work GitHub',
+            status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [],
+        }],
+    } });
+    await act(async () => publishHomeAccountChangeWake(serverId, {
+        t: 'account-change', changeKinds: ['account'], entityIds: [buildConnectedServicesAccountChangeV1(service).entityId],
+    }, 'socket'));
+    await waitForHomeGovernance(() => {
+        expect(page.findByTestId('draft.connectedAccounts.github.connect')).toBeNull();
+        expect(page.findByTestId('saved.connectedAccounts.github')).toBeNull();
+    });
+
+    const otherAccountId = 'another-crew-owner';
+    homes.answer(serverId, 'GET /v1/account/profile', { body: { ...profileDefaults, id: otherAccountId } });
+    await act(async () => homes.switchAccount(serverId, otherAccountId, { currentAccount: true }));
+    await page.update(<OpenSetup scope={{ serverId, accountId: otherAccountId }} />);
+    await waitForHomeGovernance(expectMissing);
+    await page.unmount();
 });
 
 it('offers software the computer has not reported on, since only Set up can check it', async () => {
