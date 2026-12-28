@@ -1164,11 +1164,12 @@ describe('createAcpRuntime (in-flight steer during provider-initiated turns)', (
           },
         } as any,
       },
-      session: createBasicSessionClientWithOverrides({
+      session: {
+        ...createBasicSessionClientWithOverrides({}),
         updateAgentState: (updater: (state: any) => any) => {
           agentStates.push(updater({}));
         },
-      }),
+      } as any,
       messageBuffer: new MessageBuffer(),
       mcpServers: {},
       permissionHandler: createApprovedPermissionHandler(),

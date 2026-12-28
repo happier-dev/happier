@@ -30,11 +30,14 @@ export async function assertExecutionRunTurnSucceeded(params: Readonly<{
     error.name = 'AbortError';
     throw error;
   }
+  const stopReason = outcome && (outcome.kind === 'completed' || outcome.kind === 'refused')
+    ? outcome.stopReason
+    : null;
   const failure = await params.backend.classifyAssistantTurnFailure?.({
     text: params.text,
     lastMessageText: params.lastMessageText,
     turnText: params.turnText,
-    stopReason: outcome?.stopReason ?? null,
+    stopReason,
     providerSessionId: params.providerSessionId ?? null,
   });
   if (failure) {

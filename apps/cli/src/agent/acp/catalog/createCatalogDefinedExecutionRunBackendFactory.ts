@@ -23,14 +23,18 @@ type ConfigurableCatalogBackend = AgentBackend & Partial<{
   getSessionConfigOptionsState: () => ReadonlyArray<SessionConfigOption> | null;
 }>;
 
+export type CatalogExecutionRunBackendDefaults = CatalogDefinedAcpBackendOptions & Readonly<{
+  accountSettings?: Readonly<Record<string, unknown>> | null;
+}>;
+
 export type CatalogExecutionRunBackendOptions = Pick<
   ExecutionRunModelOptions,
   'resolveSessionModelConfigUpdate' | 'resolveSessionConfigOptionUpdate'
 > & Readonly<{
   resolveCatalogBackendOptions?: (
     options: Parameters<ExecutionRunBackendFactory>[0],
-    defaults: CatalogDefinedAcpBackendOptions,
-  ) => Record<string, unknown>;
+    defaults: CatalogExecutionRunBackendDefaults,
+  ) => CatalogExecutionRunBackendDefaults & Readonly<{ sandbox?: boolean }>;
 }>;
 
 function createLazyCatalogExecutionRunBackend(
@@ -68,7 +72,7 @@ function createLazyCatalogExecutionRunBackend(
   const resolveBackend = async (): Promise<ConfigurableCatalogBackend> => {
     if (!backendPromise) {
       backendPromise = (async () => {
-        const defaultCatalogOptions: CatalogDefinedAcpBackendOptions = {
+        const defaultCatalogOptions: CatalogExecutionRunBackendDefaults = {
           cwd: options.cwd,
           env: options.isolation?.env,
           ...(options.isolation?.unsetEnv?.length ? { unsetEnv: options.isolation.unsetEnv } : {}),
@@ -154,8 +158,8 @@ function createLazyCatalogExecutionRunBackend(
       if (!hooks?.classifyAssistantTurnFailure) return null;
       return hooks.classifyAssistantTurnFailure({
         text: input.text,
-        lastMessageText: input.lastMessageText,
-        turnText: input.turnText,
+        lastMessageText: input.lastMessageText ?? '',
+        turnText: input.turnText ?? '',
         processEnv: effectiveChildEnv,
         stopReason: (input.stopReason ?? null) as StopReason | null,
         providerSessionId: input.providerSessionId ?? null,
