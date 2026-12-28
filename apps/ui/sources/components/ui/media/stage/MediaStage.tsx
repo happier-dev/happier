@@ -35,6 +35,7 @@ import { previewUnavailableCard, resolvePreviewUnavailable } from '../previewUna
 import { Text } from '@/components/ui/text/Text';
 import { hapticsLight } from '@/components/ui/theme/haptics';
 import { Typography } from '@/constants/Typography';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { ESCAPE_LAYER_PRIORITIES, EscapeLayerProvider, useEscapeLayer } from '@/keyboard/escape';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
@@ -290,7 +291,7 @@ const StageViewer = React.forwardRef<ViewerHandle, StageViewerProps>(
     });
 
     const viewportRef = React.useRef<View>(null);
-    useWheelZoom(viewportRef, zoom.wheelHandlers);
+    useWheelZoom(picture ? viewportRef : null, zoom.wheelHandlers);
 
     const { dragProgress, immersive: immersiveProgress, progress: stageProgress } = props;
     useAnimatedReaction(
@@ -1056,6 +1057,17 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
     });
   }, [annotator, close, stageAnnotation]);
 
+  // Leaving while marks are drawn is Cancel, whichever way it was asked for (×, Esc, Back, accessibility escape).
+  const annotating = annotation !== null;
+  const cancelOrClose = () => (annotating ? cancelAnnotate() : close());
+  const cancelBeforeDismiss = useEventCallback(() => {
+    if (!annotating) return true;
+    cancelAnnotate();
+    return false;
+  });
+  const { registerDismissGuard } = props;
+  React.useEffect(() => { registerDismissGuard?.(cancelBeforeDismiss); }, [cancelBeforeDismiss, registerDismissGuard]);
+
   // The stage's popovers and the annotator's selection and crop sit in this scope, so they answer Esc first.
   const escapeScope = useEscapeLayer({
     priority: ESCAPE_LAYER_PRIORITIES.modal,
@@ -1063,9 +1075,8 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
     onEscape: () => {
       // Esc first brings the controls back, then closes (the keyboard path out of immersive). While
       // annotating it is Cancel (MIS §8.3/8.4).
-      if (annotation) cancelAnnotate();
-      else if (immersive) setImmersive(false);
-      else close();
+      if (immersive && !annotating) setImmersive(false);
+      else cancelOrClose();
       return true;
     },
   });
@@ -1142,7 +1153,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
     <View
       style={StyleSheet.absoluteFill}
       accessibilityViewIsModal
-      onAccessibilityEscape={() => close()}
+      onAccessibilityEscape={cancelOrClose}
       testID="media-stage"
     >
       <StageViewer
@@ -1216,7 +1227,7 @@ export function MediaStage(props: MediaStageProps & CustomModalInjectedProps) {
               iconName="x"
               accessibilityLabel={annotation ? t('common.cancel') : t('common.close')}
               tooltip={annotation ? t('common.cancel') : t('common.close')}
-              onPress={() => (annotation ? cancelAnnotate() : close())}
+              onPress={cancelOrClose}
               testID="media-stage-close"
             />
           </StageCapsule>

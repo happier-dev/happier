@@ -6,6 +6,8 @@ import { renderScreen } from '@/dev/testkit';
 import type { MediaStageItem } from './mediaStageItems';
 import { MediaStage } from './MediaStage';
 import { MediaPicture } from '../MediaPicture';
+import { StageAnnotateActions } from './MediaStageAnnotate';
+import { BaseModal } from '@/modal/components/BaseModal';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { ModalProvider } from '@/modal';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
@@ -165,6 +167,31 @@ describe('canonical media stage opener', () => {
             const root = screen.findByTestId('media-stage')!;
             expect(root.props.onAccessibilityEscape).toBeTypeOf('function');
             await act(async () => root.props.onAccessibilityEscape());
+            expect(screen.findAllByType(MediaStage)).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+    it.each(['Back', 'accessibility escape'] as const)('asks before %s would drop drawn marks', async (way) => {
+        const { openMediaStage } = await import('./useMediaStage');
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider><></></ModalProvider></InjectedAuthProvider>);
+        // Android Back reaches the dialog as its shared close.
+        const leave = () => act(async () => { if (way === 'Back') screen.findByType(BaseModal).props.onClose(); else screen.findByTestId('media-stage')!.props.onAccessibilityEscape(); });
+        try {
+            const original = { uri: 'blob:marked-original', width: 100, height: 100, scale: 1 };
+            await act(async () => { openMediaStage([{ kind: 'image', title: 'Marked.png', source: { enabled: true, source: { kind: 'uri', uri: 'blob:marked' } },
+                edit: { original: async () => original, commit: async () => ({ ok: true }), revert: async () => ({ ok: true }) } }]); });
+            await act(async () => screen.findByTestId('media-stage-image')!.props.onLoad({ source: { width: 100, height: 100 } }));
+            await act(async () => screen.findByTestId('media-stage-annotate')!.props.onPress());
+            const { annotator } = screen.findByType(StageAnnotateActions).props;
+            await act(async () => { annotator.apply([{ kind: 'mark.add', mark: { id: 'b', kind: 'blur', rect: { x: 0, y: 0, width: 20, height: 20 }, size: 's' } }]); });
+            await leave();
+            expect(screen.findAllByType(MediaStage)).toHaveLength(1);
+            expect(screen.findByTestId('media-stage-annotate-discard')).toBeTruthy();
+            await act(async () => screen.findByTestId('media-stage-annotate-keep')!.props.onPress());
+            expect(annotator.store.getState().document.marks).toHaveLength(1);
+            await leave();
+            await act(async () => screen.findByTestId('media-stage-annotate-discard')!.props.onPress());
+            // With nothing left to lose the same way out closes the stage.
+            await leave();
             expect(screen.findAllByType(MediaStage)).toHaveLength(0);
         } finally { await screen.unmount(); }
     });

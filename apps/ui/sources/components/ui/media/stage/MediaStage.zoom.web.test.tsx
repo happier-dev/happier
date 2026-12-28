@@ -13,6 +13,8 @@ vi.mock('react-native', async () => {
         Dimensions: { get: () => ({ width: 1024, height: 900, scale: 1, fontScale: 1 }) },
     });
 });
+// The runner resolves the native variant; the web one owns wheel events.
+vi.mock('../zoom/useWheelZoom', () => import('../zoom/useWheelZoom.web'));
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
     return createReanimatedModuleMock({ settleTimingCallbacks: true });
@@ -51,5 +53,25 @@ describe('Media stage desktop small-picture zoom', () => {
             expect(screen.getTextContent()).not.toContain(zoomText);
             expect(flattenTestStyle(screen.findByTestId('media-stage-image')!.props.style).imageRendering).toBeUndefined();
         } finally { await screen.unmount(); setReducedMotionPreferenceOverride(null); }
+    });
+    it.each([['pdf', false], ['image', true]] as const)('takes the plain wheel over a full-screen %s: %s', async (kind, taken) => {
+        const nodes: EventTarget[] = [];
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><MediaStage initialIndex={0} onClose={() => {}}
+            items={[{ kind, title: `item.${kind}`, source: { enabled: true, source: { kind: 'uri', uri: `blob:wheel-${kind}` } } }]} /></InjectedAuthProvider>, {
+            createNodeMock: () => {
+                const node = Object.assign(new EventTarget(), { getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 300 }) });
+                nodes.push(node);
+                return node;
+            },
+        });
+        try {
+            const wheels = nodes.map(node => {
+                const event = Object.assign(new Event('wheel', { cancelable: true }), { deltaX: 0, deltaY: 100, deltaMode: 0, clientX: 50, clientY: 50, ctrlKey: false, metaKey: false });
+                node.dispatchEvent(event);
+                return event.defaultPrevented;
+            });
+            expect(wheels.length).toBeGreaterThan(0);
+            expect(wheels.includes(true)).toBe(taken);
+        } finally { await screen.unmount(); }
     });
 });

@@ -9,12 +9,14 @@ function isWheelZoomTarget(value: unknown): value is WheelZoomTarget {
         && 'getBoundingClientRect' in value && typeof value.getBoundingClientRect === 'function';
 }
 
-export function useWheelZoom(target: React.RefObject<unknown>, handlers: WheelZoomHandlers): void {
+/** No target: the content below scrolls itself (a document), so its wheel is left alone. */
+export function useWheelZoom(target: React.RefObject<unknown> | null, handlers: WheelZoomHandlers): void {
     const latest = React.useRef(handlers);
     latest.current = handlers;
     React.useEffect(() => {
-        if (!isWheelZoomTarget(target.current)) return;
-        return attachWheelZoom(target.current, {
+        const node = target?.current;
+        if (!isWheelZoomTarget(node)) return;
+        return attachWheelZoom(node, {
             onZoom: (factor, focal) => latest.current.onZoom(factor, focal),
             onPan: (delta) => latest.current.onPan(delta),
             plainWheel: () => latest.current.plainWheel(),

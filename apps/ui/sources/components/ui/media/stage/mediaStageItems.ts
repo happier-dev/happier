@@ -43,6 +43,8 @@ export type MediaStageItem = Readonly<{
 export type MediaStageProps = Readonly<{
     items: readonly MediaStageItem[];
     initialIndex: number;
+    /** The modal owner asks this before Back closes the stage; `false` keeps it open. */
+    registerDismissGuard?: (guard: () => boolean) => void;
 }>;
 
 export function isMediaStageKind(kind: string): kind is MediaStageItem['kind'] {

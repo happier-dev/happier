@@ -31,12 +31,15 @@ export function openMediaStage(
 ): string {
     const gallery = freezeMediaStageGallery(items, index);
     const selected = gallery.items[gallery.initialIndex]!;
+    let dismissGuard: (() => boolean) | undefined;
     return Modal.show({
         component: MediaStageModal,
-        props: { ...gallery, ...(keyboardContext ? { keyboardContext } : {}) },
+        props: { ...gallery, registerDismissGuard: (guard: () => boolean) => { dismissGuard = guard; }, ...(keyboardContext ? { keyboardContext } : {}) },
         ...(webPortalTarget ? { webPortalTarget } : {}),
         chrome: { kind: 'stage', title: selected.title },
         focusReturnRef: selected.originRef,
+        // Android Back asks the stage first, so marks are never dropped; the stage's own close is already decided.
+        onDismissRequest: (reason) => reason !== 'shared' || (dismissGuard?.() ?? true),
     });
 }
 
