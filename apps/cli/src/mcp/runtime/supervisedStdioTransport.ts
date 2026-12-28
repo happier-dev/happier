@@ -13,18 +13,19 @@ export type PreparedMcpStdioTransport = Readonly<{ transport: Transport; stderr?
 export type PrepareMcpStdioTransport = (config: McpServerConfig, signal?: AbortSignal) => Promise<PreparedMcpStdioTransport>;
 
 /** Host-resolved MCP configuration consumes the same final launch owner as Exec.
- * SDK default environment inheritance remains underneath authored values. */
+ * Ordinary launches inherit SDK defaults underneath authored values. */
 export async function prepareHostMcpStdioTransport(input: Readonly<{
   command: string;
   args?: readonly string[];
   environment: ProcessEnvInput;
+  inheritDefaultEnvironment?: false;
   cwd?: string;
   signal?: AbortSignal;
 }>): Promise<PreparedMcpStdioTransport> {
   input.signal?.throwIfAborted();
-  const { getDefaultEnvironment } = await import('@/mcp/sdk/clientStdio');
+  const baseEnv = input.inheritDefaultEnvironment === false ? {} : (await import('@/mcp/sdk/clientStdio')).getDefaultEnvironment();
   input.signal?.throwIfAborted();
-  const environment = buildScopedProcessEnv({ baseEnv: getDefaultEnvironment(), explicitEnv: input.environment });
+  const environment = buildScopedProcessEnv({ baseEnv, explicitEnv: input.environment });
   const invocation = resolveWindowsCommandInvocation({ command: input.command, args: input.args ?? [], env: environment });
   const process = spawnAuthorizedHostExecLaunchForHost({ command: invocation.command, args: invocation.args,
     env: environment, ...(input.cwd === undefined ? {} : { cwd: input.cwd }), maxStdoutBytes: 0, maxStderrBytes: 0,

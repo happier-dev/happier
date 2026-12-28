@@ -232,8 +232,8 @@ async function invoke(runtime: AgentSessionRuntime, name: string, args: Readonly
   return result;
 }
 
-function createRuntimeServices() {
-  const nativeServices = createNativeAgentSessionServices({ permissionHandler: {
+function createRuntimeServices(permissionHandler?: ProviderEnforcedPermissionHandler) {
+  const nativeServices = createNativeAgentSessionServices({ permissionHandler: permissionHandler ?? {
     async handleToolCall(id, name, args, options) {
       const order = ++sequence;
       const pending = handler.handleToolCall(id, name, args, options);
@@ -279,6 +279,7 @@ export type PiMcpToolPolicyContractFixture = AgentMcpToolPolicyContractInput & R
 export function createPiMcpToolPolicyContractFixture(options: Readonly<{
   corruptNativeApprovalCorrelation?: boolean;
   brokenServer?: 'spawn' | 'initialize' | 'list';
+  permissionHandler?: ProviderEnforcedPermissionHandler;
 }> = {}): PiMcpToolPolicyContractFixture {
   const addBrokenServer = (servers: AgentExecutionRunOpenRequest['mcpServers']) => ({
     ...servers,
@@ -395,7 +396,7 @@ export function createPiMcpToolPolicyContractFixture(options: Readonly<{
     const runtime = await createPiAgentRuntime().sessions.open({ ...request, mcpServers: addBrokenServer(request.mcpServers),
       mcpServersStrictMode: request.mcpServersStrictMode ?? true,
       launchEnvironment: { values: { PI_CODING_AGENT_DIR: cwd }, unset: [] },
-    }, { signal: controller.signal, services: createRuntimeServices(),
+    }, { signal: controller.signal, services: createRuntimeServices(options.permissionHandler),
       session: { id: request.sessionId, services: { transcripts: sessionServices.transcripts } },
     } as unknown as AgentSessionRuntimeContext);
     const observed: AgentSessionRuntimeEvent[] = []; events.set(runtime, observed);

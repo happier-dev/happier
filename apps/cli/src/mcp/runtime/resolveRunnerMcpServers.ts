@@ -6,12 +6,12 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
 import { selectRequesterMcpEnvironment } from './requesterMcpEnvironment';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
+import { buildScopedProcessEnv, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 import { isSessionAccountWithheld } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import type { McpServerConfig } from '@/agent';
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { sessionMcpAgentLaunchContextFile } from '@/daemon/agentIsolation/agentLaunchMaterials';
-import type { AdmittedMcpStdioRuntime, PrepareMcpStdioTransport } from './supervisedStdioTransport';
+import { prepareHostMcpStdioTransport, type AdmittedMcpStdioRuntime, type PrepareMcpStdioTransport } from './supervisedStdioTransport';
 import { SESSION_MCP_CONTEXT_FILE_ENV } from './sessionMcpLocalTransport';
 import { resolveSessionAgentMcpContextFile } from '@/subprocess/supervision/sessionTargetRelay';
 import type { createSessionMcpCustomToolsBridge, ManagedSessionMcpToolsBridge, SessionMcpCustomToolsBridge, SessionCustomMcpServer } from './sessionMcpToolsBridge';
@@ -262,6 +262,7 @@ type RunnerMcpServersParams = Readonly<{
   tmpDir?: string | null;
   commandMode?: NonNullable<Parameters<typeof createHappierMcpBridge>[1]>['commandMode'];
   resolvedMcpServers?: Record<string, McpServerConfig>;
+  reviewedMcpEnvironment?: Readonly<Record<string, string>>;
   /** Private relay upstreams prepared under the daemon's exact Session/Run custody. */
   admittedManagedMcp?: Extract<RunnerAdmittedFacts, { kind: 'selected_mcp' }>;
   /** Prepares them again. They end with the daemon that held them, and the Session goes on under the next one. */
@@ -1100,21 +1101,28 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     preparesAdmittedRelays || !keepRelaysDeferred || !onDemandServers.has(name);
   let customIdentities: Readonly<Record<string, McpServerIdentity>> = {};
   let selectedMaterials: readonly AgentLaunchSelectedMaterial[] = [];
-  const managedNativeMcp = nativeMcpEligible && !resolvedMcpServers && (admittedManagedMcp
+  const reviewedMcpEnvironment = accountCredentials === null && nativeMcpEligible && params.mcpPermissionHandler
+    && Object.keys(resolvedMcpServers ?? {}).some(name => name !== 'happier') ? params.reviewedMcpEnvironment : undefined;
+  const relayReviewedExtras = reviewedMcpEnvironment !== undefined;
+  const managedNativeMcp = relayReviewedExtras || (nativeMcpEligible && !resolvedMcpServers && (admittedManagedMcp
     ? Object.keys(admittedManagedMcp.mcpServers).some(shouldRegisterManagedRelay)
     : Object.entries(resolvedSelection?.selectedServersByName ?? {})
-      .some(([name, server]) => server.enabled && shouldRegisterManagedRelay(name)));
+      .some(([name, server]) => server.enabled && shouldRegisterManagedRelay(name))));
   const hasSessionMcpEndpoint = hasSessionToolsBridge || managedNativeMcp;
   const appsEnabled = !run && hasSessionMcpEndpoint && resolvedSelection !== null && !resolvedMcpServers;
   const { createSessionMcpCustomToolsBridge } = await import('./sessionMcpToolsBridge');
+  const prepareTransport: PrepareMcpStdioTransport | undefined = params.admittedStdio && !admittedManagedMcp
+    ? (config, signal) => params.admittedStdio!.prepareTransport({ config, selectedMaterials, signal })
+    : reviewedMcpEnvironment ? (config, signal) => prepareHostMcpStdioTransport({
+      command: config.command, args: config.args, cwd: params.directory, inheritDefaultEnvironment: false,
+      environment: buildScopedProcessEnv({ baseEnv: reviewedMcpEnvironment, explicitEnv: config.env }), signal,
+    }) : undefined;
   const pool = createSessionCustomMcpClientPool({
     processEnv: params.admittedStdio?.environment ?? env,
     signal: sourceSignal,
     isCurrent: operationContext?.isCurrent,
     appsEnabled,
-    ...(params.admittedStdio && !admittedManagedMcp ? { prepareTransport: (config, signal) => params.admittedStdio!.prepareTransport({
-      config, selectedMaterials, signal,
-    }) } : {}),
+    prepareTransport,
   });
   const readCurrentToolCatalog = () => (operationContext ? operationContext.readSnapshot() : accountSnapshot)?.mcpServerCatalog ?? null;
   const customBridge = createSessionMcpCustomToolsBridge({
@@ -1374,11 +1382,24 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
 
   if (!accountSettings || !accountCredentials) {
     await disposePluginAttachments();
-    recordStartupPhase('completed');
-    return { ...naming, happierMcpServer: ownedBridge,
-      get sessionMcpContext() { return builtIn.happierMcpServer.localContext; },
-      get agentEnvironment() { return readAgentEnvironment(); }, codeMode,
-      mcpServers: resolvedMcpServers ? mergeWithBuiltInHappierMcpServer({ builtIn: advertisedBuiltInMcpServers, extra: resolvedMcpServers }) : advertisedBuiltInMcpServers };
+    try {
+      const relayConfigs = relayReviewedExtras ? await registerManagedNativeConfigs() : undefined;
+      const extra = relayConfigs ?? resolvedMcpServers;
+      const mcpServers = extra
+        ? mergeWithBuiltInHappierMcpServer({ builtIn: advertisedBuiltInMcpServers, extra })
+        : advertisedBuiltInMcpServers;
+      const mcpServerIdentities = relayConfigs && Object.fromEntries(Object.keys(relayConfigs).map(name =>
+        [name, { serverId: name, serverTitle: name, managedDispatch: true as const }]));
+      recordStartupPhase('completed');
+      return { ...(relayConfigs ? resolveManagedToolNaming(relayConfigs) : naming), happierMcpServer: ownedBridge,
+        get sessionMcpContext() { return builtIn.happierMcpServer.localContext; },
+        get agentEnvironment() { return readAgentEnvironment(); }, codeMode, mcpServers,
+        ...(mcpServerIdentities ? { mcpServerIdentities } : {}),
+      };
+    } catch (error) {
+      await retireUnpublishedBridge();
+      throw error;
+    }
   }
 
   if (!mcpSettings || !resolvedSelection) {

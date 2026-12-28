@@ -962,6 +962,8 @@ export type HostSessionRuntimeConfig = {
   readSessionAgent?: () => ResolvedAgentContribution;
   /** Reviewed activation-local MCP material already resolved by the canonical owner. */
   resolvedMcpServers?: Record<string, McpServerConfig>;
+  /** The reviewed runner launch environment before native Agent credential binding. */
+  reviewedMcpEnvironment?: Readonly<Record<string, string>>;
   /** Explicit host Action/MCP authority; absent for ordinary Account runtimes. */
   runtimeAuthority?: HostSessionRuntimeAuthority;
   resolveKeepAliveMode?: () => HostSessionKeepAliveMode;
@@ -3477,7 +3479,8 @@ async function runHostedSessionRuntime(
       ...(isolatedIdentity ? { localTransport: { agentUid: isolatedIdentity.agentUid } }
         : process.platform !== 'win32' && process.getuid ? { localTransport: { agentUid: process.getuid() } } : {}),
       sessionMetadata: runtimeSessionMetadataSnapshot ?? runtimeMetadata,
-      ...(config.resolvedMcpServers ? { resolvedMcpServers: config.resolvedMcpServers } : {}),
+      ...(config.resolvedMcpServers ? { resolvedMcpServers: config.resolvedMcpServers,
+        reviewedMcpEnvironment: config.reviewedMcpEnvironment } : {}),
     }))
     : { happierMcpServer: { stop: async () => undefined }, mcpServers: {}, mcpServersStrictMode: undefined, mcpServerIdentities: undefined, mcpToolPolicy: undefined, resolveMcpToolNaming: undefined, resolvedServers: undefined, reach: undefined, sessionMcpContext: undefined, agentEnvironment: undefined };
     mcpServerForConstructionCleanup = result.happierMcpServer;

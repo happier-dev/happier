@@ -770,6 +770,12 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
         token: materialized.runtimeToken,
         encryption: null,
       });
+      const reviewedEnvironment = {
+        ...Object.fromEntries(
+          Object.entries(localState.environment).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+        ),
+        ...filterRunnerReviewedEnvironmentVariablesV1(manifest.preparedAuthoring.authoring.environmentVariables ?? {}),
+      };
       let plan: Awaited<ReturnType<SessionHostBridge['createSessionRuntime']>>;
       try {
         plan = await runWithServerHttpBaseUrl(materialized.runtimeOrigin, async () => await new SessionHostBridge().createSessionRuntime(backendId, {
@@ -812,14 +818,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
         sessionAttachSecret: materialized.bootstrap.mode === 'plain'
           ? { encryptionMode: 'plain' }
           : { encryptionMode: 'e2ee', encryptionKey: materialized.bootstrap.sessionDataEncryptionKey, encryptionVariant: 'dataKey' },
-        environmentVariables: {
-          ...Object.fromEntries(
-            Object.entries(localState.environment).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
-          ),
-          ...filterRunnerReviewedEnvironmentVariablesV1(
-            manifest.preparedAuthoring.authoring.environmentVariables ?? {},
-          ),
-        },
+        environmentVariables: reviewedEnvironment,
         unsetEnvironmentVariables: localState.unsetEnvironmentVariables,
         ...(connectedAccountSnapshot ? {
           resolveLateEnvironment: async () => {
@@ -838,8 +837,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
               connectedAccountsOwner: materialized.connectedAccountsAuthority.owner,
               credentialFileOwner,
               snapshot: connectedAccountSnapshot,
-              processEnvironment: { ...localState.environment,
-                ...filterRunnerReviewedEnvironmentVariablesV1(manifest.preparedAuthoring.authoring.environmentVariables ?? {}) },
+              processEnvironment: reviewedEnvironment,
               sessionId: binding.sessionId,
               signal: connectedAccountMaterializationAbortController.signal,
               credentialFileScope: {
@@ -966,6 +964,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
                 accountCredentials: null,
               },
               resolvedMcpServers,
+              reviewedMcpEnvironment: reviewedEnvironment,
               sessionFollowSourceMaterialResolver: sourceMaterial,
               // A restricted Runner receives only the shared Session metadata
               // projection, which deliberately omits the owner-private path.
