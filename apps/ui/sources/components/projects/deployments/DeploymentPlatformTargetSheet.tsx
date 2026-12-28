@@ -5,7 +5,7 @@ import {
   type PublishTargetRecommendationInput,
 } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
 import * as React from 'react';
-import { deploymentCreateOutputDirectoryPath } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { deploymentCreateBuildCommandPath, deploymentCreateOutputDirectoryPath } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -563,8 +563,15 @@ export function DeploymentPlatformTargetEditor(
   const checkout = useOwnSourceCheckout(inspectsOutput ? projectSourceId ?? '' : '', props.lifetime.scope.serverId, 'machine');
   const inspection = useRecognizedApplications(props.lifetime, checkout, inspectsOutput).read;
   const outputDirectory = inspection?.status === 'ready' ? inspection.facts.staticOutputDirectory : undefined;
-  const values = React.useMemo(() => outputDirectory !== undefined && getValueAtPath(seededValues, deploymentCreateOutputDirectoryPath) === undefined
-    ? writeInputPath(seededValues, deploymentCreateOutputDirectoryPath, outputDirectory) : seededValues, [outputDirectory, seededValues]);
+  // Pages builds at the checkout root, so only the root package's own script answers for it.
+  const buildScript = inspection?.status === 'ready'
+    ? inspection.facts.applications.find(application => application.file === 'package.json')?.build?.target : undefined;
+  const values = React.useMemo(() => Object.entries({
+    [deploymentCreateOutputDirectoryPath]: outputDirectory,
+    [deploymentCreateBuildCommandPath]: buildScript && `npm run ${buildScript}`,
+  }).reduce((input, [path, value]) => value !== undefined && create?.fields.some(field => field.path === path)
+    && getValueAtPath(input, path) === undefined ? writeInputPath(input, path, value) : input, seededValues),
+  [buildScript, create?.fields, outputDirectory, seededValues]);
 
   const draft = React.useMemo(
     () =>

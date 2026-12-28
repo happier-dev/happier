@@ -73,6 +73,7 @@ export const bundledContentZhHans = {
                 cloudflareAccount: "Cloudflare 账户",
                 createACloudflarePagesProject: "创建 Cloudflare Pages 项目",
                 createThisCloudflarePagesProjectProviderBilling: "创建此 Cloudflare Pages 项目？可能产生提供商费用。",
+                buildCommand: "构建命令",
                 outputFolder: "输出文件夹",
                 createACloudflareWorker: "创建 Cloudflare Worker",
                 createThisCloudflareWorkerProviderBillingMay: "创建此 Cloudflare Worker？可能产生提供商费用。",

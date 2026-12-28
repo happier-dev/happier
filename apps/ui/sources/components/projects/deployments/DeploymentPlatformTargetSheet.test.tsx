@@ -1711,7 +1711,12 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
           return ProjectDefinitionInspectOutputSchema.parse({
             definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: readProjectManifestDocument('{ "version": 1 }\n') },
             detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [],
-              applications: [], staticOutputDirectory: 'dist/app' },
+              applications: [
+                { file: 'tools/package.json', framework: null, runtime: null, port: null, start: null,
+                  build: { kind: 'native', tool: 'package_script', file: 'tools/package.json', target: 'build' } },
+                { file: 'package.json', framework: null, runtime: null, port: null, start: null,
+                  build: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'build' } },
+              ], staticOutputDirectory: 'dist/app' },
             importCandidates: [],
           });
         },
@@ -1760,6 +1765,11 @@ it.each(['vercel', 'pages', 'pages-checkout', 'pages-git', 'workers', 'workers-u
         expect(outputFolder(), screen.getTextContent()).toBeDefined();
         expect(outputFolder()?.props.input.outputDirectory, screen.getTextContent()).toBe('dist/app');
       });
+      const buildCommand = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'buildCommand');
+      expect(buildCommand()?.props.input.buildCommand).toBe('npm run build');
+      // Emptied by the person, the suggestion stays away.
+      await act(async () => buildCommand()!.props.onPatch({ ...buildCommand()!.props.input, buildCommand: '' }));
+      expect(buildCommand()?.props.input.buildCommand).toBe('');
       expect(inspectedOutput).toEqual([expect.objectContaining({ workspace: expect.objectContaining({
         workspaceId: 'pages-checkout', machineId: 'pages-checkout-machine', rootPath: '/pages',
       }), read: { kind: 'applications' } })]);

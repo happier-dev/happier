@@ -36,7 +36,7 @@ export { DeploymentDomainTunnelOwnershipV1ProtocolSchema, DeploymentDomainTunnel
     DeploymentTargetDataRemovalResultV1ProtocolSchema, DeploymentTargetTeardownVolumePreviewV1ProtocolSchema,
     hasDeploymentTargetPreparationCoordinatesV1, validateHostedDeploymentRoleInput, projectDeploymentTargetHttpFailureV1, settleDeploymentTargetDomainRemovalV1,
     settleDeploymentTargetResourceRemovalV1, deploymentTargetRoleWithNativeSelectorV1 } from './deploymentTargets.js';
-export { deploymentCreateOutputDirectoryPath } from './deploymentTargets.js';
+export { deploymentCreateBuildCommandPath, deploymentCreateOutputDirectoryPath } from './deploymentTargets.js';
 export type { HealthChecksService, HealthCheckKindContributionV1, HealthCheckKindV1, HealthCheckStatusV1, HealthCheckSubjectV1, HealthCheckResultV1, HealthCheckSourceConfigV1, SavedHealthCheckSelectorV1 } from './healthCheckKinds.js';
 export type { HealthCheckKindCatalogV1 } from './healthCheckKinds.js';
 export { HealthCheckKindCatalogV1ProtocolSchema } from './healthCheckKinds.js';

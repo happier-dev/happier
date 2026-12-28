@@ -152,6 +152,13 @@ Setup, check **Output folder** before continuing. Happier can suggest a folder
 when it finds a single folder containing an `index.html`. If Setup needs a
 folder, enter the path relative to the repository, such as `site`.
 
+If your app has a build step, enter it in **Build command**, such as
+`npm run build`. Happier suggests it when the `package.json` at the root of the
+repository has a `build` script. Each deploy installs the packages and runs the
+command before it publishes the output folder. Clear the field to publish the
+folder as it is in the repository. A deploy fails if the output folder is
+missing or empty; the site that is already serving stays.
+
 When the site is serving, open **Deploy log** on the wizard’s card to read
 the captured build output and stay in the wizard.
 

@@ -98,6 +98,23 @@ it('retains the selected Pages upload folder in the prepared project', async () 
   } finally { await kit.dispose(); }
 });
 
+it.each([
+  { entered: ' npm run build ', saved: 'npm run build' },
+  { entered: '  ', saved: undefined },
+])('keeps the build command chosen for a new Pages upload ($entered)', async ({ entered, saved }) => {
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ async request() {
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
+        result: { id: 'native-id', name: 'reviewed-app', production_branch: 'trunk' } })) };
+    } }),
+  } });
+  try {
+    const result = await kit.invokeAction('pages-create', { ...input('pages-create'),
+      outputDirectory: 'dist', buildCommand: entered }) as { preparedNative: { pages: { buildCommand?: string } } };
+    expect(result.preparedNative.pages.buildCommand).toBe(saved);
+  } finally { await kit.dispose(); }
+});
+
 it.each(['transport', 'body', 'identity', 'server'])('does not repeat or search after an ambiguous Pages create %s', async mode => {
   const requests: HttpRequest[] = [];
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {

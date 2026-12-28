@@ -1,6 +1,6 @@
 import type { PluginLocalizedStringV2 } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
-import { deploymentCreateOutputDirectoryPath as outputDirectoryPath, DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
+import { deploymentCreateBuildCommandPath as buildCommandPath, deploymentCreateOutputDirectoryPath as outputDirectoryPath, DeploymentTargetRoleInputProtocolSchemasV1 as inputs,
   DeploymentTargetLinkProviderContentV1ProtocolSchema as output, type DeploymentTargetCreateInputV1, type DeploymentTargetRepositoryAccessV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountActionContext, PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
@@ -151,6 +151,7 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
   if (outputDirectory !== undefined && (!outputDirectory || !relativeDirectory(outputDirectory))) {
     throw new PluginError({ code: 'invalid_parameters', details: { phase: 'link', requiredDraftPath: outputDirectoryPath } });
   }
+  const buildCommand = outputDirectory !== undefined ? input[buildCommandPath]?.trim() : undefined;
   // The reviewed provider identity is the exact Worker: its tag, Account and script key must agree with the selection.
   const identity = input.providerIdentity;
   const existingTag = existing && identity && selection.kind === 'script' && selection.scriptName === input.resourceName
@@ -238,6 +239,7 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
       ...(productionBranchOutcome ? { productionBranchOutcome } : {}),
       ...(product === 'pages' ? {
         pages: { projectMode: native.source ? 'gitIntegration' : 'directUpload', productionBranch: native.production_branch,
+          ...(buildCommand ? { buildCommand } : {}),
           ...(sourceMethod === 'upload' && outputDirectory !== undefined ? { buildOutputDirectory: outputDirectory } : {}) } } : {}) } });
 }
 
@@ -280,6 +282,8 @@ export const pagesCreate: AccountAction = { ...common, changesAccount: true, tit
       inputType: { pluginId: 'happier.deploy.cloudflare', localId: 'new-pages-environment' },
       defaultValue: { kind: 'native', selection: { kind: 'production' } },
       options: [{ value: { kind: 'native', selection: { kind: 'production' } }, label: { key: 'bundledPlugins.shared.production', fallback: 'Production' }, icon: 'globe' }] },
+    { path: buildCommandPath, title: { key: 'bundledPlugins.deployCloudflare.text.buildCommand', fallback: 'Build command' }, widget: 'text',
+      visibleWhen: { op: 'eq', path: 'sourceMethod', value: 'upload' } },
     { path: outputDirectoryPath, title: { key: 'bundledPlugins.deployCloudflare.text.outputFolder', fallback: 'Output folder' }, widget: 'text', required: true,
       visibleWhen: { op: 'eq', path: 'sourceMethod', value: 'upload' } },
   ] },

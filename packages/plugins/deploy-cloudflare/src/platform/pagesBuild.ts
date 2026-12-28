@@ -31,6 +31,7 @@ if (input.buildCommand?.trim()) run('/bin/sh', ['-c', input.buildCommand]);
 const config = wrangler.unstable_readConfig({}, { useRedirectIfAvailable: true });
 const directory = input.outputDirectory ?? config.pages_build_output_dir;
 if (directory === undefined) throw new Error('Choose a Pages output folder in Setup or set pages_build_output_dir in Wrangler');
+if (!existsSync(resolve(directory))) throw new Error('The output folder ' + directory + ' does not exist. Check the folder and the build command');
 const output = await realpath(resolve(directory));
 const project = await realpath('/workspace/project');
 const application = process.cwd();
@@ -76,6 +77,7 @@ async function walk(directory) {
   }
 }
 await walk(output);
+if (!assets.length && !functions) throw new Error('The output folder ' + directory + ' is empty. Check the folder and the build command');
 await writeFile('/workspace/metadata.json', JSON.stringify({ outputDirectory: outputRelative || '.', assets, multipartFiles, multipartFields }));
 `;
 }

@@ -73,6 +73,7 @@ export const bundledContentFr = {
                 cloudflareAccount: "Compte Cloudflare",
                 createACloudflarePagesProject: "Créer un projet Cloudflare Pages",
                 createThisCloudflarePagesProjectProviderBilling: "Créer ce projet Cloudflare Pages ? Le fournisseur peut facturer des frais.",
+                buildCommand: "Commande de build",
                 outputFolder: "Dossier de sortie",
                 createACloudflareWorker: "Créer un Worker Cloudflare",
                 createThisCloudflareWorkerProviderBillingMay: "Créer ce Worker Cloudflare ? Le fournisseur peut facturer des frais.",

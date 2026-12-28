@@ -73,6 +73,7 @@ export const bundledContentRu = {
                 cloudflareAccount: "Аккаунт Cloudflare",
                 createACloudflarePagesProject: "Создать проект Cloudflare Pages",
                 createThisCloudflarePagesProjectProviderBilling: "Создать этот проект Cloudflare Pages? Провайдер может взимать плату.",
+                buildCommand: "Команда сборки",
                 outputFolder: "Папка вывода",
                 createACloudflareWorker: "Создать Worker Cloudflare",
                 createThisCloudflareWorkerProviderBillingMay: "Создать этот Worker Cloudflare? Провайдер может взимать плату.",

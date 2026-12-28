@@ -188,6 +188,7 @@ export const DeploymentTargetInspectDraftInputV1Schema = lazyZodSchema(() => z.e
 
 /** A reviewed provider resource creation precedes the host-owned association write. */
 export const deploymentCreateOutputDirectoryPath = 'outputDirectory' as const;
+export const deploymentCreateBuildCommandPath = 'buildCommand' as const;
 export const DeploymentTargetCreateInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetPreparationBaseV1Schema, {
     environmentId: id, expectedRevision: revision, providerAccountId: id, requestKey: id, resourceName: id,
     /** Only an existing resource has a provider identity before Create; the host compares it with saved Links first. */
@@ -203,6 +204,8 @@ export const DeploymentTargetCreateInputV1Schema = lazyZodSchema(() => z.extend(
     existingResource: z.optional(z.literal(true)),
     /** Relative checkout directory to publish for a static upload, when the target requests one. */
     [deploymentCreateOutputDirectoryPath]: z.optional(id),
+    /** Runs before that directory is published. Without it the directory is published as committed. */
+    [deploymentCreateBuildCommandPath]: z.optional(z.string()),
 }));
 export type DeploymentTargetCreateInputV1 = z.infer<typeof DeploymentTargetCreateInputV1Schema>;
 export const DeploymentTargetCreateInputV1ProtocolSchema = projectZodProtocolSchema(DeploymentTargetCreateInputV1Schema);

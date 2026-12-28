@@ -73,6 +73,7 @@ export const bundledContentJa = {
                 cloudflareAccount: "Cloudflareアカウント",
                 createACloudflarePagesProject: "Cloudflare Pagesプロジェクトを作成",
                 createThisCloudflarePagesProjectProviderBilling: "このCloudflare Pagesプロジェクトを作成しますか？プロバイダーの料金が発生する場合があります。",
+                buildCommand: "ビルドコマンド",
                 outputFolder: "出力フォルダー",
                 createACloudflareWorker: "Cloudflare Workerを作成",
                 createThisCloudflareWorkerProviderBillingMay: "このCloudflare Workerを作成しますか？プロバイダーの料金が発生する場合があります。",
