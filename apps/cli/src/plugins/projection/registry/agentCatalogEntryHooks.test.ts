@@ -19,7 +19,7 @@ import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { COPILOT_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/copilot/src/agent/acp/preflight';
 import { CURSOR_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/cursor/src/agent/preflight/models';
-import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
+import { buildConnectedServiceCredentialRecord, PluginManifestV2Schema } from '@happier-dev/protocol';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createConnectedServiceRuntimeAuthNativeHome } from '@/daemon/connectedServices/runtimeAuth/createRuntimeAuthNativeHome';
@@ -914,15 +914,17 @@ describe('Agent registration catalog projections', () => {
     try {
       writeExecutableShimSync({ dir: root, fileName: 'opencode2', contents: '#!/bin/sh\nprintf "1.19.0\\n"\n' });
       const chosen = writeExecutableShimSync({ dir: root, fileName: 'chosen-opencode', contents: '#!/bin/sh\nprintf "2.6.7\\n"\n' });
-      const agent = OPENCODE_MANIFEST.contributes.agents[0]!;
+      const manifest = PluginManifestV2Schema.parse(OPENCODE_MANIFEST);
+      const agent = manifest.contributes.agents?.[0];
+      if (!agent?.cli) throw new Error('OpenCode CLI declaration is required');
       const projected = projectAgentPreflightSessionControlsCatalogEntry({
-        agentId: 'opencode', agentCliSystemTool: agent.catalog!.agentCliSystemTool,
-        runtimeSpec: projectNativeAgentCliRuntimeDescriptor({ agentId: 'opencode', pluginId: OPENCODE_MANIFEST.id, title: agent.title, cli: agent.cli! }),
+        agentId: 'opencode', agentCliSystemTool: agent.catalog?.agentCliSystemTool,
+        runtimeSpec: projectNativeAgentCliRuntimeDescriptor({ agentId: 'opencode', pluginId: manifest.id, title: agent.title, cli: agent.cli }),
         preflightSessionControls: { models: {
           command: { toolId: OPEN_CODE_V2_SYSTEM_TOOL_ID, args: ['--version'] },
           parseOutput: ({ stdout }) => stdout.trim(),
         } },
-        systemTools: OPENCODE_MANIFEST.contributes.systemTools, retirementSignal: new AbortController().signal, isCurrent: () => true,
+        systemTools: manifest.contributes.systemTools ?? [], retirementSignal: new AbortController().signal, isCurrent: () => true,
       });
       const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
       await expect(adapter?.probeModelsRaw?.({ cwd: root, timeoutMs: 5_000,
@@ -937,11 +939,13 @@ describe('Agent registration catalog projections', () => {
       const presetBin = join(root, 'preset');
       await mkdir(presetBin);
       const chosen = writeExecutableShimSync({ dir: presetBin, fileName: 'opencode', contents: '#!/bin/sh\nprintf "2.6.7\\n"\n' });
-      const agent = OPENCODE_MANIFEST.contributes.agents[0]!;
+      const manifest = PluginManifestV2Schema.parse(OPENCODE_MANIFEST);
+      const agent = manifest.contributes.agents?.[0];
+      if (!agent?.cli) throw new Error('OpenCode CLI declaration is required');
       const command = { toolId: OPEN_CODE_V2_SYSTEM_TOOL_ID, args: ['--version'] };
       const projected = projectAgentPreflightSessionControlsCatalogEntry({
-        agentId: 'opencode', agentCliSystemTool: agent.catalog!.agentCliSystemTool,
-        runtimeSpec: projectNativeAgentCliRuntimeDescriptor({ agentId: 'opencode', pluginId: OPENCODE_MANIFEST.id, title: agent.title, cli: agent.cli! }),
+        agentId: 'opencode', agentCliSystemTool: agent.catalog?.agentCliSystemTool,
+        runtimeSpec: projectNativeAgentCliRuntimeDescriptor({ agentId: 'opencode', pluginId: manifest.id, title: agent.title, cli: agent.cli }),
         preflightSessionControls: { managedServiceCommands: [command],
           async probeModels(context) {
             const { executablePath } = await context.resolveDeclaredSystemTool({ toolId: command.toolId });
@@ -949,7 +953,7 @@ describe('Agent registration catalog projections', () => {
             return { executablePath, version: version.stdout.trim() };
           },
         },
-        systemTools: OPENCODE_MANIFEST.contributes.systemTools, retirementSignal: new AbortController().signal, isCurrent: () => true,
+        systemTools: manifest.contributes.systemTools ?? [], retirementSignal: new AbortController().signal, isCurrent: () => true,
       });
       const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
       await expect(adapter?.probeModelsRaw?.({ cwd: root, timeoutMs: 5_000,
