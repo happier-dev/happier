@@ -15,11 +15,10 @@ import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget }
 import { storage } from '@/sync/domains/state/storage';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
-import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
-import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
+import { readAccountSettingsForScope } from '@/sync/domains/state/accountSettingsPersistence';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { useProfileCatalog } from '@/sync/store/useProfileCatalog';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
-import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useDetachedExecutionRunProtocolSupport } from './useDetachedExecutionRunProtocolSupport';
@@ -62,9 +61,8 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
     const readExactSettings = React.useCallback(() => {
         if (!accountBinding?.isCurrent()) return null;
         const current = storage.getState();
-        if (current.settingsScope && areAccountSettingsScopesEqual(current.settingsScope, accountBinding.scope)) return current.settings;
-        const persisted = loadAccountSettings(accountBinding.scope);
-        return persisted.version === null ? null : settingsParse(persisted.settings);
+        return readAccountSettingsForScope({ scope: accountBinding.scope, focusedScope: current.settingsScope,
+            focusedSettings: current.settings, focusedSettingsVersion: current.settingsVersion, requireAccepted: true });
     }, [accountBinding]);
     const settings = exactSettings ?? settingsDefaults;
     const enabledAgentIds = React.useMemo(() => getEnabledAgentIds({ backendEnabledByTargetKey: settings.backendEnabledByTargetKey }), [settings.backendEnabledByTargetKey]);
