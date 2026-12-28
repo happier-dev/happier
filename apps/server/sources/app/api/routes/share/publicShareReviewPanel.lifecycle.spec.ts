@@ -899,14 +899,19 @@ it.each([
   { draft: "edit", change: "unchanged" },
   { draft: "reply", change: "removed" },
   { draft: "reply", change: "narrowed" },
-] as const)("reconciles an older $draft draft after an $change review read", async ({ draft, change }) => {
+  { draft: "edit", change: "narrowed-own" },
+  { draft: "reply", change: "narrowed-own" },
+] as const)("reconciles an older $draft draft after the $change review read", async ({ draft, change }) => {
   const panel = document.createElement("aside");
   const controller = new AbortController();
   const older = { ...plainComment("older", "Older topic", 1), mine: change !== "narrowed" };
-  const latest = Array.from({ length: 30 }, (_, index) => plainComment(`latest-${index}`, `Recent topic ${index}`, index + 2));
+  const latest = Array.from({ length: 30 }, (_, index) => ({
+    ...plainComment(`latest-${index}`, `Recent topic ${index}`, index + 2),
+    mine: !change.startsWith("narrowed") || index > 0,
+  }));
   const observer = plainComment("later", "Later server comment", 32);
   const reply = { ...plainComment("reply", "Keep this draft", 33), replyTo: older.id };
-  const initialReview = { ...openReview, commentVisibility: change === "narrowed" ? "everyone" as const : "own_and_replies" as const };
+  const initialReview = { ...openReview, commentVisibility: change.startsWith("narrowed") ? "everyone" as const : "own_and_replies" as const };
   const narrowed = { ...openReview, commentVisibility: "own_and_replies" as const };
   let review = initialReview;
   let earlier = [older];
@@ -937,14 +942,31 @@ it.each([
     field()!.value = "Keep this draft";
     field()!.dispatchEvent(new Event("input", { bubbles: true }));
 
-    if (change === "narrowed") review = narrowed;
+    if (change.startsWith("narrowed")) {
+      review = narrowed;
+      newest = latest.filter((_, index) => index > 0);
+    }
     if (change === "removed") earlier = [];
     const readsBeforeRefresh = fetch.mock.calls.length;
     returnToTab();
     await vi.waitFor(() => expect(fetch.mock.calls.length).toBeGreaterThan(readsBeforeRefresh));
     if (change !== "unchanged") await vi.waitFor(() => expect(thread()).toBeNull());
 
-    if (change === "unchanged") {
+    if (change === "narrowed-own") {
+      expect(panel.querySelector('[data-comment-thread="latest-0"]')).toBeNull();
+      if (draft === "reply") {
+        // The policy can change again before this Guest returns to the older page.
+        review = initialReview;
+        returnToTab();
+        await vi.waitFor(() => expect(panel.querySelector("[data-comments-mode-short]")?.textContent).toBe("Everyone’s"));
+        review = narrowed;
+        returnToTab();
+        await vi.waitFor(() => expect(panel.querySelector("[data-comments-mode-short]")?.textContent).toBe("Yours + replies"));
+      }
+      clickButton(panel, "Load earlier comments");
+      await vi.waitFor(() => expect(field()?.value).toBe("Keep this draft"));
+      expect(panel.querySelector('[data-comment-thread="latest-0"]')).toBeNull();
+    } else if (change === "unchanged") {
       await vi.waitFor(() => expect(thread()).not.toBeNull());
       expect(field()?.value).toBe("Keep this draft");
       thread()!.querySelector<HTMLButtonElement>("[data-primary]")!.click();
@@ -1584,6 +1606,61 @@ it.each(["narrowed on tab return", "narrowed while paging", "closed"] as const)(
     controller.abort();
     panel.remove();
     Object.assign(HTMLDialogElement.prototype, { showModal, close });
+  }
+});
+
+it("disables a second comment action while a reply is being sent", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const write = createDeferred<Response>();
+  const first = plainComment("first", "First comment", 1);
+  const second = plainComment("second", "Second comment", 2);
+  const reply = { ...plainComment("reply", "A reply", 3), replyTo: first.id };
+  const emoji = { kind: "unicode", emoji: "🚀" } as const;
+  const target = { targetKind: "discussion_message", targetId: second.id, actorId: "visitor" } as const;
+  const fact = { ...target, author: "guest", mine: true, encryptedPayload: { t: "plain", v: emoji },
+    equalityToken: deriveMessageReactionEqualityTokenV1(target, emoji, null) };
+  let acknowledged = false;
+  let reacted = false;
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+    if (init?.method === "POST") return write.promise;
+    if (init?.method === "PUT") {
+      reacted = true;
+      return Response.json({ facts: [fact] });
+    }
+    return Response.json({ ...openReview, nextBeforeSeq: null, guestActorId: "visitor",
+      comments: [first, reacted ? { ...second, reactions: [fact] } : second, ...(acknowledged ? [reply] : [])] });
+  });
+  const firstThread = () => threadFor(panel, "First comment");
+  const secondThread = () => threadFor(panel, "Second comment");
+  const react = () => secondThread().querySelector<HTMLButtonElement>("[data-comment-react]")!;
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.textContent).toContain("Second comment"));
+    panel.querySelector<HTMLInputElement>('input[autocomplete="name"]')!.value = "Guest";
+    clickButton(firstThread(), "Reply");
+    const area = firstThread().querySelector<HTMLTextAreaElement>("textarea")!;
+    area.value = "A reply";
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    firstThread().querySelector<HTMLButtonElement>("[data-primary]")!.click();
+    await vi.waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
+    expect(react().disabled).toBe(true);
+    react().click();
+    expect(secondThread().querySelector("[data-reaction-add]")).toBeNull();
+
+    acknowledged = true;
+    write.resolve(Response.json({ comment: reply }));
+    await vi.waitFor(() => {
+      expect(firstThread().textContent).toContain("A reply");
+      expect(react().disabled).toBe(false);
+    });
+    react().click();
+    secondThread().querySelector<HTMLButtonElement>('[data-reaction-add="🚀"]')!.click();
+    await vi.waitFor(() => expect(secondThread().querySelector("[data-reaction-pill]")?.getAttribute("aria-pressed")).toBe("true"));
+    expect(fetch.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+  } finally {
+    controller.abort();
   }
 });
 

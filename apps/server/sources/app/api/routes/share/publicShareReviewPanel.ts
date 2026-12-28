@@ -94,6 +94,11 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     };
     const listButton = (label: string, action: () => void, attributes: Record<string, string> = {}) =>
         button(label, action, attributes, listRenderAbort?.signal ?? signal);
+    const writeButton = (...args: Parameters<typeof listButton>) => {
+        const node = listButton(...args);
+        node.disabled = writing !== null;
+        return node;
+    };
 
     panel.setAttribute('data-public-share-comments', '');
     panel.setAttribute('aria-label', 'Comments');
@@ -245,7 +250,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         }
     }
     async function submit() {
-        if (!canPost() || !text.value.trim() || !guestName()) return;
+        if (!canPost() || writing || !text.value.trim() || !guestName()) return;
         rememberName();
         const submittedText = text.value;
         const submittedPin = picked;
@@ -266,7 +271,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         return reaction.kind === 'unicode' ? { operation: 'add', reaction } : null;
     }
     function toggleReaction(comment: PublicShareGuestComment, change: PublicShareGuestReactionChange) {
-        if (!canPost()) return;
+        if (!canPost() || writing) return;
         reacting = null;
         void act(async () => {
             const result = await client.react(comment.id, change);
@@ -285,7 +290,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     }
     function showReactors(comment: PublicShareGuestComment, anchor: Element, key?: string) {
         openPublicShareReactorList(panel, { anchor, reactions: comment.reactions, selected: key, nameOf: reactorName, signal,
-            ...(canPost() ? { remove: (reaction: PublicShareGuestCommentReaction) => {
+            ...(canPost() && !writing ? { remove: (reaction: PublicShareGuestCommentReaction) => {
                 if (reaction.viewerToken) toggleReaction(comment, { operation: 'remove', equalityToken: reaction.viewerToken });
             } } : {}) });
     }
@@ -295,7 +300,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const pills = element('div', { 'data-comment-reactions': '' });
         for (const pill of comment.reactions) {
             const change = canPost() ? guestReactionChange(pill.reaction, pill) : null;
-            const node = listButton(readReactionGlyph(pill.reaction), () => {
+            const pillButton = change ? writeButton : listButton;
+            const node = pillButton(readReactionGlyph(pill.reaction), () => {
                 if (change) toggleReaction(comment, change);
                 else showReactors(comment, node, pill.key);
             }, { 'data-reaction-pill': pill.key, ...(change ? { 'aria-pressed': String(pill.mine) } : { 'aria-haspopup': 'dialog' }) });
@@ -313,7 +319,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     /** React, and while it is open the six quick reactions in place of the comment's other actions. */
     function reactControls(comment: PublicShareGuestComment): readonly HTMLElement[] {
         const open = reacting === comment.id;
-        const react = listButton('', () => {
+        const react = writeButton('', () => {
             if (open) { closeReacting(comment); return; }
             reacting = comment.id;
             render();
@@ -323,7 +329,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         const bar = element('span', { 'data-comment-quick': '', role: 'group', 'aria-label': 'Reactions' });
         for (const emoji of DISCUSSION_QUICK_REACTIONS) {
             const mine = comment.reactions.find(pill => pill.mine && pill.reaction.kind === 'unicode' && pill.reaction.emoji === emoji);
-            bar.append(listButton(emoji, () => {
+            bar.append(writeButton(emoji, () => {
                 const change = guestReactionChange({ kind: 'unicode', emoji }, mine);
                 if (change) toggleReaction(comment, change);
             }, {
@@ -378,7 +384,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             area.value = editDraft.text;
             onList(area, 'input', () => { editDrafts.set(comment.id, { text: area.value }); });
             const row = element('div', { 'data-comment-actions': '' });
-            if (canPost()) row.append(listButton('Save', () => {
+            if (canPost()) row.append(writeButton('Save', () => {
                 const next = area.value.trim();
                 if (!next) return;
                 const submittedEdit = editDrafts.get(comment.id);
@@ -404,7 +410,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (deleting === comment.id) {
             const row = element('div', { 'data-comment-actions': '' });
             row.append(element('span', {}, 'Delete this comment?'));
-            if (canPost()) row.append(listButton('Delete', () => {
+            if (canPost()) row.append(writeButton('Delete', () => {
                 void act(async () => {
                     const result = await client.remove(comment.id);
                     if (!result.ok) { await failWrite(result.failure); return false; }
@@ -454,7 +460,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             replyDrafts.set(comment.id, { text: area.value });
         });
         const row = element('div', { 'data-comment-actions': '' });
-        if (canPost()) row.append(listButton('Reply', () => {
+        if (canPost()) row.append(writeButton('Reply', () => {
             const reply = area.value.trim();
             if (!reply || !guestName()) { if (!guestName()) { notice = 'Add your name below to reply.'; render(); } return; }
             rememberName();
@@ -482,15 +488,19 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         client.discardPostDraft(id);
         if (replying === id) replying = null;
     }
-    function discardMissingDrafts() {
+    function discardMissingDrafts(previousPage?: readonly PublicShareGuestComment[]) {
         const admitted = new Set(comments.map(comment => comment.id));
+        // A partial read can withdraw a known foreign row after narrowing, but an
+        // omitted own row may still be admitted on an earlier page.
+        const previouslyVisible = previousPage && new Set(previousPage.filter(comment => !comment.mine).map(comment => comment.id));
+        const isMissing = (id: string) => !admitted.has(id) && (!previouslyVisible || previouslyVisible.has(id));
         for (const id of editDrafts.keys()) {
-            if (!admitted.has(id)) discardEdit(id);
+            if (isMissing(id)) discardEdit(id);
         }
         for (const id of replyDrafts.keys()) {
-            if (!admitted.has(id)) discardReply(id);
+            if (isMissing(id)) discardReply(id);
         }
-        if (replying !== null && !admitted.has(replying)) discardReply(replying);
+        if (replying !== null && isMissing(replying)) discardReply(replying);
     }
     function render() {
         const activeDraft = editing || replying ? list.querySelector<HTMLTextAreaElement>('textarea:focus') : null;
@@ -587,6 +597,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         // Home admits each row in this response. Of the cached rows, only our own are known to stay visible.
         const admitted = new Map(comments.filter(comment => comment.mine).map(comment => [comment.id, comment]));
         for (const comment of page.comments) admitted.set(comment.id, comment);
+        const previouslyVisible = comments;
         comments = [...admitted.values()];
         review = page.review;
         nextBeforeSeq = page.nextBeforeSeq;
@@ -594,21 +605,25 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (!admitted.has(deleting ?? '')) deleting = null;
         if (!admitted.has(reacting ?? '')) reacting = null;
         closeReactorList();
-        discardMissingDrafts();
+        discardMissingDrafts(previouslyVisible);
         render();
     }
 
     function acceptNewest(newest: PublicShareReviewPage, previous: PublicShareReviewOpenV1 | null) {
         // The first GET can have been taken before an acknowledged POST.
         const acknowledged = loaded ? [] : comments.filter(comment => !newest.comments.some(row => row.id === comment.id));
+        const previouslyVisible = comments;
         comments = [...newest.comments, ...acknowledged];
         // A refused write can read the comments before the first GET answers.
         loaded = true;
-        if (previous?.commentVisibility !== newest.review.commentVisibility) closeReactorList();
+        const visibilityChanged = previous?.commentVisibility !== newest.review.commentVisibility;
+        if (visibilityChanged || previous?.commentMode !== newest.review.commentMode) closeReactorList();
         nextBeforeSeq = newest.nextBeforeSeq;
-        // Under the same audience an omitted target may still be on a page we have not read.
-        if (previous?.commentVisibility !== newest.review.commentVisibility || nextBeforeSeq === null) {
-            discardMissingDrafts();
+        if (nextBeforeSeq === null) discardMissingDrafts();
+        else if (previous?.commentVisibility === 'everyone' && newest.review.commentVisibility === 'own_and_replies') {
+            discardMissingDrafts(previouslyVisible);
+        }
+        if (visibilityChanged || nextBeforeSeq === null) {
             if (!comments.some(comment => comment.id === selected)) selected = null;
         }
         review = newest.review;

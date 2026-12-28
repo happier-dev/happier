@@ -129,11 +129,16 @@ describe('IdentityConnectionGroupMappings acknowledged writes', () => {
     });
 
 
-    it.each(['set', 'remove'] as const)('releases %s pending state while its list revalidation is pending', async (operation) => {
+    it.each([
+        { operation: 'set', nextDraft: null },
+        { operation: 'set', nextDraft: 'design' },
+        { operation: 'remove', nextDraft: null },
+    ] as const)('releases $operation while revalidation is pending, keeping the next draft $nextDraft', async ({ operation, nextDraft }) => {
         const serverId = await harness.addHome({ name: 'Home', serverUrl: 'https://identity-home.example', accountId: 'owner', teamsEnabled: true });
         harness.answer(serverId, `GET ${LIST_PATH}`, { body: { items: operation === 'remove' ? [binding] : [], nextCursor: null } });
         harness.answer(serverId, '/v1/teams/groups/list', { body: { items: [teamGroupFixture({ name: 'Engineering' })], nextCursor: null } });
-        harness.answer(serverId, `PUT ${PATH}`, { body: { ...binding, mode: 'native_target' } });
+        const write = createDeferred<void>();
+        harness.answer(serverId, `PUT ${PATH}`, { body: { ...binding, mode: 'native_target' }, respondAfter: write.promise });
         harness.answer(serverId, `DELETE ${PATH}/binding-1`, { body: { v: 1, outcome: 'removed' } });
         const screen = await renderScreen(<IdentityConnectionGroupMappings
             scope={{ serverId, accountId: 'owner' }} address={{ serverId, teamId: 'team-1' }}
@@ -152,18 +157,24 @@ describe('IdentityConnectionGroupMappings acknowledged writes', () => {
         const control = operation === 'set' ? 'identity-group-map-existing' : 'identity-group-binding:binding-1';
         act(() => screen.pressByTestId(operation === 'set' ? 'identity-group-native-target:group-1' : control));
         try {
+            if (operation === 'set') {
+                await vi.waitFor(() => expect(harness.requestsFor(PATH)).toHaveLength(1));
+                if (nextDraft !== null) act(() => screen.changeTextByTestId('identity-external-group-id', nextDraft));
+                await act(async () => { write.resolve(); });
+            }
             // The accepted write has reached the list revalidation. That read
             // remains held; only the acknowledged write should release pending.
             await vi.waitFor(() => expect(harness.requestsFor(LIST_PATH)).toHaveLength(2));
             if (operation === 'set') {
                 expect(harness.requestsFor(PATH)[0]?.input).toMatchObject({ target: { kind: 'native_target', teamGroupId: 'group-1' } });
+                expect(screen.findByTestId('identity-external-group-id')?.props.value).toBe(nextDraft ?? '');
             }
             await vi.waitFor(() => {
                 expect(screen.findByTestId(control)).not.toBeNull();
                 expect(screen.findAllByTestId(control).some(node => node.props.loading === true)).toBe(false);
             });
         } finally {
-            await act(async () => { refresh.resolve(); });
+            await act(async () => { write.resolve(); refresh.resolve(); });
         }
     });
 });
