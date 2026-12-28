@@ -377,6 +377,40 @@ describe('Claude external transcript continuity evidence', () => {
         }
     });
 
+    it.each(['older', 'newer'] as const)('defers a whole Claude row that fits on the next %s page', async (direction) => {
+        const fixture = await createTranscript(1, 0);
+        const cursor = await mintTailCursor(fixture);
+        const text = (value: string) => ({ type: 'text', text: value });
+        const readTool = (id: string) => ({ type: 'tool_use', id, name: 'Read', input: { file_path: '/workspace/README.md' } });
+        const line = (uuid: string, ...content: Array<ReturnType<typeof text> | ReturnType<typeof readTool>>) =>
+            JSON.stringify({ type: 'assistant', uuid, message: { role: 'assistant', content } }) + '\n';
+        const earlier = line('earlier', text('Earlier'));
+        const middle = line('multi-part', text('First part'), readTool('toolu_read'));
+        const later = line('later', text('Later'));
+        const oversized = line('too-many-parts', text('One'), readTool('toolu_first'), readTool('toolu_second'));
+        await appendFile(fixture.transcriptPath, direction === 'older'
+            ? oversized + earlier + middle + later
+            : earlier + middle + later + oversized);
+        const request = { source: fixture.source, env: fixture.env, providerSessionId: fixture.remoteSessionId,
+            maxBytes: 64 * 1024, maxItems: 2, resultBudget: { fits: () => true } };
+        const read = async (after?: string) => direction === 'older'
+            ? pageClaudeExternalSessionTranscript({ ...request, direction, ...(after ? { cursor: after } : {}) })
+            : readAfterClaudeExternalSessionTranscript({ ...request, cursor: after ?? cursor });
+        const messages = (page: Awaited<ReturnType<typeof read>>) => page.items.map(({ raw }) => raw.content);
+        const first = await read();
+        expect(first).toMatchObject({ hasMore: true, nextCursor: expect.any(String) });
+        expect(messages(first)).toMatchObject([{ data: { message: direction === 'older' ? 'Later' : 'Earlier' } }]);
+        const second = await read(first.nextCursor!);
+        expect(messages(second)).toMatchObject([
+            { data: { message: 'First part' } }, { data: { name: 'Read', callId: 'toolu_read' } },
+        ]);
+        expect(second).toMatchObject({ hasMore: true, nextCursor: expect.any(String) });
+        const third = await read(second.nextCursor!);
+        expect(messages(third)).toContainEqual(expect.objectContaining({
+            data: expect.objectContaining({ message: 'Claude emitted an unsupported content block.' }),
+        }));
+    });
+
     it.each([false, true])('reports bounded continuation with result budgeting %s', async (withBudget) => {
         const fixture = await createTranscript(1, 40);
         const cursor = await mintTailCursor(fixture);

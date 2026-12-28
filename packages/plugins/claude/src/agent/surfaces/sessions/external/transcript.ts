@@ -1265,7 +1265,7 @@ export async function pageClaudeExternalSessionTranscript(params: Readonly<{
                 lineValue: correlated ? correlated.value : line.value,
                 scriptResultId: correlated?.scriptResultId,
                 alreadyCorrelated: correlated !== null,
-                maxItems: maxItems - reversedItems.length,
+                maxItems,
             }, params.projection, selection.selected, params.includeMediaReferences);
             const mapped = projected.items;
             if (reversedItems.length + mapped.length > maxItems) {
@@ -1536,7 +1536,7 @@ export async function readAfterClaudeExternalSessionTranscript(params: Readonly<
                 lineValue: correlated.row,
                 scriptResultId: correlated.scriptResultId,
                 alreadyCorrelated: true,
-                maxItems: maxItems - items.length,
+                maxItems,
             }, params.projection, branch.offsets, false, params.includeMediaReferences);
             const mapped = projected.items;
             if (items.length + mapped.length > maxItems) {
