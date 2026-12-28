@@ -1318,7 +1318,12 @@ export function HappierListItem({
   const rowAccessory = accessory;
   const outsideAccessory = behavior.accessoryPlacement === 'outside';
   // A page row's control moved beneath its label stands on the label's edge, whether the row is a list item or a grid row.
-  const stackedPageAccessoryStyle = pageSection !== null && stackPageAccessory ? {
+  // In a plain list it keeps the row's own inset, under the glyph and text it belongs to.
+  const stackedPageAccessoryStyle = !stackPageAccessory ? null : pageSection === null ? {
+    alignSelf: 'stretch',
+    paddingHorizontal: bodyEdgeRow ? 0 : resolvedTheme?.spacing.medium ?? 0,
+    paddingBottom: resolvedTheme?.spacing.small ?? 0,
+  } as const : {
     alignSelf: 'stretch',
     // Like core's stacked page controls: a field spans the row; a bounded control keeps its own width.
     alignItems: stackedOperation ? 'flex-start' : 'stretch',
@@ -1326,7 +1331,7 @@ export function HappierListItem({
     paddingEnd: pageSection.rowInsetPx,
     paddingBottom: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx,
     marginTop: -4,
-  } as const : null;
+  } as const;
   const rowContent = isGridRow ? (
     <ListGridRow
       primaryStyle={cardCornerAccessory !== null ? { flex: 1, minWidth: 0, alignSelf: 'stretch' }
@@ -1383,7 +1388,7 @@ export function HappierListItem({
       {includeAccessory ? null : accessoryWraps && accessory ? (
         // A wrapped control starts on the text's leading inset, under the title rather than left of it.
         <View style={{ paddingStart: resolvedTheme?.spacing.medium ?? 0 }}>{rowAccessory}</View>
-      ) : rowAccessory}
+      ) : stackedPageAccessoryStyle && accessory ? <View style={stackedPageAccessoryStyle}>{rowAccessory}</View> : rowAccessory}
     </View>
   ) : row;
 

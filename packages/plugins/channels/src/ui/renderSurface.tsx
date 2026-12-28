@@ -15372,7 +15372,19 @@ function SessionConversationRow(props: Readonly<{
   const lastReply = row.group === 'paused' || row.lastDelivery === undefined
     ? undefined
     : formatConversationTime(row.lastDelivery.atMs, locale);
-  return <>
+  // Part of the row, so the reason and its way out stand under the name they belong to.
+  const attentionNotice = attention === undefined ? undefined : (
+    <Stack gap="small" testID={`channels-session-conversation-attention:${binding.bindingId}`}>
+      <Row gap="xsmall" align="center">
+        <Icon name="warning" size="small" tone="warning" />
+        <Text variant="micro" tone="warning" value={sessionBindingAttentionTitle(attention.reason, t)} />
+      </Row>
+      {attention.reason === 'transcriptHistoryGap'
+        ? <SessionProjectionNoticeDismissAction attention={attention} onRefresh={props.onRefresh} t={t} />
+        : <OpenInChannelsAction bindingId={binding.bindingId} variant="secondary" t={t} />}
+    </Stack>
+  );
+  return (
     <List.Item
       testID={`channels-session-conversation:${binding.bindingId}`}
       {...(lastReply === undefined ? {} : { detail: lastReply })}
@@ -15382,7 +15394,8 @@ function SessionConversationRow(props: Readonly<{
       subtitleNumberOfLines={1}
       accessory={!props.offline && !props.expanded && row.group === 'paused'
         ? <SessionConversationEnabledAction row={row} onRefresh={props.onRefresh} t={t} />
-        : undefined}
+        : attentionNotice}
+      accessoryBelow={attentionNotice !== undefined}
       accessoryOutsidePressable
       accessibilityLabel={title}
       accessibilityHint={attention === undefined ? subtitle : `${subtitle}. ${sessionBindingAttentionTitle(attention.reason, t)}`}
@@ -15393,18 +15406,7 @@ function SessionConversationRow(props: Readonly<{
       expanded={props.expanded}
       expandedContent={<SessionConversationPeek row={row} offline={props.offline} onRefresh={props.onRefresh} t={t} />}
     />
-      {attention === undefined ? null : (
-        <Stack gap="small" testID={`channels-session-conversation-attention:${binding.bindingId}`}>
-          <Row gap="xsmall" align="center">
-            <Icon name="warning" size="small" tone="warning" />
-            <Text variant="micro" tone="warning" value={sessionBindingAttentionTitle(attention.reason, t)} />
-          </Row>
-          {attention.reason === 'transcriptHistoryGap'
-            ? <SessionProjectionNoticeDismissAction attention={attention} onRefresh={props.onRefresh} t={t} />
-            : <OpenInChannelsAction bindingId={binding.bindingId} variant="secondary" t={t} />}
-        </Stack>
-      )}
-  </>;
+  );
 }
 
 /** The header "+": Channels' own link journey, on the bot the person picks (skipped when there is one). */
