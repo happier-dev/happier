@@ -918,10 +918,18 @@ export type DiscussionClientFailure = Readonly<{
     sessionStart?: SessionStartRefusal;
 }>;
 
-export type DiscussionClientOutcome<T> =
-    | Readonly<{ kind: 'succeeded'; value: T }>
+type DiscussionClientNonSuccess =
     | Readonly<{ kind: 'approval_request_created'; artifactId: string; actionId: string }>
     | DiscussionClientFailure;
+
+export type DiscussionClientOutcome<T> = Readonly<{ kind: 'succeeded'; value: T }> | DiscussionClientNonSuccess;
+
+// Keep the Action ID in inferred declarations so they can refer to its schema output by name.
+export interface DiscussionClientActionSuccess<T extends keyof ClientActionInputs> {
+    readonly kind: 'succeeded';
+    readonly value: ClientActionResult<T>;
+}
+export type DiscussionClientActionOutcome<T extends keyof ClientActionInputs> = DiscussionClientActionSuccess<T> | DiscussionClientNonSuccess;
 
 export type DiscussionExecutableParticipantInviteOutcome = DiscussionClientOutcome<DiscussionActionResult<'discussion.invite'>>
     | Readonly<{ kind: 'checking'; value?: DiscussionActionResult<'discussion.invite'> }>;
@@ -1143,7 +1151,7 @@ function discussionClientFailure(
 export function createDiscussionClient(options: Readonly<{ scope: ServerAccountScope; availability: SessionCollaborationAvailability }>) {
     const run = async <T extends keyof ClientActionInputs>(actionId: T, input: ClientActionInputs[T], signal?: AbortSignal,
         onSessionTargetsResolved?: ActionExecutorContext['onSessionTargetsResolved'], attachmentSources?: readonly PreparedAttachmentSource[],
-        continuation?: DiscussionApprovalCallbacks<ClientActionResult<T>>, mutationKeyContext?: DiscussionMutationKeyContext): Promise<DiscussionClientOutcome<ClientActionResult<T>>> => {
+        continuation?: DiscussionApprovalCallbacks<ClientActionResult<T>>, mutationKeyContext?: DiscussionMutationKeyContext): Promise<DiscussionClientActionOutcome<T>> => {
         if (options.availability === 'unavailable') return { kind: 'failed', errorCode: 'unsupported_action' };
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const result = await createDefaultActionExecutor(attachmentSources || mutationKeyContext ? { discussionAttachmentSources: attachmentSources, discussionMutationKeyContext: mutationKeyContext } : undefined).execute(actionId, input, { surface: 'ui', serverId: options.scope.serverId,
