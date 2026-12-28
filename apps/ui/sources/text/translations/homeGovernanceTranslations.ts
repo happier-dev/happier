@@ -12,7 +12,10 @@ import { homeGovernanceTranslations as ru } from './features/ru';
 import { homeGovernanceTranslations as zh_Hans } from './features/zh-Hans';
 import { homeGovernanceTranslations as zh_Hant } from './features/zh-Hant';
 
-export const homeGovernanceTranslations = {
+export const homeGovernanceTranslations: Readonly<Record<
+    'en' | 'ca' | 'de' | 'es' | 'fr' | 'it' | 'ja' | 'pl' | 'pt' | 'ru' | 'zhHans' | 'zhHant',
+    typeof en.homeGovernanceTranslations.en
+>> = {
     ...en.homeGovernanceTranslations,
     ...ca.homeGovernanceTranslations,
     ...de.homeGovernanceTranslations,

@@ -12,7 +12,10 @@ import { teamsTranslations as ru } from './features/ru';
 import { teamsTranslations as zh_Hans } from './features/zh-Hans';
 import { teamsTranslations as zh_Hant } from './features/zh-Hant';
 
-export const teamsTranslations = {
+export const teamsTranslations: Readonly<Record<
+    'en' | 'ca' | 'de' | 'es' | 'fr' | 'it' | 'ja' | 'pl' | 'pt' | 'ru' | 'zhHans' | 'zhHant',
+    typeof en.teamsTranslations.en
+>> = {
     ...en.teamsTranslations,
     ...ca.teamsTranslations,
     ...de.teamsTranslations,
