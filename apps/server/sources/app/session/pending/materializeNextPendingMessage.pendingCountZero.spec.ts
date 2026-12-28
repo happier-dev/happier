@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDbMocks, createDbTransactionMock, installDbModuleMock } from "../../api/testkit/dbMocks";
+import { createDbMocks, createDbTransactionMock, createPrismaRuntimeMock, installDbModuleMock } from "../../api/testkit/dbMocks";
 
 // Only the database boundary is replaced: transaction recovery, Account lock
 // policy, Machine binding and exact publisher authority remain real.
@@ -10,7 +10,7 @@ const database = createDbMocks({
     sessionPendingMessage: ["findFirst", "count"],
 } as const);
 const transactions = createDbTransactionMock(() => database.db);
-installDbModuleMock({ db: transactions.wrapDb(database.db) });
+installDbModuleMock({ ...await createPrismaRuntimeMock(), db: transactions.wrapDb(database.db) });
 const { materializeNextPendingMessage } = await import("./materializeNextPendingMessage");
 
 describe("materializeNextPendingMessage (pendingCount fast path)", () => {

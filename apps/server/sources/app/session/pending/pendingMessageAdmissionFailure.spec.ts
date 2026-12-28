@@ -20,6 +20,7 @@ const ownerSession = {
 // Admission, transaction retry classification and result projection stay real.
 vi.mock('@/storage/db', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/storage/db')>(),
+    ...await (await import('@/app/api/testkit/dbMocks')).createPrismaRuntimeMock(),
     // Reads before the transaction use the ordinary delegates.
     db: (await import('@/app/api/testkit/dbMocks')).createPortableTransactionFixture({ $queryRawUnsafe: undefined, $transaction: database.transaction, session: { findUnique: async () => ownerSession },
         sessionPendingMessage: { findUnique: async () => ({ status: 'queued', deliveryState: 'blocked',

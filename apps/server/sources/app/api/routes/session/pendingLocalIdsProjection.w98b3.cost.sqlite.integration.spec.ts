@@ -382,7 +382,7 @@ describe("W98B-3 GET /v2/sessions/:sessionId/pending?projection=localIds cost & 
                 .filter((req) => req.model === "SessionPendingMessage" && req.action === "findMany")
                 .map((req) => (req.args as { select?: Record<string, unknown> } | undefined)?.select);
             expect(findManySelects).toEqual([
-                { localId: true, deliveryState: true },
+                { localId: true, deliveryState: true, deliveryBlockedReason: true },
                 { localId: true },
             ]);
             expect(findManySelects.every((sel) => sel?.content === undefined)).toBe(true);
