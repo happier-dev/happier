@@ -6272,6 +6272,59 @@ describe('Database workbench surfaces', () => {
     }
   });
 
+  it.each(['servicesPanel', 'rightSidebarTab'] as const)(
+    'offers the guest their Databases page when %s cannot query their saved rows', async container => {
+      const storage = createMemoryDaemonStorageFixture().storage;
+      const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: PLUGIN_MANIFEST.id });
+      const account: PluginAccountStorageScope = {
+        get kv(): never { throw new Error('Saved connections use a Collection'); },
+        collection: definition => resolveWorkbenchAccountCollectionFixture(definition, databaseConnections, {
+          ...collection,
+          async query() { throw new PluginError({ code: 'requester_account_material_unavailable' }); },
+        }),
+      };
+      const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin, services: { storage: { ...storage, account } } });
+      const identity = {
+        requesterAccount: { accountId: scope.accountId },
+        chosenMachine: { machineId: descriptor.placement.machineId, installationId: scope.installationId },
+        authority: 'present_user' as const, agentCaller: false,
+      };
+      const navigations: Parameters<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>[0][] = [];
+      const fixture = await createPluginUiTestkit({
+        identity: { instanceId: container, mountNonce: 'guest-saved-connections' },
+        authorPlugin: { id: PLUGIN_MANIFEST.id, version: '0.0.0' },
+        surface: container === 'servicesPanel' ? renderPanel : renderRail,
+        launchInput: projectNativeJsonValueForTransport({ scope }),
+        surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+          pluginId: PLUGIN_MANIFEST.id, localId: container === 'servicesPanel' ? 'databases-panel' : 'database-session-rail',
+        }, container }, target: container === 'servicesPanel' ? { kind: 'services' } : { kind: 'session', sessionId: 'session' } }),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: {
+          executeAction: async ({ action, input }) => {
+            const list = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+            if (action !== list || input === undefined) throw new Error('Expected the database list Action with its checkout input');
+            return projectNativeJsonValueForTransport(await kit.invokeAction(list, input, identity));
+          },
+          openSurface: request => { navigations.push(request); },
+        },
+      });
+      try {
+        await settle();
+        const emptyTitle = container === 'servicesPanel' ? 'No databases found in this checkout’s services' : 'No database for this project yet';
+        expect(await fixture.queryByText(emptyTitle)).toBeUndefined();
+        expect(await fixture.getByText('Some database connections could not be read.')).toBeTruthy();
+        await fixture.press(await fixture.getByRole('button', { name: 'Databases' }));
+        expect(navigations).toHaveLength(1);
+        expect(navigations[0]?.view).toMatchObject({ localId: WORKBENCH_PAGE_VIEW_ID });
+        expect(navigations[0]?.subPath).toBeUndefined();
+        expect(navigations[0]?.input).toBeUndefined();
+      } finally {
+        await fixture.dispose();
+        await kit.dispose();
+      }
+    },
+  );
+
   it('says plainly when the checkout’s services name no database', async () => {
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'empty', mountNonce: 'empty' },
@@ -6348,6 +6401,7 @@ describe('Database workbench surfaces', () => {
       reachable = true;
       await fixture.press(await fixture.findByRole('button', { name: 'Try again' }));
       if (discovery === 'partial') {
+        expect(await fixture.getByText('Some database connections could not be read.')).toBeTruthy();
         expect(await fixture.getByText(descriptor.label)).toBeTruthy();
         await fixture.press(await fixture.findByRole('button', { name: 'Unavailable database bindings, 1' }));
         expect(await fixture.getByText('.env.local · BROKEN_DATABASE_URL')).toBeTruthy();

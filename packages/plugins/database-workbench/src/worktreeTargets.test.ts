@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { createWorktreeDatabaseTargets } from './worktreeTargets.js';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import type { JsonValue, PluginServiceLaunchEnvironmentInputV1, WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue, type PluginServiceLaunchEnvironmentInputV1, type WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1,
@@ -64,8 +64,11 @@ it('reopens a saved connection only in its original checkout, including beyond t
     seeded.close();
     const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
     // The collection transport can return a continuation after a single indexed row.
-    const paged = { ...collection, query: (query: Parameters<typeof collection.query>[0], options: Parameters<typeof collection.query>[1]) =>
-        collection.query({ ...query, limit: 1 }, options) };
+    let canQueryGuestRows = true;
+    const paged = { ...collection, async query(query: Parameters<typeof collection.query>[0], options: Parameters<typeof collection.query>[1]) {
+        if (!canQueryGuestRows) throw new PluginError({ code: 'requester_account_material_unavailable' });
+        return collection.query({ ...query, limit: 1 }, options);
+    } };
     const account: PluginAccountStorageScope = {
         get kv(): never { throw new Error('Saved connections use a Collection'); },
         collection: definition => resolveWorkbenchAccountCollectionFixture(definition, databaseConnections, paged),
@@ -83,6 +86,11 @@ it('reopens a saved connection only in its original checkout, including beyond t
         const saved = await kit.invokeAction(connect, { scope, savedSecretRef: 'later', label: 'Saved' }, identity);
         expect(await kit.invokeAction(list, { scope }, identity)).toEqual({ targets: [saved], completeness: { complete: true } });
         expect(await kit.invokeAction(list, { scope: sibling }, identity)).toEqual({ targets: [other], completeness: { complete: true } });
+        // The guest can save a named row but the shared daemon cannot query the guest's encrypted collection.
+        canQueryGuestRows = false;
+        expect(await kit.invokeAction(list, { scope }, identity)).toEqual({
+            targets: [], completeness: { complete: false, reason: 'transport_unproven' },
+        });
     } finally {
         await kit.dispose();
         await rm(directory, { recursive: true, force: true });

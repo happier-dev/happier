@@ -35,6 +35,7 @@ import { InsightsDetailsTab, InsightsRailList } from './insights/InsightsRail.js
 import { AddTelemetrySetup } from './insights/InsightsSetup.js';
 import { ConnectDatabaseSheet } from './DatabaseConnection.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
+import { IncompleteCatalogueNotice } from './IncompleteCatalogueNotice.js';
 import { TargetDiscoveryDisclosure } from './TargetDiscoveryDisclosure.js';
 import {
   databaseTargetKey,
@@ -176,7 +177,7 @@ function RailTab(
     }
   }, [instance, currentKey]);
   const [connecting, setConnecting] = React.useState(false);
-  const { open: openDatabase, failure: openFailure } = useOpenWorkbench(props.context.hostApi);
+  const { open: openWorkbench, failure: openFailure } = useOpenWorkbench(props.context.hostApi);
   const scope = props.launch.scope;
   const connectHere = identity?.tab === 'database' && scope.kind === 'worktree';
   const open = React.useCallback(
@@ -201,18 +202,19 @@ function RailTab(
     },
     [current, instance, picker.setOpened, props.context, props.launch.scope],
   );
-  const connectSheet = connectHere ? <>{openFailure}<ConnectDatabaseSheet open={connecting} scope={scope} onFileOpened={() => setConnecting(false)}
+  const connectSheet = connectHere ? <ConnectDatabaseSheet open={connecting} scope={scope} onFileOpened={() => setConnecting(false)}
     onCancel={() => setConnecting(false)} onConnected={descriptor => {
       picker.select(databaseTargetKey(descriptor));
       setConnecting(false);
-      openDatabase(descriptor);
-    }} /></> : null;
+      openWorkbench(descriptor);
+    }} /> : null;
   if (picker.restoringSelection || (picker.status === 'loading' && picker.targets.length === 0))
     return <LoadingState layout="line" rows={6} rowShape="compact" />;
   if (picker.status === 'unavailable') return <CatalogueReadFailure error={picker.error} refresh={picker.refresh} />;
   const refreshFailure = picker.status === 'stale'
     ? <CatalogueReadFailure error={picker.error} refresh={picker.refresh} />
     : null;
+  const incomplete = picker.status === 'incomplete' ? <IncompleteCatalogueNotice openCatalogue={openWorkbench} /> : null;
   if (!current) {
     if (refreshFailure) return refreshFailure;
     const telemetrySetup = identity?.tab === 'insights' && scope.kind === 'worktree'
@@ -222,14 +224,17 @@ function RailTab(
       variant="secondary" onPress={() => setConnecting(true)} /> : null;
     return (
       <Stack gap="xsmall">
-        <EmptyState
-          layout="line"
-          title={translate(
-            'plugins.database.rail.none',
-            'No database for this project yet',
-          )}
-          action={telemetrySetup ?? connect ?? undefined}
-        />
+        {openFailure}
+        {incomplete ? <>{incomplete}{telemetrySetup ?? connect}</> : (
+          <EmptyState
+            layout="line"
+            title={translate(
+              'plugins.database.rail.none',
+              'No database for this project yet',
+            )}
+            action={telemetrySetup ?? connect ?? undefined}
+          />
+        )}
         {connectSheet}
         {connectHere ? <TargetDiscoveryDisclosure discovery={{ looked: picker.looked, scope }} dotenvUnavailable={picker.dotenvUnavailable} /> : null}
       </Stack>
@@ -244,7 +249,9 @@ function RailTab(
         onConnect={connectHere ? () => setConnecting(true) : undefined}
         onSelect={picker.select}
       />
+      {openFailure}
       {connectSheet}
+      {incomplete}
       {connectHere ? <TargetDiscoveryDisclosure dotenvUnavailable={picker.dotenvUnavailable} /> : null}
       {refreshFailure}
     </>
