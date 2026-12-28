@@ -48,7 +48,7 @@ vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
     }),
 }));
-vi.mock('@/api/client/accountKvJsonTransport', () => {
+vi.mock('@/api/client/accountKvJsonTransport', async load => {
     const read = async (key: string) => home.kv.get(key) ?? { value: null, version: -1 };
     const write = (key: string, value: unknown) => {
         const version = (home.kv.get(key)?.version ?? -1) + 1;
@@ -56,6 +56,7 @@ vi.mock('@/api/client/accountKvJsonTransport', () => {
         return { key, version };
     };
     return {
+        ...await load<typeof import('@/api/client/accountKvJsonTransport')>(),
         createCliAccountKvJsonTransport: ({ key }: { key: string }) => ({
             read: async () => await read(key),
             compareAndSet: async (value: unknown) => ({ success: true, version: write(key, value).version }),

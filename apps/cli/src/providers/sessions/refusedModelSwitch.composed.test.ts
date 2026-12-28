@@ -189,7 +189,7 @@ describe('a refused model switch', () => {
       for (const [working, next] of [[own('pc_work', 'working'), own('pc_other', 'other')], [native('working'), own('pc_work', 'other')]] as const) {
         const session = runOn(working, 'restart_session', ran);
         try {
-          expect(await session.coordinator.submit(next, { source: 'command' })).toMatchObject({ status: 'restart_required' });
+          expect(await session.coordinator.submit(next, { source: 'command' })).toMatchObject({ ok: true, status: 'armed' });
           expect(session.coordinator.readArmedSelection()).toEqual(next);
         } finally { await session.coordinator.dispose(); }
       }
@@ -210,7 +210,7 @@ describe('a refused model switch', () => {
     it('leaves every other Agent alone', async () => {
       const session = runOn(own('pc_work', 'working'), 'restart_session', { agentId: 'claude', hasMessages: true });
       try {
-        expect(await session.coordinator.submit(native('default'), { source: 'command' })).toMatchObject({ status: 'restart_required' });
+        expect(await session.coordinator.submit(native('default'), { source: 'command' })).toMatchObject({ ok: true, status: 'armed' });
       } finally { await session.coordinator.dispose(); }
     });
   });
@@ -220,7 +220,7 @@ describe('a refused model switch', () => {
       const session = runOn(own('pc_work', 'working'));
       try {
         await session.refuse(native('default'));
-        expect(await session.coordinator.submit(next, { source: 'command' })).toMatchObject({ status: 'restart_required' });
+        expect(await session.coordinator.submit(next, { source: 'command' })).toMatchObject({ ok: true, status: 'armed' });
         await session.reopen();
         expect(session.coordinator.readArmedSelection()).toEqual(next);
       } finally { await session.coordinator.dispose(); }
@@ -242,7 +242,7 @@ describe('a refused model switch', () => {
     const session = runOn(working);
     try {
       const broken = own('pc_broken', 'broken');
-      expect(await session.coordinator.submit(broken, { source: 'command' })).toMatchObject({ status: 'restart_required' });
+      expect(await session.coordinator.submit(broken, { source: 'command' })).toMatchObject({ ok: true, status: 'armed' });
       expect(await session.refuse(broken)).toMatchObject({ ok: false, status: 'apply_failed' });
       expect(await session.coordinator.submit(working, { source: 'command' })).toMatchObject({ ok: true, status: 'armed' });
     } finally { await session.coordinator.dispose(); }
