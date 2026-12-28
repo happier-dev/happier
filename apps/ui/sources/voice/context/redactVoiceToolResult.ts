@@ -825,7 +825,9 @@ export function redactVoiceActionExecutionResultForProvider(
     if (body.errorCode === 'privacy_disabled') {
       return { ok: false, errorCode: 'privacy_disabled', error: formatVoicePrivacyRefusal() };
     }
-    const { ask } = splitVoiceApprovalAsk(record);
+    // Local effect custody can project the same result again for the next turn.
+    const nestedAsk = splitVoiceApprovalAsk(readResultRecord(record.result)).ask;
+    const ask = nestedAsk.voiceApprovalGuidance ? nestedAsk : splitVoiceApprovalAsk(record).ask;
     // A skipped or unchecked Automation is the person's to hear; only the typed notice passes.
     const automationNotices = Array.isArray(record.automationNotices) ? record.automationNotices.flatMap(notice => {
       const parsed = ActionAutomationNoticeV1Schema.safeParse(notice);

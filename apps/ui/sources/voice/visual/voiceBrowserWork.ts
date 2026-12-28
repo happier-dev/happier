@@ -109,6 +109,7 @@ export function createVoiceBrowserWork(host: Readonly<{
     readController(selection: VoiceVisualSelection): BrowserAutomationControllerStateV1 | undefined;
     subscribeController(listener: () => void): () => void;
     readApprovalGuidance(): VoiceApprovalGuidance;
+    repliesAreOff(): boolean;
     interruptReply?(): void;
     announceReview(question: VoiceBrowserActionResult, signal: AbortSignal, isWanted: () => boolean,
         heard: () => void, readByModel: () => void, shownOnCard?: () => void): void;
@@ -232,15 +233,15 @@ export function createVoiceBrowserWork(host: Readonly<{
                 if (isWanted() && question.voiceApprovalGuidance !== 'tap_required') handReviewToVoice(review);
             }, presented ? acknowledge : undefined);
         }
-        return delivery === 'reply' ? handReviewToVoice(review) : { ok: true, result: null };
+        return delivery === 'reply' ? handReviewToVoice(review, presented && host.repliesAreOff()) : { ok: true, result: null };
     }
 
     /** Voice reads this review out; the ledger admits a yes only in a later turn, once it was heard to its end. */
-    function handReviewToVoice(open: Pick<NonNullable<VoiceBrowserWorkState['review']>, 'id' | 'form' | 'changed'>): VoiceBrowserActionResult {
+    function handReviewToVoice(open: Pick<NonNullable<VoiceBrowserWorkState['review']>, 'id' | 'form' | 'changed'>, formOnCard = false): VoiceBrowserActionResult {
         const question = reviewQuestion(open);
         recordActiveVoiceSpokenRequestObserved(`approval:${open.id}`, { created: true, requiresCompletion: true });
         markReviewSpoken(open, question.voiceApprovalGuidance);
-        return question;
+        return formOnCard ? { ...question, voiceApprovalFormOnCard: true } : question;
     }
 
     function markReviewSpoken(

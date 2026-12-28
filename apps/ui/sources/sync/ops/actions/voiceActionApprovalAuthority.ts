@@ -16,7 +16,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 export type VoiceApprovalGuidance = 'tap_required' | 'spoken_decision';
 
 /** Beside an Action's result while its request is open: who decides it, and what Voice asks aloud. */
-export type VoiceApprovalAsk = Readonly<{ voiceApprovalGuidance?: VoiceApprovalGuidance; voiceApprovalQuestion?: string }>;
+export type VoiceApprovalAsk = Readonly<{ voiceApprovalGuidance?: VoiceApprovalGuidance; voiceApprovalQuestion?: string; voiceApprovalFormOnCard?: true }>;
 
 export type VoiceSpokenTurnOrigin = 'person' | 'synthetic' | 'before_person_input';
 
@@ -359,9 +359,10 @@ export function readVoiceApprovalGuidance(value: unknown): VoiceApprovalGuidance
 
 /** Takes the ask off a result, so the rest is the Action's own. */
 export function splitVoiceApprovalAsk(result: Readonly<Record<string, unknown>>): Readonly<{ ask: VoiceApprovalAsk; body: Record<string, unknown> }> {
-  const { voiceApprovalGuidance: rawGuidance, voiceApprovalQuestion: question, ...body } = result;
+  const { voiceApprovalGuidance: rawGuidance, voiceApprovalQuestion: question, voiceApprovalFormOnCard, ...body } = result;
   const voiceApprovalGuidance = readVoiceApprovalGuidance(rawGuidance);
   return { body, ask: voiceApprovalGuidance ? { voiceApprovalGuidance,
+    ...(voiceApprovalFormOnCard === true ? { voiceApprovalFormOnCard } : {}),
     ...(typeof question === 'string' && question ? { voiceApprovalQuestion: question } : {}) } : {} };
 }
 

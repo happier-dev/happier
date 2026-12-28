@@ -17,7 +17,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import { BrowserAutomationActionRequestV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 
 import { t } from '@/text';
-import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
+import { createSessionFixture, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { loadBrowserAutomationMachineForTests, loadBrowserDaemonRuntimeForTests } from '@/dev/testkit/harness/browserDaemonRuntime';
 import { voiceRunActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
@@ -2372,6 +2372,168 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect.soft(result.assistantTurns[0]).toContain('friday@example.test');
         expect.soft(result.assistantTurns[0]).not.toContain('tuesday@example.test');
         expect(draft.sent).toEqual([]);
+    });
+
+    it.each([
+        { view: 'mounted', approve: true, input: 'typed', early: false },
+        { view: 'mounted', approve: true, input: 'spoken', early: false },
+        { view: 'absent', approve: true, input: 'typed', early: false },
+        { view: 'absent', approve: true, input: 'spoken', early: false },
+        { view: 'mounted', approve: false, input: 'typed', early: false },
+        { view: 'absent', approve: true, input: 'spoken', early: true },
+    ] as const)('presents the silent Local Browser question with the card $view and approval=$approve ($input, early=$early)', async ({
+        view, approve, input, early,
+    }) => {
+        const { sendVoiceTextTurn } = await import('../local/sendVoiceTextTurn');
+        const { createVoicePlaybackController } = await import('../runtime/playback/VoicePlaybackController');
+        const { voiceSessionBindingStore } = await import('../binding/voiceConversationBindingStore');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+        const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+        const { reportVoiceCompanionSectionOnScreen } = await import('@/components/voice/presence/voiceCompanionSectionReveal');
+        const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+        const { setVoiceActivityFeedExpanded } = await import('@/components/voice/surface/voiceActivityFeedExpansionStore');
+        const { useVoiceSurfaceConversationState } = await import('@/components/voice/surface/useVoiceSurfaceConversationState');
+        const { selectVoiceTranscriptEntriesForConversationSession } = await import('../transcript/voiceTranscriptSelectors');
+        const { settingsParse } = await import('@/sync/domains/settings/settings');
+        const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+        const { settings: previousSettings } = storage.getState();
+        const voice = {
+            ...previousSettings.voice, providerId: 'local_conversation', spokenReplies: 'off', canApproveRequests: approve,
+            providers: { ...previousSettings.voice.providers, local_conversation: { schemaVersion: 1, config: { conversationMode: 'agent' } } },
+        } as const;
+        const settings = settingsParse({ ...previousSettings, ...normalizeVoiceSettingsLocalDelta({ voice }, previousSettings) });
+        home.answer(draft.serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 1 } });
+        const credentials = await TokenStorage.getCredentials();
+        if (!credentials) throw new Error('Expected credentials for the shared Browser Home');
+        await restoreConnectionToActiveServer(credentials);
+        onTestFinished(() => disconnectActiveServerConnection());
+
+        const { sessions, sessionMessages } = storage.getState();
+        const sessionId = 'silent-browser-review';
+        const session = createSessionFixture({ id: sessionId, serverId: draft.scope.serverId, active: true });
+        storage.setState({ settings, sessions: { ...sessions, [sessionId]: session } });
+        voiceSessionBindingStore.getState().bind({
+            adapterId: 'local_conversation', controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+            conversationSessionId: sessionId, conversationSessionAddress: { serverId: draft.scope.serverId, sessionId },
+            transcriptMode: 'synthetic', updatedAt: 1,
+        });
+        const local = beginLocalVoiceSpokenDecisionLedger();
+        onTestFinished(() => {
+            local.dispose();
+            voiceSessionBindingStore.getState().unbind(sessionId);
+            storage.setState({ sessions, sessionMessages });
+        });
+
+        const questionWrite = createDeferred<void>();
+        const acknowledgeQuestion = createDeferred<void>();
+        let seq = 0;
+        home.answer(draft.serverId, `POST /v2/sessions/${sessionId}/messages`, {
+            async select(body) {
+                if (!body || typeof body !== 'object' || !('localId' in body) || typeof body.localId !== 'string') {
+                    throw new Error('Expected the App to write the Voice transcript');
+                }
+                const sequence = ++seq;
+                if (sequence === 1 && early) {
+                    questionWrite.resolve();
+                    await acknowledgeQuestion.promise;
+                }
+                return { body: { didWrite: true, message: { id: body.localId, seq: sequence, localId: body.localId, createdAt: Date.now() } } };
+            },
+        });
+
+        function Glance() {
+            const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+            const shown = model !== null;
+            React.useEffect(() => shown ? reportVoiceCompanionSectionOnScreen() : undefined, [shown]);
+            return model ? <VoiceGlance model={model} presentation="companion" /> : null;
+        }
+        function ConversationWithoutCard() {
+            const { visibleTranscriptEntries } = useVoiceSurfaceConversationState({
+                providerId: 'local_conversation', activeControlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+                surfaceSessionId: null, transcriptEnabled: true, voiceSettings: settings.voice,
+            });
+            return <>{visibleTranscriptEntries.map(entry => <React.Fragment key={entry.id}>{entry.text}</React.Fragment>)}</>;
+        }
+        const screen = await renderScreen(view === 'mounted' ? <Glance /> : <ConversationWithoutCard />);
+        onTestFinished(() => screen.unmount());
+        if (view === 'mounted') await act(async () => { setVoiceActivityFeedExpanded(true); });
+
+        const playbackController = createVoicePlaybackController();
+        const sendTurn = vi.fn<Parameters<typeof runVoiceAgentTurnWithTools>[0]['voiceAgentSessions']['sendTurn']>();
+        const voiceAgentSessions = { sendTurn };
+        let turn = 0;
+        const send = (userText: string, actionId: string, actionInput: unknown) => {
+            const localId = `silent-browser-${view}-${approve}-${input}-${early}-${++turn}`;
+            sendTurn.mockResolvedValueOnce({ assistantText: '', actions: [attachVoiceAgentActionEffectId({
+                t: 'action_execute', args: { actionId, input: actionInput },
+            }, localId)] }).mockResolvedValue({ assistantText: '' });
+            return sendVoiceTextTurn({
+                sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, settings, userText, playbackController, voiceAgentSessions,
+                durableDispatch: { localId, deliveryCommand: 'interrupt_and_send' },
+                ...(userText === 'Yes' && input === 'spoken' ? { turnOrigin: 'person' as const, speechTurnSeq: local.ledger.beginPersonTurn() } : {}),
+            });
+        };
+        const recipient = 'nora@example.test';
+        await act(async () => { expect(await draft.fill('#to', recipient)).toMatchObject({ ok: true }); });
+        draft.site.respond = () => document.body.insertAdjacentHTML('beforeend', '<p role="status">Message sent</p>');
+        const ask = () => send('Send this draft', 'browser.automation.click', {
+            payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: recipient } } },
+        });
+        let artifactId: string | undefined;
+        const captureRequest = () => {
+            artifactId = draft.work.read()?.review?.id;
+            expect(artifactId, sendTurn.mock.calls[1]?.[1]).toBeTruthy();
+        };
+        const yes = () => send('Yes', 'approval.request.decide', { artifactId, decision: 'approve' });
+        if (early) {
+            const pending = ask();
+            try {
+                await Promise.race([questionWrite.promise, pending]);
+                captureRequest();
+                expect(screen.getTextContent()).not.toContain(recipient);
+                await act(yes);
+                expect(draft.sent).toEqual([]);
+            } finally {
+                acknowledgeQuestion.resolve();
+                await act(async () => { await pending; });
+            }
+        } else {
+            await act(ask);
+            captureRequest();
+        }
+
+        const instruction = t(approve ? 'voiceSurface.approvalAnswerRequired' : 'voiceSurface.approvalTapRequired');
+        const question = selectVoiceTranscriptEntriesForConversationSession(storage.getState(), sessionId)
+            .find(entry => entry.kind === 'assistant' && entry.text.includes(instruction))?.text;
+        expect(question).toBeDefined();
+        expect(screen.getTextContent()).toContain(question!);
+        if (view === 'mounted') {
+            expect(screen.findByTestId('voice-browser-work-send')).toBeTruthy();
+            const facts = screen.findByTestId('voice-browser-work-facts');
+            expect(facts).toBeTruthy();
+            expect(screen.getTextContent(facts!)).toContain(recipient);
+            expect.soft(question).toBe(instruction);
+        } else {
+            expect(screen.findByTestId('voice-browser-work-send')).toBeNull();
+            expect(question).toContain(recipient);
+        }
+        // An early reply requests a fresh readout. Each normal request appears once.
+        if (!early) expect.soft(screen.getTextContent().split(recipient), screen.getTextContent()).toHaveLength(2);
+        if (approve && view === 'mounted') {
+            await act(async () => { setVoiceActivityFeedExpanded(false); });
+            expect(screen.getTextContent().split(recipient)).toHaveLength(2);
+            await act(async () => { setVoiceActivityFeedExpanded(true); });
+        }
+        await act(yes);
+        if (!approve) {
+            expect(draft.sent).toEqual([]);
+            await act(async () => { screen.pressByTestId('voice-browser-work-send'); });
+            await vi.waitFor(() => expect(draft.sent).toEqual([recipient]));
+        }
+        expect(draft.sent).toEqual([recipient]);
+        await act(yes);
+        expect(draft.sent).toEqual([recipient]);
     });
 
     it('forgets the work when the share ends', async () => {

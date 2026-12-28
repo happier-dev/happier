@@ -61,6 +61,7 @@ import type { ComputerWatchStream } from '@/components/computer/ComputerScreenSt
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
+import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { VoiceRunWatchState } from './resolveVoiceRunWatchMessage';
 import { createVoiceWaitingRequests, settleAskedAction, type VoiceWaitingRequests } from './voiceWaitingRequest';
@@ -493,6 +494,7 @@ export async function registerVoiceVisualFeature(
         readController: selection => readSharedBrowserView(selection)?.automationController,
         subscribeController: subscribeRegisteredBrowserViews,
         readApprovalGuidance: () => selectVoiceCanApproveRequests(getStorage().getState().settings) ? 'spoken_decision' : 'tap_required',
+        repliesAreOff: () => readVoiceSpokenReplies(getStorage().getState().settings.voice) === 'off',
         announceReview(question, signal, isWanted, heard, readByModel, shownOnCard) {
             const text = resolveOpenRequestOutcome(question);
             if (text) voiceHooks.onWatchReport(Object.assign(() => ({ text, continuesPersonTurn: false }), {

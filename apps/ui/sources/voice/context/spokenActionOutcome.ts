@@ -94,6 +94,7 @@ export function resolveOpenRequestOutcome(result: unknown, browserOnly = false):
   if (!request.success || browserOnly && !request.data.browserForm) return null;
   if (ask.voiceApprovalGuidance === 'tap_required') return t('voiceSurface.approvalTapRequired');
   const { browserForm } = request.data;
+  if (browserForm && ask.voiceApprovalFormOnCard) return t('voiceSurface.approvalAnswerRequired');
   return [ask.voiceApprovalQuestion, browserForm && summarizeReviewedForm(browserForm), t('voiceSurface.approvalAnswerRequired')].filter(Boolean).join(' ');
 }
 

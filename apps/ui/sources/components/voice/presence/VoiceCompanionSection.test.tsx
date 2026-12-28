@@ -27,6 +27,8 @@ const { createNearViewportTracker } = await import('@/components/widgets/nearVie
 const { VoiceCompanionSection } = await import('./VoiceCompanionSection');
 const { VoicePresenceAppShellMount } = await import('./VoicePresenceAppShellMount');
 const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+const { RetainedPanelSurface } = await import('@/components/ui/panels/RetainedPanelSurface');
+const { isVoiceCompanionSectionOnScreen, presentVoiceCard, revealVoiceCompanionSection } = await import('./voiceCompanionSectionReveal');
 
 const initialStorage = getStorage().getState();
 const initialBindings = voiceSessionBindingStore.getState();
@@ -125,4 +127,41 @@ it('keeps the Companion and floating Island available after a recoverable discon
     expect(screen.getTextContent()).toContain(t('voiceSurface.reconnect'));
     await screen.pressByTestIdAsync('voice-companion-section-actions');
     expect(screen.findHostByTestId('dismiss')).not.toBeNull();
+});
+
+it('stops counting as on screen when its retained tab is hidden', async () => {
+    primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { voice: { enabled: true } }, capabilities: {},
+    }) } });
+    getStorage().setState(state => ({ settings: {
+        ...state.settings,
+        experiments: true,
+        featureToggles: { ...state.settings.featureToggles, voice: true, 'voice.agent': true },
+        voice: voiceSettingsParse({ providerId: 'local_conversation' }),
+    } }));
+    registerVoiceAdapters([createLocalConversationVoiceAdapter()]);
+    setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-hidden-tab', status: 'connected', mode: 'listening', canStop: true });
+    const tracker = createNearViewportTracker({ quantum: 44, initialViewportHeight: 768 });
+    const companion = (active: boolean) => (
+        <RetainedPanelSurface isActive={active}>
+            <VoiceCompanionSection tracker={tracker} onReveal={() => true} />
+        </RetainedPanelSurface>
+    );
+    screen = await renderScreen(companion(true));
+    await act(async () => {
+        screen!.findHostByTestId('voice-companion-section-presentation')!.props.onLayout({
+            nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 240 } },
+        });
+    });
+    expect(presentVoiceCard()).toBe(true);
+    expect(revealVoiceCompanionSection()).toBe(true);
+
+    await screen.update(companion(false));
+    expect(isVoiceCompanionSectionOnScreen()).toBe(false);
+    expect(presentVoiceCard()).toBe(false);
+    expect(revealVoiceCompanionSection()).toBe(false);
+
+    await screen.update(companion(true));
+    expect(presentVoiceCard()).toBe(true);
+    expect(revealVoiceCompanionSection()).toBe(true);
 });
