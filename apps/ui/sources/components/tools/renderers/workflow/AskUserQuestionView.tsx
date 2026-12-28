@@ -97,6 +97,8 @@ interface Question {
     freeform?: QuestionFreeform;
 }
 
+const EMPTY_QUESTIONS: readonly Question[] = [];
+
 interface AskUserQuestionInput {
     title?: string;
     questions: Question[];
@@ -829,7 +831,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         normalizedInput?.happierDialog,
         declaredDialog,
     );
-    const questions = input?.questions;
+    const questions = input?.questions ?? EMPTY_QUESTIONS;
 
     // Agent questions are conversational Send authority; Execution Runs keep
     // their own responder contract rather than borrowing Session actions.
@@ -893,10 +895,6 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const [rememberOpen, setRememberOpen] = React.useState(false);
     const [remembered, setRemembered] = React.useState(false);
 
-    if (!input || !questions || !Array.isArray(questions) || questions.length === 0) {
-        return null;
-    }
-
     const disabledMessage =
         resolvePermissionDisabledMessage(interaction?.permissionDisabledReason ?? sourceInteraction.permissionDisabledReason);
     const attachedTerminalNotice = Boolean(
@@ -912,47 +910,6 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const attachedTerminalUnavailableMessage = resolveAttachedTerminalUnavailableMessage(
         attachedSessionTerminal.unavailableReason,
     );
-
-    if (attachedTerminalNotice && tool.state !== 'completed') {
-        const question = questions[0];
-        return (
-            <ToolSectionView>
-                <View testID="ask-user-question" style={styles.container}>
-                    <View style={styles.questionSection}>
-                        <View style={styles.headerChip}>
-                            <ToolFindText messageId={messageId} blockId="tool-question-0-header" text={question?.header ?? ''} style={styles.headerText} />
-                        </View>
-                        <ToolFindText messageId={messageId} blockId="tool-question-0-prompt" text={question?.question ?? ''} style={styles.questionText} />
-                        {canOpenAttachedTerminal && attachedTerminalSecondaryAction ? (
-                            <TouchableOpacity
-                                testID="ask-user-question.open-attached-terminal"
-                                accessibilityRole="button"
-                                accessibilityLabel={t(attachedTerminalSecondaryAction!.labelKey)}
-                                style={styles.optionButton}
-                                onPress={attachedSessionTerminal.open}
-                                activeOpacity={0.7}
-                            >
-                                <Icon name="terminal" size={20} color={theme.colors.text.secondary} />
-                                <View style={styles.optionContent}>
-                                    <Text style={styles.optionLabel}>{t(attachedTerminalSecondaryAction!.labelKey)}</Text>
-                                    <Text style={styles.optionDescription}>{t(attachedTerminalSecondaryAction!.descriptionKey)}</Text>
-                                </View>
-                            </TouchableOpacity>
-                        ) : !canApprovePermissions ? (
-                            <Text style={styles.optionDescription}>{disabledMessage}</Text>
-                        ) : attachedTerminalSecondaryAction && isRunning && attachedTerminalUnavailableMessage ? (
-                            <Text
-                                testID="ask-user-question.attached-terminal-unavailable"
-                                style={styles.optionDescription}
-                            >
-                                {attachedTerminalUnavailableMessage}
-                            </Text>
-                        ) : null}
-                    </View>
-                </View>
-            </ToolSectionView>
-        );
-    }
 
     const allQuestionsAnswered = questions.every((q, qIndex) => {
         const selectionCount = selections.get(qIndex)?.size ?? 0;
@@ -1082,7 +1039,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         : null,
                     daemonProjection: submittingDeclarationAuthority.daemonProjection,
                     projectionRevision: submittingDeclarationAuthority.projectionRevision,
-                    dialog: input.happierDialog,
+                    dialog: input?.happierDialog,
                     candidate: selectedSettingMutationCandidates[0],
                 })
                 : null;
@@ -1126,7 +1083,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                     : null,
                                 daemonProjection: currentAuthority.daemonProjection,
                                 projectionRevision: currentAuthority.projectionRevision,
-                                dialog: input.happierDialog,
+                                dialog: input?.happierDialog,
                                 candidate: selectedSettingMutationCandidates[0],
                             });
                         },
@@ -1165,7 +1122,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         freeformAnswers,
         notes,
         allQuestionsAnswered,
-        input.happierDialog,
+        input?.happierDialog,
         toolCallId,
         answerRequestKey,
         request,
@@ -1220,6 +1177,49 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             <Text style={[styles.submitButtonText, styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.dismiss')}</Text>
         </PermissionDecisionButton>
     ) : null, [showActions, theme, isSubmitting, answerUnconfirmed, handleDismiss]);
+
+    if (questions.length === 0) return null;
+
+    if (attachedTerminalNotice && tool.state !== 'completed') {
+        const question = questions[0];
+        return (
+            <ToolSectionView>
+                <View testID="ask-user-question" style={styles.container}>
+                    <View style={styles.questionSection}>
+                        <View style={styles.headerChip}>
+                            <ToolFindText messageId={messageId} blockId="tool-question-0-header" text={question?.header ?? ''} style={styles.headerText} />
+                        </View>
+                        <ToolFindText messageId={messageId} blockId="tool-question-0-prompt" text={question?.question ?? ''} style={styles.questionText} />
+                        {canOpenAttachedTerminal && attachedTerminalSecondaryAction ? (
+                            <TouchableOpacity
+                                testID="ask-user-question.open-attached-terminal"
+                                accessibilityRole="button"
+                                accessibilityLabel={t(attachedTerminalSecondaryAction!.labelKey)}
+                                style={styles.optionButton}
+                                onPress={attachedSessionTerminal.open}
+                                activeOpacity={0.7}
+                            >
+                                <Icon name="terminal" size={20} color={theme.colors.text.secondary} />
+                                <View style={styles.optionContent}>
+                                    <Text style={styles.optionLabel}>{t(attachedTerminalSecondaryAction!.labelKey)}</Text>
+                                    <Text style={styles.optionDescription}>{t(attachedTerminalSecondaryAction!.descriptionKey)}</Text>
+                                </View>
+                            </TouchableOpacity>
+                        ) : !canApprovePermissions ? (
+                            <Text style={styles.optionDescription}>{disabledMessage}</Text>
+                        ) : attachedTerminalSecondaryAction && isRunning && attachedTerminalUnavailableMessage ? (
+                            <Text
+                                testID="ask-user-question.attached-terminal-unavailable"
+                                style={styles.optionDescription}
+                            >
+                                {attachedTerminalUnavailableMessage}
+                            </Text>
+                        ) : null}
+                    </View>
+                </View>
+            </ToolSectionView>
+        );
+    }
 
     // The asker withdrew it: the reason replaces the form; nothing is left to answer.
     if (!submissionOutcome && (tool.permission?.status === 'canceled' || withdrawn)) {

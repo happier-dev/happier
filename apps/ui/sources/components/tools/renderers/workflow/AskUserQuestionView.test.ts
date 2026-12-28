@@ -117,15 +117,18 @@ async function renderScreen(element: React.ReactElement) {
         },
         navigate: () => {},
     });
-    return renderWithSessionTranscriptSource(React.createElement(ModalProvider, {
-        children: React.createElement(AppPaneProvider, { children: element }),
-    }), {
+    const wrap = (child: React.ReactElement) => React.createElement(ModalProvider, {
+        children: React.createElement(AppPaneProvider, { children: child }),
+    });
+    const screen = await renderWithSessionTranscriptSource(wrap(element), {
         ...source,
         useAgentState: () => read().agentState,
         useArchivedAt: () => read().archivedAt ?? null,
         usePendingRequests: () => listPendingRequestListsFromSession(read(), []),
         useMetadata: () => readSessionOwnerMetadataView(read()),
     });
+    const update = screen.update;
+    return Object.assign(screen, { update: (next: React.ReactElement) => update(wrap(next)) });
 }
 function createQuestionDaemonProjection() {
     const identities = {
@@ -439,6 +442,15 @@ describe('AskUserQuestionView', () => {
             makeToolViewProps(tool, { sessionId: 's1', ...overrides }),
         ));
     }
+
+    it('shows a question when an empty transcript request gains its options', async () => {
+        const screen = await renderView(makeTool({ input: { questions: [] } }));
+        expect(screen.findAllByProps({ testID: 'ask-user-question' })).toHaveLength(0);
+
+        await screen.update(React.createElement(AskUserQuestionView, makeToolViewProps(makeTool(), { sessionId: 's1' })));
+
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Pick one')).toBeTruthy();
+    });
 
     function findPressableByLabel(screen: Screen, label: string) {
         return findTestInstanceByTypeContainingText(screen, 'TouchableOpacity', label)
@@ -1103,7 +1115,7 @@ describe('AskUserQuestionView', () => {
                 },
             },
         };
-        const screen = await renderView(makeTool({
+        const tool = makeTool({
             input: {
                 happierDialog: {
                     kind: 'unrecognized',
@@ -1113,7 +1125,8 @@ describe('AskUserQuestionView', () => {
                 },
                 questions: [{ header: 'Claude dialog', question: 'Open terminal?', multiSelect: false, options: [] }],
             },
-        }));
+        });
+        const screen = await renderView(tool);
 
         expect(findTestInstanceByTypeContainingText(
             screen,
@@ -1127,6 +1140,13 @@ describe('AskUserQuestionView', () => {
         )).toBeTruthy();
         // The raw TUI prompt text never reaches the user.
         expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Open terminal?')).toBeUndefined();
+
+        await screen.update(React.createElement(AskUserQuestionView, makeToolViewProps(
+            { ...tool, state: 'completed', permission: { id: 'toolu_1', status: 'approved' } }, { sessionId: 's1' },
+        )));
+
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'tools.askUserQuestion.answered')).toBeTruthy();
+        expect(screen.findAllByProps({ testID: 'ask-user-question.open-attached-terminal' })).toHaveLength(0);
     });
 
     it('keeps the provider notice text in a terminal-only card', async () => {
