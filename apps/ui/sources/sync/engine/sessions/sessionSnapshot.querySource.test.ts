@@ -103,6 +103,27 @@ describe('fetchAndApplySessions query source', () => {
         expect(paths.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(0);
     });
 
+    it.each([
+        ['nothing', undefined, { kind: 'team', teamId: 'team-a' }],
+        ['no Team', null, null],
+        ['another Team', { kind: 'team', teamId: 'team-b' }, { kind: 'team', teamId: 'team-b' }],
+    ] as const)('says whom a Session is shared with after a list answer that names %s', async (_name, audienceContext, expected) => {
+        const row = buildSessionRow('shared');
+        const access = { ...row.effectiveAccess!, audienceContext };
+        const published: unknown[] = [];
+        await fetchAndApplySessions({
+            serverId: 'home-a', credentials: { token: 't' }, accountCurrentness: PLAIN_ACCOUNT_CURRENTNESS,
+            encryption: null, sessionDataKeys: new Map(),
+            request: async () => jsonResponse({ sessions: [{ ...row, effectiveAccess: access }], nextCursor: null, hasNext: false,
+                attentionNextCursor: null, attentionHasNext: false }),
+            getCurrentSessionListRenderable: () => createSessionListRenderableSessionFixture({ id: row.id, access: {
+                role: 'owner', level: 'owner', capabilities: access.capabilities, audienceContext: { kind: 'team', teamId: 'team-a' } } }),
+            applySessions: () => {}, applySessionListRenderables: next => published.push(...next.map(item => item.access?.audienceContext)),
+            log: { log: () => {} },
+        });
+        expect(published.at(-1)).toEqual(expected);
+    });
+
     it('publishes the same-version current request address using only the existing list read', async () => {
         const row = { ...buildSessionRow('list-request'), pendingPermissionRequestCount: 1,
             pendingUserActionRequestCount: 0, pendingRequestObservedAt: 4,

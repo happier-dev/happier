@@ -614,12 +614,13 @@ function getOwnerOnlyCapabilities(): Readonly<Record<SessionCapability, boolean>
  * Group wins over Team, with immutable ids deciding presentation ties only (07.3 §9).
  */
 function projectSessionAudienceContext(grants: readonly ApplicableSessionGrant[]): EffectiveSessionAccess['audienceContext'] {
-    const audienceSource = grants.map(grant => grant.source)
+    const [first, ...others] = grants.map(grant => grant.source)
         .filter(source => source.kind === "group" || source.kind === "team")
-        .sort((left, right) => sourceKey(left).localeCompare(sourceKey(right)))[0];
-    return audienceSource?.kind === "group"
-        ? { kind: "group", teamId: audienceSource.teamId, groupId: audienceSource.groupId }
-        : audienceSource?.kind === "team" ? { kind: "team", teamId: audienceSource.teamId } : null;
+        .sort((left, right) => sourceKey(left).localeCompare(sourceKey(right)))
+        .map(source => source.kind === "group"
+            ? { kind: source.kind, teamId: source.teamId, groupId: source.groupId }
+            : { kind: source.kind, teamId: source.teamId });
+    return first ? { ...first, ...(others.length > 0 ? { others } : {}) } : null;
 }
 
 /**

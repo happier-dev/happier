@@ -1922,8 +1922,16 @@ async function fetchAndApplySessionsWithOwnerContent(
     // synchronous, so no later retirement can slip between this check and the store.
     for (let index = sessions.length - 1; index >= 0; index -= 1) {
         const row = sessions[index];
-        if (row && !isSessionCurrent(row.id)) {
+        if (!row) continue;
+        if (!isSessionCurrent(row.id)) {
             sessions.splice(index, 1);
+            continue;
+        }
+        // The released list and its ordinary page leave out whom a Session is shared with.
+        // That is no answer, so the one this App already has stays.
+        if (row.effectiveAccess && row.effectiveAccess.audienceContext === undefined) {
+            const known = (params.getCurrentSessionListRenderable?.(row.id) ?? params.getExistingSession?.(row.id))?.access?.audienceContext;
+            if (known !== undefined) sessions[index] = { ...row, effectiveAccess: { ...row.effectiveAccess, audienceContext: known } };
         }
     }
     if (!isQuerySource) {

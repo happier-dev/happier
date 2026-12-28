@@ -85,6 +85,10 @@ describe("what an Embed's visitor reads about a failed answer", () => {
                     ownerMetadata, displayProjectionV1, agentState, dataEncryptionKey: null } });
             expect(written.statusCode, written.body).toBe(200);
             const sessionId = written.json().session.id as string;
+            for (const id of ["MARK-TEAMFIRST", "MARK-TEAMSECOND"]) {
+                await db.team.create({ data: { id, name: id, memberships: { create: { accountId: owner.id, role: "member" } } } });
+                await db.sessionGrant.create({ data: { principalKind: "team", sessionId, teamId: id, accessLevel: "view", effectiveAt: new Date() } });
+            }
 
             const embedConfig = EmbedConfigV1Schema.parse({ v: 1, ui: { attachments: false }, newChat: null,
                 organization: { folderId: null, tagIds: [] }, style: null });
@@ -182,7 +186,7 @@ describe("what an Embed's visitor reads about a failed answer", () => {
             for (const found of Object.values(owned)) expect(found).toContain("MARK-PROVIDERCODE");
             expect(owned.live).toEqual(expect.arrayContaining(["MARK-OWNERHOST", "MARK-OWNERPATH", "MARK-OWNERSTATE", "MARK-RUNMODEL", "MARK-RUNPROFILE"]));
             expect(owned.session).toEqual(expect.arrayContaining(["MARK-OWNERHOST", "MARK-OWNERPATH", "MARK-OWNERSTATE",
-                "MARK-DISPLAYHOST", "MARK-DISPLAYPATH"]));
+                "MARK-DISPLAYHOST", "MARK-DISPLAYPATH", "MARK-TEAMFIRST", "MARK-TEAMSECOND"]));
             const list = await read("/v2/sessions", signed);
             expect(list.status).toBe(200);
             expect(facts(list.body)).toEqual(expect.arrayContaining(["MARK-DISPLAYHOST", "MARK-DISPLAYPATH"]));

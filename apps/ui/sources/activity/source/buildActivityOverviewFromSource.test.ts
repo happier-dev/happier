@@ -25,6 +25,8 @@ import { buildMachineWorkingCounts, machineWorkingKey } from '@/components/machi
 import { readActivitySessionRulePolicies } from './readActivitySessionRulePolicies';
 import { projectSessionFollowFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { projectViewerReadStateV1 } from '@happier-dev/protocol/sessions/personal/readState';
+import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { buildInboxSessionPresentation } from '@/activity/presentation/buildInboxSessionPresentation';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization';
 import { sessionFollowSourceRuntimeStateLabel } from '@/components/sessions/follow/sessionFollowSourcePresentation';
@@ -454,6 +456,45 @@ describe('buildActivityOverviewFromSource', () => {
         expect(overview.candidates[0]?.personalAttention.reasons ?? []).not.toContain('unread');
         expect(buildInboxSessionPresentation({ overview }).readySessions).toHaveLength(0);
         expect(buildActivityOverviewSummaryFromSource({ source, nowMs: 1_000 }).inboxContentCount).toBe(0);
+    });
+
+    it('follows a Session by the Teams its Home names on the row', () => {
+        const team = (teamId: string) => ({ serverId: 'server-a', kind: 'team' as const, teamId });
+        const outside = { serverId: 'server-a', kind: 'outside_teams' as const };
+        const follows = (audienceContext: unknown, include: readonly (ReturnType<typeof team> | typeof outside)[],
+            exclude: readonly (ReturnType<typeof team> | typeof outside)[] = []) => {
+            const access = normalizeSessionAccessProjection({ effectiveAccess: { v: 1, level: 'view',
+                sources: [{ kind: 'direct', shareId: 'share' }], audienceContext,
+                capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) } });
+            expect(access).not.toBeNull();
+            const session = createSessionFixture({ id: 'shared', serverId: 'server-a', ownerAccountId: 'bob', seq: 2, updatedAt: 950,
+                lastTurnCompletedAt: 950, latestTurnStatus: 'completed', latestReadyEventSeq: 2, access,
+                viewer: createSessionViewerFixture({ ruleReadStates: [{ ruleId: 'team-rule', ruleVersion: 1,
+                    readState: projectViewerReadStateV1({ tracked: true, row: { lastViewedSessionSeq: 1, unreadSince: 950 }, visibleSessionSeq: 2 }) }] }) });
+            const source = { ...createSource({ sessions: [session] }), personalFollowRulesByServerId: {
+                'server-a': { status: 'ready' as const, accountId: 'alice', rules: [{
+                    ruleId: 'team-rule', receiver: { kind: 'account' as const }, version: 1,
+                    definition: { v: 1 as const, enabled: true, policy: { preset: 'everything' as const },
+                        filter: normalizeSessionListFilterV1({ scope: 'all_accessible', homeServerIds: ['server-a'],
+                            startedBy: ['you', 'other_account', 'triggers', 'agents'], audiences: { include: [...include], exclude: [...exclude] } }) },
+                }] },
+            } };
+            return buildInboxSessionPresentation({ overview: buildActivityOverviewFromSource({ source, nowMs: 1_000 }) }).readySessions.length === 1;
+        };
+        const shared = { kind: 'group', teamId: 'team-a', groupId: 'group-a', others: [{ kind: 'team', teamId: 'team-b' }] };
+        expect(follows({ kind: 'team', teamId: 'team-a' }, [team('team-a')])).toBe(true);
+        expect(follows(shared, [team('team-a')])).toBe(true);
+        expect(follows(shared, [team('team-b')])).toBe(true);
+        expect(follows(shared, [team('team-c')])).toBe(false);
+        expect(follows(shared, [outside])).toBe(false);
+        expect(follows(shared, [], [team('team-b')])).toBe(false);
+        expect(follows(shared, [], [team('team-c')])).toBe(true);
+        expect(follows(null, [outside])).toBe(true);
+        expect(follows(null, [team('team-a')])).toBe(false);
+        // A Home that doesn't answer proves neither side.
+        for (const [include, exclude] of [[[team('team-a')], []], [[outside], []], [[], [team('team-a')]]]) {
+            expect(follows(undefined, include, exclude)).toBe(false);
+        }
     });
 
     it('matches only explicit loaded tag assignments and refreshes after a tag-only edit', () => {

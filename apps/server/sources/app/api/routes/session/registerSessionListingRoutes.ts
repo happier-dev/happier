@@ -1068,6 +1068,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
                 latestFailureSequences,
                 hasOtherNamedCollaborator,
                 effectiveAccess: admission.access,
+                accessMode,
                 omitViewer: input.ownerMetadataOnly,
                 includeRuntimePlacement: true,
             });
@@ -1309,7 +1310,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                             ownerAccountMode: ownerModes.get(session.accountId),
                             discussionFacts, latestFailureSequences, ruleReadStates,
                             defaultFollowPreferences: readAccountDefaultFollowPreferences(ruleRows),
-                            hasOtherNamedCollaborator: otherNamed?.get(session.id), effectiveAccess: admission.access, omitViewer,
+                            hasOtherNamedCollaborator: otherNamed?.get(session.id), effectiveAccess: admission.access, accessMode, omitViewer,
                             includeRuntimePlacement: !input.runtimeSnapshot,
                             ...(input.usageProjection ? { onMetadataDocumentProjection: descriptor =>
                                 input.onUsageStateAdmission?.(session.id, descriptor.agentStateDocument === 'omitted') } : {}) })];

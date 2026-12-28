@@ -21360,3 +21360,12 @@ answer. The database step adds one nullable column.
 `GET /v1/account/plan` includes an optional `walletAvailable` object with boolean `apple` and `google` fields based on that server's credential configuration. Clients can hide both export controls on older servers that omit the field.
 
 With the Supporter feature enabled, authenticated `GET /v1/supporter/wallet/apple.pkpass` and `POST /v1/supporter/wallet/google` issue a signed export for the account's explicit `card` selection. The GET accepts the selection as a query parameter and the POST accepts it in a JSON body. An omitted selection prefers an active financial Supporter grant and falls back to a Contributor grant. Missing provider configuration returns `503 wallet_unavailable`. On 0.3 a missing OpenSSL executable for Apple export returns the same answer; 0.2.26 fails with a server error. A missing grant returns `404 pass_not_found`. The exports carry the account's profile name and public QR destination. Google Wallet object IDs are scoped to the holder, so a grant transfer produces a new object. Saved passes are snapshots of the issued card.
+
+## Every Team a shared Session names (unreleased 0.3)
+
+`effectiveAccess.audienceContext` carries an optional `others` list when more than one
+Team or Group of the reader applies to the Session. Follow rules and list filters read
+it. The schema is strict: update the 0.3 Home, App, CLI and SDK together. An earlier 0.3
+reader refuses the access of a Session that has the field. Requests without
+`accessProjectionVersion=1` no longer carry `audienceContext`, because that projection
+leaves Teams out. 0.2 isn't affected.

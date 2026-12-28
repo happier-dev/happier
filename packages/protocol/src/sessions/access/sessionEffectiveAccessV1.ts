@@ -26,11 +26,17 @@ export const SessionAccessSourceV1Schema = lazyZodSchema(() => z.discriminatedUn
 ]));
 export type SessionAccessSourceV1 = z.infer<typeof SessionAccessSourceV1Schema>;
 
-/** One safe display identity, not the complete audience or an authorization input. */
-export const SessionAudienceContextV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('team'), teamId: z.string().check(z.minLength(1)) }),
-  z.strictObject({ kind: z.literal('group'), teamId: z.string().check(z.minLength(1)), groupId: z.string().check(z.minLength(1)) }),
-]));
+const audienceTeam = { kind: z.literal('team'), teamId: z.string().check(z.minLength(1)) };
+const audienceGroup = { kind: z.literal('group'), teamId: z.string().check(z.minLength(1)), groupId: z.string().check(z.minLength(1)) };
+
+/**
+ * The Team or Group a row names, never an authorization input. `others` holds the further ones that apply to this
+ * person and is absent when there are none, so filters know every Team this person may see on the Session.
+ */
+export const SessionAudienceContextV1Schema = lazyZodSchema(() => {
+  const others = z.optional(z.array(z.discriminatedUnion('kind', [z.strictObject(audienceTeam), z.strictObject(audienceGroup)])));
+  return z.discriminatedUnion('kind', [z.strictObject({ ...audienceTeam, others }), z.strictObject({ ...audienceGroup, others })]);
+});
 export type SessionAudienceContextV1 = z.infer<typeof SessionAudienceContextV1Schema>;
 
 export const SessionEffectiveAccessV1Schema = lazyZodSchema(() => z.strictObject({

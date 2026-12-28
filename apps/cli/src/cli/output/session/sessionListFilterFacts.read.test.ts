@@ -55,6 +55,25 @@ function input(filters = [project('bob-project'), tag('bob-tag')]) {
 }
 
 describe('captured Account current filter facts', () => {
+  it('decides Team conditions of a Follow rule from the Session row', async () => {
+    const team = (teamId: string) => ({ serverId: 'home', kind: 'team' as const, teamId });
+    const outside = { serverId: 'home', kind: 'outside_teams' as const };
+    const decide = async (audienceContext: NonNullable<typeof row.effectiveAccess>['audienceContext'],
+      audiences: Partial<typeof all.audiences>) => {
+      const filter = { ...all, audiences: { include: [], exclude: [], ...audiences } };
+      const facts = await readCliSessionListFilterFactsV1({ ...input([filter]),
+        row: { ...row, effectiveAccess: { ...row.effectiveAccess!, audienceContext } } });
+      return matchSessionListFilterV1(filter, facts!, 'daemonRule');
+    };
+    const shared = { kind: 'team' as const, teamId: 'team-a', others: [{ kind: 'team' as const, teamId: 'team-b' }] };
+    expect(await decide(shared, { include: [team('team-a')] })).toBe('match');
+    expect(await decide(shared, { include: [team('team-b')] })).toBe('match');
+    expect(await decide(shared, { exclude: [team('team-b')] })).toBe('miss');
+    expect(await decide(shared, { include: [outside] })).toBe('miss');
+    expect(await decide(null, { include: [outside] })).toBe('match');
+    expect(await decide(undefined, { include: [outside] })).toBe('unavailable');
+    expect(await decide(undefined, { exclude: [team('team-a')] })).toBe('unavailable');
+  });
   it('loads same-Home tag assignments for an exclusion-only predicate', async () => {
     boundary();
     const filter = { ...all, tagIds: { include: [], exclude: [{ serverId: 'home', tagId: 'bob-tag' }] } };

@@ -30,6 +30,7 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { storage } from '@/sync/domains/state/storageStore';
+import { readActivitySessionRuleMatches } from '@/activity/source/readActivitySessionRulePolicies';
 import { sync } from '@/sync/sync';
 import {
     ActivityPersonalSessionMembershipProvider,
@@ -74,8 +75,10 @@ const owned = OWNED.map((id, index) => row(id, 100_000 - index));
 const direct = row('direct-share', 197_000, { effectiveAccess: recipientAccess('view', [{ kind: 'direct', shareId: 'share-direct' }]) });
 // Directly shared and Team-shared: each reader projects its own access facts for the same Session.
 const bothOrdinary = row('direct-and-team', 198_000, { effectiveAccess: recipientAccess('view', [{ kind: 'direct', shareId: 'share-both' }]) });
-const bothQuery = row('direct-and-team', 198_000, { effectiveAccess: recipientAccess('edit', [
-    { kind: 'direct', shareId: 'share-both' }, { kind: 'team', teamId: 'team-1', requiredByTeamPolicy: false }]) });
+// Only the query names the Team; the ordinary list leaves it out.
+const bothQuery = row('direct-and-team', 198_000, { effectiveAccess: { ...recipientAccess('edit', [
+    { kind: 'direct', shareId: 'share-both' }, { kind: 'team', teamId: 'team-1', requiredByTeamPolicy: false }]),
+    audienceContext: { kind: 'team', teamId: 'team-1' } } });
 const teamFollowed = row('team-followed', 200_000, { effectiveAccess: recipientAccess('view', [{ kind: 'team', teamId: 'team-1', requiredByTeamPolicy: false }]) });
 const teamMentioned = row('team-mentioned', 199_000, { effectiveAccess: recipientAccess('view', [{ kind: 'team', teamId: 'team-1', requiredByTeamPolicy: false }]) });
 const pinnedOld = owned[54]!;
@@ -209,7 +212,8 @@ type ColdLoadResult = Readonly<{
 let dispose: (() => Promise<void>) | null = null;
 
 /** The app's cold load on one Home: Sync's restore plus the personal list a mounted Activity surface reads. */
-async function coldLoad(advertise: boolean | 'active', holdResponses: boolean | 'settings' = false, withSavedSpace = false): Promise<ColdLoadResult> {
+async function coldLoad(advertise: boolean | 'active', holdResponses: boolean | 'settings' = false, withSavedSpace = false,
+    whileLoaded?: (serverId: string) => Promise<void>): Promise<ColdLoadResult> {
     const boot = holdResponses ? {
         cursor: createDeferred<void>(),
         settings: holdResponses === 'settings' ? { started: createDeferred<void>(), response: createDeferred<void>() } : null,
@@ -393,6 +397,7 @@ async function coldLoad(advertise: boolean | 'active', holdResponses: boolean | 
         rows: JSON.parse(JSON.stringify(Object.fromEntries([...ids].map(id => [id, rows[id]])),
             (key, value: unknown) => key === 'serverId' && value === serverId ? 'HOME' : value)) as Record<string, unknown>,
     };
+    await whileLoaded?.(serverId);
     await dispose();
     return result;
 }
@@ -557,6 +562,26 @@ describe('cold Session-list page one', () => {
             all: ['POST /v2/sessions/query+ordinary', 'POST /v2/sessions/query+membership'],
             spacePhase: 'ready',
             firstVisibleSpaceRows: [retainedSpaceSessionId],
+        });
+    });
+
+    it.each([false, true])('keeps following by Team after an ordinary list refresh (Home carries the ordinary page: %s)', async advertise => {
+        const follows = (serverId: string) => {
+            const session = storage.getState().sessionListRowsByServerId[serverId]?.['direct-and-team'];
+            if (!session) throw new Error('The shared Session is not listed');
+            return readActivitySessionRuleMatches({ personalFollowRulesByServerId: { [serverId]: { status: 'ready', accountId, rules: [{
+                ruleId: 'team-rule', receiver: { kind: 'account' }, version: 1,
+                definition: { v: 1, enabled: true, policy: { preset: 'everything' }, filter: normalizeSessionListFilterV1({
+                    scope: 'all_accessible', homeServerIds: [serverId], startedBy: ['you', 'other_account', 'triggers', 'agents'],
+                    audiences: { include: [{ serverId, kind: 'team', teamId: 'team-1' }], exclude: [] } }) },
+            }] } } }, { serverId, sessionId: session.id }, session, 300_000).length;
+        };
+        await coldLoad(advertise, false, false, async serverId => {
+            expect.soft(follows(serverId), 'after the first load').toBe(1);
+            listReads.length = 0;
+            await act(async () => { await sync.refreshSessions(); });
+            expect(listReads).toContain('GET /v2/sessions');
+            expect(follows(serverId), 'after the refresh').toBe(1);
         });
     });
 

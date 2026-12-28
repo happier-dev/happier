@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import type { SessionAudienceContextV1 } from '../access/sessionEffectiveAccessV1.js';
 import { readSessionBotV1 } from '../identity/sessionBotV1.js';
 import { deriveSessionCoordinatorV1, type SessionCoordinatorFactsV1 } from '../follow/sessionCoordinatorV1.js';
 import { QualifiedProjectKeyV1Schema, type QualifiedProjectKeyV1, type WorkspaceRefV1 } from '../../workspaces/workspaceRefV1.js';
@@ -130,6 +131,12 @@ export function readSessionListStartedByV1(input: Readonly<{
     if (input.origin && input.origin.kind !== 'none') return 'non_person';
     if (!input.origin || !input.ownerAccountId || !input.viewerAccountId) return undefined;
     return input.ownerAccountId === input.viewerAccountId ? 'you' : 'other_account';
+}
+
+/** Whom the Home says a Session is shared with, as this person may see it. No answer stays unknown. */
+export function readSessionListAudiencesV1(context: SessionAudienceContextV1 | null | undefined): readonly SessionAudienceSelectionV1[] | undefined {
+    if (context === undefined) return undefined;
+    return context === null ? [{ kind: 'outside_teams' }] : [context, ...context.others ?? []];
 }
 
 /** Facts are authorized by the caller; unknown facts stay absent, never guessed from labels. */

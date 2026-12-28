@@ -84,8 +84,10 @@ function projectLegacyAgentState(row: Row): Row {
 
 /** Also the body of a live Session or Pending update, which carries the same fields. */
 const projectSession = (grant: ApiTokenGrantV1) => (session: Row): Row => {
-    const projected = at(at(session, 'lastRuntimeIssue', projectIssue),
-        'pendingActivationFailureDetails', within(({ reason }) => ({ reason })));
+    // Whom else the owner shares it with is the owner's own.
+    const projected = at(at(at(session, 'lastRuntimeIssue', projectIssue),
+        'pendingActivationFailureDetails', within(({ reason }) => ({ reason }))),
+        'effectiveAccess', within(({ audienceContext: _audience, ...access }) => access));
     if (session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
         const owner = at(projected, 'ownerMetadata', value => projectDocument(value, projectOwnerMetadata(grant)));
         const display = at(owner, 'displayProjectionV1', projectDisplay);

@@ -258,7 +258,9 @@ async function listLegacySessionsForAccount(params: Readonly<{
  */
 function projectOrdinarySessionListPage(ordinary: V2SessionListResponse,
     queryRows: SessionListQueryResponseV1["sessions"]): SessionListOrdinaryPageV1 {
-    const queryRowsById = new Map(queryRows.map(row => [row.id, row]));
+    // The ordinary page doesn't say which Teams a Session is shared with. That alone is no difference: the query row says it.
+    const queryRowsById = new Map(queryRows.map(row => [row.id, row.effectiveAccess
+        ? { ...row, effectiveAccess: { ...row.effectiveAccess, audienceContext: undefined } } : row]));
     const emitted = orderAsDeclared(V2SessionListResponseSchema, {
         ...ordinary,
         sessions: ordinary.sessions.filter(row => !isDeepStrictEqual(row, queryRowsById.get(row.id))),

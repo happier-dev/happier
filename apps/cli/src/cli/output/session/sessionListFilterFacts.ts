@@ -1,5 +1,5 @@
 import type { SessionListFilterFactsV1, SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
-import { matchSessionListFilterV1, readSessionListStartedByV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { matchSessionListFilterV1, readSessionListAudiencesV1, readSessionListStartedByV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { readSessionAwarenessPresentationV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -127,7 +127,7 @@ export function projectCliSessionListFilterFactsFromViewsV1(
     },
     ...(row.viewer?.attention ? { attentionRequired: row.viewer.attention.needsAttention } : {}),
     metadata, projectMetadata: ownerMetadata,
-    projectKey: row.projectKey,
+    projectKey: row.projectKey, audiences: readSessionListAudiencesV1(row.effectiveAccess?.audienceContext),
     ...(row.ownerAccountId ? { owner: { serverId: input.serverId, accountId: row.ownerAccountId } } : {}), updatedAt: row.updatedAt,
     ...(ownerMetadata ? { machine: typeof ownerMetadata.machineId === 'string' && ownerMetadata.machineId.trim()
       ? { serverId: input.serverId, machineId: ownerMetadata.machineId.trim() } : null } : {}),

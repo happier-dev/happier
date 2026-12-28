@@ -543,7 +543,9 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
         encryptionMode,
         ...(placement && "kind" in placement ? { runtimePlacement: { kind: placement.kind } } : {}),
         ...metadataProjection,
-        effectiveAccess: projectSessionEffectiveAccessV1(effectiveAccess),
+        // The released projection leaves Teams out, so it can't say that there are none.
+        effectiveAccess: projectSessionEffectiveAccessV1(params.accessMode === 'legacy_owner_or_direct'
+            ? { ...effectiveAccess, audienceContext: undefined } : effectiveAccess),
         ...(params.hasOtherNamedCollaborator !== undefined
             ? { hasOtherNamedCollaborator: params.hasOtherNamedCollaborator }
             : {}),
