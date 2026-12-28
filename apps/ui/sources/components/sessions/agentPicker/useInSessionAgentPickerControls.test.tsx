@@ -1,5 +1,8 @@
 import { publishSessionDraftPickerFixture, useSessionDraftPickerPresentation } from '@/dev/testkit/harness/sessionDraftPickerPresentation';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
+import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
+import type { SessionContinuationInspectionV1 } from '@happier-dev/protocol/sessions/agentTransition';
+import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import * as React from 'react';
@@ -43,7 +46,17 @@ import type {
 
 const announceAccessibilityMessage = vi.hoisted(() => vi.fn());
 
-const machineRpcWithServerScope = vi.hoisted(() => vi.fn());
+const inspect = vi.hoisted(() => vi.fn<(request: {
+    actionId: typeof SESSION_CONTINUATION_INSPECT_ACTION_ID_V1;
+    serverId: string | null | undefined;
+    input: { sessionId: string; selections: readonly unknown[] };
+}) => ReturnType<FrontDoorActionExecute>>());
+
+function inspectionBatch(inspections: readonly SessionContinuationInspectionV1[]) {
+    return { ok: true as const, result: {
+        status: 'batch', inspections: inspections.map(inspection => ({ status: 'answered', inspection })),
+    } };
+}
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -81,12 +94,21 @@ vi.mock('@/components/ui/accessibility/announceAccessibilityMessage', () => ({
     announceAccessibilityMessage,
 }));
 
-// The socket transport is the genuine system boundary here. It is stubbed
-// outright rather than merged with the original, so a pure hook test never
-// drags the live socket/encryption graph in behind it.
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
-    machineRpcWithServerScope: (params: unknown) => machineRpcWithServerScope(params),
-}));
+// This suite supplies inspection answers at the Action boundary.
+vi.mock(import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'), async importOriginal => {
+    const actual = await importOriginal();
+    return {
+        ...actual,
+        createFrontDoorActionExecute: (...args) => {
+            const execute = actual.createFrontDoorActionExecute(...args);
+            const dispatch: FrontDoorActionExecute['confirmed'] = (actionId, input, context) =>
+                actionId === SESSION_CONTINUATION_INSPECT_ACTION_ID_V1
+                    ? inspect({ actionId, input: input as Parameters<typeof inspect>[0]['input'], serverId: context?.serverId })
+                    : execute(actionId, input, context);
+            return Object.assign(dispatch, execute);
+        },
+    };
+});
 
 // The seam to New Session's detail tree, not internal picker logic: the hook's
 // contract here is what it does with a selection change, and this captures that
@@ -244,15 +266,8 @@ describe('useInSessionAgentPickerControls', () => {
             deleteRawSessionDraftValues({ serverId: DEFAULT_DRAFT_SCOPE.serverId, accountId });
         }
         announceAccessibilityMessage.mockClear();
-        machineRpcWithServerScope.mockReset();
-        machineRpcWithServerScope.mockImplementation((params: {
-            method: string;
-            payload: { selections?: readonly unknown[] };
-        }) => Promise.resolve(
-            params.method === 'session.continuation.inspectBatch'
-                ? { v: 1, inspections: (params.payload.selections ?? []).map(() => AVAILABLE) }
-                : AVAILABLE,
-        ));
+        inspect.mockReset();
+        inspect.mockImplementation(async ({ input }) => inspectionBatch(input.selections.map(() => AVAILABLE)));
         await hydratePurposeCatalog(DEFAULT_DRAFT_SCOPE);
         if (!hydratedAccountScope) throw new Error('Expected restored picker Account scope');
         DEFAULT_DRAFT_SCOPE = hydratedAccountScope;
@@ -305,10 +320,10 @@ describe('useInSessionAgentPickerControls', () => {
             v: 1, mode: 'same_session', sourceAgentId: 'acp:review-a',
             selection: { v: 1, agentId: 'acp:review-b' },
         });
-        expect(machineRpcWithServerScope).toHaveBeenCalledWith(expect.objectContaining({
-            method: 'session.continuation.inspectBatch',
-            payload: {
-                v: 1, sourceSessionId: 'session-1', selections: [{ v: 1, agentId: 'acp:review-b' }],
+        expect(inspect).toHaveBeenCalledWith(expect.objectContaining({
+            actionId: SESSION_CONTINUATION_INSPECT_ACTION_ID_V1,
+            input: {
+                sessionId: 'session-1', selections: [{ v: 1, agentId: 'acp:review-b' }],
             },
         }));
 
@@ -359,14 +374,14 @@ describe('useInSessionAgentPickerControls', () => {
         const hook = await renderControls({ entries: [entry('claude')] });
 
         expect(optionsOf(hook.getCurrent())).toEqual([CURRENT_AGENT_ROW]);
-        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
     });
 
     it('leaves closed picker idle and opens the shared picker before its first inspection answers', async () => {
         const hook = await renderControls();
         await act(async () => { await Promise.resolve(); });
 
-        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
         expect(optionsOf(hook.getCurrent()).map(option => option.id))
             .toEqual(['engine:claude', 'backend:codex']);
         expect(optionsOf(hook.getCurrent())[1]?.disabled).toBe(true);
@@ -376,7 +391,7 @@ describe('useInSessionAgentPickerControls', () => {
 
         expect(optionsOf(hook.getCurrent()).map((option) => option.id))
             .toEqual(['engine:claude', 'backend:codex']);
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1);
+        expect(inspect).toHaveBeenCalledTimes(1);
     });
 
     it('marks the running Agent once the selection has moved, and never before', async () => {
@@ -431,14 +446,14 @@ describe('useInSessionAgentPickerControls', () => {
             { source: { ...supportedSource, storageKind: 'direct' as const } },
             { entries: [entry('claude')] },
         ]) {
-            machineRpcWithServerScope.mockClear();
+            inspect.mockClear();
             const hook = await renderControls(props);
             await act(async () => { await Promise.resolve(); });
             await act(async () => {
                 hook.getCurrent().onAgentPickerVisibilityChange(true);
             });
 
-            expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+            expect(inspect).not.toHaveBeenCalled();
             expect(optionsOf(hook.getCurrent())).toEqual([CURRENT_AGENT_ROW]);
         }
     });
@@ -447,7 +462,7 @@ describe('useInSessionAgentPickerControls', () => {
         const hook = await renderControls({ entries: [entry('claude'), entry('codex'), entry('gemini')] });
         await openPicker(hook);
 
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1);
+        expect(inspect).toHaveBeenCalledTimes(1);
         expect(optionsOf(hook.getCurrent()).map((option) => option.id)).toEqual([
             'engine:claude',
             'backend:codex',
@@ -459,12 +474,11 @@ describe('useInSessionAgentPickerControls', () => {
         const hook = await renderControls();
         await openPicker(hook);
 
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1);
-        expect(machineRpcWithServerScope).toHaveBeenCalledWith(expect.objectContaining({
-            machineId: 'machine-1',
+        expect(inspect).toHaveBeenCalledTimes(1);
+        expect(inspect).toHaveBeenCalledWith(expect.objectContaining({
             serverId: DEFAULT_DRAFT_SCOPE.serverId,
-            method: 'session.continuation.inspectBatch',
-            payload: { v: 1, sourceSessionId: 'session-1', selections: [{ v: 1, agentId: 'codex' }] },
+            actionId: SESSION_CONTINUATION_INSPECT_ACTION_ID_V1,
+            input: { sessionId: 'session-1', selections: [{ v: 1, agentId: 'codex' }] },
         }));
 
         const [, codexOption] = optionsOf(hook.getCurrent());
@@ -490,9 +504,9 @@ describe('useInSessionAgentPickerControls', () => {
         const hook = await renderControls({ entries: [entry('claude'), installedAgent] });
         await openPicker(hook);
 
-        expect(machineRpcWithServerScope).toHaveBeenCalledWith(expect.objectContaining({
-            method: 'session.continuation.inspectBatch',
-            payload: { v: 1, sourceSessionId: 'session-1', selections: [{ v: 1, agentId: 'ultracode' }] },
+        expect(inspect).toHaveBeenCalledWith(expect.objectContaining({
+            actionId: SESSION_CONTINUATION_INSPECT_ACTION_ID_V1,
+            input: { sessionId: 'session-1', selections: [{ v: 1, agentId: 'ultracode' }] },
         }));
         expect(optionsOf(hook.getCurrent())).toEqual(expect.arrayContaining([
             expect.objectContaining({ id: 'backend:ultracode', label: 'UltraCode', disabled: false }),
@@ -672,9 +686,9 @@ describe('useInSessionAgentPickerControls', () => {
         });
         const firstLocalId = hook.getCurrent().armedContinuationLocalId;
 
-        let resolveChangedSelection: ((value: unknown) => void) | null = null;
-        machineRpcWithServerScope.mockClear();
-        machineRpcWithServerScope.mockImplementation(() => new Promise((resolve) => { resolveChangedSelection = resolve; }));
+        let resolveChangedSelection: ((value: Awaited<ReturnType<FrontDoorActionExecute>>) => void) | null = null;
+        inspect.mockClear();
+        inspect.mockImplementation(() => new Promise((resolve) => { resolveChangedSelection = resolve; }));
 
         await act(async () => {
             detailPropsOf(hook.getCurrent()).onSelectionChange({
@@ -692,8 +706,8 @@ describe('useInSessionAgentPickerControls', () => {
 
         // The default-selection answer is not a proxy for this choice. While
         // the exact selection is unanswered, the old arm cannot redirect a send.
-        await vi.waitFor(() => expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1));
-        expect(machineRpcWithServerScope.mock.calls[0]?.[0].payload.selections[0]).toMatchObject({
+        await vi.waitFor(() => expect(inspect).toHaveBeenCalledTimes(1));
+        expect(inspect.mock.calls[0]?.[0].input.selections[0]).toMatchObject({
             v: 1,
             agentId: 'codex',
             modelSelection: modelRef,
@@ -705,7 +719,7 @@ describe('useInSessionAgentPickerControls', () => {
         expect(hook.getCurrent().armedContinuation).toBeNull();
 
         await act(async () => {
-            resolveChangedSelection?.({ v: 1, inspections: [AVAILABLE] });
+            resolveChangedSelection?.(inspectionBatch([AVAILABLE]));
             await Promise.resolve();
         });
         await act(async () => { await Promise.resolve(); });
@@ -732,9 +746,9 @@ describe('useInSessionAgentPickerControls', () => {
             await optionsOf(hook.getCurrent())[1]?.onSelectImmediate?.();
         });
 
-        let resolveChangedSelection: ((value: unknown) => void) | null = null;
-        machineRpcWithServerScope.mockClear();
-        machineRpcWithServerScope.mockImplementation(() => new Promise((resolve) => { resolveChangedSelection = resolve; }));
+        let resolveChangedSelection: ((value: Awaited<ReturnType<FrontDoorActionExecute>>) => void) | null = null;
+        inspect.mockClear();
+        inspect.mockImplementation(() => new Promise((resolve) => { resolveChangedSelection = resolve; }));
 
         await act(async () => {
             detailPropsOf(hook.getCurrent()).onSelectionChange({
@@ -751,14 +765,14 @@ describe('useInSessionAgentPickerControls', () => {
             await Promise.resolve();
         });
 
-        await vi.waitFor(() => expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1));
-        expect(machineRpcWithServerScope.mock.calls[0]?.[0].payload.selections[0]).toMatchObject({
+        await vi.waitFor(() => expect(inspect).toHaveBeenCalledTimes(1));
+        expect(inspect.mock.calls[0]?.[0].input.selections[0]).toMatchObject({
             v: 1,
             agentId: 'codex',
             modelSelection: modelRef,
         });
         await act(async () => {
-            resolveChangedSelection?.({ v: 1, inspections: [AVAILABLE] });
+            resolveChangedSelection?.(inspectionBatch([AVAILABLE]));
             await Promise.resolve();
         });
         await act(async () => { await Promise.resolve(); });
@@ -816,7 +830,7 @@ describe('useInSessionAgentPickerControls', () => {
         await openPicker(hook);
 
         expect(optionsOf(hook.getCurrent())).toEqual([CURRENT_AGENT_ROW]);
-        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
         expect(hook.getCurrent().armedContinuation).toBeNull();
     });
 
@@ -834,7 +848,7 @@ describe('useInSessionAgentPickerControls', () => {
             });
             await openPicker(hook);
             expect(rows()).toEqual([currentRow]);
-            expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+            expect(inspect).not.toHaveBeenCalled();
 
             await hook.rerender(ready);
             await act(async () => { await Promise.resolve(); });
@@ -845,7 +859,7 @@ describe('useInSessionAgentPickerControls', () => {
             expect(hook.getCurrent().armedContinuation?.selection.agentId).toBe('claude');
             // One batch answers the newly offered targets; unchanged publications do not re-read them.
             await hook.rerender(ready);
-            expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1);
+            expect(inspect).toHaveBeenCalledTimes(1);
         },
     );
 
@@ -1006,9 +1020,7 @@ describe('useInSessionAgentPickerControls', () => {
         });
         expect(hook.getCurrent().armedContinuation).not.toBeNull();
 
-        machineRpcWithServerScope.mockResolvedValue({ v: 1, inspections: [
-            { type: 'unavailable', reason: 'unsupported_session' },
-        ] });
+        inspect.mockResolvedValue(inspectionBatch([{ type: 'unavailable', reason: 'unsupported_session' }]));
         await hook.rerender({ machine: { ...onlineMachine, connectionGeneration: 2 } });
         await act(async () => { await Promise.resolve(); });
 
@@ -1067,14 +1079,14 @@ describe('useInSessionAgentPickerControls', () => {
     it('reuses one answer per target for as long as the connection lasts', async () => {
         const hook = await renderControls();
         await openPicker(hook);
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1);
+        expect(inspect).toHaveBeenCalledTimes(1);
 
         await act(async () => {
             hook.getCurrent().onAgentPickerVisibilityChange(false);
         });
         await openPicker(hook);
 
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1);
+        expect(inspect).toHaveBeenCalledTimes(1);
     });
 
     it('ignores idle daemon publications and closed-picker generations, then batches one real runtime change', async () => {
@@ -1083,37 +1095,37 @@ describe('useInSessionAgentPickerControls', () => {
             daemonGeneration: resolveSessionContinuationDaemonGeneration(record) });
         const hook = await renderControls({ machine: target(machine) });
         await openPicker(hook);
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1);
-        machineRpcWithServerScope.mockClear();
+        expect(inspect).toHaveBeenCalledTimes(1);
+        inspect.mockClear();
         for (let index = 0; index < 32; index++) {
             await hook.rerender({ machine: target({ ...machine, activeAt: index + 1000,
                 daemonStateVersion: index + 2, daemonState: { ...machine.daemonState!, contributionRegistryProjectionRevision: index } }) });
         }
-        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
         await hook.rerender({ machine: target({ ...machine, daemonStateVersion: 34,
             daemonState: { ...machine.daemonState!, runtimeId: 'runtime-one', startedAt: 200, pid: 43 } }) });
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1);
-        expect(machineRpcWithServerScope).toHaveBeenLastCalledWith(expect.objectContaining({ method: 'session.continuation.inspectBatch' }));
+        expect(inspect).toHaveBeenCalledTimes(1);
+        expect(inspect).toHaveBeenLastCalledWith(expect.objectContaining({ actionId: SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 }));
         await act(async () => hook.getCurrent().onAgentPickerVisibilityChange(false));
-        machineRpcWithServerScope.mockClear();
+        inspect.mockClear();
         await hook.rerender({ machine: target({ ...machine, daemonStateVersion: 35,
             daemonState: { ...machine.daemonState!, runtimeId: 'runtime-three', startedAt: 300, pid: 44 } }) });
-        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
         await openPicker(hook);
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1);
+        expect(inspect).toHaveBeenCalledTimes(1);
     });
 
     it('re-inspects after a reconnect instead of trusting the previous connection', async () => {
         const hook = await renderControls();
         await openPicker(hook);
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1);
+        expect(inspect).toHaveBeenCalledTimes(1);
 
         await hook.rerender({ machine: { ...onlineMachine, connectionGeneration: 2 } });
         await act(async () => {
             await Promise.resolve();
         });
 
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(2);
+        expect(inspect).toHaveBeenCalledTimes(2);
     });
 
     it('re-inspects after the machine reports a new daemon, not only after a reconnect', async () => {
@@ -1124,14 +1136,14 @@ describe('useInSessionAgentPickerControls', () => {
         // as the client stayed connected.
         const hook = await renderControls();
         await openPicker(hook);
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(1);
+        expect(inspect).toHaveBeenCalledTimes(1);
 
         await hook.rerender({ machine: { ...onlineMachine, daemonGeneration: 2 } });
         await act(async () => {
             await Promise.resolve();
         });
 
-        expect(machineRpcWithServerScope).toHaveBeenCalledTimes(2);
+        expect(inspect).toHaveBeenCalledTimes(2);
     });
 
     it('shows no Agent rail at all when nothing in this Session can be switched to', async () => {
@@ -1145,7 +1157,7 @@ describe('useInSessionAgentPickerControls', () => {
         await openPicker(hook);
 
         expect(optionsOf(hook.getCurrent())).toEqual([CURRENT_AGENT_ROW]);
-        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
     });
 
     it('keeps an ordinary hosted Session switchable', async () => {
@@ -1181,7 +1193,7 @@ describe('useInSessionAgentPickerControls', () => {
         });
         await openPicker(hook);
 
-        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
         expect(optionsOf(hook.getCurrent()).map(option => option.id))
             .toEqual(['engine:claude', 'backend:codex', 'backend:gemini']);
         // The other Agents stay listed and can't be taken; the one reason is their group's heading, not a row's line.
@@ -1198,7 +1210,7 @@ describe('useInSessionAgentPickerControls', () => {
         });
         await openPicker(hook);
 
-        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
         expect(optionsOf(hook.getCurrent()).map(option => option.id))
             .toEqual(['engine:claude', 'backend:codex', 'backend:gemini']);
         // One reason shared by every candidate is said once, as their group's heading, not on each row.
@@ -1209,15 +1221,12 @@ describe('useInSessionAgentPickerControls', () => {
     });
 
     it('keeps refused rows stable during the first open and omits them on the next open', async () => {
-        machineRpcWithServerScope.mockResolvedValue({
-            v: 1,
-            inspections: [
-                { type: 'unavailable', reason: 'unsupported_session' },
-                { type: 'unavailable', reason: 'unsupported_session' },
-            ],
-        });
+        inspect.mockResolvedValue(inspectionBatch([
+            { type: 'unavailable', reason: 'unsupported_session' },
+            { type: 'unavailable', reason: 'unsupported_session' },
+        ]));
         const hook = await renderControls({ entries: [entry('claude'), entry('codex'), entry('gemini')] });
-        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
         await openPicker(hook);
         expect(optionsOf(hook.getCurrent()).map(option => option.id))
             .toEqual(['engine:claude', 'backend:codex', 'backend:gemini']);
@@ -1232,8 +1241,8 @@ describe('useInSessionAgentPickerControls', () => {
         // The reported defect. The rail appeared on the strength of questions still
         // in flight, then vanished about half a second later when the machine
         // refused every one of them — the popover changing shape under the reader.
-        const answers: Array<(value: unknown) => void> = [];
-        machineRpcWithServerScope.mockImplementation(() => new Promise((resolve) => {
+        const answers: Array<(value: Awaited<ReturnType<FrontDoorActionExecute>>) => void> = [];
+        inspect.mockImplementation(() => new Promise((resolve) => {
             answers.push(resolve);
         }));
         const hook = await renderControls({
@@ -1249,13 +1258,10 @@ describe('useInSessionAgentPickerControls', () => {
         expect(whileWaiting).toEqual(['engine:claude', 'backend:codex', 'backend:gemini']);
 
         await act(async () => {
-            for (const resolve of answers) resolve({
-                v: 1,
-                inspections: [
-                    { type: 'unavailable', reason: 'unsupported_session' },
-                    { type: 'unavailable', reason: 'unsupported_session' },
-                ],
-            });
+            for (const resolve of answers) resolve(inspectionBatch([
+                { type: 'unavailable', reason: 'unsupported_session' },
+                { type: 'unavailable', reason: 'unsupported_session' },
+            ]));
             await Promise.resolve();
         });
         await act(async () => { await Promise.resolve(); });
@@ -1264,9 +1270,12 @@ describe('useInSessionAgentPickerControls', () => {
         expect(optionsOf(hook.getCurrent()).map((option) => option.id)).toEqual(whileWaiting);
     });
 
-    it.each(['RPC_TRANSPORT_UNAVAILABLE', 'RPC_METHOD_NOT_AVAILABLE'])(
-        'keeps candidates disabled with a reason after an eligible read fails with %s and the picker reopens',
-        async (rpcErrorCode) => {
+    it.each([
+        { errorCode: 'admission_unavailable', reason: t('session.startFailure.cause.admission_unavailable') },
+        { errorCode: 'target_unavailable', reason: t('errors.actionTargetUnavailable') },
+    ])(
+        'keeps candidates disabled with a reason after an the inspection Action returns $errorCode and the picker reopens',
+        async ({ errorCode, reason }) => {
             const props = {
                 currentAgentId: 'codex',
                 entries: [entry('codex'), entry('claude'), entry('opencode')],
@@ -1279,7 +1288,7 @@ describe('useInSessionAgentPickerControls', () => {
             await openPicker(hook);
             expect(rows().slice(1).every(option => option.disabled === false)).toBe(true);
 
-            machineRpcWithServerScope.mockRejectedValue(Object.assign(new Error('discovery read failed'), { rpcErrorCode }));
+            inspect.mockResolvedValue({ ok: false, errorCode, error: errorCode });
             await hook.rerender({ ...props, machine: { ...onlineMachine, connectionGeneration: 2 } });
             await act(async () => hook.getCurrent().onAgentPickerVisibilityChange(false));
             await openPicker(hook);
@@ -1289,9 +1298,9 @@ describe('useInSessionAgentPickerControls', () => {
             for (const option of rows().slice(1)) {
                 expect(option).toMatchObject({
                     disabled: true,
-                    sectionLabel: t('session.agentContinuation.unavailable.updateOrReconnect'),
+                    sectionLabel: reason,
                 });
-                expect(option.accessibilityLabel).toContain(t('session.agentContinuation.unavailable.updateOrReconnect'));
+                expect(option.accessibilityLabel).toContain(reason);
                 expect(option.onSelectImmediate).toBeUndefined();
             }
             expect(hook.getCurrent().armedContinuation).toBeNull();
@@ -1299,15 +1308,15 @@ describe('useInSessionAgentPickerControls', () => {
     );
 
     it('keeps pending targets disabled in the same open picker until the batch answers', async () => {
-        let resolveInspection: ((value: unknown) => void) | null = null;
-        machineRpcWithServerScope.mockImplementation(() => new Promise((resolve) => { resolveInspection = resolve; }));
+        let resolveInspection: ((value: Awaited<ReturnType<FrontDoorActionExecute>>) => void) | null = null;
+        inspect.mockImplementation(() => new Promise((resolve) => { resolveInspection = resolve; }));
         const hook = await renderControls();
-        expect(machineRpcWithServerScope).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
         await openPicker(hook);
         expect(optionsOf(hook.getCurrent()).map(option => option.id)).toEqual(['engine:claude', 'backend:codex']);
         expect(optionsOf(hook.getCurrent())[1]?.disabled).toBe(true);
         expect(optionsOf(hook.getCurrent())[1]?.onSelectImmediate).toBeUndefined();
-        await act(async () => { resolveInspection?.({ v: 1, inspections: [AVAILABLE] }); });
+        await act(async () => { resolveInspection?.(inspectionBatch([AVAILABLE])); });
         expect(optionsOf(hook.getCurrent()).map(option => option.id)).toEqual(['engine:claude', 'backend:codex']);
         expect(optionsOf(hook.getCurrent())[1]?.disabled).toBe(false);
         expect(optionsOf(hook.getCurrent())[1]?.onSelectImmediate).toBeTypeOf('function');
@@ -1322,7 +1331,7 @@ describe('useInSessionAgentPickerControls', () => {
         // A reconnect discards every answer read over the previous connection, so
         // the rows go back to being unanswered. That must not empty a rail the
         // reader is looking at.
-        machineRpcWithServerScope.mockImplementation(() => new Promise(() => {}));
+        inspect.mockImplementation(() => new Promise(() => {}));
         await hook.rerender({ machine: { ...onlineMachine, connectionGeneration: 2 } });
         await act(async () => { await Promise.resolve(); });
 

@@ -1581,7 +1581,8 @@ export class RpcHandlerManager {
                 ...(copyAdmission?.success ? { workflowProjectFilesCopyAdmission: copyAdmission.data } : {}),
                 ...(actingAccountId ? { actingAccountId } : {}),
                 ...(source === 'local_session_channel' ? { verifiedLocalPeer: true as const } : {}),
-                ...(source === 'authenticated_home_socket' && isRawSessionSpawnRpcMethodV1(targetMethod)
+                ...(source === 'authenticated_home_socket' && (isRawSessionSpawnRpcMethodV1(targetMethod)
+                    || resolveSocketRpcSessionAuthorization(targetMethod)?.releasedOwnerMachineRead)
                     ? { authenticatedHomeSocket: true as const } : {}),
                 ...(localActionContext ? { localActionContext } : {}),
                 ...(retainedCheckoutTeardown ? { retainedCheckoutTeardown } : {}),

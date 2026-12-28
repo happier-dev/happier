@@ -371,7 +371,6 @@ describe('exact Workflow recovery observation', () => {
     const exact = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async (request) => {
       expect(request.machineId).toBe(selectedMachineId);
       expect(request.requireCurrentMachine).toBe(true);
-      if (request.method === RPC_METHODS.SESSION_CONTINUATION_INSPECT) return { type: 'available', protocolVersion: 1, sameSessionTransition: true };
       if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
         // An Agent-only daemon reply is available even when unrelated contribution work cannot finish.
         if (!request.request || typeof request.request !== 'object' || !('selection' in request.request)
@@ -385,6 +384,11 @@ describe('exact Workflow recovery observation', () => {
         machineId: selectedMachineId, directory: '/repo', checkoutRootPath: '/repo',
       } } }), execution: { kind: 'session', sessionId, localInputId: 'input-1' } },
       getRun: async () => { throw new Error('No invented Run'); },
+      inspectContinuation: async (targetMachineId, input) => {
+        expect(targetMachineId).toBe(selectedMachineId);
+        expect(input).toEqual({ sessionId, selection: { v: 1, agentId: 'codex' } });
+        return { status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true } };
+      },
     })).toEqual({ activity: inactive ? 'not_active' : 'unknown', canReattach: authorized,
       canContinueConversation: authorized && (!inactive || scenario === 'inactive') });
     expect(replacementAware).not.toHaveBeenCalled();

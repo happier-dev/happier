@@ -2600,11 +2600,20 @@ async function authorizeMachineRpcRoute(
   const sessionRule = resolveSocketRpcSessionAuthorization(request.method);
   if (sessionRule?.serverMintedContext === 'session.read') {
     const authorization = parseSocketRpcAuthorizationContext(request.authorization);
-    if (authorization?.kind !== 'session.read') return forbidden('session_authorization');
     const requestedSessionId = readSessionIdFromParams(request.params, request.method);
-    return requestedSessionId && requestedSessionId === authorization.sessionId
+    if (authorization?.kind === 'session.read') {
+      return requestedSessionId && requestedSessionId === authorization.sessionId
+        ? { ok: true }
+        : forbidden('session_target');
+    }
+    // Only Home can route a released owner's read, with a custodian admission on installed Machines.
+    const admission = request.machineAdmission;
+    return sessionRule.releasedOwnerMachineRead && requestedSessionId
+      && (!admission || admission.actorAccountId === admission.custodianAccountId)
+      && request.authorization === undefined && source === 'authenticated_home_socket'
+      && machine && request.method === `${machine.machineId}:${sessionRule.method}`
       ? { ok: true }
-      : forbidden('session_target');
+      : forbidden('session_authorization');
   }
   if (sessionRule?.method === SESSION_RPC_METHODS.SESSION_DELETE && request.machineAdmission !== undefined) {
     const targeted = TargetedActionRpcRequestV1Schema.safeParse(request.params);

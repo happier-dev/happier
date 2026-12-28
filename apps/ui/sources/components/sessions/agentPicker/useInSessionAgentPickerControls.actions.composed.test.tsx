@@ -5,10 +5,14 @@ import 'fake-indexeddb/auto';
 import { createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
-import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { useSessionDraftPickerPresentation } from '@/dev/testkit/harness/sessionDraftPickerPresentation';
 import { getSessionComposerDraftSnapshot, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -16,7 +20,6 @@ import { useInSessionAgentPickerControls } from './useInSessionAgentPickerContro
 import type { SessionAgentContinuationSourceState } from './resolveSessionAgentContinuationEligibility';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storage';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -26,18 +29,20 @@ import { t } from '@/text';
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
-const machineRpc = vi.hoisted(() => vi.fn());
-// Machine transport is the system boundary. Catalog, eligibility, draft and Action owners stay real.
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
-    machineRpcWithServerScope: (params: unknown) => machineRpc(params),
-}));
+const inspect = vi.fn<(input: unknown) => unknown>();
+
+function inspectionBatch(count: number, available = true) {
+    return { status: 'batch', inspections: Array.from({ length: count }, () => ({
+        status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: available },
+    })) };
+}
 
 const source: SessionAgentContinuationSourceState = {
     currentBackendTargetKey: 'agent:happier.agent.claude/claude', storageKind: 'persisted',
     canEditSession: true, machinePresence: 'online', namesNoMachine: false, hasConversationToCarry: true,
 };
 let scope: ServerAccountScope;
-let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
+let account: Awaited<ReturnType<typeof serveAccountHomes>>;
 let sync: Awaited<ReturnType<typeof loadSyncSingletonForTests>>;
 let inspectionAvailable = true;
 const initialStorage = storage.getState();
@@ -49,22 +54,32 @@ beforeEach(async () => {
     const session = createSessionFixture({ id: 'session-1',
         metadata: { machineId: 'machine-1', path: '/repo', host: 'tester.local', flavor: 'claude' } });
     const sessionHttp = createSessionMetadataHttpBoundary(() => ({ [session.id]: session }));
-    account = await restoreServerAccountForTest({ serverUrl: 'https://session-draft-actions.test', accountId: 'account-1',
-        request: createSessionReadBatchFetchBoundary(async (input, init) =>
-            sessionHttp.handle(input, init) ?? await purposes.handle(input, init) ?? http.request(input, init)) });
-    scope = { serverId: account.home.id, accountId: 'account-1' };
+    const serverUrl = 'https://session-draft-actions.test';
+    const serverIdentityId = 'srv_draft_actions';
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, agentSwitching: { enabled: true } } } });
+    const action = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId: 'account-1',
+        machineId: 'machine-1', actionId: SESSION_CONTINUATION_INSPECT_ACTION_ID_V1, tokenEpoch: 0, execute: inspect });
+    const sessionReads = createSessionReadBatchHttpBoundary(request => sessionHttp.handle(request.url) ?? undefined);
+    account = await serveAccountHomes({ homes: [{ key: 'picker', serverUrl, serverIdentityId, accountId: 'account-1', currentAccount: true }],
+        route: async request => {
+            const { url, path, method, headers, body } = request;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
+            const init = { method, headers, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) };
+            return await action.handle(url, init) ?? await sessionReads.handle(request) ?? sessionHttp.handle(url, init)
+                ?? await purposes.handle(url, init) ?? await http.request(url, init) ?? undefined;
+        } });
+    scope = { serverId: account.homes.picker!.id, accountId: 'account-1' };
+    primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features } });
     await purposes.hydrate(scope);
+    const machine = createMachineFixture({ id: action.machine.id, storageMode: 'plain',
+        dataEncryptionKey: action.machine.dataEncryptionKey, access: action.machine.access });
+    storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
     storage.setState({ sessions: { [session.id]: { ...session, serverId: scope.serverId } } });
     resetSessionDraftRepositoryForTests();
     writeExistingSessionDraft({ scope, sessionId: 'session-1', materializationIntent: 'userEdit', patch: { text: 'Keep my unsent message' } });
     inspectionAvailable = true;
-    machineRpc.mockReset();
-    machineRpc.mockImplementation((params: { method: string; payload: { selections: readonly unknown[] } }) => {
-        if (params.method !== RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH) throw new Error('Draft edit attempted a runtime mutation');
-        return Promise.resolve({ v: 1, inspections: params.payload.selections.map(() => ({
-            type: 'available', protocolVersion: 1, sameSessionTransition: inspectionAvailable,
-        })) });
-    });
+    inspect.mockReset();
+    inspect.mockImplementation(input => inspectionBatch((input as { selections: readonly unknown[] }).selections.length, inspectionAvailable));
 });
 afterEach(async () => {
     await standardCleanup();
@@ -92,7 +107,7 @@ async function mountPicker(currentAgentId = 'claude') {
 describe('mounted Session draft Actions', () => {
     it('arms the existing picker, changes its model, and leaves input and runtime untouched', async () => {
         const hook = await mountPicker();
-        expect(machineRpc).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const executor = createDefaultActionExecutor();
         const context = { surface: 'agent' as const, authority: 'account_automation' as const,
@@ -115,8 +130,7 @@ describe('mounted Session draft Actions', () => {
         expect(draft?.document.target.kind === 'session' && draft.document.target.routing.agentContinuation.value).toMatchObject({
             intent: { sourceAgentId: 'claude', selection: { agentId: 'codex', modelId: 'second-model' } },
         });
-        expect(machineRpc.mock.calls.every(([request]) => request.method === RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH)).toBe(true);
-        expect(machineRpc).toHaveBeenCalledTimes(2);
+        expect(inspect).toHaveBeenCalledTimes(2);
     });
 
     it('says on the row that the Account turned the inspection off, and asks again on reopen', async () => {
@@ -133,19 +147,19 @@ describe('mounted Session draft Actions', () => {
         await act(async () => applyDisabledSurfaces(['ui']));
         await act(async () => hook.getCurrent().onAgentPickerVisibilityChange(true));
         await vi.waitFor(() => expect(codexRow()).toMatchObject({ disabled: true, subtitle: turnedOff }));
-        expect(machineRpc).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
 
         await act(async () => hook.getCurrent().onAgentPickerVisibilityChange(false));
         await act(async () => applyDisabledSurfaces([]));
         await act(async () => hook.getCurrent().onAgentPickerVisibilityChange(true));
         await vi.waitFor(() => expect(codexRow()?.disabled).toBe(false));
-        expect(machineRpc).toHaveBeenCalledTimes(1);
+        expect(inspect).toHaveBeenCalledTimes(1);
     });
 
     it('leaves a stale Account draft unarmed when the pending inspection settles', async () => {
         const hook = await mountPicker();
         let answer: ((result: unknown) => void) | undefined;
-        machineRpc.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+        inspect.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const pending = createDefaultActionExecutor().execute('session.draft.agent.set', {
             ref: { kind: 'session', sessionId: 'session-1' }, agent: { kind: 'picker',
@@ -155,7 +169,7 @@ describe('mounted Session draft Actions', () => {
         await vi.waitFor(() => expect(answer).toBeDefined());
         expect(hook.getCurrent().armedContinuation).toBeNull();
         await hook.rerender(null);
-        answer?.({ v: 1, inspections: [{ type: 'available', protocolVersion: 1, sameSessionTransition: true }] });
+        answer?.(inspectionBatch(1));
         await act(async () => expect(await pending).toMatchObject({ ok: true, result: { status: 'unavailable' } }));
         expect(hook.getCurrent().armedContinuation).toBeNull();
         expect(getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: 'session-1' })?.composer.text.value).toBe('Keep my unsent message');
@@ -174,7 +188,7 @@ describe('mounted Session draft Actions', () => {
             ...(wrongScope === 'contradictory expected identity' ? { expectedAccountId: scope.accountId } : {}) } });
         expect(result).toMatchObject({ status: 'unavailable' });
         expect(hook.getCurrent().armedContinuation).toBeNull();
-        expect(machineRpc).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
     });
 
     it('refuses a new arm while the draft retains a submitted input snapshot', async () => {
@@ -204,15 +218,15 @@ describe('mounted Session draft Actions', () => {
         });
         expect(hook.getCurrent().armedContinuation).toBeNull();
         expect(hook.getCurrent().armedContinuationSubmission).toEqual(submission);
-        expect(machineRpc).toHaveBeenCalledTimes(1);
+        expect(inspect).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the latest choice when exact inspections answer out of order', async () => {
         const hook = await mountPicker();
         const answers = new Map<string, (result: unknown) => void>();
-        machineRpc.mockImplementation((params: { payload: { selections: readonly { modelId: string }[] } }) => (
-            new Promise(resolve => answers.set(params.payload.selections[0]!.modelId, resolve))
-        ));
+        inspect.mockImplementation(input => new Promise(resolve => {
+            answers.set((input as { selections: readonly { modelId: string }[] }).selections[0]!.modelId, resolve);
+        }));
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const executor = createDefaultActionExecutor();
         const choose = (modelId: string) => executor.execute('session.draft.agent.set', {
@@ -224,7 +238,7 @@ describe('mounted Session draft Actions', () => {
         await vi.waitFor(() => expect(answers.has('first-model')).toBe(true));
         const latest = choose('latest-model');
         await vi.waitFor(() => expect(answers.has('latest-model')).toBe(true));
-        const available = { v: 1, inspections: [{ type: 'available', protocolVersion: 1, sameSessionTransition: true }] };
+        const available = inspectionBatch(1);
         await act(async () => {
             answers.get('latest-model')!(available);
             expect(await latest).toMatchObject({ ok: true, result: { status: 'applied' } });
@@ -248,7 +262,7 @@ describe('mounted Session draft Actions', () => {
         }, { surface: 'agent', authority: 'account_automation', serverId: scope.serverId, runtimeAccountId: scope.accountId });
         expect(result).toMatchObject({ ok: true, result: { status: 'unavailable' } });
         expect(hook.getCurrent().armedContinuation).toBeNull();
-        expect(machineRpc).not.toHaveBeenCalled();
+        expect(inspect).not.toHaveBeenCalled();
     });
 
     it('refuses an unavailable target and model edits without an armed continuation', async () => {

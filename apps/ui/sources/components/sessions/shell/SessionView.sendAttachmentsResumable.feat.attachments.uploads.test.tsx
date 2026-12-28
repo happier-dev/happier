@@ -30,7 +30,8 @@ import {
 import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
 import {
     SessionAgentTransitionRequestV1Schema, SessionAgentTransitionResultV1Schema, type SessionAgentTransitionRequestV1,
-    type SessionAgentTransitionResultV1, SessionContinuationInspectionBatchRequestV1Schema, SessionContinuationInspectionBatchResultV1Schema} from '@happier-dev/protocol/sessions/agentTransition';
+    type SessionAgentTransitionResultV1} from '@happier-dev/protocol/sessions/agentTransition';
+import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import {
     SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema,
     SessionMetadataVersionConflictV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -461,12 +462,6 @@ function configureAttachmentSocket(socket: Socket, serverUrl?: string) {
             }
             if (method === RPC_METHODS.SCM_DIFF_SUMMARY_DISCUSS) throw new Error('Discussion admission requires requester-carrying Home HTTP');
             if (method === RPC_METHODS.CAPABILITIES_DETECT) return { ok: true, result: attachmentAgentInventory.capabilities };
-            if (method === RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH) {
-                const request = SessionContinuationInspectionBatchRequestV1Schema.parse(payload.params);
-                return { ok: true, result: SessionContinuationInspectionBatchResultV1Schema.parse({ v: 1,
-                    inspections: request.selections.map(() => ({ type: 'available', protocolVersion: 1, sameSessionTransition: true })),
-                }) };
-            }
             if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
                 return { ok: true, result: DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
                     protocolVersion: 1,
@@ -974,8 +969,13 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         const sendSchemaRelay = await createServedMachineActionRelay({
             homes: [{ serverId: 'srv_session_view', serverUrl: 'https://server-1', serverIdentityId: 'srv_session_view',
                 accountId: TEST_SERVER_ACCOUNT_SCOPE.accountId }],
-            machineIds: ['m1'], actionIds: ['action.spec.get', 'session.message.send'],
+            machineIds: ['m1'], actionIds: ['action.spec.get', 'session.message.send', SESSION_CONTINUATION_INSPECT_ACTION_ID_V1],
             execute: async (actionId, input) => {
+                if (actionId === SESSION_CONTINUATION_INSPECT_ACTION_ID_V1) {
+                    const inspection = { status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true } };
+                    const selection = z.object({ selections: z.array(z.unknown()) }).safeParse(input);
+                    return selection.success ? { status: 'batch', inspections: selection.data.selections.map(() => inspection) } : inspection;
+                }
                 if (actionId === 'action.spec.get') {
                     return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
                         { surface: 'ui', includeOutputSchema: false }) };

@@ -46,7 +46,8 @@ import {
 import {
   SessionAgentTransitionRequestV1Schema,
   type SessionAgentTransitionResultV1,
-  SessionContinuationInspectionBatchRequestV1Schema} from '@happier-dev/protocol/sessions/agentTransition';
+} from '@happier-dev/protocol/sessions/agentTransition';
+import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import {
   tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
 import {
@@ -868,11 +869,6 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
             groups: providerModelProjectionState.value.data?.groups ?? [],
             teamCredentialResources: providerModelProjectionState.value.data?.teamCredentialResources,
           });
-      } else if (method === RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH) {
-        const request = SessionContinuationInspectionBatchRequestV1Schema.parse(rpc.params);
-        result = { v: 1, inspections: request.selections.map(() => ({
-          type: 'available', protocolVersion: 1, sameSessionTransition: true,
-        })) };
       } else if (method === SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION) {
         const request = SessionModelTransitionRequestV1Schema.parse(rpc.params);
         if (!('selection' in request)) {
@@ -1290,8 +1286,21 @@ describe('SessionView (direct sessions)', () => {
       id: 'engine:current', label: 'Current Agent', renderDetailContent: () => null,
     };
 
+    async function answerContinuationInspection(machineId: string) {
+      const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+      await answerExternalActionAccountForHome(homes, canonicalDraftScope.serverId, {
+        machineId, actionId: SESSION_CONTINUATION_INSPECT_ACTION_ID_V1, tokenEpoch: 0,
+        execute: input => {
+          const selection = getActionSpec(SESSION_CONTINUATION_INSPECT_ACTION_ID_V1).inputSchema.parse(input);
+          const receipt = { status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true } };
+          return 'selections' in selection ? { status: 'batch', inspections: selection.selections.map(() => receipt) } : receipt;
+        },
+      });
+    }
+
     beforeEach(async () => {
       await seatPresentUserHome();
+      await answerContinuationInspection('machine-1');
       await answerReviewedHostAction('session.agent.transition', input => {
         const request = SessionAgentTransitionRequestV1Schema.parse({ v: 1, ...(input as Record<string, unknown>) });
         externalRpcRequests.push({ targetId: 'machine-1', method: RPC_METHODS.SESSION_AGENT_TRANSITION, payload: request });
@@ -1442,6 +1451,7 @@ describe('SessionView (direct sessions)', () => {
       await getServerFeaturesSnapshot({ serverId: canonicalDraftScope.serverId, force: true });
       storageState.sessions.s1 = { ...storageState.sessions.s1,
         metadata: { ...storageState.sessions.s1.metadata, machineId: 'late-declaration-machine' } };
+      await answerContinuationInspection('late-declaration-machine');
       pendingProjectionReceipt = createDeferred();
       const screen = await renderSessionViewAndSettle();
       const detail = await renderScreen(findAgentInput(screen).props.modelContentOverride);

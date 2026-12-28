@@ -7042,7 +7042,6 @@
     "sources/sync/ops/sessionArchive.ts",
     "sources/sync/ops/sessionCatalogs.ts",
     "sources/sync/ops/sessionContinuationInspection.ts",
-    "sources/sync/ops/sessionContinuationInspectionRpc.ts",
     "sources/sync/ops/sessionDrafts/newSessionDraftLocalState.ts",
     "sources/sync/ops/sessionDrafts/runWithSessionDraftRepositoryScopedRuntime.ts",
     "sources/sync/ops/sessionDrafts/sessionDraftRepository.ts",

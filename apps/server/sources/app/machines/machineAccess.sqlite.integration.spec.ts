@@ -52,6 +52,7 @@ import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_
     DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { SESSION_AGENT_TRANSITION_ACTION_IDS } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { PROJECT_DEFINITION_ACTION_IDS, PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
@@ -509,13 +510,13 @@ describe('Machine current access (real SQLite)', () => {
         expect(await admit(outsider.id), actionId).toMatchObject({ kind: 'denied', code: 'access_denied' });
     });
 
-    it('admits a granted requester to read native models through signed Action ingress', async () => {
+    it.each([AGENT_MODELS_LIST_ACTION_ID_V1, ...SESSION_AGENT_TRANSITION_ACTION_IDS])('admits a granted requester to run signed Action %s', async actionId => {
         const { owner, machine } = await fixture();
         const requester = await account();
         const outsider = await account();
         await db.machine.update({ where: { id: machine.id }, data: { active: true } });
         await grant(owner.id, machine.id, requester.id, 'view');
-        const input = { actionId: AGENT_MODELS_LIST_ACTION_ID_V1, machineId: machine.id,
+        const input = { actionId, machineId: machine.id,
             carrier: 'select' as const, callerAuthority: 'present_user' as const };
         expect(await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
             ...input, actorAccountId: requester.id,

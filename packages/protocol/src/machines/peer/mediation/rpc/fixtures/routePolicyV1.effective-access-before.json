@@ -373,6 +373,7 @@
   ["session.agentTransition","use"],
   ["session.continuation.inspect","use"],
   ["session.continuation.inspectBatch","use"],
+  ["session.continuation.inspectBackendTargets","use"],
   ["session.agentTransition.briefPreview","use"],
   ["daemon.sessionRunner.restart","use"],
   ["daemon.sessionRunner.restart.confirmedBackground","use"],

@@ -329,6 +329,35 @@ describe("rpcHandler", () => {
         expect(readOnly).toHaveBeenCalledWith({ ok: true, result });
     });
 
+    it.each([false, true])('forwards all released owner continuation reads (installed: %s)', async installed => {
+        const installationId = installed ? randomUUID() : null;
+        await db.machine.update({ where: { id: machineId }, data: { active: true, installationId } });
+        for (const operation of [RPC_METHODS.SESSION_CONTINUATION_INSPECT, RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH,
+            RPC_METHODS.SESSION_CONTINUATION_INSPECT_BACKEND_TARGETS]) {
+            const method = `${machineId}:${operation}`;
+            const payload = 'opaque-released-continuation-request';
+            const daemon = createTarget('owner-daemon', 'opaque-continuation-result');
+            Object.assign(daemon.socket, { data: { clientType: 'machine-scoped', machineId,
+                ...(installationId ? { verifiedMachineInstallationId: installationId } : {}) } });
+            const { io } = createIo({ [`rpc:${accountId}:${method}`]: [[daemon.socket]] });
+            const owner = createAuthenticatedFakeSocket({ data: { clientType: 'user-scoped' } });
+            const visitor = createAuthenticatedFakeSocket({ data: { clientType: 'user-scoped' } });
+            rpcHandler(accountId, owner as unknown as Socket, { io });
+            rpcHandler(ownerId, visitor as unknown as Socket, { io });
+            const refused = vi.fn();
+            await getSocketHandler(visitor, SOCKET_RPC_EVENTS.CALL)({ method, params: payload }, refused);
+            expect(refused).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
+            expect(daemon.emitWithAck).not.toHaveBeenCalled();
+
+            const result = vi.fn();
+            await getSocketHandler(owner, SOCKET_RPC_EVENTS.CALL)({ method, params: payload }, result);
+            expect(result, operation).toHaveBeenCalledWith({ ok: true, result: 'opaque-continuation-result' });
+            expect(daemon.emitWithAck).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({ method, params: payload, ...(installationId ? { machineAdmission: expect.objectContaining({
+                actorAccountId: accountId, custodianAccountId: accountId, installationId,
+            }) } : {}) }));
+        }
+    });
+
     it("waits briefly for a late session-scoped room member before forwarding the RPC", async () => {
         const installationId = randomUUID();
         await db.machine.update({ where: { id: machineId }, data: { active: true, installationId } });

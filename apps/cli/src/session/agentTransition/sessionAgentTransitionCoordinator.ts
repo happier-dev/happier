@@ -98,7 +98,7 @@ import {
 import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { buildAcpConfiguredBackendV1, type AcpConfiguredBackendV1 } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
 import { resolveSessionContinuationTargetAgent, resolveSessionContinuationCurrentAgentId } from './sessionContinuationInspection';
-import { resolveCurrentProviderSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
+import { prepareContinuationProviderCatalog, resolveCurrentProviderSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
 import { logger } from '@/ui/logger';
 import { readManualMultiProviderPoolTransitionSelection, type createMultiProviderPoolTransitionSelection } from './multiProviderPoolTransitionSelection';
 import { prepareTransitionConnectedServiceAdmission } from './sessionAgentTransitionConnectedServiceAdmission';
@@ -990,6 +990,7 @@ export async function runSessionAgentTransition(
   const target = await resolveSessionContinuationTargetAgent({
     readAgentCatalogSnapshot: deps.readAgentCatalogSnapshot,
     agentId: request.selection.agentId,
+    ...(params.operationContext ? { operationContext: params.operationContext } : {}),
   });
   const catalog = deps.readAgentCatalogSnapshot().agentDefinitionsById;
   const resolveCurrentAgentId = (metadata: Record<string, unknown>) => {
@@ -1072,10 +1073,18 @@ export async function runSessionAgentTransition(
     kind: 'launch_error', code: 'requester_session_not_current', message: 'The Session requester must reconnect to switch provider pool accounts.',
   });
   params.signal?.throwIfAborted();
+  if (params.operationContext) {
+    await prepareContinuationProviderCatalog({
+      selections: [request.selection],
+      operationContext: params.operationContext,
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+  }
   const providerPreflight = await deps.resolveCurrentProviderSpawnDefinitiveRejection({
     agentTargetKey: target.backendTargetKey,
     agentId: target.agentId,
     selection: request.selection,
+    ...(params.operationContext ? { operationContext: params.operationContext } : {}),
   });
   params.signal?.throwIfAborted();
   if (!providerPreflight.ok) return effects.rejected('target_unavailable');

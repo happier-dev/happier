@@ -44,7 +44,10 @@ import { createWorkflowDefinitionActions } from './workflowDefinitions';
 import { createCliWorkflowTriggerActions } from './workflowTriggers';
 import type { RoleSourceReader } from '@/session/roles/roleSources';
 import { watchAcceptedRunContext } from './tokenStartContext';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
+import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
+import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import type { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from './workflowActionExecutor';
 import type { createWorkflowRunActionOwner } from './workflowRunActions';
@@ -887,8 +890,38 @@ export function createCliWorkflowFamily(
           resolveEncryption: (signal) => resolveWorkflowRunEncryption(encryptionCaller, signal, approvalRunCredentials),
           observeRecovery: async ({ run, progress, signal }) => {
             const { observeWorkflowInvocationRecoveryEvidence } = await import("@/daemon/workflows/invocationRecoveryObserver");
-            return await observeWorkflowInvocationRecoveryEvidence({
-            runId: run.id, credentials: params.credentials!, machineId: run.machineId, progress,
+            const { context } = encryptionCaller;
+            const authorization = context.externalActionExecutionAuthorization;
+            const requester = readRequesterAccountActionContext(authorization);
+            const credentials = requester?.credentials ?? params.credentials;
+            const accountId = credentials && readAccountIdFromToken(credentials.token);
+            const expectedAccountId = authorization?.binding.accountId ?? context.runtimeAccountId ?? context.expectedAccountId ?? accountId;
+            const serverHttpBaseUrl = requester?.serverHttpBaseUrl ?? workflowRunServerHttpBaseUrl;
+            if (progress.execution?.kind === 'session' && (!accountId || accountId !== expectedAccountId)) {
+              return { activity: 'unknown', canReattach: false, canContinueConversation: false };
+            }
+            return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => observeWorkflowInvocationRecoveryEvidence({
+            runId: run.id, credentials: credentials!, machineId: run.machineId, progress,
+            inspectContinuation: async (machineId, input) => {
+              if (!credentials || !accountId || accountId !== expectedAccountId) return;
+              const provenance = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true })?.provenance.kind;
+              if (provenance !== 'account' && provenance !== 'terminal') return;
+              const actionId = SESSION_CONTINUATION_INSPECT_ACTION_ID_V1;
+              const target = { kind: 'machine' as const, machineId };
+              const serverIdentityId = context.serverIdentityId ?? params.serverIdentityId;
+              const invocation = projectExternalActionRequesterInvocationV1({ actionId, context,
+                account: { accountId, serverId: context.serverId ?? projectHomeId, ...(serverIdentityId ? { serverIdentityId } : {}) },
+                target, authentication: { kind: provenance } });
+              if (!invocation) return;
+              const { dispatchOriginalAccountAction } = await import('@/api/externalActionExecutionAuthorization');
+              const result = await dispatchOriginalAccountAction({ actionId, input, requestId: randomUUID(), credentials,
+                target, authority: invocation.authority, invocation,
+                serverHttpBaseUrl,
+                ...(serverIdentityId ? { serverIdentityId } : {}),
+                ...(requester ? { isCurrent: requester.isCurrent } : params.isCredentialCurrent ? { isCurrent: params.isCredentialCurrent } : {}),
+                ...(signal ? { signal } : {}) });
+              return result?.ok ? result.result : undefined;
+            },
             getApproval: async artifactId => ({ artifactId,
               request: await readApprovalForObservation(artifactId) }),
             getOperation: async (operation) => await callMachineAction({ serverId: operation.serverId,
@@ -899,7 +932,7 @@ export function createCliWorkflowFamily(
             getWorkflow: async runId => await owner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false },
               context: { ...args.context, ...(signal ? { signal } : {}) } }),
             ...(signal ? { signal } : {}),
-          });
+          }));
           },
           reattachInvocation: async ({ run, index, signal }) => {
             const { machineId } = run;

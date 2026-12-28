@@ -10,6 +10,7 @@ import { resolveAgentRoutingId } from '@happier-dev/agents/runtime/identity/rout
 import type { AgentId } from '@happier-dev/agents';
 
 import { logger } from '@/ui/logger';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountConfiguredAcpLaunchForAgent } from '@/agent/runtime/registry/engineRegistry/accountConfiguredAcp';
 import { resolveSessionPersistedRuntimeIdentity } from '@/daemon/sessions/runtimeSnapshot/buildInactiveSessionResumeSpawnOptions';
@@ -19,7 +20,7 @@ import type { StoredCredentials } from '@/persistence';
 import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
-import { resolveCurrentProviderSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
+import { prepareContinuationProviderCatalog, resolveCurrentProviderSpawnDefinitiveRejection } from '@/providers/spawn/currentDefinitiveRejection';
 
 /**
  * Live continuation eligibility for one exact selection on THIS machine.
@@ -41,6 +42,8 @@ export type SessionContinuationInspectionDeps = Readonly<{
 export type InspectSessionContinuationParams = Readonly<{
   credentials: StoredCredentials;
   request: SessionContinuationInspectionRequestV1;
+  operationContext?: SavedSecretOperationContextV1;
+  signal?: AbortSignal;
   deps?: Partial<SessionContinuationInspectionDeps>;
 }>;
 
@@ -81,12 +84,16 @@ export type SessionContinuationTargetAgent = Readonly<{
 export async function resolveSessionContinuationTargetAgent(params: Readonly<{
   readAgentCatalogSnapshot: typeof readAgentCatalogSnapshot;
   agentId: string;
+  operationContext?: SavedSecretOperationContextV1;
 }>): Promise<SessionContinuationTargetAgent | null> {
   const configuredBackendId = readLegacyConfiguredAcpBackendId(params.agentId);
   if (configuredBackendId) {
-    const accountSnapshot = getActiveAccountSettingsSnapshot();
-    if (accountSnapshot?.acpCatalog?.status !== 'ready') return null;
-    const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+    const { operationContext } = params;
+    const readAccountSnapshot = () => operationContext ? operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
+    const accountSnapshot = readAccountSnapshot();
+    // An invocation's Settings snapshot can precede its first ACP catalog read.
+    if (!accountSnapshot || (!operationContext && accountSnapshot.acpCatalog?.status !== 'ready')) return null;
+    const lifetimeToken = operationContext ? null : getActiveAccountSettingsSnapshotLifetimeToken();
     const settings = accountSnapshot.settings;
     const contribution = [...params.readAgentCatalogSnapshot().agentDefinitionsById.values()]
       .find(candidate => candidate.identity && isCustomAcpAgentContributionIdentityV1(candidate.identity));
@@ -100,14 +107,15 @@ export async function resolveSessionContinuationTargetAgent(params: Readonly<{
     // it never constructs a competing runtime for this selector-only legacy ID.
     const launch = await resolveAccountConfiguredAcpLaunchForAgent({ identity: contribution.identity,
       agentTarget: { kind: 'agent', identity: contribution.identity, definitionId: configuredBackendId },
+      ...(operationContext ? { savedSecretOperationContext: operationContext } : {}),
     }).catch(() => {
       logger.warn('[SessionContinuation] configured ACP target could not resolve its runtime', { configuredBackendId });
       return null;
     });
-    const currentSnapshot = getActiveAccountSettingsSnapshot();
+    const currentSnapshot = readAccountSnapshot();
     if (!launch || !currentSnapshot
       || currentSnapshot.scopeKey !== accountSnapshot.scopeKey
-      || getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken
+      || (!operationContext && getActiveAccountSettingsSnapshotLifetimeToken() !== lifetimeToken)
       || isBackendTargetDisabledByAccountSettings(currentSnapshot.settings, backendTarget)) return null;
     return {
       agentId: params.agentId,
@@ -167,6 +175,8 @@ export async function inspectSessionContinuation(
       sourceSessionId: params.request.sourceSessionId,
       selections: [params.request.selection],
     },
+    ...(params.operationContext ? { operationContext: params.operationContext } : {}),
+    ...(params.signal ? { signal: params.signal } : {}),
     ...(params.deps ? { deps: params.deps } : {}),
   });
   return result.inspections[0] ?? unavailable('unsupported_session');
@@ -216,6 +226,7 @@ async function loadSessionContinuationSource(params: Readonly<{
 async function inspectSessionContinuationSelection(params: Readonly<{
   source: SessionContinuationSource;
   selection: SessionAgentTransitionSelectionV1;
+  operationContext?: SavedSecretOperationContextV1;
   deps: SessionContinuationInspectionDeps;
 }>): Promise<SessionContinuationInspectionV1> {
   if (params.source.type === 'unavailable') return params.source;
@@ -223,6 +234,7 @@ async function inspectSessionContinuationSelection(params: Readonly<{
   const target = await resolveSessionContinuationTargetAgent({
     readAgentCatalogSnapshot: params.deps.readAgentCatalogSnapshot,
     agentId: params.selection.agentId,
+    ...(params.operationContext ? { operationContext: params.operationContext } : {}),
   });
   if (!target) return unavailable('target_unavailable');
 
@@ -230,6 +242,7 @@ async function inspectSessionContinuationSelection(params: Readonly<{
     agentTargetKey: target.backendTargetKey,
     agentId: target.agentId,
     selection: params.selection,
+    ...(params.operationContext ? { operationContext: params.operationContext } : {}),
   });
   if (!providerPreflight.ok) return unavailable('target_unavailable');
 
@@ -248,6 +261,8 @@ async function inspectSessionContinuationSelection(params: Readonly<{
 export async function inspectSessionContinuations(params: Readonly<{
   credentials: StoredCredentials;
   request: SessionContinuationInspectionBatchRequestV1;
+  operationContext?: SavedSecretOperationContextV1;
+  signal?: AbortSignal;
   deps?: Partial<SessionContinuationInspectionDeps>;
 }>): Promise<SessionContinuationInspectionBatchResultV1> {
   const deps: SessionContinuationInspectionDeps = {
@@ -262,10 +277,20 @@ export async function inspectSessionContinuations(params: Readonly<{
     sourceSessionId: params.request.sourceSessionId,
     deps,
   });
+  if (source.type === 'available' && params.operationContext) {
+    await prepareContinuationProviderCatalog({
+      selections: params.request.selections,
+      operationContext: params.operationContext,
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+  }
+  params.signal?.throwIfAborted();
   return {
     v: 1,
     inspections: await Promise.all(params.request.selections.map(async (selection) => (
-      await inspectSessionContinuationSelection({ source, selection, deps })
+      await inspectSessionContinuationSelection({ source, selection, deps,
+        ...(params.operationContext ? { operationContext: params.operationContext } : {}),
+      })
     ))),
   };
 }

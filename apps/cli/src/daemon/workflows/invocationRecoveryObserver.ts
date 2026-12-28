@@ -17,7 +17,9 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@hap
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
-import { SessionContinuationInspectionV1Schema } from '@happier-dev/protocol/sessions/agentTransition';
+import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/sessions/agentTransition';
+import { SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/sessionAgentTransitionActionFamily';
+import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import type { WorkflowAccountRunActionDeps, WorkflowProgressEnvelopeV1, WorkflowMaterializedLeafV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol';
 import { ActionIdSchema, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
@@ -318,6 +320,9 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
   getOperation?: (operation: ActionCompletionOperation) => Promise<unknown>;
   getWorkflow?: (runId: string) => Promise<unknown>;
   getApproval?: (artifactId: string) => Promise<unknown>;
+  inspectContinuation?: (machineId: string, input: Readonly<{
+    sessionId: string; selection: SessionAgentTransitionSelectionV1;
+  }>) => Promise<unknown>;
   signal?: AbortSignal;
 }>): Promise<WorkflowInvocationRecoveryEvidence> {
   const unavailable: WorkflowInvocationRecoveryEvidence = {
@@ -467,22 +472,22 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
     try {
       const { target, metadata } = authorized;
       if (target.rawSession.archivedAt !== null && target.rawSession.archivedAt !== undefined) return evidence;
+      if (!params.inspectContinuation) return evidence;
+      const { resolveSessionContinuationCurrentAgentId } = await import('@/session/agentTransition/sessionContinuationInspection');
+      const continuationAgentId = resolveSessionContinuationCurrentAgentId(metadata);
       const agentId = resolveAgentIdFromSessionMetadata(metadata);
-      if (!agentId) return evidence;
+      if (!agentId || !continuationAgentId) return evidence;
       const request = { credentials: params.credentials, machineId, requireCurrentMachine: true,
         ...(params.signal ? { signal: params.signal } : {}) };
       const [inspectedRaw, describedRaw] = await Promise.all([
-        callExactMachineRpc({ ...request,
-          method: RPC_METHODS.SESSION_CONTINUATION_INSPECT,
-          authorization: { kind: 'session.read', sessionId: execution.sessionId },
-          request: { v: 1, sourceSessionId: execution.sessionId, selection: { v: 1, agentId } },
-        }),
+        params.inspectContinuation(machineId, { sessionId: execution.sessionId,
+          selection: { v: 1, agentId: continuationAgentId } }),
         callExactMachineRpc({ ...request,
           method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, request: { machineId, selection: 'agents' },
         }),
       ]);
-      const inspected = SessionContinuationInspectionV1Schema.safeParse(inspectedRaw);
-      if (!inspected.success || inspected.data.type !== 'available') return evidence;
+      const inspected = SESSION_AGENT_TRANSITION_ACTION_OUTPUT_SCHEMAS[SESSION_CONTINUATION_INSPECT_ACTION_ID_V1].safeParse(inspectedRaw);
+      if (!inspected.success || inspected.data.status !== 'answered' || inspected.data.inspection.type !== 'available') return evidence;
       const described = DaemonContributionRegistryProjectionDescribeResponseSchema.safeParse(describedRaw);
       const capabilities = described.success ? described.data.projection.agentsById[agentId]?.capabilities?.sessions : undefined;
       if (!capabilities?.delivery.includes('newTurn')) return evidence;

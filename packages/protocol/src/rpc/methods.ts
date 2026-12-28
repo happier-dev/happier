@@ -448,6 +448,8 @@ export const RPC_METHODS = {
   SESSION_CONTINUATION_INSPECT: 'session.continuation.inspect',
   /** One source read/decrypt for every target shown by the Agent picker. */
   SESSION_CONTINUATION_INSPECT_BATCH: 'session.continuation.inspectBatch',
+  /** Configured-target inspection used by released 0.2 clients. */
+  SESSION_CONTINUATION_INSPECT_BACKEND_TARGETS: 'session.continuation.inspectBackendTargets',
   /**
    * Read-only rebuild of the activation brief one transition divider stands
    * for. Runs the same bounded context pass the transition ran, bounded by the

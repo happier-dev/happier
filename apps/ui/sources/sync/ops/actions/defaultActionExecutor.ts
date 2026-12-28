@@ -55,7 +55,7 @@ import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrie
 import { AccountStorageCurrentnessUnavailableError } from '@/sync/encryption/accountStorageReadFailure';
 import type { ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { executeSessionMessageReplyReview } from './sessionMessageReplyReview';
-import { readSessionContinuationOnMachine, readSessionContinuationsOnMachine } from '@/sync/ops/sessionContinuationInspectionRpc';
+import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { projectAutomationEligibleEventsCatalogV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readRpcFailureCode } from './rpcFailureCode';
@@ -5844,17 +5844,14 @@ function deferActionPort<T>(create: () => T): () => T {
     },
     spawnConnectedServicesList: async (args, context) => await listSpawnConnectedServicesForActions({ ...args, signal: context?.signal }),
 
-    sessionContinuationInspect: async ({ input, context, serverId }) => {
-      const machineId = accountContext
-        ? (await readAccountSessionControlTarget(accountContext, input.sessionId, context.signal)).target?.machineId
-        : undefined;
-      if ('selections' in input) {
-        return { status: 'batch', inspections: machineId
-          ? await readSessionContinuationsOnMachine({ ...input, machineId, serverId: serverId ?? null, signal: context.signal })
-          : input.selections.map(() => ({ status: 'indeterminate' as const })) };
-      }
-      if (!machineId) return { status: 'indeterminate' };
-      return await readSessionContinuationOnMachine({ ...input, machineId, serverId: serverId ?? null, signal: context.signal });
+    sessionContinuationInspect: async ({ input, context }) => {
+      if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+      const machineId = (await readAccountSessionControlTarget(accountContext, input.sessionId, context.signal)).target?.machineId;
+      if (!machineId) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      return await createUiAccountAction({ account: accountContext })({ actionId: SESSION_CONTINUATION_INSPECT_ACTION_ID_V1, input,
+        context: { ...context, serverId: accountContext.serverId, runtimeAccountId: accountContext.accountId,
+          externalActionTarget: { kind: 'machine', machineId } },
+      });
     },
     sessionAgentTransition: async ({ request, context, serverId }) => {
       if (!accountContext) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };

@@ -23,7 +23,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
@@ -220,6 +220,26 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
   const part = async (name: string, run: () => Promise<void>) => {
     try { await run(); } catch (error) { failed.push(new Error(`${name}: ${error instanceof Error ? error.message : String(error)}`, { cause: error })); }
   };
+
+  if (mode === 'plain') await part('the guest can Continue a Workflow Session', async () => {
+    await guest.withPersonActionClient(async execute => {
+      const { run } = WorkflowRunStartResultV1Schema.parse(await act(execute, 'workflow.run.start', startInput([{
+        ...step('recoverable', 'Give a structured answer', fresh, guestAccount.choice),
+        result: { kind: 'json', schema: { type: 'object', additionalProperties: false,
+          required: ['answer'], properties: { answer: { type: 'string' } } } },
+      }])));
+      await waitFor(async () => WorkflowRunGetResultV1Schema.parse(
+        await act(execute, 'workflow.run.get', { runId: run.id })).run.state === 'interrupted',
+      { timeoutMs: 180_000, intervalMs: 1_000, failFast: true, context: 'the Run is interrupted' });
+      const held = (await invocations(execute, run.id)).find(row => row.progress.invocationPath.blockId === 'recoverable');
+      expect(held).toMatchObject({ progress: { execution: { kind: 'session' }, reason: { code: 'invalid_result_contract' } } });
+      if (!held) throw new Error('Missing recoverable guest invocation');
+      const { invocation } = WorkflowInvocationGetResultV1Schema.parse(await act(execute, 'workflow.run.invocations.get', {
+        runId: run.id, invocationId: held.index.id,
+      }));
+      expect(invocation.recoveryAvailability?.continueSameConversation).toEqual({ kind: 'available' });
+    });
+  });
 
   await part('the App opens the Session again', async () => {
     // A new App opens the step's Session, with its folder and computer, and goes on talking to it.

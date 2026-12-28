@@ -1896,7 +1896,15 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const sessionAuthorization = machineSessionDelete && methodSessionAuthorization
                 ? { ...methodSessionAuthorization, routeToSessionOwnerDaemon: false }
                 : detachedMachine ? null : methodSessionAuthorization;
-            const admitsSession = sessionAuthorization
+            const releasedOwnerMachine = sessionAuthorization?.releasedOwnerMachineRead && rawSessionAuthorization === undefined
+                && !viewer && !verifiedExternalAction && rawExternalActionExecution === undefined
+                && !requestAuthentication.apiTokenGrant && !requestAuthentication.sessionRuntimePrincipal
+                && readSocketClientType(params.socket) === 'user-scoped' && actorAccountId === params.userId
+                ? await readMachineAdmissionFactsInTx(db, { actorAccountId, machineId: readMachineIdPrefix(method) ?? '' }) : null;
+            // Released callers provide the Session ID inside the Machine payload.
+            const releasedOwnerRead = releasedOwnerMachine?.accountId === actorAccountId
+                && releasedOwnerMachine.kind !== 'ephemeral_session_runner';
+            const admitsSession = sessionAuthorization && !releasedOwnerRead
                 && (sessionAuthorization.optionalSessionScope !== true || rawSessionAuthorization !== undefined);
             scope = rawSeparator <= 0 ? 'user'
                 : sessionBrowserAuthorization || admitsSession ? 'session' : 'machine';
@@ -2621,7 +2629,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         cancelActiveSocketRpcCall({ io: params.io, active, retireAck: true });
                     });
                 }
-                const machine = detachedMachine ?? await readMachineAdmissionFactsInTx(db, { actorAccountId, machineId: machinePrefix });
+                const machine = detachedMachine ?? releasedOwnerMachine
+                    ?? await readMachineAdmissionFactsInTx(db, { actorAccountId, machineId: machinePrefix });
                 if (reverseClientContinuation && (!machine || machine.accountId !== params.userId || classifyMachineAvailabilityState(machine) !== 'available')) {
                     callback?.(buildForbiddenRpcResponse()); return;
                 }

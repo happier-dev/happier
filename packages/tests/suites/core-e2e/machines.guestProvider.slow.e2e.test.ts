@@ -4,13 +4,17 @@ import { once } from 'node:events';
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { expect, it, onTestFinished } from 'vitest';
 import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { formatLegacyConfiguredAcpAgentId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import { DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/sessions/agentTransition';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -18,8 +22,10 @@ import { enrollAtAppSignIn } from '../../src/testkit/enrollAtAppSignIn';
 import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { createOwnAcpAgent } from '../../src/testkit/ownAcpAgent';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { waitFor } from '../../src/testkit/timing';
 
@@ -57,7 +63,7 @@ async function filesContaining(directory: string, value: string) {
   return found.filter(path => path !== null);
 }
 
-it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a computer shared with them (%s)', async mode => {
+async function exerciseGuestProvider(mode: 'plain' | 'encrypted', exerciseSwitch = false) {
   const plain = mode === 'plain';
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-provider-${randomUUID()}`);
   const workspace = await createTempDirHandle({ prefix: 'guest-provider-' });
@@ -110,13 +116,6 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     savedSecretId: secretRef, enable: false, template: normalizeCustomProviderTemplateV1({ name: 'Guest own Provider',
       protocol: 'anthropic', baseUrl: provider.baseUrl, credentialStyle: 'bearer', catalog: 'probe' }) }), 'Provider save'))
     .toMatchObject({ status: 'success' });
-  // One with a public address, on for all of the guest's own computers. Its models are typed in, so nothing calls the address.
-  const publicConnectionId = ProviderConnectionIdSchema.parse('pc_guest_public');
-  expect(await settle(guest.executeAsPerson('providers.connections.create_custom', { action: 'createCustom', connectionId: publicConnectionId,
-    savedSecretId: secretRef, enable: true, manualModels: [{ id: MODEL_ID }], template: normalizeCustomProviderTemplateV1({ name: 'Guest public Provider',
-      protocol: 'anthropic', baseUrl: PUBLIC_BASE_URL, credentialStyle: 'bearer', catalog: 'manual' }) }), 'Public Provider save'))
-    .toMatchObject({ status: 'success' });
-
   const listConnections = async (person: Person, execute = person.executeAsPerson) => {
     const described = DaemonProviderConnectionsDescribeResponseV1Schema.parse(
       await settle(execute('providers.connections.describe', { machineId }), 'Provider list'));
@@ -144,12 +143,12 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
   };
   const send = async (execute: Person['executeAsPerson'], sessionId: string, message: string) =>
     expect(await settle(execute('session.message.send', { sessionId, message, reply: 'none' }), message)).toMatchObject({ status: 'accepted' });
-  const start = async (execute: Person['executeAsPerson'], providerConnectionId: typeof connectionId) => {
+  const start = async (execute: Person['executeAsPerson'], providerConnectionId?: typeof connectionId) => {
     const started = SessionSpawnNewActionResultV1Schema.parse(await settle(joinSessionStart({ executeAsPerson: execute }, machine.target.serverId,
       await execute('session.spawn_new', { executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
         agentTarget: AGENT, permissionMode: 'read-only', approvalProfileId: null,
-        modelSelection: { v: 2, updatedAt: Date.now(), ref: { source: 'account_provider_connection',
-          agentTargetKey: AGENT_TARGET_KEY, providerConnectionId, modelId: MODEL_ID } },
+        ...(providerConnectionId ? { modelSelection: { v: 2, updatedAt: Date.now(), ref: { source: 'account_provider_connection',
+          agentTargetKey: AGENT_TARGET_KEY, providerConnectionId, modelId: MODEL_ID } } } : {}),
         connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' } })), 'Start'));
     if (started.type !== 'success') throw new Error(`Start returned ${JSON.stringify(started)}`);
     return started.sessionId;
@@ -176,11 +175,101 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
         runs: await execute('execution.run.list', { sessionId }) })}`, { cause });
     }
   };
-  const stop = async (execute: Person['executeAsPerson'], stoppedSessionId: string) => {
+  const stop = async (execute: Person['executeAsPerson'], stoppedSessionId: string, sessionOwner = guest) => {
     await settle(execute('session.stop', { sessionId: stoppedSessionId }), 'Stop');
-    await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, stoppedSessionId)).active,
-      { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'guest Session stops at Home' });
+    await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, sessionOwner.auth.token, stoppedSessionId)).active,
+      { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'Session stops at Home' });
   };
+
+  if (exerciseSwitch) {
+    const own = await createOwnAcpAgent(join(testDir, 'switch-agents'));
+    const guestDefinition = own.backend('guest', { t: 'literal', v: 'guest-switch-key' });
+    const ownerDefinition = own.backend('owner', { t: 'literal', v: 'owner-switch-key' });
+    const guestAgent = { v: 1, agentId: formatLegacyConfiguredAcpAgentId('mine') } as const;
+    const ownerAgent = { v: 1, agentId: formatLegacyConfiguredAcpAgentId('owner-only') } as const;
+    const providerAgent = { v: 1, agentId: 'claude', modelSelection: {
+      source: 'account_provider_connection', agentTargetKey: AGENT_TARGET_KEY, providerConnectionId: connectionId, modelId: MODEL_ID,
+    } } as const;
+    const available = { status: 'answered', inspection: { type: 'available', sameSessionTransition: true } };
+    const change = async (dispatch: Person['executeAsPerson'], sessionId: string, expectedCurrentAgentId: string,
+      selection: SessionAgentTransitionSelectionV1, text: string) => {
+      expect(await settle(dispatch('session.agent.transition', { sessionId, expectedCurrentAgentId,
+        selection, input: { text, localId: randomUUID(), meta: {} } }), text)).toMatchObject({ type: 'accepted' });
+    };
+    await settle(owner.executeAsPerson('agents.acp.backends.upsert', {
+      backend: { ...ownerDefinition.backend, id: 'owner-only' },
+    }), 'Save owner Agent');
+
+    await guest.withPersonActionClient(async execute => {
+      expect(await settle(execute('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true,
+        connectionId, machineId }), 'Enable')).toMatchObject({ status: 'success' });
+      await settle(execute('agents.acp.backends.upsert', guestDefinition), 'Save guest Agent');
+      const guestSession = await start(execute);
+      expect(await settle(execute('session.continuation.inspect', {
+        sessionId: guestSession, selections: [guestAgent, ownerAgent],
+      }), 'Guest Agent choices')).toMatchObject({ status: 'batch', inspections: [
+        available, { status: 'answered', inspection: { type: 'unavailable', reason: 'target_unavailable' } },
+      ] });
+      await change(execute, guestSession, 'claude', guestAgent, 'Start my Custom Agent');
+      await waitFor(async () => (await own.starts()).includes('guest guest-switch-key'), { context: 'guest Custom Agent starts' });
+      await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, guest.credentials.token, guestSession)).latestTurnStatus === 'completed',
+        { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'guest Custom Agent turn settles before the Provider switch' });
+      expect(await settle(execute('session.continuation.inspect', {
+        sessionId: guestSession, selection: providerAgent,
+      }), 'Guest Provider choice')).toMatchObject(available);
+      await change(execute, guestSession, guestAgent.agentId, providerAgent, 'Start my Provider model');
+      const { invocationId } = await agentWithProvider(provider.baseUrl);
+      await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Start my Provider model'), { invocationId });
+      await stop(execute, guestSession);
+    });
+
+    const ownerSession = await start(owner.executeAsPerson);
+    expect(await settle(owner.executeAsPerson('session.continuation.inspect', {
+      sessionId: ownerSession, selection: ownerAgent,
+    }), 'Owner Agent choice')).toMatchObject(available);
+    await change(owner.executeAsPerson, ownerSession, 'claude', ownerAgent, 'Start the owner Agent');
+    await waitFor(async () => (await own.starts()).includes('owner owner-switch-key'), { context: 'owner Agent starts' });
+
+    // A released 0.2 App sends these reads without a Session selector on an installed Machine.
+    const database = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+    try {
+      expect(database.prepare('SELECT "installationId" FROM "Machine" WHERE "id" = ?').get(machineId)?.installationId)
+        .toEqual(expect.any(String));
+    } finally {
+      database.close();
+    }
+    const socket = createUserScopedSocketCollector(fixture.server.baseUrl, owner.credentials.token, {
+      declareCurrentAccountStoredContentCompatibility: true,
+    });
+    try {
+      socket.connect();
+      await waitFor(() => socket.isConnected(), { context: 'released owner RPC socket connected' });
+      const source = { v: 1, sourceSessionId: ownerSession };
+      const claude = { v: 1, agentId: 'claude' };
+      const configured = { v: 1, agentId: 'customAcp', backendTarget: { kind: 'configuredAcpBackend', backendId: 'owner-only' } };
+      const routes = [
+        [RPC_METHODS.SESSION_CONTINUATION_INSPECT, { ...source, selection: claude }, available.inspection],
+        [RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH, { ...source, selections: [claude] }, { inspections: [available.inspection] }],
+        [RPC_METHODS.SESSION_CONTINUATION_INSPECT_BACKEND_TARGETS, { ...source, selections: [configured] }, { inspections: [{ type: 'available' }] }],
+      ] as const;
+      for (const [method, payload, result] of routes) {
+        const scoped = await socket.rpcCall(`${machineId}:${method}`, payload, undefined, { kind: 'session.read', sessionId: ownerSession });
+        expect.soft(scoped, `${method} with a Session read selector`).toMatchObject({ ok: true, result });
+        expect.soft(await socket.rpcCall(`${machineId}:${method}`, payload), `${method} as emitted by 0.2`).toMatchObject({ ok: true, result });
+      }
+    } finally {
+      socket.disconnect();
+    }
+    await stop(owner.executeAsPerson, ownerSession, owner);
+    return;
+  }
+
+  // One with a public address, on for all of the guest's own computers. Its models are typed in, so nothing calls the address.
+  const publicConnectionId = ProviderConnectionIdSchema.parse('pc_guest_public');
+  expect(await settle(guest.executeAsPerson('providers.connections.create_custom', { action: 'createCustom', connectionId: publicConnectionId,
+    savedSecretId: secretRef, enable: true, manualModels: [{ id: MODEL_ID }], template: normalizeCustomProviderTemplateV1({ name: 'Guest public Provider',
+      protocol: 'anthropic', baseUrl: PUBLIC_BASE_URL, credentialStyle: 'bearer', catalog: 'manual' }) }), 'Public Provider save'))
+    .toMatchObject({ status: 'success' });
 
   const { sessionId, first, seen } = await guest.withPersonActionClient(async execute => {
     // The picker for that computer: the Provider is there and not enabled yet.
@@ -213,6 +302,7 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     await send(execute, publicSessionId, 'Message with my public Provider');
     await agentWithProvider(PUBLIC_BASE_URL);
     await stop(execute, publicSessionId);
+
 
     const sessionId = await start(execute, connectionId);
     await send(execute, sessionId, 'First message with my own Provider');
@@ -296,4 +386,8 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
       for (const encoding of ['base64', 'base64url', 'hex'] as const) expect(crossed).not.toContain(Buffer.from(secret).toString(encoding));
     }
   }
-});
+}
+
+it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a computer shared with them (%s)', mode => exerciseGuestProvider(mode));
+
+it('switches Agents with a guest’s own Provider on a shared computer (plain)', () => exerciseGuestProvider('plain', true));

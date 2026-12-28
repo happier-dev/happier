@@ -5686,6 +5686,21 @@ exports[`preserves every declared method and complete effective policy through d
   },
   {
     "agentMachineReach": "outside",
+    "method": "session.continuation.inspectBackendTargets",
+    "ownerPacket": "PMS-5",
+    "rationale": "Released clients use this compatibility route for configured targets, with the same Session read authority as the ordinary batch.",
+    "routeClass": "server_required",
+    "rpcClassification": "advisory_unclassified",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "ambiguous",
+    "sharedMachineAccess": "use",
+  },
+  {
+    "agentMachineReach": "outside",
     "method": "session.agentTransition.briefPreview",
     "ownerPacket": "PMS-5",
     "rationale": "Rebuilding the handoff a transcript divider stands for reads decrypted owner Session metadata and transcript rows and grants no authority; it is classified with the continuation READ it mirrors, not with the transition mutation it describes, and stays server-routed because its answer depends on server-authoritative session access.",

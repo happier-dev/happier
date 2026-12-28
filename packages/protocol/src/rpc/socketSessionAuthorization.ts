@@ -57,6 +57,8 @@ export type SocketRpcSessionWriteClassificationV1 = Readonly<{
   serverMintedContext?: 'session.read' | 'session.permission.respond' | 'session.presentation.origin' | 'session.mcpApp';
   /** Decoded request field bound to the server-admitted Session at the daemon. */
   sessionIdParam?: 'sourceSessionId' | 'parentSessionId';
+  /** Released Clients sent only Machine content to these owner-only predecessor reads. */
+  releasedOwnerMachineRead?: true;
   /**
    * True when the mutation must execute on the Session owner's daemon. A shared
    * collaborator holding the required capability needs no personal AccessKey for
@@ -75,7 +77,7 @@ type RpcMethodValue = (typeof RPC_METHODS)[keyof typeof RPC_METHODS]
   | Extract<(typeof import('./methods.js'))[keyof typeof import('./methods.js')], string>;
 type DeclaredSessionRpcMethod = (typeof SESSION_RPC_METHODS)[keyof typeof SESSION_RPC_METHODS];
 type DeclaredSessionRpcAuthority = SocketRpcSessionWriteAuthorityV1 | (
-  Pick<SocketRpcSessionWriteClassificationV1, 'authority' | 'actionId' | 'machineScope' | 'startsAgentWork' | 'serverMintedContext' | 'sessionIdParam' | 'signedSessionEffect' | 'signedOnlyActionId'>
+  Pick<SocketRpcSessionWriteClassificationV1, 'authority' | 'actionId' | 'machineScope' | 'startsAgentWork' | 'serverMintedContext' | 'sessionIdParam' | 'releasedOwnerMachineRead' | 'signedSessionEffect' | 'signedOnlyActionId'>
   & Partial<Pick<SocketRpcSessionWriteClassificationV1, 'routeToSessionOwnerDaemon' | 'optionalSessionScope'>>
 ) | null;
 
@@ -207,8 +209,9 @@ const SESSION_RPC_DECLARED_AUTHORITIES = Object.freeze({
   [RPC_METHODS.SESSION_FORK_PROVIDER_SAFE]: { authority: 'sessionOwner', routeToSessionOwnerDaemon: false },
   [RPC_METHODS.SESSION_CONTINUE_WITH_REPLAY]: { authority: 'sessionOwner', routeToSessionOwnerDaemon: false },
   [RPC_METHODS.SESSION_AGENT_TRANSITION]: { authority: 'submitAgentInput', routeToSessionOwnerDaemon: false },
-  [RPC_METHODS.SESSION_CONTINUATION_INSPECT]: { authority: 'readTranscript', serverMintedContext: 'session.read', sessionIdParam: 'sourceSessionId', routeToSessionOwnerDaemon: false },
-  [RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH]: { authority: 'readTranscript', serverMintedContext: 'session.read', sessionIdParam: 'sourceSessionId', routeToSessionOwnerDaemon: false },
+  [RPC_METHODS.SESSION_CONTINUATION_INSPECT]: { authority: 'readTranscript', serverMintedContext: 'session.read', sessionIdParam: 'sourceSessionId', releasedOwnerMachineRead: true, routeToSessionOwnerDaemon: false },
+  [RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH]: { authority: 'readTranscript', serverMintedContext: 'session.read', sessionIdParam: 'sourceSessionId', releasedOwnerMachineRead: true, routeToSessionOwnerDaemon: false },
+  [RPC_METHODS.SESSION_CONTINUATION_INSPECT_BACKEND_TARGETS]: { authority: 'readTranscript', serverMintedContext: 'session.read', sessionIdParam: 'sourceSessionId', releasedOwnerMachineRead: true, routeToSessionOwnerDaemon: false },
   [RPC_METHODS.SESSION_AGENT_TRANSITION_BRIEF_PREVIEW]: { authority: 'readTranscript', serverMintedContext: 'session.read', routeToSessionOwnerDaemon: false },
   // New Session creation has Machine/Action admission and no existing Session proof.
   [RPC_METHODS.SESSION_SPAWN_NEW]: null,

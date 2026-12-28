@@ -273,19 +273,24 @@ export function createCliSessionLifecycleActionDeps(
       request,
       signal,
     ),
-    sessionContinuationInspect: async ({ input }) => {
+    sessionContinuationInspect: async ({ input, context }) => {
+      const operationContext = params.savedSecretOperationContext;
       if ('selections' in input) {
         const { selections } = input;
         if (!params.credentials) return { status: 'batch', inspections: selections.map(() => ({ status: 'answered',
           inspection: { type: 'unavailable', reason: 'operation_unavailable' } })) };
         const { inspectSessionContinuations } = await import('@/session/agentTransition/sessionContinuationInspection');
         const batch = await inspectSessionContinuations({ credentials: params.credentials,
+          ...(operationContext ? { operationContext } : {}),
+          ...(context.signal ? { signal: context.signal } : {}),
           request: { v: 1, sourceSessionId: input.sessionId, selections } });
         return { status: 'batch', inspections: batch.inspections.map(inspection => ({ status: 'answered', inspection })) };
       }
       if (!params.credentials) return { status: 'answered', inspection: { type: 'unavailable', reason: 'operation_unavailable' } };
       const invocation: Parameters<typeof import('@/session/agentTransition/sessionContinuationInspection').inspectSessionContinuation>[0] = {
         credentials: params.credentials, request: { v: 1, sourceSessionId: input.sessionId, selection: input.selection },
+        ...(operationContext ? { operationContext } : {}),
+        ...(context.signal ? { signal: context.signal } : {}),
       };
       const { inspectSessionContinuation } = await import('@/session/agentTransition/sessionContinuationInspection');
       return { status: 'answered', inspection: await inspectSessionContinuation(invocation) };
@@ -367,6 +372,22 @@ export function createCliSessionLifecycleActionDeps(
             const { projectSessionStopActionCommandResult } = await import('@/session/services/requestSessionStop');
             return projectSessionStopActionCommandResult(idOrPrefix, stop);
           },
+          ...(root && params.machineActionDirectTargetTransport?.machineId === root.binding.machineId ? {
+            requestInactiveSessionResume: async (resume) => {
+              const { requestInactiveSessionResume } = await import('@/session/services/requestInactiveSessionResume');
+              const machineId = normalizeStringValue(resume.rawSession.machineId) ?? normalizeStringValue(resume.metadata.machineId);
+              if (machineId !== root.binding.machineId) return requestInactiveSessionResume(resume);
+              // Activate through the same installed Action admission as Stop.
+              const { externalAction: _externalAction, ...admittedResume } = resume;
+              return requestInactiveSessionResume({
+                ...admittedResume, machineRpcTransportMachineId: machineId,
+                machineRpcTransport: (method, request, options) => callMachineAction({
+                  machineId, method, request, ...options, context, effectActionId: root.binding.actionId,
+                  exactMachine: true, requireCurrentMachine: true,
+                }),
+              });
+            },
+          } : {}),
           ...(params.actionsSettingsProvider?.getAccountSettings
             ? { readAccountSettings: () => params.actionsSettingsProvider!.getAccountSettings!() ?? null } : {}),
         },
