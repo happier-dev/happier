@@ -89,7 +89,7 @@ function readIssue(value: unknown, config: Pick<LinearAutomationSourceConfig, 't
   const url = nonemptyString(data.url);
   const teamData = record(data.team);
   const teamId = nonemptyString(teamData?.id) ?? nonemptyString(data.teamId);
-  if (!id || !identifier || !title || !url || teamId !== config.teamId) return null;
+  if (!id || !identifier || !title || !url || !teamId) return null;
   return { id, identifier, title, url,
     team: { id: teamId, name: nonemptyString(teamData?.name) ?? config.teamName,
       key: nonemptyString(teamData?.key) ?? config.teamKey } };
@@ -133,7 +133,7 @@ export function normalizeLinearWebhookAutomationEvent(input: Readonly<{
   body: unknown;
   config: Pick<LinearAutomationSourceConfig, 'teamId' | 'teamName' | 'teamKey' | 'mentionHandle' | 'assigneeId'>;
   issue?: unknown;
-}>): LinearWebhookAutomationEvent | null {
+}>): LinearWebhookAutomationEvent | 'offTeam' | null {
   const body = record(input.body);
   const data = record(body?.data);
   const sourceActor = record(body?.actor);
@@ -147,17 +147,13 @@ export function normalizeLinearWebhookAutomationEvent(input: Readonly<{
   if (!Number.isFinite(occurredAt)) return null;
 
   const kind = readLinearWebhookTriggerKind(body, input.config);
-  if (kind === 'issueAssigned') {
-    const issue = readIssue(data, input.config);
-    return issue ? { kind: 'issueAssigned', issue, actor, occurredAt } : null;
-  }
-  if (kind === 'commentMentioned') {
-    const commentBody = nonemptyString(data.body);
-    if (!commentBody) return null;
-    const issue = readIssue(input.issue, input.config);
-    return issue && data.issueId === issue.id ? { kind: 'commentMentioned', issue, actor, commentBody, occurredAt } : null;
-  }
-  return null;
+  if (!kind) return null;
+  const issue = readIssue(kind === 'issueAssigned' ? data : input.issue, input.config);
+  if (!issue || (kind === 'commentMentioned' && data.issueId !== issue.id)) return null;
+  if (issue.team.id !== input.config.teamId) return 'offTeam';
+
+  const commentBody = kind === 'commentMentioned' ? nonemptyString(data.body) : null;
+  return { kind, issue, actor, occurredAt, ...(commentBody ? { commentBody } : {}) };
 }
 
 export const LINEAR_AUTOMATION_EVENT_REF = (kind: keyof typeof LINEAR_AUTOMATION_EVENT_IDS) => ({

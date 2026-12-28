@@ -9,6 +9,8 @@ import { LINEAR_AUTOMATION_EVENT_REF, LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION,
   normalizeLinearWebhookAutomationEvent, readLinearWebhookTriggerKind } from './automationEvents.js';
 
 const ignored = { kind: 'settled', disposition: 'ignored' } as const;
+// The SDK's observation builder must produce evidence or exit before admission.
+const offTeam = Symbol('offTeam');
 type JsonRecord = Readonly<Record<string, unknown>>;
 function record(value: unknown): JsonRecord | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : null;
@@ -64,6 +66,7 @@ export async function receiveLinearAutomationWebhook(raw: unknown,
           { signal: context.signal })) : undefined;
         const normalized = normalizeLinearWebhookAutomationEvent({ body, eventType: input.verified.eventType,
           config, issue });
+        if (normalized === 'offTeam') throw offTeam;
         if (!normalized) throw new Error('linear_webhook_payload_invalid');
         return { occurrenceId: input.delivery.providerDeliveryId, occurredAt: normalized.occurredAt,
           observationReceivedAt: input.delivery.receivedAtMs, observedDelta: 0,
@@ -76,6 +79,6 @@ export async function receiveLinearAutomationWebhook(raw: unknown,
       : outcome.admissions?.length ? { kind: 'settled', disposition: 'accepted' } : ignored;
   } catch (error) {
     if (context.signal.aborted) throw error;
-    return { kind: 'retry', code: 'linear_automation_unavailable' };
+    return error === offTeam ? ignored : { kind: 'retry', code: 'linear_automation_unavailable' };
   }
 }
