@@ -3081,6 +3081,8 @@ describe('DocumentShareSheet', () => {
             createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
         const scope = { serverId: host.serverId, accountId: 'owner' };
         const updatePreview = async () => {
+            host.document.header = { ...host.document.header, sourceVersion: 15, frozenAt: updatedAt };
+            host.documentVersion = 5;
             host.publicListError = 'public_share_forbidden';
             return { ok: true as const, result: { revision: { headerVersion: 5, bodyVersion: 5 },
                 frozen: { at: updatedAt, version: 15 } } };
@@ -3101,6 +3103,13 @@ describe('DocumentShareSheet', () => {
 
         expect(host.publicRequests.map(request => request.method)).toEqual(['GET', 'GET']);
         expect(modal.alert).not.toHaveBeenCalled();
+        expect(screen.getTextContent()).toContain(frozenLine(15, updatedAt));
+        expect(screen.findByTestId('session-public-link-retry-action')).not.toBeNull();
+
+        host.publicListError = null;
+        await screen.pressByTestIdAsync('session-public-link-retry-action');
+        await settle();
+        expect(screen.findByTestId('session-public-link-retry')).toBeNull();
         expect(screen.getTextContent()).toContain(frozenLine(15, updatedAt));
     });
 

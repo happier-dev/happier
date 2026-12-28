@@ -208,7 +208,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
                     // The served copy states its own facts. A Cloud link reports only Cloud's copy, which a refused
                     // update leaves behind the Home preview; an unstamped Home copy falls back to the Home list.
                     const listedFrozen = batch ? batch.find(({ artifactId }) => active.subject.id === artifactId)?.frozen : frozen;
-                    const served = !subject ? undefined : cloudHosted ? response.frozen : response.frozen ?? listedFrozen;
+                    const served = response.frozen ?? (cloudHosted ? undefined : listedFrozen);
                     const activeDesignLinks = batch && !cloudHosted && response.publicShares.length > 1
                         ? candidates.flatMap(({ artifactId }) => response.publicShares.filter(row => row.subject.kind === 'artifact' && row.subject.id === artifactId))
                         : undefined;
@@ -396,8 +396,11 @@ export function useDocumentPublicLinkController(input: Readonly<{
         facts?: Pick<PublicationFacts, 'publishedVersion' | 'frozen'>) => {
         const previous = publication.current;
         if (!isReadCurrent() || previous?.id !== shareId) return;
-        const recordFacts = () => {
-            setState(state => state.publication?.id === shareId ? { ...state, unsplashPhotoDelivery, ...facts } : state);
+        const recordFacts = (read?: Readonly<{ failure: unknown }> | null) => {
+            setState(state => state.publication?.id === shareId ? {
+                ...state, unsplashPhotoDelivery, ...facts,
+                ...(read ? { loading: false, error: true, failure: read.failure } : {}),
+            } : state);
         };
         if (cloudHosted) {
             recordFacts();
@@ -406,10 +409,10 @@ export function useDocumentPublicLinkController(input: Readonly<{
 
         // A successful Home freeze can outlive its share. Reconcile only the preview touched by Update.
         const reading = ++revision.current;
-        const response = await list({ artifactId: previous.subject.id }).catch(() => null);
+        const response = await list({ artifactId: previous.subject.id }).catch((failure: unknown) => ({ failure }));
         if (!isReadCurrent() || reading !== revision.current) return;
-        if (!response) {
-            recordFacts();
+        if (!response || 'failure' in response) {
+            recordFacts(response);
             return;
         }
         const current = response.publicShares.find(share => share.id === shareId);
