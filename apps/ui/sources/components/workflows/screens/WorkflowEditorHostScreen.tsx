@@ -5,6 +5,10 @@ import { useShallow } from 'zustand/react/shallow';
 import { useSessionSelector } from '@/sync/domains/state/storage';
 import { affectsSelectedWorkflowDefinition, ensureWorkflowLibraryDeletionObserver, shouldCheckWorkflowDefinitionRevisionOnPush } from '../library/workflowLibraryReads';
 import * as React from 'react';
+import {
+    createWorkflowAuthoredOccurrenceLocatorV1,
+    resolveWorkflowExecutionSeedTargetV1,
+} from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
 import { createWorkflowDefinitionRoute, createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -511,6 +515,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const debugRun = React.useMemo(() => debugRunSeed === null || debugOccurrence === null ? null
         : { runId: debugRunSeed.sourceRunId, fromOccurrencePath: debugOccurrence.fromOccurrencePath,
             sourceAttemptId: debugOccurrence.sourceAttemptId }, [debugOccurrence, debugRunSeed]);
+    const locateDebugOccurrence = React.useMemo(() => debugRunSeed === null ? null
+        : createWorkflowAuthoredOccurrenceLocatorV1(debugRunSeed.sourceStructure.definition, debugRunSeed.sourceStructure.frozenChildren),
+    [debugRunSeed]);
+    const debugReplayEligible = locateDebugOccurrence !== null && debugOccurrence !== null
+        && resolveWorkflowExecutionSeedTargetV1(locateDebugOccurrence, debugOccurrence.fromOccurrencePath, 'replay') !== undefined;
     const debugChildSource = debugOccurrence === debugRunSeed ? debugRunSeed?.childSourceRef : undefined;
     const rerunFromHere = useWorkflowRunNowController(accountLifetime, debugRunSeed === null ? undefined : `rerun:${debugRunSeed.sourceRunId}`);
 
@@ -3481,11 +3490,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                         : debugChildSource === undefined
                                             ? t('workflows.run.debugRun.failedAt', { step: debugRunSeed.stepLabel })
                                             : t('workflows.run.failedStepOnlySentence', { step: debugRunSeed.stepLabel })}
-                                    subtitle={debugBlockRemoved || debugRunSeed.testStep !== undefined ? undefined : t('workflows.run.debugRun.reuseNote')}
+                                    subtitle={!debugBlockRemoved && debugReplayEligible && debugRunSeed.testStep === undefined
+                                        ? t('workflows.run.debugRun.reuseNote') : undefined}
                                     subtitleLines={0}
                                     showChevron={false}
                                     rightElement={saved === null || debugRunSeed.testStep !== undefined
-                                        || (debugBlockRemoved && rerunFromHere.retainedRequest === null) ? undefined : (
+                                        || ((debugBlockRemoved || !debugReplayEligible) && rerunFromHere.retainedRequest === null) ? undefined : (
                                         <RoundButton testID="workflow-editor-debug-rerun" size="small"
                                             title={t('workflows.run.debugRun.rerunFromHere')}
                                             loading={rerunPending} disabled={rerunPending}

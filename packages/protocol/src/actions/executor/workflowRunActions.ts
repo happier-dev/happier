@@ -75,7 +75,8 @@ import { resolveWorkflowDefinitionRefV1, type WorkflowResolvedRepositoryDefiniti
 import { WorkflowRunAdmissionPreparationResultV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema, type WorkflowRunRecipientCensusResponseV1, type WorkflowRunExecutionAdmissionV1 } from '../../workflows/workflowRunKeyV1.js';
 import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, withWorkflowRunOwnerKeyOpenerV1, type WorkflowRunAccountEncryptionV1, type WorkflowRunEncryptionV1, type WorkflowRunOwnerKeyOpenerV1, type WorkflowRunReadEncryptionV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
-  resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1, resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
+  projectWorkflowSeedInvocationBindingV1, resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
+  resolveWorkflowRetainedConversationAttemptV1 } from '../../workflows/workflowInvocationStructureV1.js';
 import { readWorkflowStepResult, storeWorkflowCodeResult, storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
 import { decodeExecutionRunResultObservation, validateExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '../../execution/runs/resultContract.js';
 import { PluginJsonSchemaV2Schema } from '../../plugins/contributions/jsonSchema.js';
@@ -2044,7 +2045,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           facts.push({
             index: {
               ...index,
-              runId: seedAddress.seededFromRunId,
               parentRecordId: factIdByPath.get(pathKey(location.parent)) ?? index.parentRecordId,
             },
             progress: {
@@ -2421,8 +2421,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       // A reused answer must come from the same effective Role, including saved Role choices.
       if (occurrenceReplay && openedSeed && seededSource) {
         const { snapshot } = materialized;
-        const rows = new Map(openedSeed.facts.map(({ index, progress }) => [index.id, { index, progress: { ...progress,
-          kind: 'happier.workflow-progress.v1' as const, logicalInvocationRecordId: index.id } }]));
+        const rows = new Map(openedSeed.facts.map(fact =>
+          [fact.index.id, projectWorkflowSeedInvocationBindingV1(fact, openedSeed.seededFromRunId)]));
         for (const invocation of rows.values()) {
           if (invocation.progress.result === undefined) continue;
           const structure = await resolveWorkflowInvocationStructureV1({ definition: openedSeed.definition,

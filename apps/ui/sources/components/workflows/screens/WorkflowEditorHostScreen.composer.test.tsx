@@ -2359,6 +2359,7 @@ describe('editor workflow composer', () => {
         } satisfies WorkflowRunExecutionSeedV1;
         const debugRunSeedId = storeWorkflowDebugRunSeed({
             sourceRunId, sourceAttemptId: seed.sourceAttemptId, definitionId,
+            sourceStructure: { definition, frozenChildren: {} },
             fromOccurrencePath: occurrencePath, project, inputs: { branch: 'accepted-branch' }, executionTarget: { kind: 'session' }, stepLabel: 'Review input',
         });
         const { WorkflowRunGetResultV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');

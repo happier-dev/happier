@@ -6,7 +6,7 @@ import type { WorkflowInvocationPathV1, WorkflowRunInvocationIndexV1 } from '@ha
 import { readWorkflowValuePathV1, type WorkflowAuthoredProducerRef, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
-  resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
+  projectWorkflowSeedInvocationBindingV1, resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
   type WorkflowAuthoredOccurrencePositionV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowEngineSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
@@ -163,8 +163,7 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
   const sourceFacts = new Map(seed.source?.facts.map(fact => [fact.index.id, fact]));
   const readSourceInvocation = async (id: string): Promise<WorkflowInvocationBindingRowV1 | undefined> => {
     const fact = sourceFacts.get(id);
-    return fact ? { index: fact.index, progress: { ...fact.progress, kind: 'happier.workflow-progress.v1',
-      logicalInvocationRecordId: id } } : undefined;
+    return fact && seed.source ? projectWorkflowSeedInvocationBindingV1(fact, seed.source.seededFromRunId) : undefined;
   };
   const rowsByKey = new Map<string, WorkflowCoordinatorInvocation>();
   const rowsByPath = new Map<string, WorkflowCoordinatorInvocation>();
@@ -199,7 +198,7 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
       const { index, progress } = fact;
       if (index.lifecycle === 'superseded' || progress.invocationPath.blockId === rootPath.blockId) continue;
       const old = sourceOccurrences(progress.invocationPath);
-      if (!old || index.runId !== source.seededFromRunId || index.attempt !== progress.attempt) return invalidCut();
+      if (!old || index.attempt !== progress.attempt) return invalidCut();
       const position = positionOf(progress.invocationPath, old.order, sourceCut.order, sourceOccurrences);
       if (position !== 'before' && position !== 'enclosing') continue;
       const next = targetOccurrences(progress.invocationPath);

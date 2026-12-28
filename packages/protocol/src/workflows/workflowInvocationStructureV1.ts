@@ -21,6 +21,17 @@ export type WorkflowInvocationBindingRowV1 = Readonly<{
   index: WorkflowRunInvocationIndexV1;
   progress: WorkflowProgressEnvelopeV1;
 }>;
+/** A seed's parent links describe its source Run's structure. The stored index keeps the physical producer. */
+export function projectWorkflowSeedInvocationBindingV1(
+  fact: NonNullable<WorkflowRunExecutionSeedV1['source']>['facts'][number],
+  seededFromRunId: string,
+): WorkflowInvocationBindingRowV1 {
+  return {
+    index: { ...fact.index, runId: seededFromRunId },
+    progress: { ...fact.progress, kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: fact.index.id },
+  };
+}
+
 export type WorkflowInvocationBindingParamsV1 = Readonly<{
   definition: WorkflowDefinitionV1;
   frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;

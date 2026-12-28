@@ -8162,7 +8162,7 @@ definition:
       result: progress.result,
     }))).toEqual(expect.arrayContaining([
       { runId: replayBId, parentRecordId: null, blockId: '$root', result: undefined },
-      { runId: replayBId, parentRecordId: rootBIndex.id, blockId: prepare!.id, result: 'prepare-from-A' },
+      { runId, parentRecordId: rootBIndex.id, blockId: prepare!.id, result: 'prepare-from-A' },
       { runId: replayBId, parentRecordId: rootBIndex.id, blockId: evaluate!.id, result: 'evaluate-from-B' },
       { runId: replayBId, parentRecordId: rootBIndex.id, blockId: report!.id, result: undefined },
     ]));

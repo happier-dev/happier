@@ -2393,6 +2393,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             id: summary.sourceArtifactId,
             debugRunSeedId: storeWorkflowDebugRunSeed({
                 sourceRunId: summary.id, definitionId: summary.sourceArtifactId,
+                sourceStructure: {
+                    definition: detail?.authoredDefinition ?? visibleDefinition,
+                    frozenChildren: visibleAcceptedContext.frozenChildren,
+                },
                 fromOccurrencePath: progress.invocationPath, sourceAttemptId: invocationId,
                 stepLabel: childContext ? workflowBlockReferenceLabel(childContext.block) : progress.invocationPath.blockId,
                 ...(childContext?.sourceRef ? { childSourceRef: childContext.sourceRef } : {}),
@@ -2403,7 +2407,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
             }, exactServerId ? accountLifetime : undefined),
             ...(exactServerId ? { serverId: exactServerId } : {}),
         } } as const;
-    }, [accountLifetime, canOpenDebugEditor, contentIdentity, exactServerId, isContentIdentityCurrent, summary, visibleAcceptedContext, visibleDefinition, visibleTestStep]);
+    }, [accountLifetime, canOpenDebugEditor, contentIdentity, detail?.authoredDefinition, exactServerId, isContentIdentityCurrent, summary, visibleAcceptedContext, visibleDefinition, visibleTestStep]);
     const debugInEditor = React.useCallback(() => {
         if (selectedInvocationId === null || debugProgress === null) return;
         const href = debugEditorHref(selectedInvocationId, debugProgress);

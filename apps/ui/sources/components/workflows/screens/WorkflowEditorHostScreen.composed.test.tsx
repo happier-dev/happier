@@ -8951,9 +8951,12 @@ it('takes an authored Group and Always step through Run admission into Debug', a
     expect(admitted.run.id).toBe(runId);
     await screen.unmount();
 
+    const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { definition: acceptedDefinition } = await getWorkflowDefinition({ definitionId });
     const fromOccurrencePath = { blockId: cleanupId, scope: [] };
     const debugRunSeedId = storeWorkflowDebugRunSeed({
         sourceRunId: runId, sourceAttemptId: 'cleanup-attempt', definitionId, fromOccurrencePath,
+        sourceStructure: { definition: acceptedDefinition, frozenChildren: {} },
         stepLabel: 'Record the result', project, inputs: {}, executionTarget: { kind: 'session' },
     });
     const debug = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId, debugRunSeedId }} />);
@@ -8975,9 +8978,53 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
         const { storeWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
         return storeWorkflowDebugRunSeed({ sourceRunId: 'source-run', definitionId: SAVED_TRIGGER_WORKFLOW_ID,
             fromOccurrencePath: occurrence, sourceAttemptId: 'source-attempt', stepLabel: 'Analyze',
+            sourceStructure: { definition: createWorkflowDefinitionFixture(), frozenChildren: {} },
             inputs: { topic: 'Release notes' }, project: { machineId: 'machine-1', directory: '/repo' },
             executionTarget: { kind: 'session' } as never });
     };
+
+    it.each(['analyze', 'explain'] as const)('offers Debug replay only from the eligible failed occurrence (%s)', async (blockId) => {
+        await prepareRunAdmissionFixture();
+        setEditorMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);
+        const original = createWorkflowDefinitionFixture({ defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        } });
+        const main = original.blocks[0]!;
+        if (main.kind !== 'step') throw new Error('Expected the authored step');
+        const definition = { ...original, blocks: [{ ...main, onFailure: {
+            then: 'stop' as const, steps: [{ ...main, id: 'explain' }],
+        } }] };
+        definitionActions.get.mockImplementation(async ({ definitionId }) => ({
+            definitionId, definition, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
+            metadata: { title: 'Workflow with a failure handler' },
+        }));
+        const { storeWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
+        const seed = {
+            sourceRunId: 'source-run', definitionId: SAVED_TRIGGER_WORKFLOW_ID,
+            fromOccurrencePath: { blockId, scope: [] }, sourceAttemptId: `${blockId}-attempt`, stepLabel: blockId,
+            inputs: {}, project: { machineId: 'machine-1', directory: '/repo' }, executionTarget: { kind: 'session' as const },
+            sourceStructure: { definition, frozenChildren: {} },
+        };
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
+            definitionId: SAVED_TRIGGER_WORKFLOW_ID, debugRunSeedId: storeWorkflowDebugRunSeed(seed) }} />);
+        try {
+            await vi.waitFor(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+            expect(screen.findByTestId('workflow-editor-debug-run-notice')).not.toBeNull();
+            if (blockId === 'explain') {
+                expect(screen.findByTestId('workflow-editor-debug-rerun')).toBeNull();
+                expect(runStartSpy).not.toHaveBeenCalled();
+            } else {
+                await screen.pressByTestIdAsync('workflow-editor-debug-rerun');
+                await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledOnce());
+                expect(runStartSpy.mock.calls[0]![0].source).toMatchObject({
+                    replay: { intent: 'from_occurrence', runId: 'source-run', fromOccurrencePath: seed.fromOccurrencePath,
+                        sourceAttemptId: 'analyze-attempt' },
+                });
+            }
+        } finally {
+            await screen.unmount();
+        }
+    });
 
     it('opens the read-only attempt from Debug when its step has been removed', async () => {
         await prepareRunAdmissionFixture();
@@ -9012,6 +9059,16 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
         const debugRunSeedId = storeWorkflowDebugRunSeed({
             sourceRunId: runId, definitionId: SAVED_TRIGGER_WORKFLOW_ID,
             fromOccurrencePath, sourceAttemptId, stepLabel: 'Child review', childSourceRef,
+            sourceStructure: {
+                definition: createWorkflowDefinitionFixture({ blocks: [
+                    ...createWorkflowDefinitionFixture().blocks,
+                    { kind: 'workflow', id: 'child-call', workflowRef: childSourceRef, input: {} },
+                ] }),
+                frozenChildren: { [childSourceRef]: createWorkflowDefinitionFixture({ blocks: [{
+                    kind: 'loop', id: 'review-each', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+                    body: createWorkflowDefinitionFixture().blocks,
+                }] }) },
+            },
             inputs: {}, project: { machineId: 'machine-1', directory: '/repo' }, executionTarget: { kind: 'session' },
         });
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',

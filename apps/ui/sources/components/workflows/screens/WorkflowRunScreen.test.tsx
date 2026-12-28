@@ -2356,6 +2356,8 @@ describe('WorkflowRunScreen', () => {
             const seedId = requireDefined(route?.params?.debugRunSeedId, 'Debug must open the saved Workflow with its Run seed');
             expect(readWorkflowDebugRunSeed(seedId, storeState.state.profileScope)).toMatchObject({
                 fromOccurrencePath, sourceAttemptId: failed.id, stepLabel: 'Child review', childSourceRef: workflowRef,
+                sourceStructure: { definition: admitted.snapshot.authoredDefinition,
+                    frozenChildren: { [workflowRef]: child } },
             });
         } finally {
             await screen.unmount();

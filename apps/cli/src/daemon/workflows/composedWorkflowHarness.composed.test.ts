@@ -5471,6 +5471,87 @@ it.each([
   }
 });
 
+it.each(['A', 'B'] as const)('opens the actual Run %s producer after two edited occurrence replays', async (producerRun) => {
+  const directory = await projectDirectory();
+  const sourceArtifactId = 'def-1';
+  const stores = new Map<string, WorkflowRunStorageTestkit>();
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  const resultReference = { kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] } as const;
+  const makeDefinition = (first: string, second: string, handler = 'explain'): WorkflowDefinitionV1 => ({
+    version: 1, inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [
+      step('first', { document: { text: first, references: [], attachments: [] } }),
+      step('second', { document: { text: second, references: [], attachments: [] }, input: [{ ...resultReference }],
+        onFailure: { then: 'stop', steps: [step('explain', { document: { text: handler, references: [], attachments: [] } })] } }),
+    ],
+    finalOutput: { ...resultReference },
+  });
+  const definition = makeDefinition('first', 'second');
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: (operation, options) => stores.get(operation.runId)!.execute(operation, options) },
+    definitions: { get: async () => ({ definitionId: sourceArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+      definition, metadata: { title: 'Workflow for repeated replay' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true,
+    definitions: unexpectedWorkflowDefinitions(), runs: owner });
+  const run = async (definition: WorkflowDefinitionV1, sessionInput: ReturnType<typeof sessionInputBoundary>,
+    prior?: WorkflowRunStorageTestkit, cut?: string) => {
+    const runId = randomUUID();
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+    stores.set(runId, storage);
+    const attempt = prior && cut ? rowFor(prior, cut)! : undefined;
+    if (attempt) expect(attempt.lifecycle).toBe(cut === 'first' ? 'completed' : 'failed');
+    const admitted = await actions({
+      actionId: 'workflow.run.start',
+      input: { runId, source: { kind: 'inline', sourceArtifactId, definition,
+        ...(prior && attempt ? { replay: { intent: 'from_occurrence', runId: prior.run().id, sourceAttemptId: attempt.id,
+          fromOccurrencePath: openRowProgress(prior, attempt).invocationPath } } : {}) } },
+      context,
+    });
+    expect(admitted).toMatchObject({ admission: 'created' });
+    const result = await workflowDaemonProcess({ storage, sessionInput, directory })({
+      runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()!,
+    });
+    return { storage, result, prompts: sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)) };
+  };
+
+  const a = await run(definition, sessionInputBoundary({ second: 'failed', explain: 'failed' }));
+  expect(a.result.state).toBe('failed');
+  expect(a.prompts).toEqual(['first', 'second', 'explain']);
+  expect(rowFor(a.storage, 'second')?.lifecycle).toBe('failed');
+  expect(rowFor(a.storage, 'explain')?.lifecycle).toBe('failed');
+  if (producerRun === 'A') {
+    const handler = await run(makeDefinition('first', 'second', 'edited handler'), sessionInputBoundary(), a.storage, 'explain');
+    expect(handler.result).toMatchObject({ state: 'failed', reason: 'workflow_seed_cut_invalid' });
+    expect(handler.prompts).toEqual([]);
+  }
+  const b = await run(makeDefinition(producerRun === 'A' ? 'first' : 'edited first', 'edited second'),
+    sessionInputBoundary({ 'edited second': 'failed' }), a.storage, producerRun === 'A' ? 'second' : 'first');
+  expect(b.result.state).toBe('failed');
+  expect(b.prompts).toEqual(producerRun === 'A' ? ['edited second', 'explain'] : ['edited first', 'edited second', 'explain']);
+  const inputs = sessionInputBoundary();
+  const c = await run(makeDefinition(producerRun === 'A' ? 'first' : 'edited first', 'final second'), inputs, b.storage, 'second');
+  expect(c.result.state).toBe('succeeded');
+  expect(c.prompts).toEqual(['final second']);
+  const answer = producerRun === 'A' ? 'first' : 'edited first';
+  expect(inputs.enqueue.mock.calls[0]?.[0].text).toContain(answer);
+  const result = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(
+    await actions({ actionId: 'workflow.run.get', input: { runId: c.storage.run().id }, context }));
+  expect(result).toMatchObject({ result: answer, replay: { sourceRunId: b.storage.run().id } });
+  const source = result.finalOutputSource!;
+  const opened = await actions({ actionId: 'workflow.run.invocations.get',
+    input: { runId: source.runId, invocationId: source.recordId }, context });
+  const producer = producerRun === 'A' ? a.storage : b.storage;
+  expect(opened).toMatchObject({ invocation: {
+    index: { runId: producer.run().id, id: rowFor(producer, 'first')!.id }, progress: { result: answer },
+  } });
+});
+
 it('preserves the typed reason from a mixed Parallel result across occurrence replays', async () => {
   const directory = await projectDirectory();
   const sourceArtifactId = 'def-1';
