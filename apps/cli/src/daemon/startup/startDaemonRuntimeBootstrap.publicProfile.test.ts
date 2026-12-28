@@ -28,6 +28,34 @@ describe('native public-profile bootstrap composition', () => {
     vi.useRealTimers();
   });
 
+  it('does not request Account settings on restricted startup or reconnect', async () => {
+    const lifetime = new AbortController();
+    const claims = {
+      sub: 'restricted-account', sid: 'restricted-sign-in',
+      restrictedMachine: { v: 1, homeId: 'srv_fixture', machineId: 'installed-machine', installationId: 'installation' },
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+    };
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.fixture`, encryption: null };
+    const startupReads: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async (input) => {
+      startupReads.push(new URL(String(input)).pathname);
+      throw new axios.AxiosError('Forbidden', 'ERR_BAD_REQUEST', undefined, undefined, {
+        status: 403, statusText: 'Forbidden', data: {}, headers: {}, config: { headers: new axios.AxiosHeaders() },
+      });
+    });
+    const logger = { debug() {} };
+    try {
+      const startup = warmDaemonAccountCatalogs({ credentials, logger, signal: lifetime.signal });
+      await expect(startup.catalogsReady).rejects.toThrow('Account settings warmup is unavailable');
+      resetAccountSettingsRefreshBackoff();
+      await expect(warmActiveAccountSettingsSnapshotBestEffort({ credentials, logger, notificationChannels: 'background' }))
+        .resolves.toBe(false);
+      expect(startupReads).toEqual([]);
+    } finally {
+      lifetime.abort();
+    }
+  });
+
   it.each(['quotas off', 'online startup', 'offline startup'] as const)('starts native Account refresh and retires its loop (%s)', async scenario => {
     const quotasEnabled = scenario !== 'quotas off';
     const startsOffline = scenario === 'offline startup';
