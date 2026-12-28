@@ -11359,6 +11359,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.window.loaded": "{count} 件読み込み済み",
   "plugins.triage.surface.window.more": "{names} にはさらにある可能性があります",
   "plugins.triage.surface.window.reading": "ソースを読み込んでいます…",
+  "plugins.triage.surface.window.sortFallback": "日付順に並べ替えられないため、{names} の項目は通常の順序で表示されます。",
   "plugins.triage.tasks.activity": "アクティビティ",
   "plugins.triage.tasks.agents": "エージェント",
   "plugins.triage.tasks.assignees.afterCreate": "タスクの作成後に担当者を割り当ててください",
