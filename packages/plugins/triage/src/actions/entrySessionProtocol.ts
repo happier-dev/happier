@@ -608,12 +608,19 @@ export type TriageStartPullRequestReviewResultV1 = ReturnType<
     typeof TriageStartPullRequestReviewResultV1Schema.parse
 >;
 
+const triageEntrySessionDeliveryFailure = defineProtocolObject({
+    diagnostic: TriageNewSessionFailureV1Schema,
+    failureCause: ActionFailureCauseV1ProtocolSchema.optional(),
+}, { policy: 'closed' });
+export type TriageEntrySessionDeliveryFailureV1 = ReturnType<typeof triageEntrySessionDeliveryFailure.parse>;
+
 // The large outcomes have named types, so declaration output refers to them instead of repeating the send result in each.
 const startEntrySessionOpenedMembers = {
     v: defineProtocolLiteral(1),
     type: defineProtocolLiteral('opened'),
     linkTag: triageIdentifier.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
+    deliveryFailure: triageEntrySessionDeliveryFailure.optional(),
     deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
     sessionId: SessionIdSchema,
     disposition: TriageEntrySessionDispositionV1Schema,
@@ -633,6 +640,7 @@ const startEntrySessionLinkedMembers = {
     type: defineProtocolLiteral('linked'),
     linkTag: triageIdentifier.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
+    deliveryFailure: triageEntrySessionDeliveryFailure.optional(),
     deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
     sessionId: SessionIdSchema,
     disposition: TriageEntrySessionDispositionV1Schema,
@@ -672,6 +680,7 @@ const startEntrySessionOpenPendingMembers = {
     linkTag: triageIdentifier.optional(),
     failure: TriageNewSessionFailureV1Schema.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
+    deliveryFailure: triageEntrySessionDeliveryFailure.optional(),
     deliveryResult: SessionMessageSendResultV1ProtocolSchema.optional(),
     sessionId: SessionIdSchema,
     disposition: TriageEntrySessionDispositionV1Schema,

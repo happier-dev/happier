@@ -162,6 +162,7 @@ function projectStartResult(
     const deliveryResult = result.deliveryResult === undefined ? {} : {
         deliveryResult: SessionMessageSendResultV1ProtocolSchema.parse(result.deliveryResult),
     };
+    const deliveryFailure = result.deliveryFailure === undefined ? {} : { deliveryFailure: result.deliveryFailure };
     const sessionAddress = input.delivery?.returnResult === true && 'sessionId' in result && input.destination.kind === 'new'
         ? { sessionAddress: { serverId: input.destination.spawn.executionTarget.serverId, sessionId: result.sessionId } } : {};
     const linkReceipt = result.linkTag === undefined ? {} : { linkTag: result.linkTag };
@@ -174,7 +175,7 @@ function projectStartResult(
             return {
                 v: 1,
                 type: result.type,
-                ...deliveryResult, ...sessionAddress, ...linkReceipt,
+                ...deliveryResult, ...deliveryFailure, ...sessionAddress, ...linkReceipt,
                 sessionId: result.sessionId,
                 disposition: result.disposition,
                 // The Message-send owner's verdict on the structured delivery,
@@ -191,7 +192,7 @@ function projectStartResult(
                 v: 1,
                 type: result.type,
                 ...(result.failure === undefined ? {} : { failure: result.failure }),
-                ...deliveryResult, ...sessionAddress, ...linkReceipt,
+                ...deliveryResult, ...deliveryFailure, ...sessionAddress, ...linkReceipt,
                 sessionId: result.sessionId,
                 disposition: result.disposition,
                 delivery: result.delivery,
@@ -206,7 +207,7 @@ function projectStartResult(
             return {
                 v: 1,
                 type: 'linked',
-                ...deliveryResult, ...sessionAddress, ...linkReceipt,
+                ...deliveryResult, ...deliveryFailure, ...sessionAddress, ...linkReceipt,
                 sessionId: result.sessionId,
                 disposition: result.disposition,
                 delivery: result.delivery,

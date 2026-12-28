@@ -356,9 +356,18 @@ export function describeTriageEntrySessionPhaseV1(
       switch (phase.result.delivery) {
         case 'rejected':
         case 'failed':
-        case 'cancelled':
-          return notice('warning', 'plugins.triage.surface.session.deliveryFailed',
-            'The session opened, but this action\u2019s prompt could not be placed in it.');
+        case 'cancelled': {
+          const refusal = phase.result.deliveryFailure;
+          const described = notice('warning', 'plugins.triage.surface.session.deliveryFailed',
+            'The session opened, but this action\u2019s prompt could not be placed in it.', refusal?.diagnostic);
+          const failureCode = refusal?.diagnostic.codes[0];
+          if (failureCode === undefined) return described;
+          return Object.freeze({ ...described, failureCode,
+            ...(refusal?.failureCause === undefined ? {} : {
+              failureDetails: defineProtocolJsonValue().parse({ failureCause: refusal.failureCause }),
+            }),
+          });
+        }
         case 'outcomeUnknown':
           return notice('warning', 'plugins.triage.surface.session.deliveryUnknown',
             'The session opened, but Happier could not confirm whether this action\u2019s prompt was sent. Pressing again resends the same one rather than a second.');

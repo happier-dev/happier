@@ -1,5 +1,7 @@
 import { ReviewStartInputSchema, reviewReviewerIdsForStartV1, reviewReviewersForEngineIdsV1 } from '@happier-dev/plugin-sdk/reviews';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ActionsSettingsV1Schema, createActionExecutor } from '@happier-dev/protocol/actions';
+import { createActionExecutorBoundaryFixture } from '../../../../tests/src/testkit/actionExecutorBoundary.js';
 import { fanoutStarts } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -831,6 +833,52 @@ describe('the Session-start Action a mounted header can actually press', () => {
             START_INPUT_BASE.entryRef,
             testkitEntryRef({ entryId: '18' }),
         ]);
+    });
+
+    it.each(['disabled', 'lost reply'] as const)('opens the created Session once when Send is reported as %s', async mode => {
+        const { collections } = createTestkitCorpusCollections();
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess()] });
+        const admission = createActionExecutor(createActionExecutorBoundaryFixture({
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({
+                v: 1, actions: { 'session.message.send': { disabledSurfaces: ['plugin'] } },
+            }),
+        }));
+        const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
+        const executeFixture = invoker.execute as (id: unknown, value: unknown) => Promise<unknown>;
+        let policyResult: Awaited<ReturnType<typeof admission.execute>> | undefined;
+        const context = await createContext(collections, invoker, async (id, value) => {
+            if (id !== 'session.message.send') return executeFixture(id, value);
+            if (mode === 'lost reply') throw new TypeError('connection lost while waiting for Send');
+            const refusal = policyResult = await admission.execute(id, value, {
+                surface: 'plugin', authority: 'account_automation',
+                actionCaller: { kind: 'plugin', pluginId: PLUGIN_MANIFEST.id },
+            });
+            if (refusal.ok) throw new Error('Disabled Send passed admission');
+            throw new PluginError({ code: refusal.errorCode,
+                ...(refusal.effectAttempted === undefined ? {} : { effectAttempted: refusal.effectAttempted }),
+                ...(refusal.failureCause === undefined ? {} : { failureCause: refusal.failureCause }),
+            });
+        });
+        const result = TriageStartEntrySessionResultV1Schema.parse(await handler({
+            ...START_INPUT_BASE,
+            workspaceMode: 'reference_only',
+            destination: NEW_DESTINATION,
+            delivery: { kind: 'send', text: 'Work on this entry.', attachments: [], idempotencyKey: 'send-key' },
+        }, context).finally(() => {
+            if (mode === 'disabled') expect(policyResult).toMatchObject({
+                ok: false, errorCode: 'action_disabled', effectAttempted: false,
+                failureCause: { phase: 'action.policy', errorCode: 'action_disabled', nativeErrorReason: 'disabled_by_settings' },
+            });
+        }));
+        expect(invoker.calls.map(call => call.actionId)).toEqual(['session.spawn_new', 'session.open']);
+        expect(result).toMatchObject({ type: 'opened', sessionId: 'session-a',
+            delivery: mode === 'disabled' ? 'rejected' : 'outcomeUnknown' });
+        const notice = describeTriageEntrySessionPhaseV1({ kind: 'settled', result });
+        expect(notice).toMatchObject(mode === 'disabled'
+            ? { labelKey: 'plugins.triage.surface.session.deliveryFailed', failure: { codes: ['action_disabled'] },
+                failureDetails: { failureCause: { phase: 'action.policy', errorCode: 'action_disabled',
+                    nativeErrorReason: 'disabled_by_settings' } } }
+            : { labelKey: 'plugins.triage.surface.session.deliveryUnknown' });
     });
 
     it('hands on the approval that creating the Session waits for', async () => {

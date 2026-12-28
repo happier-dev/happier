@@ -3,11 +3,11 @@ import type {
     PluginActionInputById,
     PluginActionResultById,
 } from '@happier-dev/plugin-sdk/actions';
-import { ActionFailureCauseV1Schema } from '@happier-dev/plugin-sdk/errors';
-import { completeSessionInputLifecycleV1, runSessionInputDestinationV1, spawnSessionInputDestinationV1, projectSessionInputSpawnFailureV1,
+import { ActionFailureCauseV1Schema, isPluginError } from '@happier-dev/plugin-sdk/errors';
+import { completeSessionInputLifecycleV1, runSessionInputDestinationV1, spawnSessionInputDestinationV1, projectSessionInputLifecycleFailureV1, projectSessionInputSpawnFailureV1,
     SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionInputV2, type SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
-import type { TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
+import type { TriageEntrySessionDeliveryFailureV1, TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
 import type { TriageSessionDeliveryFailureDetailV1 } from '../actions/configuredActionRunProtocol.js';
 import type { TriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 
@@ -225,7 +225,11 @@ export type TriageEntrySessionStartResultV1 = (
         retryable: boolean;
     }>
     | Readonly<{ type: 'rejected'; reason: TriageEntrySessionRejectionReasonV1 }>
-) & Readonly<{ deliveryResult?: PluginActionResultById['session.message.send']; linkTag?: string }>;
+) & Readonly<{
+    deliveryResult?: PluginActionResultById['session.message.send'];
+    deliveryFailure?: TriageEntrySessionDeliveryFailureV1;
+    linkTag?: string;
+}>;
 
 export type TriageEntrySessionDepsV1 = Readonly<{
     /** The composed source/corpus relationship owner supplied by the invocation. */
@@ -401,7 +405,8 @@ async function deliverThenOpen(
     linkTag?: string,
 ): Promise<TriageEntrySessionStartResultV1> {
     const requested = input.delivery;
-    return completeSessionInputLifecycleV1({
+    let deliveryFailure: TriageEntrySessionDeliveryFailureV1 | undefined;
+    const result = await completeSessionInputLifecycleV1({
         context: { sessionId: input.sessionId, disposition: input.disposition, workspace: input.workspace,
             ...(linkTag === undefined ? {} : { linkTag }) },
         ...(input.settledDelivery === undefined ? {} : { settledDelivery: input.settledDelivery }),
@@ -416,6 +421,13 @@ async function deliverThenOpen(
                 onResult: (result) => { if (requested.returnResult === true) deliveryResult = result; },
                 ...(deps.onDeliveryFailure === undefined ? {} : { onFailure: deps.onDeliveryFailure }),
                 ...(deps.signal ? { signal: deps.signal } : {}),
+            }).catch((error: unknown) => {
+                // Receipt-requesting handoffs retain recovery at their own boundary.
+                if (requested.returnResult === true || !isPluginError(error) || error.data.effectAttempted !== false) throw error;
+                const diagnostic = projectSessionInputLifecycleFailureV1(error);
+                if (diagnostic === undefined) throw error;
+                deliveryFailure = { diagnostic, ...(error.data.failureCause === undefined ? {} : { failureCause: error.data.failureCause }) };
+                return 'rejected' as const;
             });
             return { delivery, ...(deliveryResult === undefined ? {} : { deliveryResult }) };
         } }),
@@ -424,6 +436,7 @@ async function deliverThenOpen(
             ...(deps.signal ? { signal: deps.signal } : {}),
         }),
     });
+    return { ...result, ...(deliveryFailure === undefined ? {} : { deliveryFailure }) };
 }
 
 /**
