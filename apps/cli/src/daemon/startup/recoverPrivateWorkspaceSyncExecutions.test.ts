@@ -30,6 +30,8 @@ async function fixture() {
   const rowsByBearer = new Map<string, unknown[]>();
   const accountsByBearer = new Map<string, string>();
   const useAccounts = new Set<string>();
+  const targetOwners = new Map<string, string>();
+  accountsByBearer.set('Bearer custodian-token', 'custodian');
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const accountId = accountsByBearer.get(String(config?.headers?.Authorization));
     if (!accountId) throw new Error('Unknown requester bearer');
@@ -37,6 +39,13 @@ async function fixture() {
     if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+    const targetOwner = targetOwners.get(new URL(url).pathname.split('/').at(-1)!);
+    if (targetOwner) return { status: 200, data: { machine: {
+      id: new URL(url).pathname.split('/').at(-1), active: true, kind: 'persistent', managedMachineRef: null,
+      installationId: 'target-installation', revokedAt: null, replacedByMachineId: null,
+      access: { custodian: { accountId: targetOwner, displayName: 'Machine owner' },
+        role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    } } };
     if (url.endsWith('/v1/machines/machine')) return { status: 200, data: { machine: {
       id: 'machine', metadata: 'opaque', metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
       installationId: 'installation', revokedAt: null, replacedByMachineId: null,
@@ -67,13 +76,13 @@ async function fixture() {
     isHomeCurrent: () => true, readInstallation: () => ({ installationId: 'installation', privateKey: new Uint8Array(64) }),
     readAgentIsolation: () => agentIsolation };
   const add = async (accountId: string, relationshipId: string, sourceAdmission?: WorkspaceSyncSourceStandingAdmission,
-    storesRows = false) => {
+    storesRows = false, targetMachineId = 'target-machine') => {
     const credentials = { token: `requester-${accountId}`, encryption: null };
     const bearer = `Bearer ${credentials.token}`;
     accountsByBearer.set(bearer, accountId);
     const attribution = { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' };
     const refs = ['source', 'target'].map(role => ({ id: `${relationshipId}-${role}`, serverId: 'home',
-      machineId: role === 'source' ? 'machine' : 'target-machine', rootPath: `/${accountId}/${role}`, createdAtMs: 1 }));
+      machineId: role === 'source' ? 'machine' : targetMachineId, rootPath: `/${accountId}/${role}`, createdAtMs: 1 }));
     const relationship = WorkspaceSyncRelationshipV1Schema.parse({ v: 1, relationshipId, controllerMachineId: 'machine',
       alphaWorkspaceRefId: refs[0]!.id, betaWorkspaceRefId: refs[1]!.id, mode: 'keep_synced',
       contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
@@ -97,10 +106,26 @@ async function fixture() {
   const waitingLinks = new Set<string>();
   const recover = (relationshipId?: string, signal?: AbortSignal) => recoverPrivateWorkspaceSyncExecutions({ happyHomeDir,
     localProfileId: 'home', serverId: 'home', serverHttpBaseUrl: 'https://sync-home.test',
+    installedAccount: { id: 'custodian', credentials: { token: 'custodian-token', encryption: null } },
     boundary: { ...boundary, ...(signal ? { signal } : {}) }, adapter,
     readProjectRows: readProjectAccountRows, waitingLinks, ...(relationshipId ? { relationshipId } : {}) });
-  return { happyHomeDir, waitingLinks, add, recover, adapter, httpReads, useAccounts, setAgentIsolation: (next: typeof agentIsolation) => { agentIsolation = next; } };
+  return { happyHomeDir, waitingLinks, add, recover, adapter, httpReads, useAccounts, targetOwners, setAgentIsolation: (next: typeof agentIsolation) => { agentIsolation = next; } };
 }
+
+it('leaves a finite Project Open link between the installed Account’s own machines to the ordinary owner on restart', async () => {
+  const f = await fixture();
+  f.targetOwners.set('own-machine', 'custodian');
+  f.targetOwners.set('member-machine', 'team-member');
+  await f.add('custodian', 'own-open-link', undefined, false, 'own-machine');
+  await f.add('custodian', 'team-open-link', undefined, false, 'member-machine');
+  f.waitingLinks.add('own-open-link');
+
+  expect(await f.recover('own-open-link')).toBe(false);
+  expect(f.adapter.resolvePrivateExecution?.({ relationshipId: 'own-open-link' })).toBeNull();
+  expect(f.waitingLinks.has('own-open-link')).toBe(false);
+  expect(await f.recover('team-open-link')).toBe(true);
+  expect(f.adapter.resolvePrivateExecution?.({ relationshipId: 'team-open-link' })?.execution.credentials.token).toBe('requester-custodian');
+});
 
 it('recovers a shared Source under its exact Use admission and refuses a changed link or a Manage downgrade', async () => {
   const f = await fixture();

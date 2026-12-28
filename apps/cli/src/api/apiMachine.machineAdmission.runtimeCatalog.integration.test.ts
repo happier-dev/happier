@@ -30,7 +30,7 @@ import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { createPlainSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionHandoffStartRequestSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { clearCredentials, writeCredentialsDataKey } from '@/persistence';
 import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
@@ -549,6 +549,7 @@ describe('ApiMachineClient machine admission transport', () => {
     let sourceHandlerEntered = false;
     const sourceDiagnostics: Array<{ message: string; method?: string; error?: string; outcomeCode?: string; admissionPredicate?: string }> = [];
     const forbiddenParentReads: string[] = [];
+    let sourceRestarting = false;
     let custodianProjectRowMutationRequests = 0;
     let signedProjectOrganizationWrites = 0;
     const custodianMutationDiagnostics: Array<{ path: string; sourcePacketReceived: boolean; signedRequester: boolean;
@@ -598,6 +599,7 @@ describe('ApiMachineClient machine admission transport', () => {
             username: 'coder', happyCliVersion: 'test', happyHomeDir: '/home/coder/.happier' };
           const { sealOwnResourceDataKey } = await import('@/api/encryption/resourceDataKey');
           return { status: 200, data: { machine: { id: 'target-child', active: true, installationId: targetIdentity.installationId,
+            revokedAt: null, replacedByMachineId: null,
             access: { custodian: { accountId: targetCustodian, displayName: 'Target owner' },
               role: copyToOwnComputer ? 'manage' : 'use', resourceMode: copyToOwnComputer ? 'e2ee' : 'plain', accessState: 'ready' },
             dataEncryptionKey: copyToOwnComputer && actorCredentials.encryption
@@ -605,6 +607,14 @@ describe('ApiMachineClient machine admission transport', () => {
             metadataVersion: 1, daemonStateVersion: 0, daemonState: null,
             metadata: copyToOwnComputer ? targetMachineCodec.encodeStored(metadata)
               : encodePlainMachineStoredContent(metadata) } } };
+        }
+        if (sourceRestarting && url.endsWith('/machines/source-parent')
+          && [actorCredentials.token, sourceGuestCredentials.token].some(token => http.get('Authorization') === `Bearer ${token}`)) {
+          return { status: 200, data: { machine: { id: 'source-parent', active: true,
+            installationId: parentIdentity.installationId, revokedAt: null, replacedByMachineId: null,
+            metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+            access: { custodian: { accountId: 'project-owner', displayName: 'Project owner' },
+              role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } } } };
         }
         if (url.endsWith('/machines/source-parent') && (http.has(headers.EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)
           || [actorCredentials.token, guestCredentials.token, sourceGuestCredentials.token].some(token => http.get('Authorization') === `Bearer ${token}`))) {
@@ -1096,6 +1106,22 @@ describe('ApiMachineClient machine admission transport', () => {
     }
     expect(forbiddenParentReads).toEqual([]);
     expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+
+    if (cliOpen) {
+      const relationshipId = root.binding.workspaceSyncAdmission!.relationshipId;
+      expect(fixture.parent.handoffAdapter.resolvePrivateExecution?.({ relationshipId })).not.toBeNull();
+      sourceRestarting = true;
+      await targetTransport!.withInstalledMachine(fixture.sourceRef.machineId, async () => {
+        await fixture.restartSourceParent();
+        await fixture.settleProjects(fixture.sourceRef.machineId);
+        await writeFile(join(fixture.sourcePath, 'payload.txt'), 'edited after restart');
+        await fixture.parentManagedWorkspaceSync.flush(relationshipId);
+        expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('edited after restart');
+        expect((await fixture.parentManagedWorkspaceSync.listRelationships({})).relationships).toContainEqual(
+          expect.objectContaining({ definition: expect.objectContaining({ relationshipId }),
+            status: expect.objectContaining({ state: 'watching' }) }));
+      });
+    }
   });
 
   it('refuses an owned child Session handoff before quiescence when Home cannot admit it', async () => {

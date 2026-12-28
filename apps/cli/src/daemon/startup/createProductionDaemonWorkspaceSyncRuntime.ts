@@ -758,11 +758,13 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       } };
     },
   };
+  const installedAccountId = readAccountIdFromToken(input.credentials.token);
   const recoverPrivateExecutions = async (relationshipId?: string,
     requesterRows?: Readonly<{ accountId: string; rows: WorkspaceSyncRequestRowsV1 }>) => {
     if (!runtime || !requesterMachineAdmissionBoundary) return false;
     return recoverPrivateWorkspaceSyncExecutions({ happyHomeDir: input.happyHomeDir, localProfileId,
       serverId: semanticServerId, serverHttpBaseUrl: readServerHttpBaseUrl(),
+      installedAccount: installedAccountId ? { id: installedAccountId, credentials: input.credentials } : null,
       boundary: requesterMachineAdmissionBoundary, privateCheckout: input.privateCheckout,
       adapter: runtime.handoffAdapter, readProjectRows: factories.refreshProjectRows,
       // A recovered SOURCE presents creation's standing admission; Home's grant check runs at each use.
@@ -799,7 +801,6 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   input.onReadinessPublished?.({ engine: engineReadiness, carrier: carrierReadiness });
   let relationshipOwner: WorkspaceSyncRelationshipOwner | null = null;
   const installation = readInstallationIdentityIfExistsSync();
-  const installedAccountId = readAccountIdFromToken(input.credentials.token);
   const selectRequesterIdentity = (context: RpcHandlerContext) => selectHostRequesterExecutionIdentity({
       actionContext: buildActionExecutorContextForRpc(context), hostHomeServerIdentityId: semanticServerId,
       hostCustodianAccountId: installedAccountId,

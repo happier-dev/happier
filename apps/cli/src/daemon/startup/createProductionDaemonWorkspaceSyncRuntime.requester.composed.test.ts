@@ -650,6 +650,7 @@ it.skipIf(process.platform !== 'linux')('recovers a native source whose accepted
     machineAdmission: { custodianAccountId: 'requester', role: 'use' } });
   expect(await recoverPrivateWorkspaceSyncExecutions({ happyHomeDir, relationshipId,
     localProfileId: installed.serverId, serverId: installed.homeServerIdentityId,
+    installedAccount: null,
     serverHttpBaseUrl: installed.serverHttpBaseUrl,
     boundary: { machineId: installed.machineId, daemonToken: installed.bootstrap.credentials.token,
       isHomeCurrent: installed.isHomeCurrent, readInstallation: () => installed.installation },
