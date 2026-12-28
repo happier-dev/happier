@@ -12534,7 +12534,7 @@ describe('Conversation checkpointed-poll ingress', () => {
             ...harness.context.services.connectedAccounts,
             materialize: async () => ({ kind: 'environment', env: { TELEGRAM_BOT_TOKEN: '12345:fixture-token' } }),
           },
-          http: { request: async request => {
+          http: { ...harness.context.services.http, request: async request => {
             const identity = request.url.endsWith('/getMe');
             if (!identity && !request.url.endsWith('/getUpdates')) throw new Error('Unexpected Telegram request');
             const success = identity || providerRecovered;
