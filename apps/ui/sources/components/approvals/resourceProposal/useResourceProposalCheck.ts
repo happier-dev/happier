@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isHistoricalPublishApprovalRequestV2, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import type { PileApplyResultV1, TrashEntryV1 } from '@happier-dev/protocol/storage/storageV1';
+import type { PileApplyResultV1, PileReviewV1, TrashEntryV1 } from '@happier-dev/protocol/storage/storageV1';
 
 import { useLocalServiceEffectReview } from '@/components/sessions/localServices/LocalServiceEffectReviewCard';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -113,10 +113,10 @@ type CheckClients = Readonly<{
   signal: AbortSignal;
 }>;
 
-async function checkStorage(
+async function readStorageProposalCheck(
   model: ResourceProposalModel,
   clients: CheckClients,
-): Promise<ReadonlyMap<string, ResourceProposalItemFacts> | null> {
+): Promise<Readonly<{ facts: ReadonlyMap<string, ResourceProposalItemFacts>; storageReview: PileReviewV1 }> | null> {
   // The check takes the served references (item id + path); the daemon resolves identity afresh.
   const refs = model.items.map((item) => ({ itemId: item.key, path: item.path }));
   const result = await checkMachineStorageItemsViaAction({
@@ -180,7 +180,11 @@ async function checkStorage(
       changed: true,
     });
   }
-  return facts;
+  return { facts, storageReview: result.value };
+}
+
+async function checkStorage(model: ResourceProposalModel, clients: CheckClients) {
+  return (await readStorageProposalCheck(model, clients))?.facts ?? null;
 }
 
 async function checkProcesses(
@@ -398,16 +402,19 @@ export function useResourceProposalCheck(
               ? previous.previous
               : null,
       }));
-      const read = model.kind === 'storage' ? checkStorage : checkProcesses;
-      void read(model, { serverId, signal: controller.signal }).then(
-        (facts) => {
+      const clients = { serverId, signal: controller.signal };
+      const reading = model.kind === 'storage' ? readStorageProposalCheck(model, clients)
+        : checkProcesses(model, clients).then(facts => facts && { facts });
+      void reading.then(
+        (result) => {
           if (controller.signal.aborted) return;
           setCheck(
-            facts
-              ? { kind: 'ready', facts, checkedAt: Date.now(), acknowledged }
+            result
+              ? { kind: 'ready', ...result, checkedAt: Date.now(), acknowledged }
               : { kind: 'unavailable' },
           );
-          if (facts) {
+          if (result) {
+            const { facts } = result;
             // Confirmation names a current loss. A different owner/work state needs fresh consent.
             setConfirmedKeep(current => new Set([...current].filter(key => {
               const before = previousFacts.get(key);

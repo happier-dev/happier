@@ -36,7 +36,7 @@ import type {
   PileApplyResultV1,
   PileReviewV1,
 } from '@happier-dev/protocol/storage/storageV1';
-import { MachineStorageCategoryListResultV1Schema, PileApplyResultV1Schema, PileReviewV1Schema } from '@happier-dev/protocol/storage/storageV1';
+import { HappierStorageSummaryV1Schema, MachineStorageCategoryListResultV1Schema, PileApplyResultV1Schema, PileReviewV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MachineStorageDeleteNowInputV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { MachineGuardActivityWatchInputV1Schema, MachineGuardActivityWatchResultV1Schema } from '@happier-dev/protocol/machines/guard/guardRpcV1';
@@ -53,6 +53,7 @@ import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testH
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
   createMachineFixture,
@@ -512,6 +513,50 @@ describe('resource proposal card', () => {
     expect(receipt.findByTestId('machine-storage-pile-empty')).toBeNull();
     expect(calls(RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST)).toHaveLength(0);
     await receipt.unmount();
+  });
+
+  it('shows the remaining disk’s allocated and reclaimable bytes after unticking a deeper mount', async () => {
+    const [rootItem, deeperItem] = proposalArgs.items;
+    const items = [rootItem, { ...deeperItem, ref: { ...deeperItem.ref, path: '/Volumes/Work/node-modules' } }];
+    const volume = (volumeId: string, mountPath: string, label: string, freeBytes: number) => ({
+      volume: { volumeId, mountPath, label }, totalBytes: 500 * GB, freeBytes, happierBytes: 60 * GB,
+      pileBytes: 0, pileFreesBytes: 0, trashBytes: 0,
+    });
+    const previousRpc = daemonRpc.getMockImplementation()!;
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) {
+        return HappierStorageSummaryV1Schema.parse({
+          revision: 1, sizedAt: 1, volumes: [volume('root', '/', 'Main', 200 * GB), volume('work', '/Volumes/Work', 'Work', 100 * GB)],
+          categories: [], suggestionsTop: [], pile: { count: 0, freesBytes: 0, droppedSinceLastView: [] },
+          trash: { count: 0, allocatedBytes: 0 }, wholeDisk: { enabled: false, scans: [] },
+        });
+      }
+      const result = await previousRpc(call);
+      if (call.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return result;
+      const review = PileReviewV1Schema.parse(result);
+      return { ...review, totalFreesBytes: 11 * GB, countedOnceBytes: 0,
+        items: review.items.map((row, index) => ({
+          ...row, ref: items[index].ref,
+          size: { ...size((index === 0 ? 12 : 19) * GB), freesBytes: (index === 0 ? 4 : 7) * GB },
+        })) };
+    });
+    await publishMachineInventoryForTest({ serverId: homeId, accountId: 'account-1' }, [
+      createMachineFixture({ id: MACHINE, activeAt: Date.now(), storageMode: 'plain', isShared: false }),
+    ]);
+    const screen = await render(signed({ ...proposal(), actionArgs: { machineId: MACHINE, items } }));
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false);
+      expect(calls(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET)).toHaveLength(1);
+    });
+    await screen.pressByTestIdAsync('resource-proposal-item-node-modules');
+    await waitForHomeGovernance(() => {
+      const forecast = screen.findByTestId('machine-storage-volume-root-after');
+      expect(forecast).not.toBeNull();
+      expect(screen.getTextContent(forecast)).toContain(t('machineStorage.volumes.afterCleanupGain', { amount: '4 GB' }));
+      expect(screen.getTextContent(forecast)).toContain(t('machineStorage.volumes.afterCleanupFree', { free: '204 GB' }));
+    });
+    expect(screen.getTextContent(screen.findByTestId('machine-storage-volume-root'))).toContain('12 GB');
+    expect(screen.findByTestId('machine-storage-volume-work')).toBeNull();
   });
 
   it('starts refreshed Caution unticked and permits an explicit tick without another acknowledgement or check', async () => {

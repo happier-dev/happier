@@ -5,7 +5,7 @@ import {
   happierPageTextMetrics,
 } from '@happier-dev/plugin-ui/presentation';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveMachineDiskAttentionKindV1, type MachineVitalsAttentionInputV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsAttentionV1';
+import type { MachineVitalsAttentionInputV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsAttentionV1';
 import type {
   PileReviewV1,
   StorageItemRefV1,
@@ -55,6 +55,7 @@ import {
   buildStorageReview,
   selectStorageReviewApply,
   selectStorageReviewApplyAfterStop,
+  selectStorageReviewForecast,
   selectStorageReviewTicks,
   type StorageReview,
   type StorageReviewMode,
@@ -63,7 +64,6 @@ import {
 import { StorageVolumeRow } from './StorageVolumes';
 import {
   describeStorageFailure,
-  selectStorageHeadlineVolume,
   storageVolumeName,
   type StorageSummary,
 } from './storageViewModel';
@@ -184,17 +184,9 @@ function StorageReviewBody(props: ReviewProps) {
   const previewFreesBytes = plan?.freesBytes ?? null;
   React.useEffect(() => { onPreviewFreesBytes(previewFreesBytes); }, [onPreviewFreesBytes, previewFreesBytes]);
   React.useEffect(() => () => onPreviewFreesBytes(null), [onPreviewFreesBytes]);
-  const reviewedVolumes = new Set(review?.going.filter(row => selected.has(row.itemId)).map(row => row.volumeId));
-  const lowSpaceVolume = props.summary.volumes.find(volume => reviewedVolumes.has(volume.volume.volumeId)
-    && resolveMachineDiskAttentionKindV1({ totalBytes: volume.totalBytes, availableBytes: volume.freeBytes }, props.nearlyFullThreshold) !== null) ?? null;
-  const machineVolume = selectStorageHeadlineVolume(props.summary);
-  // The disk something goes from, so its bar shows what this review changes.
-  const headline = lowSpaceVolume
-    ?? (machineVolume && reviewedVolumes.has(machineVolume.volume.volumeId) ? machineVolume
-      : props.summary.volumes.find(volume => reviewedVolumes.has(volume.volume.volumeId)) ?? machineVolume);
-  const onHeadline = headline ? plan?.onVolume(headline.volume.volumeId) : undefined;
-  const ghostVolume = headline && onHeadline
-    ? { ...headline, pileBytes: onHeadline.allocatedBytes, pileFreesBytes: onHeadline.freesBytes } : headline;
+  const { volume: ghostVolume, nearlyFull } = selectStorageReviewForecast({
+    summary: props.summary, review, selected, plan, nearlyFullThreshold: props.nearlyFullThreshold,
+  });
   const toggle = (itemId: string) =>
     setSelected((current) => {
       const next = new Set(current);
@@ -241,7 +233,6 @@ function StorageReviewBody(props: ReviewProps) {
   };
   const amount = (bytes: number) => formatMachineBytes(bytes, 'storage');
   const days = props.trashEmptyAfterDays;
-  const nearlyFull = lowSpaceVolume !== null;
   const allRebuild =
     !!review && review.going.every((row) => row.verdict === 'safe');
 
@@ -430,9 +421,9 @@ function StorageReviewBody(props: ReviewProps) {
           accessoryLayout="adaptive"
           title={
             mode === 'trash'
-              ? nearlyFull && headline
+              ? nearlyFull && ghostVolume
                 ? t('machineStorage.review.whereTrashOn', {
-                    volume: storageVolumeName(headline),
+                    volume: storageVolumeName(ghostVolume),
                   })
                 : t('machineStorage.review.whereTrash')
               : t('machineStorage.review.whereDelete')
@@ -440,13 +431,13 @@ function StorageReviewBody(props: ReviewProps) {
           subtitle={
             mode === 'delete'
               ? t('machineStorage.review.whereDeleteNote')
-              : nearlyFull && headline && days !== null
+              : nearlyFull && ghostVolume && days !== null
                 ? t(
                     allRebuild
                       ? 'machineStorage.review.whereTrashFullRebuild'
                       : 'machineStorage.review.whereTrashFull',
                     {
-                      volume: storageVolumeName(headline),
+                      volume: storageVolumeName(ghostVolume),
                       date: formatStorageDay(Date.now() + days * 86_400_000),
                     },
                   )

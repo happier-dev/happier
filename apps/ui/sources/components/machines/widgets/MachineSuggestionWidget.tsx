@@ -15,12 +15,12 @@ import {
   useResourceProposalCheck,
   type ResourceProposalController,
 } from '@/components/approvals/resourceProposal/useResourceProposalCheck';
+import { ResourceProposalVolume } from '@/components/approvals/resourceProposal/ResourceProposalVolume';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
 import { useStorageCollect } from '@/components/machines/storage/StorageCollectToggle';
 import { StorageItemRow, StorageVerdictPill } from '@/components/machines/storage/StorageItemRow';
 import { describeStorageVerdict, storageReasonLabel, storageEvidenceLabel } from '@/components/machines/storage/storageReasonPresentation';
-import { StorageVolumeRow } from '@/components/machines/storage/StorageVolumes';
-import { selectStorageTabView, selectStorageVolumeForPaths } from '@/components/machines/storage/storageViewModel';
+import { selectStorageTabView } from '@/components/machines/storage/storageViewModel';
 import {
   VitalsSubLine,
   VitalsValue,
@@ -397,11 +397,14 @@ function MachineProposalSuggestion(
     />
   );
   const after =
-    size === 'medium' || size === 'full' ? (
-      <ProposalAfterBar
-        target={props.target}
-        items={controller.model.items}
-        bytes={controller.selectedBytes}
+    (size === 'medium' || size === 'full') && controller.selectedBytes > 0 ? (
+      <ResourceProposalVolume
+        machineId={props.target.machineId}
+        serverId={props.target.serverId}
+        check={controller.check}
+        rows={controller.rows}
+        compact
+        mode={controller.model.storageMode ?? 'trash'}
       />
     ) : null;
   if (size === 'small')
@@ -520,19 +523,6 @@ function ProposalRows(
 
 function titleOf(path: string): string {
   return path.split(/[\\/]/u).filter(Boolean).pop() ?? path;
-}
-
-/** The disk as it will be: the Storage tab's own volume row with the proposal as its ghost. */
-function ProposalAfterBar(
-  props: Readonly<{ target: MachineWidgetTarget; bytes: number; items: readonly Readonly<{ path: string }>[] }>,
-) {
-  const storage = useMachineStorageSummary({ ...props.target, readOnce: true });
-  const volume = React.useMemo(
-    () => selectStorageVolumeForPaths(storage.summary?.volumes ?? [], props.items.map(item => item.path)),
-    [props.items, storage.summary],
-  );
-  if (!volume || props.bytes <= 0) return null;
-  return <StorageVolumeRow volume={{ ...volume, pileBytes: props.bytes }} capacityKey={storage.key} compact after="trashEmpties" />;
 }
 
 /** After the decision: "N items in Trash" with Undo and Empty now; "freed" only once the Trash is empty (R25). */

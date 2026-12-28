@@ -7,7 +7,10 @@ import type {
   StorageVolumeRefV1,
 } from '@happier-dev/protocol/storage/storageV1';
 
+import { resolveMachineDiskAttentionKindV1, type MachineVitalsAttentionInputV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsAttentionV1';
+
 import { storagePathContains } from './storagePileModel';
+import { selectStorageHeadlineVolume, type StorageSummary, type StorageVolume } from './storageViewModel';
 import { storageVerdictStartsTicked } from '@/sync/domains/machines/storage/storageVerdictSelection';
 
 /**
@@ -200,6 +203,31 @@ export function selectStorageReviewApply(
     ...sumOf(acting),
     onVolume: (volumeId) => sumOf(acting.filter((row) => row.volumeId === volumeId)),
     holders: holdingSessions(acting),
+  };
+}
+
+/** The reviewed disk takes priority so the bar shows the effect of this selection. */
+export function selectStorageReviewForecast(input: Readonly<{
+  summary: StorageSummary;
+  review: StorageReview | null;
+  selected: ReadonlySet<string>;
+  plan: StorageReviewApply | null;
+  nearlyFullThreshold: MachineVitalsAttentionInputV1['nearlyFull'];
+}>): Readonly<{ volume: StorageVolume | null; nearlyFull: boolean }> {
+  const { summary, review, selected, plan, nearlyFullThreshold } = input;
+  const reviewedVolumes = new Set(review?.going.filter(row => selected.has(row.itemId)).map(row => row.volumeId));
+  const lowSpaceVolume = summary.volumes.find(volume => reviewedVolumes.has(volume.volume.volumeId)
+    && resolveMachineDiskAttentionKindV1({ totalBytes: volume.totalBytes, availableBytes: volume.freeBytes }, nearlyFullThreshold) !== null) ?? null;
+  const machineVolume = selectStorageHeadlineVolume(summary);
+  const headline = lowSpaceVolume
+    ?? (machineVolume && reviewedVolumes.has(machineVolume.volume.volumeId) ? machineVolume
+      : summary.volumes.find(volume => reviewedVolumes.has(volume.volume.volumeId)) ?? machineVolume);
+  const onHeadline = headline ? plan?.onVolume(headline.volume.volumeId) : undefined;
+  return {
+    volume: headline && onHeadline
+      ? { ...headline, pileBytes: onHeadline.allocatedBytes, pileFreesBytes: onHeadline.freesBytes }
+      : headline,
+    nearlyFull: lowSpaceVolume !== null,
   };
 }
 

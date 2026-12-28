@@ -10,6 +10,7 @@ import {
   PileApplyResultStoredV1Schema,
   type PileApplyResultV1,
   type PileItemRefV1,
+  type PileReviewV1,
   type TrashEntryV1,
   type StorageReasonV1,
 } from '@happier-dev/protocol/storage/storageV1';
@@ -57,6 +58,7 @@ export type ResourceProposalCheck =
   | Readonly<{
       kind: 'ready';
       facts: ReadonlyMap<string, ResourceProposalItemFacts>;
+      storageReview?: PileReviewV1;
       checkedAt: number;
       /** The person asked to check again and is looking at the refreshed facts. */
       acknowledged: boolean;

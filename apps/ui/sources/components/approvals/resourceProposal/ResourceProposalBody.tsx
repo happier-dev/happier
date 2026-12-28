@@ -13,7 +13,6 @@ import { useMachineTabCompactLayout } from '@/components/machines/page/useMachin
 import { PileBar } from '@/components/machines/storage/PileBar';
 import { StorageRestoreRecovery, useTrackedRestoreRefusals } from '@/components/machines/storage/StorageRestoreRecovery';
 import { StorageVerdictPill } from '@/components/machines/storage/StorageItemRow';
-import { StorageVolumeRow } from '@/components/machines/storage/StorageVolumes';
 import {
   describeStorageLosses,
   describeStorageVerdict,
@@ -29,12 +28,11 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { selectStorageVolumeForPaths } from '@/components/machines/storage/storageViewModel';
-import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { t } from '@/text';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { describeEndedOwner, describeProcessTitle } from '@/components/machines/processes/processOwnerIdentity';
 
+import { ResourceProposalVolume } from './ResourceProposalVolume';
 import type {
   ResourceProposalVerdict,
   ResourceProposalModel,
@@ -413,36 +411,6 @@ const NotIncludedRow = React.memo(function NotIncludedRow(
   );
 });
 
-/** The volume the items live on, with the selection as its hatched ghost "after the Trash empties". */
-const ProposalVolume = React.memo(function ProposalVolume(
-  props: Readonly<{
-    machineId: string;
-    serverId: string | null;
-    paths: readonly string[];
-    selectedBytes: number;
-    compact: boolean;
-    permanent: boolean;
-  }>,
-) {
-  const storage = useMachineStorageSummary({
-    readOnce: true,
-    machineId: props.machineId,
-    serverId: props.serverId,
-  });
-  const volume = React.useMemo(
-    () => selectStorageVolumeForPaths(storage.summary?.volumes ?? [], props.paths),
-    [props.paths, storage.summary],
-  );
-  if (!volume) return null;
-  return (
-    <StorageVolumeRow
-      volume={{ ...volume, pileBytes: props.selectedBytes }}
-      compact={props.compact}
-      after={props.permanent ? 'cleanup' : 'trashEmpties'}
-    />
-  );
-});
-
 function pileBarFor(
   controller: ResourceProposalController,
 ): StoragePileBar | null {
@@ -739,13 +707,13 @@ export const ResourceProposalBody = React.memo(function ResourceProposalBody(
           proposedRefs={new Set(model.items.map((item) => item.key))} selectedBytes={controller.selectedBytes} />
       ) : null}
       {model.kind === 'storage' && display.kind === 'ask' ? (
-        <ProposalVolume
+        <ResourceProposalVolume
           machineId={model.machineId}
           serverId={model.serverId}
-          paths={model.items.map((item) => item.path)}
-          selectedBytes={controller.selectedBytes}
+          check={controller.check}
+          rows={controller.rows}
           compact={compact}
-          permanent={model.storageMode === 'delete'}
+          mode={model.storageMode ?? 'trash'}
         />
       ) : null}
       {display.kind === 'stopped' ? (

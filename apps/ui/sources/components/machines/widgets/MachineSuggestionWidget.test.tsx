@@ -88,7 +88,9 @@ vi.mock('expo-router', async () => {
 });
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-  return createTextModuleMock({ translate: (key) => key });
+  return createTextModuleMock({
+    translate: (key, params) => key === 'machineStorage.volumes.afterCleanupGain' ? `${key} ${params?.amount}` : key,
+  });
 });
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -322,11 +324,11 @@ describe('MachineSuggestionWidget', () => {
     ]);
     daemonRpc.mockReset();
     daemonRpc.mockImplementation(async (call) => {
-      const payload = (call.payload ?? {}) as { refs?: ReadonlyArray<{ itemId: string }>; items?: unknown[] };
+      const payload = (call.payload ?? {}) as { refs?: ReadonlyArray<{ itemId: string; path: string }>; items?: unknown[] };
       switch (call.method) {
         case RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK: {
           const review: PileReviewV1 = {
-            items: (payload.refs ?? []).map((entry) => ({ ref: ref(entry.itemId), expect: `claimed-${entry.itemId}`, verdict: 'safe',
+            items: (payload.refs ?? []).map((entry) => ({ ref: { ...ref(entry.itemId), path: entry.path }, expect: `claimed-${entry.itemId}`, verdict: 'safe',
               reason: { code: 'rebuilds' }, size: size(GB), absorbs: [] })),
             staying: [], countedOnceBytes: 6 * GB, totalFreesBytes: 6 * GB, trashVolumes: [],
           };
@@ -498,18 +500,27 @@ describe('MachineSuggestionWidget', () => {
   });
 
   it.each([
-    { paths: ['/mnt/cache/one', '/mnt/cache/two'], expectedVolume: 'cache' },
-    { paths: ['/mnt/cache/one', '/mnt/cache-backup/two'], expectedVolume: null },
-  ])('shows a disk projection only when every proposed path shares a disk ($expectedVolume)', async ({ paths, expectedVolume }) => {
+    { paths: ['/mnt/cache/one', '/mnt/cache/two'], volume: 'cache', allocated: '7 GB', gain: '3 GB' },
+    { paths: ['/mnt/cache/one', '/mnt/cache-backup/two'], volume: 'mac', allocated: '4 GB', gain: '2 GB' },
+  ])('shows the forecast for the reviewed $volume disk', async ({ paths, volume, allocated, gain }) => {
     const { machineStorageStore } = await import('@/sync/domains/machines/storage/machineStorageStore');
     machineStorageStore.reset();
     const [main] = SUMMARY_NO_SUGGESTIONS.volumes;
     const fallback = daemonRpc.getMockImplementation();
     if (!fallback || !main) throw new Error('Missing storage fixture');
-    daemonRpc.mockImplementation(async call => call.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET
-      ? { ...SUMMARY_NO_SUGGESTIONS, volumes: [main, { ...main,
-          volume: { volumeId: 'cache', mountPath: '/mnt/cache', label: 'Cache disk' }, happierBytes: 8 * GB }] }
-      : fallback(call));
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) {
+        return { ...SUMMARY_NO_SUGGESTIONS, volumes: [main, { ...main,
+          volume: { volumeId: 'cache', mountPath: '/mnt/cache', label: 'Cache disk' }, happierBytes: 8 * GB }] };
+      }
+      const result = await fallback(call);
+      if (call.method !== RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return result;
+      const review = result as PileReviewV1;
+      return { ...review, totalFreesBytes: 3 * GB, countedOnceBytes: 0,
+        items: review.items.map((row, index) => ({
+          ...row, size: { ...size((index + 3) * GB), freesBytes: (index + 1) * GB },
+        })) };
+    });
     const items = proposalArgs.items.slice(0, paths.length).map((item, index) => ({
       ...item, ref: { ...item.ref, path: paths[index] ?? item.ref.path },
     }));
@@ -517,9 +528,13 @@ describe('MachineSuggestionWidget', () => {
     await vi.waitFor(() => {
       expect(screen.findByTestId('widget.approve')?.props.disabled).toBe(false);
       expect(calls(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET)).toHaveLength(1);
-      expect(screen.findByTestId('machine-storage-volume-mac')).toBeNull();
-      if (expectedVolume) expect(screen.findByTestId(`machine-storage-volume-${expectedVolume}`)).toBeTruthy();
-      else expect(screen.findByTestId('machine-storage-volume-cache')).toBeNull();
+      const bar = screen.findByTestId(`machine-storage-volume-${volume}`);
+      const forecast = screen.findByTestId(`machine-storage-volume-${volume}-after`);
+      expect(bar).not.toBeNull();
+      expect(forecast).not.toBeNull();
+      expect(screen.getTextContent(bar)).toContain(allocated);
+      expect(screen.getTextContent(forecast)).toContain(`machineStorage.volumes.afterCleanupGain ${gain}`);
+      expect(screen.findByTestId(`machine-storage-volume-${volume === 'mac' ? 'cache' : 'mac'}`)).toBeNull();
     });
   });
 
