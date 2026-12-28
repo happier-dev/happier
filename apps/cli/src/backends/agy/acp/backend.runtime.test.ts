@@ -144,6 +144,26 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP launch', () => {
     });
   });
 
+  it('omits form elicitation capabilities for headless execution runs even with a permission handler', async () => {
+    await withTempDir('agy-headless-elicit-', async dir => {
+      vi.stubEnv('GEMINI_HOME', '');
+      const agy = await writeAgyFixture(dir, '1.6.4');
+      vi.stubEnv('HAPPIER_AGY_PATH', agy);
+      const backend = createExecutionRunBackend({
+        cwd: dir,
+        runId: 'run_no_elicit',
+        backendId: 'agy',
+        backendTarget: { kind: 'builtInAgent', agentId: 'agy' },
+        permissionMode: 'read_only',
+        start: { intent: 'delegate', retentionPolicy: 'ephemeral' },
+      });
+      try { await backend.startSession(); } finally { await backend.dispose(); }
+      const capabilities = (await readFile(join(dir, 'capabilities.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(capabilities).toHaveLength(1);
+      expect(capabilities[0]).not.toHaveProperty('elicitation');
+    });
+  });
+
   it('starts connected accounts in their materialized profile with file token storage', async () => {
     await withTempDir('agy-launch-', async dir => {
       const agy = await writeAgyFixture(dir, '1.5.18');

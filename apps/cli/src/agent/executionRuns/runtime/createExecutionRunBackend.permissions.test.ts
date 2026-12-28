@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { buildAcpFormElicitationRegistration } from '@/agent/acp/elicitation/acpFormElicitation';
 import { createExecutionRunPermissionHandler } from './createExecutionRunBackend';
 
 describe('createExecutionRunPermissionHandler', () => {
@@ -138,4 +139,61 @@ describe('createExecutionRunPermissionHandler', () => {
       decision: 'approved_for_session',
     });
   });
+
+  it.each(['workspace_write', 'full_access', 'read_only', 'no_tools', 'default'])(
+    'denies AskUserQuestion without structured answers in headless %s runs and declines ACP form elicitations',
+    async (permissionMode) => {
+      const handler = createExecutionRunPermissionHandler({
+        backendId: 'agy',
+        permissionMode,
+      });
+
+      await expect(handler.handleToolCall('ask-1', 'AskUserQuestion', { questions: [] })).resolves.toEqual({
+        decision: 'denied',
+      });
+
+      const registration = buildAcpFormElicitationRegistration(handler);
+      let registeredHandler: ((context: any) => Promise<unknown>) | null = null;
+      registration.register(
+        {
+          onRequest(_method: string, _parser: unknown, fn: (context: any) => Promise<unknown>) {
+            registeredHandler = fn;
+          },
+        } as any,
+        () => ({
+          sessionId: 'sess-1',
+          agentName: 'agy',
+          signal: new AbortController().signal,
+          turnId: 'turn-1',
+        } as any),
+      );
+      expect(registeredHandler).not.toBeNull();
+      const response = await registeredHandler!({
+        signal: new AbortController().signal,
+        params: {
+          sessionId: 'sess-1',
+          params: {
+            sessionId: 'sess-1',
+            mode: 'form',
+            message: 'Choose an option',
+            toolCallId: 'ask-call-1',
+            requestedSchema: {
+              type: 'object',
+              properties: {
+                q1: {
+                  type: 'string',
+                  title: 'Which color?',
+                  oneOf: [
+                    { const: '1', title: 'Red' },
+                    { const: '2', title: 'Blue' },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      });
+      expect(response).toEqual({ action: 'decline' });
+    },
+  );
 });

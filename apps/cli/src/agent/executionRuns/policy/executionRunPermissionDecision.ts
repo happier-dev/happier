@@ -18,6 +18,16 @@ const EXECUTION_RUN_EXACT_READ_ONLY_SHELL_COMMANDS = new Set([
   'git rev-parse --show-toplevel',
 ]);
 
+const EXECUTION_RUN_INTERACTIVE_ONLY_TOOL_NAMES = new Set([
+  'askuserquestion',
+  'ask_user_question',
+  'ask_question',
+]);
+
+export function isExecutionRunInteractiveOnlyToolName(toolName: string): boolean {
+  return EXECUTION_RUN_INTERACTIVE_ONLY_TOOL_NAMES.has(String(toolName ?? '').trim().toLowerCase());
+}
+
 export function isExecutionRunWriteLikeToolName(toolName: string): boolean {
   const lower = String(toolName ?? '').trim().toLowerCase();
   if (!lower) return true;
@@ -49,6 +59,11 @@ export function resolveExecutionRunPermissionDecision(args: Readonly<{
 
   if (shouldAlwaysApproveExecutionRunTool(args.toolName)) return 'approved_for_session';
 
+  // Form-elicitation / question tools require structured answers; never auto-approve them headlessly.
+  if (isExecutionRunInteractiveOnlyToolName(args.toolName)) {
+    return 'denied';
+  }
+
   if (rawMode === 'no_tools') {
     return 'denied';
   }
@@ -75,6 +90,14 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
 }>): AcpPermissionHandler {
   return {
     async handleToolCall(toolCallId, toolName, input) {
+      if (isExecutionRunInteractiveOnlyToolName(toolName)) {
+        if (args.interactiveHandler) {
+          return args.interactiveHandler.handleToolCall(toolCallId, toolName, input, {
+            permissionMode: permissionModeForExecutionRunPolicy(args.permissionMode),
+          });
+        }
+        return { decision: 'denied' };
+      }
       if (
         permissionModeForExecutionRunPolicy(args.permissionMode) === 'default'
         && !shouldAlwaysApproveExecutionRunTool(toolName)

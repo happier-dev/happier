@@ -40,6 +40,7 @@ function createLazyCatalogExecutionRunBackend(
         env: options.isolation?.env,
         ...(options.isolation?.unsetEnv?.length ? { unsetEnv: options.isolation.unsetEnv } : {}),
         permissionHandler: options.permissionHandler,
+        formElicitation: false,
         permissionMode: permissionModeForExecutionRunPolicy(options.permissionMode),
         accountSettings: options.accountSettings,
         mcpServers: await options.resolveMcpServers?.() ?? {},

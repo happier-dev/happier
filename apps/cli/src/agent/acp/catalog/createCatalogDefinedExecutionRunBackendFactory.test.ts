@@ -43,6 +43,7 @@ describe('createCatalogDefinedExecutionRunBackendFactory', () => {
     expect(createCatalogAcpBackend).toHaveBeenCalledTimes(1);
     expect(createCatalogAcpBackend).toHaveBeenCalledWith('agy', expect.objectContaining({
       cwd: '/workspace',
+      formElicitation: false,
       permissionMode: 'read-only',
       accountSettings: {},
       mcpServers,
