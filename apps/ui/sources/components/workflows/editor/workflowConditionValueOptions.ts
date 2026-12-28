@@ -1,3 +1,6 @@
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
+import { WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { WORKFLOW_STEP_FAILURE_FIELDS, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { findWorkflowBlock, findWorkflowStepFailureOwnerId, getWorkflowDraftBlockIndex, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
@@ -39,6 +42,7 @@ export type WorkflowConditionValueOption = Readonly<{
 const UNKNOWN: WorkflowConditionValueFacts = { type: 'unknown' };
 const TEXT: WorkflowConditionValueFacts = { type: 'text' };
 const NUMBER: WorkflowConditionValueFacts = { type: 'number' };
+const seriesActionId = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1);
 
 export type WorkflowValueContext = Readonly<{ triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[] }>;
 
@@ -177,6 +181,11 @@ export function resolveWorkflowConditionValueFacts(
     }
     case 'result': {
       const block = findWorkflowBlock(draft, reference.producer.blockId);
+      const path = reference.path;
+      if (block?.kind === 'action' && block.actionId === seriesActionId && path.length === 3
+        && path[0] === 'periods' && (typeof path[1] === 'number' || path[1] === 'last') && path[2] === 'value') {
+        return { type: WorkflowMetricSeriesV1Schema.shape.periods.def.element.shape.value.type };
+      }
       const projection = block === null ? null : projectWorkflowBlockResultFields(block);
       if (reference.path.length === 0) return factsForWholeResult(projection, block?.kind);
       if (projection === null) return UNKNOWN;

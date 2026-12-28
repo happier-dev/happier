@@ -4,7 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
+import { evaluateWorkflowCondition } from '../../../../../cli/src/daemon/workflows/input';
+import { useWorkflowDeviceDraft } from '../screens/useWorkflowDeviceDraft';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 
@@ -48,6 +53,41 @@ async function render(condition: WorkflowCondition | undefined, props: Readonly<
 }
 
 describe('building a condition as one sentence', () => {
+    it('recovers a Data View threshold as a number and leaves saved text comparisons as text', async () => {
+        const series = { kind: 'action' as const, id: 'series',
+            actionId: formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1), input: {} };
+        const left = { ...passed, producer: { ...passed.producer, blockId: series.id }, path: ['periods', 29, 'value'] };
+        const condition: WorkflowCondition = { kind: 'compare', operator: 'gt', left, right: { kind: 'literal', value: '1000' } };
+        const alert = { ...draft, blocks: [series, { ...consumer, when: condition }] };
+        let edited: WorkflowCondition = condition;
+        const screen = await renderScreen(<WorkflowConditionEditor label="If" condition={condition} draft={alert}
+            consumerBlockId={consumer.id} onChange={(next) => { if (next !== undefined) edited = next; }} testIDPrefix="cond" />);
+        await act(async () => screen.changeTextByTestId('cond-right-literal', '1000'));
+        const lifetime: ServerAccountScopeLifetime = {
+            scope: { serverId: 'home', accountId: 'person' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }),
+        };
+        const openDraft = () => renderHook(() => useWorkflowDeviceDraft(lifetime, 'new:threshold'));
+        const device = await openDraft();
+        device.getCurrent().write({ baseRevision: null, snapshot: {
+            draft: { ...alert, blocks: [series, { ...consumer, when: edited }] }, description: '', projectTarget: null, executionTarget: 'session',
+            triggers: { rows: [], project: null, inputs: {} }, incompleteTriggers: { pending: [], edits: {} },
+        } });
+        await device.unmount();
+        const recovery = await openDraft();
+        const gate = recovery.getCurrent().recovered?.snapshot.draft.blocks[1];
+        recovery.getCurrent().write(null);
+        await recovery.unmount();
+        if (gate?.kind !== 'if') throw new Error('The condition did not recover');
+        const runtime = {
+            inputs: { branch: '1000' },
+            resolveResult: async () => ({ periods: Array.from({ length: 30 }, () => ({ value: 1200 })) }),
+            resolveWorkspace: async (): Promise<never> => { throw new Error('Unexpected Workspace'); },
+        };
+        await expect(evaluateWorkflowCondition(gate.when, runtime)).resolves.toBe(true);
+        await expect(evaluateWorkflowCondition({ kind: 'compare', operator: 'eq', left: { kind: 'input', name: 'branch' },
+            right: { kind: 'literal', value: '1000' } }, runtime)).resolves.toBe(true);
+    });
+
     it('adds an anomaly condition once its series is chosen, starting from the usual score', async () => {
         const changed = vi.fn();
         const screen = await renderScreen(<WorkflowConditionEditor label="Only run when" condition={undefined} draft={draft}
