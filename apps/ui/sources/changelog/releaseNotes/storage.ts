@@ -119,14 +119,14 @@ export function getCachedAssetIndexRaw(): string | null {
     return getStorage().getString(CACHED_ASSET_INDEX_KEY) ?? null;
 }
 
-export function setCachedAssetIndexRaw(rawJson: string): void {
+export function setCachedAssetIndexRaw(rawJson: string, publish = true): void {
     const storage = getStorage();
     const changed = storage.getString(CACHED_ASSET_INDEX_KEY) !== rawJson;
     if (changed) {
         storage.set(CACHED_ASSET_INDEX_KEY, rawJson);
     }
     storage.set(CACHED_ASSET_INDEX_FETCHED_AT_KEY, Date.now());
-    if (changed) {
+    if (changed && publish) {
         emitReleaseNotesRuntimeChanged();
     }
 }
