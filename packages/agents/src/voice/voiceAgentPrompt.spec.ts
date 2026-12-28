@@ -267,14 +267,14 @@ describe('voiceAgentPrompt', () => {
       digest: createHash('sha256').update(rendered, 'utf8').digest('hex'),
     }).toEqual({
       id: 'happier.global_voice_agent',
-      revision: 22,
+      revision: 23,
       blockIds: [
         'voice.global_agent.identity',
         'voice.global_agent.authority',
         'voice.global_agent.custody',
         'voice.global_agent.results',
       ],
-      digest: '19d341eeac8a741e6ea229f8d43770124e725811666275aa9a90fd26ca7a6799',
+      digest: 'f04223b8561114475044f3b52add24183f41ef04984296284bdff8f6020519c5',
     });
 
     expect(rendered).toContain("Happier's global Voice agent");
@@ -301,7 +301,7 @@ describe('voiceAgentPrompt', () => {
       expect(prompt).toMatch(/With tap_required, say that it waits for a tap on its card on the screen/);
       expect(prompt).toContain('Until the person answers, say only that it waits: nothing was sent, started or changed');
       expect(prompt).toContain('With spoken_decision, say voiceApprovalQuestion word for word, ask for an explicit spoken decision and wait for the answer');
-      expect(prompt).toContain('If a decision returns spoken_decision_required, ask the same question again, wait for the answer and make no new request');
+      expect(prompt).toContain('On spoken_decision_required, follow nextStep. To recover a missing Account question, read the existing request using the available tool for approval.request.get, ask its question, and wait for a new answer.');
       expect(prompt).not.toContain('Voice agent can approve requests is enabled by default');
       expect(prompt).toContain('Read the specific request aloud within the sharing policy');
       expect(prompt).toContain("The person's explicit spoken request is the confirmation");

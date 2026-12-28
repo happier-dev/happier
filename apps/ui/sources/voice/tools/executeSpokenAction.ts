@@ -1,4 +1,4 @@
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, APPROVAL_REQUEST_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, APPROVAL_REQUEST_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { VOICE_WATCH_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { mayStartAgentOrChangeWorkflowV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -150,12 +150,19 @@ export async function executeSpokenAction(
     const admitted = !!decisionKey && !!decisionTurn?.ledger.consumeDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq);
     const saidNo = !!decisionKey && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && turnOrigin === 'person' && isNo(readRecord(input).decision);
     if (!admitted && !saidNo) {
-      // The person is speaking but hasn't answered this request yet: Voice should ask, not send them to tap.
       const mayAsk = decisionKey && decisionTurn && turnOrigin === 'person';
       const asked = mayAsk && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 ? await askOpenRequestAgain(input) : null;
       if (asked) return asked;
+      let nextStep: string | undefined;
+      if (mayAsk && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
+        nextStep = 'Nothing was decided. Read this request with approval_request_get now, ask its question, and wait for the answer.';
+      } else if (mayAsk && actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1) {
+        nextStep = selectVoiceCanApproveRequests(getStorage().getState().settings) && decisionTurn.ledger.hasObservedRequest(decisionKey)
+          ? 'Nothing was decided. Ask the person this permission question again now, and wait for the answer.'
+          : 'Nothing was decided. Ask the person to answer the permission request on the Session’s card.';
+      }
       const errorCode = mayAsk ? 'spoken_decision_required' : 'present_user_required';
-      return { ok: false, errorCode, error: errorCode };
+      return { ok: false, errorCode, error: errorCode, ...(nextStep ? { details: { nextStep } } : {}) };
     }
     if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
       const reviewed = await decideBrowserReview(input);

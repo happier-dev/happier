@@ -303,8 +303,13 @@ describe('local conversation voice adapter', () => {
     }
   });
 
-  it.each([{ mode: 'alone', sendMessage: false }, { mode: 'with a sibling Session send', sendMessage: true }])(
-    'hands a spoken native Brief Action to its mounted owner $mode and speaks the one resulting Brief', async ({ sendMessage }) => {
+  it.each([
+    { mode: 'alone', sendMessage: false, lookup: null },
+    { mode: 'with a sibling Session send', sendMessage: true, lookup: null },
+    { mode: 'after a machine lookup', sendMessage: false, lookup: 'before' },
+    { mode: 'before a machine lookup', sendMessage: false, lookup: 'after' },
+  ])(
+    'hands a spoken native Brief Action to its mounted owner $mode and speaks the one resulting Brief', async ({ sendMessage, lookup }) => {
     const providerInputs: string[] = [];
     const { InboxModelBoundary } = await import('@/hooks/inbox/useInboxModel');
     const { useVoiceBriefHomeRequest } = await import('@/components/voice/brief/useVoiceBriefHomeRequest');
@@ -316,7 +321,8 @@ describe('local conversation voice adapter', () => {
     const state = storage.getState();
     const config = readLocalConversationVoiceSettings(state.settings.voice);
     storage.__setState({ settings: { ...state.settings, voice: { ...state.settings.voice,
-      ...(sendMessage ? { spokenReplies: 'always' as const } : {}),
+      ...(sendMessage || lookup ? { spokenReplies: 'always' as const } : {}),
+      ...(lookup ? { privacy: { ...state.settings.voice.privacy, shareDeviceInventory: true, shareFilePaths: false } } : {}),
       providers: { ...state.settings.voice.providers, local_conversation: { schemaVersion: 1,
         config: { ...config, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true } } } } } } });
     await adapter.toggle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID });
@@ -348,16 +354,20 @@ describe('local conversation voice adapter', () => {
       if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ) {
         const { streamId } = ExecutionRunTurnStreamReadRequestSchema.parse(request.payload);
         if (streamId === 'native-brief-1') nativeActionRead.resolve();
+        const machineLookup = { t: 'listMachines', args: {} };
         const actions = streamId === 'native-brief-1' ? [
           ...(sendMessage ? [{ t: 'sendSessionMessage', args: { sessionId: 's1', message: 'Please run the checks.' } }] : []),
+          ...(lookup === 'before' ? [machineLookup] : []),
           { t: 'requestVoiceBrief', args: {} },
+          ...(lookup === 'after' ? [machineLookup] : []),
         ] : [];
         const events = [
           ...actions.map((action, seq) => ({ t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId,
             seq, effectId: `spoken-brief-test-${seq}`, action } })),
           { t: 'voice_output', output: { v: 1, kind: 'turn_final', turnId: streamId, seq: actions.length,
             text: actions.length ? '' : streamInputs.get(streamId)?.includes('INBOX BRIEF')
-              ? 'Your Inbox is caught up.' : 'The provider repeated both results.' } },
+              ? 'Your Inbox is caught up.' : lookup && parseVoiceToolResultsFollowUp(streamInputs.get(streamId))
+                ? 'The machine test is available.' : 'The provider repeated both results.' } },
         ];
         return ExecutionRunTurnStreamReadResponseSchema.parse({ streamId, events, nextCursor: events.length, done: true });
       }
@@ -366,7 +376,8 @@ describe('local conversation voice adapter', () => {
     try {
       let turn: ReturnType<typeof send> | undefined;
       await React.act(async () => {
-        turn = send(sendMessage ? 'Send the checks request and brief me' : 'Brief me', 'spoken-brief-request');
+        turn = send(lookup ? 'Tell me which machines are available and brief me'
+          : sendMessage ? 'Send the checks request and brief me' : 'Brief me', 'spoken-brief-request');
         await nativeActionRead.promise;
       });
       await briefAdmitted.promise;
@@ -384,6 +395,15 @@ describe('local conversation voice adapter', () => {
         expect(results).toHaveLength(1);
         expect(results[0]).toMatchObject({ toolResults: [{ t: 'sendSessionMessage' }, { t: 'requestVoiceBrief' }] });
         expect(spoken).not.toContain('The provider repeated both results.');
+      } else if (lookup) {
+        const results = providerInputs.map(parseVoiceToolResultsFollowUp).filter(result => result !== null);
+        expect(results).toHaveLength(1);
+        const machineResult = { t: 'listMachines', result: { items: expect.arrayContaining([expect.objectContaining({ label: 'test' })]) } };
+        const briefResult = { t: 'requestVoiceBrief' };
+        expect(results[0]).toMatchObject({ toolResults: lookup === 'before'
+          ? [machineResult, briefResult] : [briefResult, machineResult] });
+        expect(JSON.stringify(results[0])).not.toContain('/Users/test');
+        expect(spoken.filter(text => text === 'The machine test is available.')).toHaveLength(1);
       } else {
         expect(providerInputs).toHaveLength(2);
         expect(spoken).toHaveLength(2); // Existing Action read-back, then the one Brief answer.

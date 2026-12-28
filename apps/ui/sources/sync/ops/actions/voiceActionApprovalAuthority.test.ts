@@ -26,7 +26,7 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.consumeDecision(key!, 'person', turn1)).toBe(false);
   });
 
-  it('refuses an unknown approval through a clipped reply and requires a newly finished question', () => {
+  it('keeps an unknown approval ineligible after a refusal and a finished reply', () => {
     const ledger = createVoiceSpokenDecisionLedger();
     const key = 'approval:unknown';
     expect(ledger.consumeDecision(key, 'person', ledger.beginPersonTurn())).toBe(false);
@@ -34,8 +34,8 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.consumeDecision(key, 'person', ledger.beginPersonTurn())).toBe(false);
     ledger.markReadoutFinished(ledger.snapshotPendingReadout());
     const after = ledger.beginPersonTurn();
-    expect(ledger.consumeDecision(key, 'person', after)).toBe(true);
     expect(ledger.consumeDecision(key, 'person', after)).toBe(false);
+    expect(ledger.canAnswerPresentedRequest(after)).toBe(false);
   });
 
   it('refuses decision until spoken read-out finishes, then allows on the subsequent person turn', () => {

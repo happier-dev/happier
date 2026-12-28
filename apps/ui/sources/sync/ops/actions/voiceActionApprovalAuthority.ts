@@ -184,15 +184,9 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     canDecide,
     consumeDecision(requestKey, turnOrigin, personTurnSeq) {
       if (!canDecide(requestKey, turnOrigin, personTurnSeq)) {
-        // Voice asks it again now, and once that is read out it can be answered.
+        // A bare refusal supplies no question. Questions created in Voice can still be asked again.
         const supersededReadout = superseded.get(requestKey);
-        const pending = pendingReadout.get(requestKey);
-        if (isCurrentPersonTurn(turnOrigin, personTurnSeq) && requestKey.startsWith('approval:')
-          && (supersededReadout?.lookup || (typeof pending !== 'function' && pending?.lookup) || !hasObservedRequest(requestKey))) {
-          lookupReadout = { key: requestKey, turn: currentTurnSeq };
-          superseded.delete(requestKey);
-          pendingReadout.set(requestKey, { turn: currentTurnSeq, lookup: true });
-        } else if (supersededReadout) {
+        if (supersededReadout && !supersededReadout.lookup) {
           superseded.delete(requestKey);
           pendingReadout.set(requestKey, { ...supersededReadout, turn: currentTurnSeq });
         }

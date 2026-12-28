@@ -391,19 +391,21 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         toolName: entry.t, toolInput: entry.args, toolResult: entry.result,
         shareFilePaths: summaryPrefs.shareFilePaths, shareSessionSummary: summaryPrefs.shareSessionSummary,
         outcomeOnly: true,
-      })).filter(outcome => outcome !== null);
-      if (outcomes.length > 0) {
+      }));
+      const spokenOutcomes = outcomes.filter(outcome => typeof outcome === 'string');
+      if (spokenOutcomes.length > 0) {
         ownerPresentsOutcome = true;
-        spokenActionOutcome = [spokenActionOutcome, ...outcomes.filter(outcome => typeof outcome === 'string')]
-          .filter(Boolean).join(' ');
+        spokenActionOutcome = [spokenActionOutcome, ...spokenOutcomes].filter(Boolean).join(' ');
       }
+      const delegatedReplyPositions = outcomes.flatMap((outcome, index) =>
+        outcome && typeof outcome !== 'string' && outcome.kind === 'delegated_reply' ? [index + 1] : []);
       await params.onToolResults?.({
         toolResults,
         turnIndex,
       });
 
-      const delegatedEntireReply = !spokenActionOutcome && outcomes.some(outcome =>
-        typeof outcome !== 'string' && outcome.kind === 'delegated_reply');
+      const delegatedEntireReply = !spokenActionOutcome && outcomes.length > 0
+        && delegatedReplyPositions.length === outcomes.length;
       if (actionRun.interruptedAfterRetainedOutcome || delegatedEntireReply) {
         return {
           disposition: 'completed',
@@ -423,6 +425,11 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       }
 
       nextPrompt = buildToolResultsFollowUpPrompt(toolResults, resolveVoiceToolResultPrivacyPrefs());
+      if (delegatedReplyPositions.length > 0) {
+        // The delegated reply has its own playback. Let the model answer the remaining results.
+        if (spokenActionOutcome === null) ownerPresentsOutcome = false;
+        nextPrompt += ` The host handles the reply for tool result positions ${delegatedReplyPositions.join(', ')} (counting from 1). Do not announce or repeat those replies. Answer the other parts of the person's request.`;
+      }
     }
   } finally {
     if (personTurnSeq !== undefined) finishVoiceVisualTurn(decisionLedger, personTurnSeq);

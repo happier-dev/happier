@@ -3440,8 +3440,12 @@ describe('voice tool handlers', () => {
     return { ledger, requestTurn, replyTurn: ledger.beginPersonTurn() };
   }
 
-  it('keeps the active turn’s authority through a named tool', async () => {
-    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true });
+  it.each([
+    { name: 'announced and enabled', announced: true, enabled: true },
+    { name: 'unannounced', announced: false, enabled: true },
+    { name: 'disabled', announced: true, enabled: false },
+  ])('keeps the active turn’s authority for a permission ($name)', async ({ announced, enabled }) => {
+    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: enabled });
     state = storage.getState();
     state.sessions.s1.agentState.requests = {
       currentRequest: { id: 'currentRequest', tool: 'Bash', kind: 'permission', arguments: { command: 'true' } },
@@ -3451,14 +3455,21 @@ describe('voice tool handlers', () => {
       if (request.method === RPC_METHODS.SESSION_PERMISSION_RESPOND) return { ok: true };
       throw new Error(`Unexpected Voice RPC: ${request.method}`);
     });
-    const decision = await readOutSpokenDecision('permission:s1:currentRequest');
-    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: decision.ledger,
-      currentSessionAddress: { serverId: homeA, sessionId: 's1' } });
-    const input = { sessionId: 's1', requestId: 'currentRequest', decision: 'deny' };
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const ledger = createVoiceSpokenDecisionLedger();
+    const requestTurn = ledger.beginPersonTurn();
+    if (announced) ledger.recordRequestObserved('permission:s1:currentRequest');
+    const { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+    setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'permission-call',
+      status: 'connected', mode: 'listening', canStop: true });
+    onTestFinished(resetVoiceSessionStoreForTests);
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: ledger,
+      currentSessionAddress: { serverId: homeA, sessionId: 's1' }, playHostText: async () => ({ status: 'completed' }) });
+    const input = { sessionId: 's1', requestId: 'currentRequest', decision: 'allow' };
     const effect = { actionId: 'session.permission.respond', input };
     for (const turnOrigin of ['synthetic', 'before_person_input'] as const) {
       const refusal = JSON.parse(await tools.action_execute!(effect, {
-        serverId: homeA, callId: turnOrigin, turnOrigin, personTurnSeq: decision.replyTurn,
+        serverId: homeA, callId: turnOrigin, turnOrigin, personTurnSeq: requestTurn,
       }));
       expect(refusal, 'Voice must preserve the turn refusal').toMatchObject({ ok: false, errorCode: 'present_user_required' });
       expect(daemonRpc).not.toHaveBeenCalled();
@@ -3470,18 +3481,25 @@ describe('voice tool handlers', () => {
         shareFilePaths: false, shareSessionSummary: false,
       })).toBe(t('voiceSurface.approvalTapRequired'));
     }
-    // The words that only led up to the read-out decide nothing; the reply after it does.
-    expect(JSON.parse(await tools.action_execute!(effect, {
-      serverId: homeA, callId: 'earlier-turn', turnOrigin: 'person', personTurnSeq: decision.requestTurn,
-    }))).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+    const refusal = JSON.parse(await tools.action_execute!(effect, {
+      serverId: homeA, callId: 'earlier-turn', turnOrigin: 'person', personTurnSeq: requestTurn,
+    }));
+    expect(refusal).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
     expect(daemonRpc).not.toHaveBeenCalled();
+    if (!announced || !enabled) {
+      expect(refusal.details?.nextStep).toBe('Nothing was decided. Ask the person to answer the permission request on the Session’s card.');
+      return;
+    }
+    expect(refusal.details?.nextStep).toBe('Nothing was decided. Ask the person this permission question again now, and wait for the answer.');
+    ledger.markReadoutBegun();
+    ledger.markReadoutFinished();
     const response = JSON.parse(await tools.action_execute!(effect, {
-      serverId: homeA, callId: 'person-turn', turnOrigin: 'person', personTurnSeq: decision.replyTurn,
+      serverId: homeA, callId: 'person-turn', turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn(),
     }));
     expect(response, JSON.stringify(response)).toMatchObject({ ok: true });
     expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([
       expect.objectContaining({ sessionId: 's1', method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
-        payload: expect.objectContaining({ id: 'currentRequest' }) }),
+        payload: expect.objectContaining({ id: 'currentRequest', approved: true }) }),
     ]);
   });
 
