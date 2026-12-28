@@ -23,5 +23,6 @@ export type TriageSourceSettingsScopeSelectionV1 = Readonly<{
 export type TriageSourceSettingsDraftFieldsPropsV1 = Readonly<{
   draft: TriageSourceInstanceDraftV1;
   busy: boolean;
+  scopeMode: TriageSourceScopeSelectionV1['kind'];
   onChange: (draft: TriageSourceInstanceDraftV1) => void;
 }>;

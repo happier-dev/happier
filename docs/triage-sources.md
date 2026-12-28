@@ -1750,8 +1750,10 @@ personal API token. The host stores credentials; the source materializes them
 only for that exact site. One configured source covers the site, with All or a
 non-empty selected project set inside its private configuration. Historical
 per-project configurations remain readable and retain their instance keys when
-edited. The shared settings owner lists projects; source-native fields preserve
-involvement, the default create project and its discovered native issue type.
+edited. In Selected, the shared picker reads the project directory one page at
+a time and the default-project field uses the saved selection. In All, the
+default-project field lists every accessible project. Source-native fields
+preserve involvement, the default create project and its native issue type.
 Creation never guesses a project or type, and the editor does not persist issues.
 See Jira's [API-token authentication contract](https://developer.atlassian.com/cloud/jira/platform/basic-auth-for-rest-apis/).
 
