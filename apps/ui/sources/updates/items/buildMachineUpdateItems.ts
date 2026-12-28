@@ -62,6 +62,11 @@ function versionState(current: string | null, latest: string | null): UpdateItem
     return isNewerVersion(current, latest) ? 'available' : 'upToDate';
 }
 
+/** The state of a newest version that an earlier check stored: it can establish a known upgrade, but cannot prove nothing newer exists. */
+export function cachedVersionState(current: string | null, latest: string | null): 'available' | 'unknown' {
+    return versionState(current, latest) === 'available' ? 'available' : 'unknown';
+}
+
 /**
  * The shared shape of every executor-backed row: offline freezes the row, a run in flight is
  * `running`, a failure offers Retry, a newer version offers Update, and a row the app may not
@@ -75,9 +80,8 @@ function resolveRow(item: UpdateItem, params: Readonly<{
     /** A row whose owner has its own "newer?" predicate passes that answer instead. */
     state?: UpdateItemState;
 }>): UpdateItem {
-    const version = params.state ?? versionState(item.currentVersion, item.latestVersion);
-    // A cached answer can establish a known upgrade, but cannot prove nothing newer exists.
-    const state = item.cachedRelease && version === 'upToDate' ? 'unknown' : version;
+    const state = params.state
+        ?? (item.cachedRelease ? cachedVersionState : versionState)(item.currentVersion, item.latestVersion);
     if (params.online === null) return { ...item, state: 'unknown', action: { kind: 'none' } };
     if (!params.online) {
         return { ...item, state: 'offline', action: { kind: 'none' } };

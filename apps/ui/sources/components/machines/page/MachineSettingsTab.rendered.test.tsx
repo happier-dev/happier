@@ -224,9 +224,9 @@ const cliUpdate = (currentVersion: string, latestVersion: string | null) => ({
   updateCommand: null, canUpdateRemotely: true, lastUpdate: null,
 });
 
-it('Settings › Updates never offers an older release as an update (D5-5)', async () => {
-  const screen = await mountSettings({ metadata: { cliUpdate: cliUpdate('0.3.0', '0.2.26') } });
-  expect(updatesLabel(screen)).toBe(t('machineDetailPage.settingsTab.upToDate'));
+it.each(['0.2.26', '0.3.0'])('Settings › Updates does not call a stored newest version %s proof that nothing newer exists', async (latest) => {
+  const screen = await mountSettings({ metadata: { cliUpdate: cliUpdate('0.3.0', latest) } });
+  expect(updatesLabel(screen)).toBe(t('updates.summary.unchecked'));
 });
 
 it('Settings › Updates says up to date only once a release was checked', async () => {
