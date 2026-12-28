@@ -29,6 +29,7 @@ import {
   type WorkflowPinnedOutput,
 } from '@/sync/domains/workflows/workflowPinnedOutputs';
 import { t } from '@/text';
+import { formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
 
 import {
   formatWorkflowValueOptionLabel,
@@ -362,7 +363,10 @@ export function WorkflowStepIoInputPane(
         ) : null}
       </View>
       {mode === 'values' && selectedRun && recordedDraft === null ? (
-        <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />
+        props.runHistory && props.runHistory.failure !== null ? (
+          <SurfaceStateCard kind="error" size="line" title={formatWorkflowProblemMessage(props.runHistory.failure)}
+            action={{ label: t('common.retry'), onPress: props.runHistory.retry }} />
+        ) : <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />
       ) : visible.length === 0 ? (
         <View style={styles.note}>
           <Text style={styles.noteText}>

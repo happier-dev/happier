@@ -4,7 +4,7 @@ import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDef
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushHookEffects, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { reportPopoverContentLayout } from '@/dev/testkit/harness/popoverHarness';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -34,6 +34,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { useWorkflowRunInvocationHistory } = await import('../../run/useWorkflowRunInvocationHistory');
 const { useWorkflowInputProducerProgress } = await import('../useWorkflowTestRunPresentation');
+const { useWorkflowEditorRun } = await import('../useWorkflowEditorRun');
 const { useActiveServerAccountScopeLifetime } = await import('@/sync/domains/state/storage');
 const { WorkflowStepIoInputPane } = await import('./WorkflowStepIoInputPane');
 const { WorkflowStepIoOverlay } = await import('./WorkflowStepIoOverlay');
@@ -75,6 +76,65 @@ afterEach(async () => {
 });
 
 describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
+  it('lets Values recover a failed selected Run while Schema remains usable', async () => {
+    const definition = createWorkflowDefinitionFixture({
+      inputs: [{ name: 'repo', valueType: 'string', required: true }],
+      blocks: [{ kind: 'code', id: 'consumer', code: 'return input;', input: [] }],
+    });
+    const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId, name: 'Read retry', definition }));
+    const run = createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'input-values-account', origin: { kind: 'direct' } });
+    if (!run.machineId) throw new Error('Expected the recorded Machine for the Workflow Run');
+    const machineId = run.machineId;
+    const recordedRepo = 'recorded-repository';
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+      admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
+      context: { source: { kind: 'inline' }, inputs: { repo: recordedRepo }, machineId,
+        executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    if (!accepted.ok) throw new Error(`fixture_acceptance_failed:${accepted.error.code}`);
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId },
+      acceptedSnapshot: accepted.snapshot,
+    }));
+    const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: run.ownerAccountId,
+      access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null, visibleTeamId: null,
+      recipients: [], ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+    });
+    const failFirstRead = createDeferred<void>();
+    let detailReads = 0;
+    home.answer(serverId, route, { select: raw => {
+      const { operation } = raw as { operation?: string };
+      if (operation === 'invocations.list') return { body: { invocations: [], parentRevision: run.revision } };
+      if (operation !== 'get') throw new Error(`Unexpected storage operation: ${operation}`);
+      detailReads += 1;
+      if (detailReads === 1) return { status: 503, body: { error: 'unavailable' }, respondAfter: failFirstRead.promise };
+      return { body: { run, acceptedEnvelope, keyCensus, checkpointEnvelope: null, resultEnvelope: null } };
+    } });
+    function Pane() {
+      const { detail, history, lifetime } = useWorkflowEditorRun(runId);
+      return <WorkflowStepIoInputPane draftStore={draftStore} blockId="consumer" pins={[]} runId={runId}
+        runDefinition={detail?.definition ?? null} runDetail={detail ?? null} runHistory={history}
+        runLifetime={lifetime} testIDPrefix="editor-step-io" />;
+    }
+    const screen = await renderScreen(<Pane />);
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    const card = (kind: string) => screen.findAllByType(SurfaceStateCard).find(node => node.props.kind === kind);
+    await waitForHomeGovernance(() => expect(detailReads).toBe(1));
+    expect(card('loading')).toBeDefined();
+    await act(async () => failFirstRead.resolve());
+    await waitForHomeGovernance(() => expect(card('error')?.props.action).toBeDefined());
+    const inputId = `editor-step-io-input-option-${JSON.stringify({ kind: 'input', name: 'repo' })}`;
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:schema');
+    expect(screen.findAllByType(Item).some(row => row.props.testID === inputId)).toBe(true);
+    await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    await act(async () => card('error')!.props.action.onPress());
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(recordedRepo));
+    expect(detailReads).toBe(2);
+    expect(card('loading')).toBeUndefined();
+  });
+
 
   it.each(['step added after Run', 'definition loading'] as const)('keeps Values tabs usable for %s and restores draft inputs in Schema', async state => {
     const consumer = { kind: 'code' as const, id: 'consumer', code: 'return input;', input: [] };
