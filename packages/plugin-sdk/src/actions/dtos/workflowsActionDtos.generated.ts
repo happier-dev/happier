@@ -730,6 +730,7 @@ export type WorkflowsActionInputById = {
         automationId: string;
         idempotencyKey?: string | undefined;
         scheduledSocialPostId?: string | undefined;
+        scheduledSocialDraftRevision?: number | undefined;
     };
 };
 export type WorkflowsActionResultById = {

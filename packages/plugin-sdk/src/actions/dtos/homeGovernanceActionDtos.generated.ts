@@ -643,6 +643,7 @@ export type HomeGovernanceActionResultById = {
             refundId: string;
             amountCents: number;
             providerStatus: 'pending' | 'succeeded';
+            currency?: string | undefined;
         };
     };
     readonly "home.billing.credits.adjust": {
