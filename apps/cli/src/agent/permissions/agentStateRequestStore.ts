@@ -20,6 +20,7 @@ import { bindToTranscriptSecretScope, redactAgentStatePermissionChoiceOffer, red
 import { isAgentStateRequestCoveredByCompletedRequests, type AgentStateRequestCoverageOptions } from '@happier-dev/agents/runtime/agent-state-request-coverage';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SessionPermissionApprovalReviewerClaimV1Schema, SessionPermissionAccountUserDecisionActorV1Schema, SessionPermissionAutomationDecisionActorV1Schema, SessionPermissionExternalHumanDecisionActorV1Schema, SessionPermissionIdempotencyKeyV1Schema, SessionPermissionSourceRefV1Schema, SessionPermissionSourceRevisionOrEpochV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import type { SessionTurnUsageWaitV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { TurnIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
@@ -529,6 +530,31 @@ function readOfferedToolInput(tool: string, input: unknown): unknown {
 }
 
 export class AgentStateRequestStore {
+    readTurnUsageWaits(turnId: string): SessionTurnUsageWaitV1[] {
+        const state = this.target.readState();
+        const waits = new Map<string, SessionTurnUsageWaitV1>();
+        const record = (requestId: string, entry: AgentStateRequestEntry | AgentStateCompletedEntry, decidedAt: number | null) => {
+            if (entry.turnId !== turnId || !requestId || typeof entry.createdAt !== 'number'
+                || !Number.isSafeInteger(entry.createdAt) || entry.createdAt < 0) return;
+            waits.set(requestId, {
+                requestId,
+                kind: resolveAgentRequestKind(entry.tool, entry.kind, entry.questionV1),
+                requestedAt: entry.createdAt,
+                decidedAt,
+            });
+        };
+        for (const [requestId, completed] of Object.entries(state?.completedRequests ?? {})) {
+            const decidedAt = completed.status !== 'canceled' && Number.isSafeInteger(completed.completedAt)
+                && completed.completedAt >= completed.createdAt ? completed.completedAt : null;
+            record(requestId, completed, decidedAt);
+        }
+        // A pending entry is the current occurrence if an earlier completion reused the ID.
+        for (const [requestId, request] of Object.entries(state?.requests ?? {})) {
+            record(requestId, request, null);
+        }
+        return [...waits.values()];
+    }
+
     private readonly declaredRequestCoverage?: AgentStateRequestCoverageOptions;
     private readonly runRequestListeners = new Set<(request: RunPermissionRequestIdentity) => void>();
 

@@ -5664,7 +5664,16 @@ export class ApiSessionClient extends EventEmitter {
 
     enqueueSessionTurnMutation(mutation: RuntimeSessionTurnMutationV1): Promise<void> {
         const observed = this.observeSessionTurnMutationForCachedTurnStatus(mutation);
-        if (observed.isTerminal) this.answeredRequestHistoryCutoffMs = mutation.observedAt;
+        if (observed.isTerminal) {
+            if (mutation.action === 'complete' || mutation.action === 'wait'
+                || mutation.action === 'fail' || mutation.action === 'cancel') {
+                const usageWaits = this.agentStateRequestStore?.readTurnUsageWaits(mutation.turnId);
+                if (usageWaits && (usageWaits.length > 0 || this.ownTurnBegins.read(mutation.turnId))) {
+                    mutation = { ...mutation, usageWaits };
+                }
+            }
+            this.answeredRequestHistoryCutoffMs = mutation.observedAt;
+        }
         let publication: Promise<void> | undefined;
         const persistedUpdate = mutation.action === 'begin'
             ? new Promise<void>((resolve, reject) => {
