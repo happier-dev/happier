@@ -325,21 +325,23 @@ type ManagedPresetOfferInput = Readonly<{
  */
 export function describeManagedPresetFacts(preset: ManagedPresetOfferInput,
     localized: (value: PluginLocalizedStringV2) => string = fallbackLocalized): Readonly<{
-    provider: string | null; size: readonly string[]; place: readonly string[]; image: string | null; keep: string | null;
+    provider: string | null; size: readonly string[]; place: readonly string[]; location: string | null; image: string | null; keep: string | null;
 }> {
     const native = preset.reviewedFacts?.nativeFacts;
     const size = preset.funding?.kind === 'home' ? managedSizeDimensions(cloudComputerSizeFacts(preset.funding.size))
         : native?.size ? [localized(native.size.title)] : [];
-    const lead = preset.reviewedFacts ? (preset.reviewedFacts.billing.location === 'local' ? native?.image : native?.location) : undefined;
-    const place = lead ? [localized(lead.title)] : [];
+    const local = preset.reviewedFacts?.billing.location === 'local';
+    const location = !local && native?.location ? localized(native.location.title) : null;
     const savedFacts = preset.launch ? savedConfigurationFacts(preset.launch, preset.savedLaunchPresentation?.inputHints) : undefined;
     const configuredImage = readConfiguredImage(preset.reviewedFacts, savedFacts);
     const image = configuredImage ? localized(configuredImage.title) : null;
     if (!native?.size && savedFacts?.size) size.push(...managedSizeDimensions(savedFacts.size));
+    const lead = local && native?.image ? image : location;
+    const place = lead === null ? [] : [lead];
     if (!native?.image && image) place.push(image);
     const keep = preset.retention
         ? describeRetentionPolicy({ retention: preset.retention, wakeOnAcceptedMessage: preset.wakeOnAcceptedMessage === true }) : null;
-    return { provider: preset.providerTitle && preset.providerTitle !== preset.name ? preset.providerTitle : null, size, place, image, keep };
+    return { provider: preset.providerTitle && preset.providerTitle !== preset.name ? preset.providerTitle : null, size, place, location, image, keep };
 }
 
 /**

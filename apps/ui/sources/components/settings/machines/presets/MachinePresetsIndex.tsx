@@ -45,7 +45,7 @@ import { useMachinePresetsWithoutCloudRuns } from '../managed/usePresetsWithoutC
 import { useMachinePresets, useMachinePresetRowCommands, type MachinePresetQueryState } from '../managed/useMachinePresets';
 import { buildManagedMachineConfigurationRoute } from '../managed/managedMachineConfigurationRoute';
 import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type MachinePresetCollectionSettledResult, type OpenedMachinePresetActionOutputV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { presetTableNeedsNextStep, readPresetTableMenuStep, usePresetTableAnatomy, type PresetNeed, type PresetTableItem } from './presetTable';
+import { presetTableNeedsNextStep, readPresetTableMenuStep, usePresetTableAnatomy, usePresetTableRowItem, type PresetNeed, type PresetTableItem } from './presetTable';
 import { projectManagedPresetAllocationCounts } from '../managed/hostMachineSandboxes';
 import { projectSandboxPresetHostCounts } from '@/sync/domains/machines/machineIsolationPolicy';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -326,6 +326,7 @@ export function MachinePresetsPage(props: Readonly<{
           <Collection<PresetTableItem & { sectionKey: string }>
             testID="machine-presets.table"
             useRowActions={usePresetRowActions}
+            useRowItem={usePresetTableRowItem}
             model={model}
             anatomy={anatomy}
             accessibilityLabel={t('machinePresets.short')}
@@ -351,6 +352,7 @@ export function MachinePresetsPage(props: Readonly<{
                 <Collection<PresetTableItem & { sectionKey: string }>
                   testID="machine-presets.archived.table"
                   useRowActions={usePresetRowActions}
+                  useRowItem={usePresetTableRowItem}
                   model={archivedModel}
                   anatomy={anatomy}
                   accessibilityLabel={t('managedCleanup.archiveTitle')}

@@ -45,7 +45,7 @@ const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/back
 const { resetMachineProjectionReadsForTests } = await import('@/sync/ops/machineContributionRegistryProjection');
 const { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
 const { MachineProvisionerPicker } = await import('./MachineProvisionerPicker');
-const { usePresetTableAnatomy } = await import('../presets/presetTable');
+const { usePresetTableAnatomy, usePresetTableRowItem } = await import('../presets/presetTable');
 
 const vercelManifest = PluginPortableReleaseManifestV1Schema.parse(VERCEL_PLUGIN.manifest);
 const limaManifest = PluginPortableReleaseManifestV1Schema.parse(LIMA_PLUGIN.manifest);
@@ -192,13 +192,16 @@ describe('MachineProvisionerPicker open cost contracts', () => {
     });
     function PresetRows() {
       const anatomy = usePresetTableAnatomy({ host: 'presets', facts: { inUse: true, lastUsed: true, nextStep: false }, onNextStep() {} });
+      return <>{presets.map(preset => <PresetRow key={preset.id} preset={preset} anatomy={anatomy} />)}</>;
+    }
+    function PresetRow({ preset, anatomy }: Readonly<{
+      preset: typeof presets[number];
+      anatomy: ReturnType<typeof usePresetTableAnatomy>;
+    }>) {
+      const item = usePresetTableRowItem({ key: preset.id, title: preset.name, preset, serverId });
       const layout = { fieldColumns: true };
       const size = anatomy.fields?.find(field => field.key === 'size');
-      return <>{presets.map(preset => {
-        const item = { key: preset.id, title: preset.name, preset, serverId };
-        return <React.Fragment key={item.key}>{anatomy.glyph(item, layout)}
-          {anatomy.byline?.(item, layout)}{size?.render(item)}</React.Fragment>;
-      })}</>;
+      return <>{anatomy.glyph(item, layout)}{anatomy.byline?.(item, layout)}{size?.render(item)}</>;
     }
     const screen = await renderScreen(<PresetRows />);
     try {

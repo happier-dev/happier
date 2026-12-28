@@ -349,7 +349,7 @@ export function ManagedPresetMark(props: Readonly<{
 }
 
 /** A preset's provisioner as its mark reads it: the same identity-only read serves its mark and its cost. */
-function useManagedPresetMarkPresentation(props: Readonly<{ serverId: string; accountScope?: ServerAccountScope | null; preset: ManagedPresetMarkSource }>, purpose: 'mark' | 'offer' = 'mark') {
+function useManagedPresetMarkPresentation(props: Readonly<{ serverId: string; accountScope?: ServerAccountScope | null; preset: ManagedPresetMarkSource | null }>, purpose: 'mark' | 'offer' = 'mark') {
     const creation = hasOpenedManagedMachinePresetCreationV1(props.preset) ? props.preset : null;
     const presentation = useManagedProvisionerPresentation({ serverId: props.serverId, accountScope: props.accountScope,
         controller: creation && !creation.teamAcquireDelegated ? creation.controller : undefined,
@@ -445,11 +445,16 @@ const MANAGED_PRESET_PICKER_METRICS = ['cpu', 'memory', 'disk'] as const;
 export function useManagedPresetFacts(props: Readonly<{
     serverId: string;
     accountScope?: ServerAccountScope | null;
-    preset: ManagedPresetMarkSource & Parameters<typeof describeManagedPresetOffer>[0];
+    preset: (ManagedPresetMarkSource & Parameters<typeof describeManagedPresetOffer>[0]) | null;
 }>) {
+    const { preset } = props;
     const { creation, presentation } = useManagedPresetMarkPresentation(props, 'offer');
-    return describeManagedPresetFacts({ ...props.preset, providerTitle: creation ? presentation.title : null,
-        ...(creation ? { launch: creation.launch, savedLaunchPresentation: presentation.savedLaunchPresentation } : {}) });
+    const providerTitle = creation ? presentation.title : null;
+    const launch = creation?.launch;
+    const savedLaunchPresentation = creation ? presentation.savedLaunchPresentation : undefined;
+    return React.useMemo(() => preset && describeManagedPresetFacts({
+        ...preset, providerTitle, ...(launch ? { launch, savedLaunchPresentation } : {}),
+    }), [preset, providerTitle, launch, savedLaunchPresentation]);
 }
 
 /** The glyph a setup-only preset stands under (lab `setup/over` Tools row): what it sets up, not who makes it. */

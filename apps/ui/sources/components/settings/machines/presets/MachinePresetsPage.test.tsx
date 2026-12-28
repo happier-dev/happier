@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
@@ -75,13 +76,21 @@ it.each([1440, 390])('shows the configured Docker image in the Presets list at %
     const fromReceipt = buildManagedConfigurationReceipt({ launch, reviewedFacts, providerTitle: 'Docker' })
         .facts.find(fact => fact.id === 'image')?.value;
     expect(fromReceipt).toBe(image);
+    const stage = screen.findByTestId('machine-presets.table:stage');
+    if (!stage) throw new Error('Missing Presets table stage');
+    await act(async () => {
+        stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 844 } } });
+    });
+
+    const rowKey = machinePresetCollectionRowKey(row);
+    const cell = screen.findByTestId(`preset-table.image.${rowKey}`);
     if (width === 1440) {
-        const cell = screen.findByTestId(`preset-table.image.${machinePresetCollectionRowKey(row)}`);
         expect(cell?.findAll(node => node.children.includes(image)).length).toBeGreaterThan(0);
     } else {
-        expect(screen.getTextContent()).toContain(image);
-        expect(screen.getTextContent()).not.toContain('machinePresets.imageNone');
+        expect(cell).toBeNull();
     }
+    expect.soft(screen.getTextContent().split(image)).toHaveLength(2);
+    expect(screen.findByTestId(`preset-table.row.${rowKey}`)?.props.accessibilityLabel).toBe(`Docker, ${image}`);
 });
 
 it.each([[390, 'account', 'settingsPlugins.surfaces.setupNeedsAccount'], [1440, 'account', 'settingsPlugins.surfaces.setupNeedsAccount'],

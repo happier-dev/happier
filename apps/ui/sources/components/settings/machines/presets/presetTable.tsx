@@ -44,6 +44,7 @@ export type PresetTableItem = Readonly<{
   /** `null`: the preset this sandbox was added from can't be read any more; the row keeps its name and says so. */
   preset: ManagedMachinePresetListEntryV1 | null;
   title: string;
+  offerFacts?: ReturnType<typeof useManagedPresetFacts>;
   /**
    * Who it is for ("Yours", a Team): a Team's name may still be read, and the row then says nothing rather than
    * "Loading…" (TH D12).
@@ -78,8 +79,15 @@ export function readPresetTableImage(item: PresetTableItem): PresetImageState {
   return isOpenedManagedMachinePresetV1(item.preset) ? describePresetImage(item.preset) : NO_IMAGE;
 }
 
-function mayShowConfiguredImage(image: PresetImageState, preset: PresetTableItem['preset']): preset is NonNullable<PresetTableItem['preset']> {
-  return (image.kind === 'none' || image.kind === 'off') && preset !== null && isOpenedManagedMachinePresetV1(preset) && preset.launch !== undefined;
+export function usePresetTableRowItem<Item extends PresetTableItem>(item: Item): Item {
+  const offerFacts = useManagedPresetFacts(item);
+  return React.useMemo(() => ({ ...item, offerFacts }), [item, offerFacts]);
+}
+
+function readPresetTableConfiguredImage(item: PresetTableItem, image: PresetImageState): string | null {
+  return (image.kind === 'none' || image.kind === 'off') && item.preset
+    && isOpenedManagedMachinePresetV1(item.preset) && item.preset.launch !== undefined
+    ? item.offerFacts?.image ?? null : null;
 }
 
 function describePresetTableUnopened(item: PresetTableItem) {
@@ -185,13 +193,14 @@ export function usePresetTableAnatomy(
         minWidth: COLUMN.image,
         priority: 4,
         listColumn: true,
-        render: (item) => (
-          <PresetImageCell
-            image={readPresetTableImage(item)}
-            item={item}
+        render: (item) => {
+          const image = readPresetTableImage(item);
+          return <PresetImageCell
+            image={image}
+            configuredImage={readPresetTableConfiguredImage(item, image)}
             testID={`preset-table.image.${item.key}`}
-          />
-        ),
+          />;
+        },
       },
       ...(facts.lastUsed
         ? [
@@ -251,7 +260,8 @@ export function usePresetTableAnatomy(
         const unopened = describePresetTableUnopened(item);
         return unopened ? <Text numberOfLines={2} style={styles.cell}>{unopened.reason}</Text>
           : layout?.fieldColumns ? (
-          item.needs ? <PresetNeedLine need={item.needs} /> : <PresetPlaceLine item={item} />
+          item.needs ? <PresetNeedLine need={item.needs} />
+            : <PresetPlaceLine item={item} showImage={!layout.shownColumnKeys?.has('image')} />
         ) : (
           <PresetPhoneLine item={item} host={host} />
         );
@@ -263,7 +273,7 @@ export function usePresetTableAnatomy(
         const unopened = describePresetTableUnopened(item);
         const image = readPresetTableImage(item);
         return [unopened?.title ?? item.title, item.needs ? describePresetNeed(item.needs) : null,
-          unopened?.reason ?? (mayShowConfiguredImage(image, item.preset) ? null : image.word), item.note]
+          unopened?.reason ?? readPresetTableConfiguredImage(item, image) ?? image.word, item.note]
           .filter(Boolean)
           .join(', ');
       },
@@ -307,7 +317,7 @@ function toneOf(image: PresetImageState): 'warning' | 'danger' | 'secondary' {
 
 /** The image's one word, inked by its tone, with when it was built beneath it on a wide row. */
 export const PresetImageCell = React.memo(function PresetImageCell(
-  props: Readonly<{ image: PresetImageState; item?: PresetTableItem; testID?: string }>,
+  props: Readonly<{ image: PresetImageState; configuredImage?: string | null; testID?: string }>,
 ) {
   const { image } = props;
   return (
@@ -315,7 +325,7 @@ export const PresetImageCell = React.memo(function PresetImageCell(
       {image.tone === 'quiet' ? (
         <PresetQuietImageText
           image={image}
-          item={props.item}
+          configuredImage={props.configuredImage}
           style={image.kind === 'ready' ? styles.cell : styles.quiet}
         />
       ) : (
@@ -336,69 +346,25 @@ export const PresetImageCell = React.memo(function PresetImageCell(
   );
 });
 
-function PresetQuietImageText(props: Readonly<{ image: PresetImageState; item?: PresetTableItem; style: object }>) {
-  const { image, item, style } = props;
-  return item && mayShowConfiguredImage(image, item.preset)
-    ? <PresetConfiguredImageText serverId={item.serverId} accountScope={item.accountScope} preset={item.preset} fallback={image.word} style={style} />
-    : <Text numberOfLines={1} style={style}>{image.word}</Text>;
+function PresetQuietImageText(props: Readonly<{ image: PresetImageState; configuredImage: string | null | undefined; style: object }>) {
+  return <Text numberOfLines={1} style={props.configuredImage ? styles.cell : props.style}>
+    {props.configuredImage ?? props.image.word}
+  </Text>;
 }
 
-function PresetConfiguredImageText(props: Parameters<typeof useManagedPresetFacts>[0] & Readonly<{ fallback: string; style: object }>) {
-  const { image } = useManagedPresetFacts(props);
-  return <Text numberOfLines={1} style={image ? styles.cell : props.style}>{image ?? props.fallback}</Text>;
-}
-
-function PresetSizeCell(props: Readonly<{ item: PresetTableItem }>) {
-  if (!props.item.preset)
-    return (
-      <Text numberOfLines={1} style={styles.quiet}>
-        —
-      </Text>
-    );
-  return (
-    <PresetSizeText
-      serverId={props.item.serverId}
-      accountScope={props.item.accountScope}
-      preset={props.item.preset}
-    />
-  );
-}
-
-function PresetSizeText(
-  props: Readonly<{
-    serverId: string;
-    accountScope?: ServerAccountScope | null;
-    preset: ManagedMachinePresetListEntryV1;
-  }>,
-) {
-  const facts = useManagedPresetFacts(props);
-  return (
-    <Text
-      numberOfLines={1}
-      style={facts.size.length > 0 ? styles.cell : styles.quiet}
-    >
-      {facts.size.length > 0 ? facts.size.join(' · ') : '—'}
-    </Text>
-  );
+function PresetSizeCell({ item }: Readonly<{ item: PresetTableItem }>) {
+  const size = item.offerFacts?.size;
+  return <Text numberOfLines={1} style={size?.length ? styles.cell : styles.quiet}>
+    {size?.length ? size.join(' · ') : '—'}
+  </Text>;
 }
 
 /** A wide row's line 2: the provider and where it runs, then the row's note. */
-function PresetPlaceLine(props: Readonly<{ item: PresetTableItem }>) {
-  const { item } = props;
-  if (!item.preset)
-    return item.note ? (
-      <Text numberOfLines={1} style={styles.quiet}>
-        {item.note}
-      </Text>
-    ) : null;
-  return (
-    <PresetPlaceText
-      serverId={item.serverId}
-      accountScope={item.accountScope}
-      preset={item.preset}
-      note={item.note}
-    />
-  );
+function PresetPlaceLine({ item, showImage }: Readonly<{ item: PresetTableItem; showImage: boolean }>) {
+  const facts = item.offerFacts;
+  const place = showImage ? facts?.place ?? [] : [facts?.location];
+  const line = [facts?.provider, ...place, item.note].filter(Boolean).join(' · ');
+  return line ? <Text numberOfLines={1} style={styles.quiet}>{line}</Text> : null;
 }
 
 function describePresetNeed(need: PresetNeed): string {
@@ -408,25 +374,6 @@ function describePresetNeed(need: PresetNeed): string {
 /** The row's second line while something is missing; the step is on the preset's page, which the row opens. */
 function PresetNeedLine(props: Readonly<{ need: PresetNeed }>) {
   return <Status presentation="inline" tone="warning" indicator={false} label={describePresetNeed(props.need)} />;
-}
-
-function PresetPlaceText(
-  props: Readonly<{
-    serverId: string;
-    accountScope?: ServerAccountScope | null;
-    preset: ManagedMachinePresetListEntryV1;
-    note?: string;
-  }>,
-) {
-  const facts = useManagedPresetFacts(props);
-  const line = [facts.provider, ...facts.place, props.note]
-    .filter(Boolean)
-    .join(' · ');
-  return line ? (
-    <Text numberOfLines={1} style={styles.quiet}>
-      {line}
-    </Text>
-  ) : null;
 }
 
 /**
@@ -452,11 +399,11 @@ function PresetPhoneLine(
         <Text numberOfLines={1} style={styles.quiet}>{lead}</Text>
       ) : (
         // Where it runs isn't known yet: the type's provider line stands in, so the row keeps its second line.
-        <PresetPlaceLine item={props.item} />
+        <PresetPlaceLine item={props.item} showImage />
       )}
       <Text style={styles.quiet}>·</Text>
       {props.item.needs ? <PresetNeedLine need={props.item.needs} /> : image.tone === 'quiet' ? (
-        <PresetQuietImageText image={image} item={props.item} style={styles.cell} />
+        <PresetQuietImageText image={image} configuredImage={readPresetTableConfiguredImage(props.item, image)} style={styles.cell} />
       ) : (
         <Status
           presentation="inline"
