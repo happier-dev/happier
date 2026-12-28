@@ -20,6 +20,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -129,6 +130,7 @@ export const UsageExternalSessionCandidates = React.memo(function UsageExternalS
         () => (visible && historyAllowed ? listing.candidates.filter(candidate => !candidate.linkedSessionId) : []),
         [visible, historyAllowed, listing.candidates],
     );
+    const hasNext = visible && historyAllowed && listing.nextCursor !== null;
     const canContinue = listing.candidatesAuthoritative && props.online && linking === null;
     const commands = useCurrentUiContextLocalCommands([
         ...(visible && !historyAllowed && !pageBrowse && props.online ? [{ key: 'browse', title: t('externalSessions.browseTitle'),
@@ -152,7 +154,7 @@ export const UsageExternalSessionCandidates = React.memo(function UsageExternalS
                 if (typeof outcome === 'object') return projectActionResultForCurrentUiCommand(outcome);
                 return outcome === 'opened' ? { ok: true as const } : { ok: false as const, code: 'unavailable' as const };
             } })) : []),
-        ...(outside.length && listing.nextCursor && !listing.loadingMore ? [{ key: 'next',
+        ...(hasNext && !listing.loadingMore ? [{ key: 'next',
             title: `${t('externalSessions.settingsTitle')}: ${t('common.next')}`,
             invoke: async (_input: PluginUiJsonValueV1 | undefined, context: ActionExecutorContext) => {
                 const page = await listing.loadMore(context);
@@ -167,19 +169,23 @@ export const UsageExternalSessionCandidates = React.memo(function UsageExternalS
     if (!historyAllowed) return render(pageBrowse ? null : <View style={styles.action}><RoundButton size="small" display="secondary"
         title={t('externalSessions.browseTitle')} testID={`${props.testID}.browse`} disabled={!props.online}
         onPress={() => { void commands.invoke('browse'); }} /></View>);
-    if (!outside.length) return render(null);
+    const failure = listing.error ? <SurfaceStateCard testID={`${props.testID}.error`} kind="error" size="line"
+        accessibilitySemantics="alert" title={t('externalSessions.browseErrorTitle')} reason={listing.error}
+        action={{ label: t('common.retry'), testID: `${props.testID}.retry`,
+            onPress: hasNext ? () => commands.invoke('next') : listing.reload }} /> : null;
+    if (!outside.length && !hasNext) return render(failure);
     const browsedHere = browseIntent?.scope === browseScope;
-    if (props.summary && !browsedHere) return render(<HappierList accessibilityLabel={t('externalSessions.settingsTitle')}>
+    if (props.summary && !browsedHere && outside.length > 0) return render(<><HappierList accessibilityLabel={t('externalSessions.settingsTitle')}>
         <HappierListItem theme={theme} testID={`${props.testID}.summary`} density="compact" title={usageAgentTitle(target!.agentId)}
             detail={t('usage.board.work.outsideCount', { count: outside.length })}
             icon={<UsageAgentMark agentId={target!.agentId} serverId={props.lifetime.scope.serverId} />}
             accessibilityLabel={`${usageAgentTitle(target!.agentId)}: ${t('usage.board.work.outsideCount', { count: outside.length })}`}
             onPress={openSources} />
-    </HappierList>);
-    return render(<UsageOutsideCandidateList candidates={outside} agentId={target!.agentId} serverId={props.lifetime.scope.serverId}
-        homeDir={props.homeDir} hasMore={!!listing.nextCursor} loadingMore={listing.loadingMore} linking={linking}
+    </HappierList>{failure}</>);
+    return render(<><UsageOutsideCandidateList candidates={outside} agentId={target!.agentId} serverId={props.lifetime.scope.serverId}
+        homeDir={props.homeDir} hasMore={hasNext && !failure} loadingMore={listing.loadingMore} linking={linking}
         canContinue={canContinue} openOnArrival={browsedHere} testID={props.testID}
-        onContinue={key => { void commands.invoke(`continue:${key}`); }} onMore={() => { void commands.invoke('next'); }} />);
+        onContinue={key => { void commands.invoke(`continue:${key}`); }} onMore={() => { void commands.invoke('next'); }} />{failure}</>);
 });
 
 /**
@@ -216,7 +222,7 @@ const UsageOutsideCandidateList = React.memo(function UsageOutsideCandidateList(
     const { rows, hidden } = leadingUsageRows(candidates, open);
     const title = t('externalSessions.settingsTitle');
     return <View testID={props.testID} style={styles.list}>
-        <HappierList accessibilityLabel={title}>
+        {rows.length > 0 ? <HappierList accessibilityLabel={title}>
             <HappierListSection title={title}>
                 {rows.map((candidate, index) => {
                     const key = readExternalSessionBrowseCandidateKey(candidate);
@@ -235,7 +241,7 @@ const UsageOutsideCandidateList = React.memo(function UsageOutsideCandidateList(
                             onPress={() => props.onContinue(key)} />} />;
                 })}
             </HappierListSection>
-        </HappierList>
+        </HappierList> : null}
         <UsageShowAllRows label={title} total={props.candidates.length} hidden={hidden} expanded={toggled === true}
             onToggle={() => setToggled(!open)} testID={`${props.testID}.more`} />
         {hidden === 0 && props.hasMore ? <View style={styles.action}><RoundButton size="small" display="inverted" title={t('common.next')}

@@ -58,12 +58,15 @@ export type UsageWidgetPageFilter = Readonly<{
     shown?: 'agents' | 'apps';
     /** The chip's value when the All / names / count rule cannot say it ("Your apps · billing-api"). */
     valueLabel?: string;
+    /** Project selection retains exact route keys and the members hidden behind Unnamed. */
+    projectSelection?: Readonly<{ selectedKeys: readonly (readonly [string, string])[]; unnamedKeys: readonly string[] }>;
     select(id: string, callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation): boolean | Promise<boolean>;
 }>;
 
 function sameFilter(left: UsageWidgetPageFilter, right: UsageWidgetPageFilter): boolean {
     return left.field === right.field && left.title === right.title && left.shown === right.shown && left.valueLabel === right.valueLabel
-        && left.optionsPending === right.optionsPending && sameStrictJsonValue(left.selected, right.selected) && sameStrictJsonValue(left.options, right.options);
+        && left.optionsPending === right.optionsPending && sameStrictJsonValue(left.selected, right.selected)
+        && sameStrictJsonValue(left.options, right.options) && sameStrictJsonValue(left.projectSelection, right.projectSelection);
 }
 
 function sameFilters(left: readonly UsageWidgetPageFilter[], right: readonly UsageWidgetPageFilter[]): boolean {
@@ -256,7 +259,9 @@ export function useUsageWidgetPageFilters(page: UsageWidgetPageContextState, fal
                 const selectedKeys = scopeSelected.map(key => [key, groupId(projectAnchorOf.resolve(key))] as const);
                 const selected = [...new Set(selectedKeys.map(([, group]) => group))];
                 const listed = [...groups.keys()];
-                return { field, title, selected, optionsPending, options: [
+                return { field, title, selected, optionsPending,
+                    projectSelection: { selectedKeys, unnamedKeys: [...groups.get(UNNAMED_PROJECT_OPTION) ?? []] },
+                    options: [
                     { id: USAGE_SCOPE_FILTER_ALL, label: t('usage.board.page.filterAllOf', { what: title.toLocaleLowerCase() }) },
                     ...listed.map(id => ({ id, label: id === UNNAMED_PROJECT_OPTION ? t(usageUnnamedProjectTitle.labelKey) : titles.get(id)!,
                         subtitle: id === UNNAMED_PROJECT_OPTION ? undefined

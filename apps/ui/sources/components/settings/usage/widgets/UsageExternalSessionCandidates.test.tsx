@@ -22,11 +22,13 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { t } from '@/text';
 import { OutsideBrowsePage, UsageExternalSessionCandidates, UsageOutsideSessions } from './UsageExternalSessionCandidates';
 import { UsageSourcesMachines, UsageSourcesWidget } from './UsageSourcesWidget';
+import { UsageShowAllRows } from './usageBodyKit';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { renderMountedCurrentUiContext as renderScreen } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { executeCurrentUiContextAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -406,6 +408,106 @@ describe('Usage shared outside-session candidates', () => {
         expect(rpc.mock.calls.filter(([call]) => call.method === candidateRead)).toHaveLength(1);
         expect(rpc.mock.calls.every(([call]) => call.method !== RPC_METHODS.USAGE_SOURCES_CONSENT_SET)).toBe(true);
     });
+    it.each(['sources', 'work'] as const)('shows a failed first Browse with Retry in %s and accepts an empty reply', async view => {
+        restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const source = { serverId, machineId: 'machine-1', sourceId: 'found', agent: { pluginId: 'acme.review', localId: 'archive' },
+            captureKind: 'from_logs', externalSessionSource: { kind: 'archive' }, root: { kind: 'default', path: '/root' },
+            consent: 'disabled', status: 'found', coverage: 'unknown', pendingCount: 0, asOfMs: null };
+        let answer: 'failure' | 'empty' | 'history' = 'empty';
+        const transport = rpc.getMockImplementation();
+        rpc.mockImplementation(async call => {
+            if (call.method === RPC_METHODS.USAGE_SOURCES_DISCOVER) return { sources: [source] };
+            if (call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST) {
+                if (answer === 'failure') return { ok: false, errorCode: 'agent_unavailable', error: 'external_session_agent_unavailable' };
+                if (answer === 'empty') return { ok: true, candidates: [], nextCursor: null };
+            }
+            return transport?.(call);
+        });
+        const page = view === 'sources' ? <UsageSourcesMachines serverId={serverId} lifetime={lifetime} testID="sources"
+            input={{ agents: [], machines: ['machine-1'], sources: [] }} machines={[{ id: 'machine-1', name: 'Machine', online: true }]} />
+            : <UsageOutsideSessions serverId={serverId} query={normalizeUsageQuery({})} testID="work" />;
+        const browse = view === 'sources' ? 'sources.browse.browse' : 'work.browse';
+        const outside = view === 'sources' ? 'sources.machine.machine-1.source.found.outside' : 'work.machine-1.found';
+        const open = async () => {
+            const screen = await renderScreen(page);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(browse)).toBeTruthy());
+            await screen.pressByTestIdAsync(browse);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(browse)).toBeNull());
+            return screen;
+        };
+        const empty = await open();
+        await flushHookEffects();
+        expect(empty.findByTestId(`${outside}.error`)).toBeNull();
+        expect(empty.findByTestId(`${outside}.continue.outside`)).toBeNull();
+        await empty.unmount();
+        answer = 'failure';
+        const failed = await open();
+        await waitForHomeGovernance(() => expect(failed.findByTestId(`${outside}.error`)).toBeTruthy());
+        answer = 'history';
+        await failed.pressByTestIdAsync(`${outside}.retry`);
+        await waitForHomeGovernance(() => expect(failed.findByTestId(`${outside}.continue.outside`)).toBeTruthy());
+        expect(failed.findByTestId(`${outside}.error`)).toBeNull();
+    });
+
+    it('continues past linked-only results and removes Next on exhaustion', async () => {
+        restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const source = { serverId, machineId: 'machine-1', sourceId: 'source', agent: { pluginId: 'acme.review', localId: 'archive' },
+            captureKind: 'from_logs' as const, externalSessionSource: { kind: 'archive' }, root: { kind: 'default' as const, path: '/root' },
+            consent: 'disabled' as const, status: 'found' as const, coverage: 'unknown' as const, pendingCount: 0, asOfMs: null };
+        const transport = rpc.getMockImplementation();
+        rpc.mockImplementation(async call => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST
+            ? call.payload.cursor === 'older'
+                ? { ok: true, candidates: [{ remoteSessionId: 'older', title: 'Older work', updatedAtMs: 99 }], nextCursor: null }
+                : { ok: true, candidates: [{ remoteSessionId: 'linked', linkedSessionId: 'in-happier', updatedAtMs: 100 }], nextCursor: 'older' }
+            : transport?.(call));
+        const screen = await renderScreen(<UsageExternalSessionCandidates source={source} lifetime={lifetime} online testID="outside" />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('outside.browse')).toBeTruthy());
+        await screen.pressByTestIdAsync('outside.browse');
+        const next = () => screen.findAllByType(RoundButton).find(button => button.props.title === t('common.next'));
+        await waitForHomeGovernance(() => expect(next()).toBeTruthy());
+        expect(screen.findByTestId('outside.continue.linked')).toBeNull();
+        await act(async () => { next()!.props.onPress(); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('outside.continue.older')).toBeTruthy());
+        expect(screen.findByTestId('outside.continue.linked')).toBeNull();
+        expect(next()).toBeUndefined();
+    });
+
+    it('browses both stopped roots in the fold without rereading them on Show all', async () => {
+        restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const source = { serverId, machineId: 'machine-1', agent: { pluginId: 'acme.review', localId: 'archive' },
+            captureKind: 'from_logs', externalSessionSource: { kind: 'archive' }, root: { kind: 'default', path: '/root' },
+            consent: 'disabled', coverage: 'unknown', pendingCount: 0, asOfMs: null };
+        const transport = rpc.getMockImplementation();
+        rpc.mockImplementation(async call => call.method === RPC_METHODS.USAGE_SOURCES_DISCOVER
+            ? { sources: [{ ...source, sourceId: 'found', status: 'found' }, ...['stopped-a', 'stopped-b'].map(sourceId =>
+                ({ ...source, sourceId, status: 'stopped', root: { kind: 'configured', path: `/root/${sourceId}` } }))] }
+            : transport?.(call));
+        const screen = await renderScreen(<UsageSourcesMachines serverId={serverId} lifetime={lifetime} testID="sources"
+            input={{ agents: [], machines: ['machine-1'], sources: [] }} machines={[{ id: 'machine-1', name: 'Machine', online: true }]} />);
+        const machine = 'sources.machine.machine-1';
+        const visible = (id: string) => screen.findByTestId(`${machine}.source.${id}.outside.continue.outside`);
+        const reads = () => rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('sources.browse.browse')).toBeTruthy());
+        expect(screen.findByTestId(`${machine}.source.stopped-a`)).toBeNull();
+        expect(reads()).toHaveLength(0);
+        await screen.pressByTestIdAsync('sources.browse.browse');
+        await waitForHomeGovernance(() => {
+            expect(visible('found')).toBeTruthy();
+            expect(visible('stopped-a')).toBeTruthy();
+            expect(visible('stopped-b')).toBeTruthy();
+        });
+        expect(reads()).toHaveLength(3);
+        const fold = screen.findAllByType(UsageShowAllRows).find(node => node.props.testID.startsWith(`${machine}.agent.`));
+        expect(fold).toBeDefined();
+        await screen.pressByTestIdAsync(`${fold!.props.testID}.toggle`);
+        expect(screen.findByTestId(`${machine}.source.stopped-a`)).toBeTruthy();
+        expect(visible('stopped-a')).toBeTruthy();
+        expect(reads()).toHaveLength(3);
+    });
+
     it('keeps both Machine sources browsable when Home cannot read dismissals', async () => {
         restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
         homes.answer(serverId, 'POST /v1/kv/bulk', { status: 500, body: { error: 'internal_error' } });

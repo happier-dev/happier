@@ -648,7 +648,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     costBasisPending, metricOptions, metric, layoutLoading, changeMetric, props.sessionId, linkedSession, clearSession, retryAppEnvironments, retryingAppEnvironments]);
 
   // Your apps recorded nothing in the period: the scene says it once, in the cards' place.
-  const appsNothing = appsShown && facts.nothingRecorded;
+  const appsNothing = appsShown && facts.nothingRecorded && !facts.nothingFoundYet;
   // Nothing of the page arrived (the failure owner's `pageUnread`): one Error state with Retry stands in the cards'
   // place, never a "Not read" in every card (USAGE-VISUAL-80B P1). The cards stay mounted and reading behind it.
   const pageUnread = !appsNothing && facts.failure?.pageUnread === true;
@@ -984,9 +984,11 @@ function UsagePageHeader(
         </View>
       </SurfaceFreshnessOnSheetProvider>
     );
+    const sharedReading = props.appsShown && props.sharedReading
+      ? { ...props.sharedReading, nothingRecorded: false, nothingFoundYet: props.facts.nothingFoundYet }
+      : props.sharedReading;
     const resolved = hideReading ? null : resolveUsagePageNotice(props.appsShown ? { ...props.facts, nothingRecorded: false } : props.facts,
-      retry, history, layouts, props.sessionId ? null : startSession, props.pageUnread === true,
-      props.appsShown && props.sharedReading ? { ...props.sharedReading, nothingRecorded: false } : props.sharedReading);
+      retry, history, layouts, props.sessionId ? null : startSession, props.pageUnread === true, sharedReading);
     const showFreshness = !hideReading && (
       !!resolved || observedAtMs !== null || olderReadAtMs !== null || olderSource !== null || workCauses.length > 0 || dependencies.length > 0
     );
