@@ -61,7 +61,7 @@ import { resolveManagedFiniteWakeControllerV1, resolveManagedMachineRuntimeV1, r
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import { isManagedWakeOwnPressActionId, isManagedWakeStartedForRequesterActionId } from '@happier-dev/protocol/actions/agentStartActions';
-import { hasManagedWakeAuthority, isManagedWakeMessageActionId, mayMemberStillStartInTx, readManagedWakeTargetBindingInTx, readManagedWakeTargetBindingsInTx } from './managedWakeBinding';
+import { hasManagedWakeAuthority, isManagedWakeGuestReachableInTx, isManagedWakeMessageActionId, mayMemberStillStartInTx, readManagedWakeTargetBindingInTx, readManagedWakeTargetBindingsInTx, readManagedSessionInputLifecycleInTx } from './managedWakeBinding';
 import { readManagedWakeSessionIdsForGuestsInTx, readManagedWakeSessionsInTx, readPendingManagedWakeTargetsInTx,
     readPendingManagedWakeInputTarget, readSessionContextWakePlacementsInTx, type ContextWakePlacementScope } from './managedWakePlacement';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
@@ -135,12 +135,6 @@ async function readVerifiedManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<
             ? { requesterCredentialDisclosure: { accountId: controller.custodianAccountId,
                 displayName: resolveAccountDisplayLabelV1(installed.account) ?? '' } } : {}),
     };
-}
-
-/** A guest that answers needs no start, so its controller takes no part in the request. */
-async function isManagedWakeGuestReachableInTx(tx: Tx, machineId: string): Promise<boolean> {
-    const guest = await tx.machine.findUnique({ where: { id: machineId }, select: { active: true, lastActiveAt: true } });
-    return guest !== null && isMachineReachableV1({ machine: serializeMachinePresence(guest) });
 }
 
 /** An answer starts a computer only while its request can still be answered or, once approved, still has to start. */
@@ -231,6 +225,11 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
         if (admission?.kind !== 'admitted' || admission.installationId !== binding.installationId
             || admission.custodianAccountId !== binding.custodianAccountId
             || binding.accountEncryptionMode === undefined) return null;
+        const sendingMessage = binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1;
+        if (sendingMessage) {
+            const lifecycle = await readManagedSessionInputLifecycleInTx(tx, { homeId: binding.serverIdentityId, machineId: binding.machineId });
+            if (lifecycle) return { lifecycle };
+        }
         if (await isManagedWakeGuestReachableInTx(tx, binding.machineId)
             || binding.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && !await isRequestStillToDecideInTx(tx, binding)) return { nothingToStart: true as const };
         const wakeInput = { actorAccountId: binding.accountId, machineId: binding.machineId,
@@ -243,6 +242,7 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
             wakeOnAcceptedMessage: placement.wakeOnAcceptedMessage, owners: placement.owners, controllerCustodianAccountId: placement.controllerAccountId };
     });
     if (!initial || input.signal.aborted) return { kind: 'unavailable' };
+    if (initial.lifecycle) return { kind: 'unavailable', failureCause: initial.lifecycle.failureCause };
     if (initial.nothingToStart) return { kind: 'not-needed', isCurrent };
     // An admitted Start already owns power. Keep this Send's original invocation
     // waiting for guest registration, then let its ordinary Pending owner take input.
@@ -372,6 +372,7 @@ type ManagedWakeTargetInput = Readonly<{
 
 function projectManagedWakeTarget(input: ManagedWakeTargetInput,
     binding: Awaited<ReturnType<typeof readManagedWakeTargetBindingInTx>>): ManagedWakeTargetV1 | undefined {
+    if (binding?.inputLifecycle && (input.origin.kind === 'session-input' || input.finiteActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1)) return undefined;
     if (input.requireInspection && !(binding?.inspectionRequired || binding?.homeStarting
         && (input.finiteActionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 || input.finiteActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1))) return undefined;
     if (input.requireAcceptedInputWake && !(binding?.wakeOnAcceptedMessage
@@ -412,7 +413,7 @@ export async function readManagedPendingActivationHoldReasonInTx(tx: Tx, input: 
             select: { active: true, lastActiveAt: true, managedResource: { select: { id: true } } } });
         return machine && !machine.managedResource && !isMachineReachableV1({ machine: serializeMachinePresence(machine) }) ? 'waits_for_person' : undefined;
     }
-    if (!current?.inspectionRequired || current.binding.homeId !== input.homeId) return undefined;
+    if (!current?.inspectionRequired || current.inputLifecycle || current.binding.homeId !== input.homeId) return undefined;
     if (input.forEmbedVisitor) {
         return current.wakeState !== 'asleep' || input.resumeRequested && current.wakeOnAcceptedMessage
             && mayInputStartComputer(input.forEmbedVisitor.sender, current.owners) ? undefined : 'waits_for_person';

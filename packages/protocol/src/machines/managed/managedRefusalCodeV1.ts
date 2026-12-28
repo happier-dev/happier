@@ -2,6 +2,8 @@ import { lazyDefinition } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 export const MANAGED_POWER_REQUIRED = 'managed_power_required';
+/** A Session input may be kept by Pending while admitted managed lifecycle work owns the computer. */
+export const MANAGED_LIFECYCLE_PENDING = 'managed_lifecycle_pending';
 /** Why `credential_unavailable`: the launch names no account for the provider that creates the computer. */
 export const CLOUD_ACCOUNT_NOT_CONNECTED = 'cloud_account_not_connected';
 export const HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET = 'hosted_launch_requires_plain_preset';

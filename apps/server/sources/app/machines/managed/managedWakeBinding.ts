@@ -1,10 +1,13 @@
 import type { Prisma } from '@prisma/client';
+import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { managedResourceLifecycleFieldsV1 } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
+import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isHomeManagedStartUnderway } from './managedMachineProjection';
 import { resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { isManagedStartV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedStartV1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isSessionSpawnNewActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isManagedWakeOwnPressActionId } from '@happier-dev/protocol/actions/agentStartActions';
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
@@ -16,7 +19,7 @@ import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { ManagedMachineError, hasBoundManagedLifecycle, hasManagedProviderPowerAction, projectManagedMachine, readManagedController,
-    readManagedEnrollmentAccountId, requireManagedControllerFromFacts, resolveManagedMachineRole, type StoredManagedMachine } from './managedRows';
+    readManagedAdmissionState, readManagedEnrollmentAccountId, requireManagedControllerFromFacts, resolveManagedMachineRole, type StoredManagedMachine } from './managedRows';
 import { requireCapturedMachinePresetAccessInTx } from './machinePresetService';
 
 type WakeActor = Readonly<{ actorAccountId: string; machineId: string }>;
@@ -84,6 +87,52 @@ export async function mayControlManagedMachineInTx(tx: Tx, row: StoredManagedMac
         && (memberAccountId === row.custodianAccountId || memberAccountId === actorAccountId) && await mayMemberStillStartInTx(tx, row);
 }
 
+const managedCleanupSchema = managedResourceLifecycleFieldsV1().cleanup;
+const SESSION_INPUT_LIFECYCLE_SELECT = {
+    homeId: true, archivedAt: true, allocation: true, desired: true, admittedInput: true, cleanup: true,
+} as const satisfies Prisma.ManagedMachineSelect;
+
+function projectManagedSessionInputLifecycle(row: Prisma.ManagedMachineGetPayload<{ select: typeof SESSION_INPUT_LIFECYCLE_SELECT }>) {
+    if (row.desired === 'delete') {
+        return { kind: 'refused', failureCause: projectManagedSessionInputCause('machines.managed.wake', 'managed_not_found') } as const;
+    }
+    if (row.archivedAt !== null) return undefined;
+    // Admission can outlive a controller that never submits. Only the submitted effect owns the replacement.
+    if (readManagedAdmissionState(row.admittedInput).submittedEffect?.intent === 'rebuild') {
+        return { kind: 'waiting', failureCause: projectManagedSessionInputCause('machines.managed.wake', MANAGED_LIFECYCLE_PENDING) } as const;
+    }
+    if (row.desired === 'rebuild') {
+        const cleanup = managedCleanupSchema.safeParse(row.cleanup);
+        if (cleanup.success && cleanup.data?.disposition === 'unavailable') {
+            return { kind: 'refused', failureCause: projectManagedSessionInputCause(MANAGED_REBUILD_ACTION_ID_V1, cleanup.data.reason) } as const;
+        }
+        if (row.allocation === 'confirmed-absent') {
+            return { kind: 'refused', failureCause: projectManagedSessionInputCause(MANAGED_REBUILD_ACTION_ID_V1, 'native_resource_absent') } as const;
+        }
+    }
+    return undefined;
+}
+
+function projectManagedSessionInputCause(phase: string, reason: string) {
+    return readActionFailureCauseV1({ phase, errorClass: 'Error', errorCode: 'target_unavailable',
+        httpStatus: null, nativeErrorReason: reason });
+}
+
+/** A guest that answers needs no start, so its controller takes no part in the request. */
+export async function isManagedWakeGuestReachableInTx(tx: Tx, machineId: string): Promise<boolean> {
+    const guest = await tx.machine.findUnique({ where: { id: machineId }, select: { active: true, lastActiveAt: true } });
+    return guest !== null && isMachineReachableV1({ machine: serializeMachinePresence(guest) });
+}
+
+/** Call with the exact guest already admitted for this Session input. */
+export async function readManagedSessionInputLifecycleInTx(tx: Tx, input: Readonly<{ homeId: string; machineId: string }>) {
+    const row = await tx.managedMachine.findUnique({ where: { enrolledMachineId: input.machineId }, select: SESSION_INPUT_LIFECYCLE_SELECT });
+    if (row?.homeId !== input.homeId) return undefined;
+    const lifecycle = projectManagedSessionInputLifecycle(row);
+    if (lifecycle?.kind === 'refused' && await isManagedWakeGuestReachableInTx(tx, input.machineId)) return undefined;
+    return lifecycle;
+}
+
 function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefined, guest: WakeMachine | undefined,
     controller: WakeMachine | undefined, guestRole: MachineAccessRoleV1 | null, controllerRole: MachineAccessRoleV1 | null,
     target: WakeActor) {
@@ -107,7 +156,7 @@ function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefine
         controllerRole: role, canControlPower: role === 'manage' && hasManagedProviderPowerAction(row),
         wakeOnAcceptedMessage: row.wakeOnAcceptedMessage, inspectionRequired: runtime.inspectionRequired, wakeState: runtime.wakeState,
         homeStarting, poweringOff: runtime.state === 'stopping',
-        observedPower: projected.observation?.power };
+        observedPower: projected.observation?.power, inputLifecycle: projectManagedSessionInputLifecycle(row) };
 }
 
 /** Point admission and publication use one eligibility projection over exact current facts. */

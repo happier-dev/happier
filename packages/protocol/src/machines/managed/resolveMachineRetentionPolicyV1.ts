@@ -120,14 +120,16 @@ export function resolveManagedMachineRuntimeV1(machine: ManagedMachineV1, enroll
   const retainedTarget = nativeTarget && machine.desired !== 'delete' && !machine.cleanup && machine.submittedNativeEffect?.intent !== 'delete';
   const pendingPower = resolveManagedMachinePendingPowerIntentV1(machine);
   const starting = retainedTarget && (homeStarting || pendingPower === 'start' || pendingPower === 'resume');
-  const retainedWake = retainedTarget && observation?.storage === 'retained'
+  // During a submitted Rebuild, the power observation can still be for the retired resource.
+  const rebuilding = machine.submittedNativeEffect?.intent === 'rebuild';
+  const retainedWake = retainedTarget && !rebuilding && observation?.storage === 'retained'
     && isMachineRetainedWakeEligibleV1(machine.retention, machine.reviewedFacts?.retentionCapabilities);
   const wakeState = starting ? 'starting' : retainedWake && parked ? 'asleep' : null;
   const stopping = retainedTarget && (pendingPower === 'stop' || pendingPower === 'suspend');
   // Current native lifecycle is presentation, independent of whether automatic wake is enabled or eligible.
   // One that is being deleted doesn't sleep: nothing wakes it, and its cleanup says what happens to it.
   // A rebuild swaps the resource: the old one is absent for a while, the computer is not gone.
-  const state = absent && machine.submittedNativeEffect?.intent !== 'rebuild' ? 'absent' : stopping ? 'stopping' : starting ? 'starting'
+  const state = absent && !rebuilding ? 'absent' : stopping ? 'stopping' : starting ? 'starting'
     : retainedTarget && parked ? 'asleep' : null;
   return { available: nativeRuntime ? retainedTarget : available,
     ready: nativeRuntime ? retainedTarget && observation?.power === 'running' : daemonReady,

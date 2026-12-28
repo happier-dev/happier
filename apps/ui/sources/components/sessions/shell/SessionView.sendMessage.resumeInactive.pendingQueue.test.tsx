@@ -2775,6 +2775,8 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
 
     it.each([
         { delivery: 'socket push', staleActive: false },
+        { delivery: 'early Send before offline reaches the App', staleActive: true },
+        { delivery: 'Send between native settlement and replacement enrollment', staleActive: true },
         { delivery: 'reconnect', staleActive: false },
         { delivery: 'socket push before the inactive update', staleActive: true },
     ])('offers Resume in the open Session after a Rebuild via $delivery', async ({ delivery, staleActive }) => {
@@ -2791,27 +2793,39 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             accessClass: 'full', installationId: continuation.installationId, active: true, activeAt: Date.now(),
         } });
         const successorRow = createPlainMachineRowFixture({ id: replacementId, accountId: 'account-a', machine: successor });
-        setMachineOnline(false);
-        publishMachineActivityForTest([successor]);
-        storage.getState().applyMachines([successor], false, { sourceServerId: runtime.serverId });
+        const isBetweenEnrollments = delivery === 'Send between native settlement and replacement enrollment';
+        const earlySend = delivery === 'early Send before offline reaches the App' || isBetweenEnrollments;
+        const managedMachineRef = { homeId: runtime.serverIdentityId, managedId: 'managed-rebuild' };
+        setMachineOnline(earlySend, earlySend ? { managedMachineRef } : {});
         const closed = Array.from({ length: 50 }, (_, index) => createSessionListRenderableSessionFixture({
             id: `closed-${index}`, metadata: { ...currentSession().metadata!, machineId: 'm-target' },
         }));
         storage.getState().applyServerScopedSessionListRows(runtime.serverId, closed, { source: 'ordinary', mode: 'append' });
 
-        const oldMachine = ownerMachineRow('m-target');
+        const oldMachine = { ...ownerMachineRow('m-target'), active: false, activeAt: 0 };
         const replacedAt = Date.now();
         const retired = { ...oldMachine, active: false, replacedByMachineId: replacementId, replacedAt,
             replacementReason: 'managed_native_rebuild', replacementSource: 'automatic' };
         let linked = false;
+        let finiteSends = 0;
+        if (earlySend) sendHome = await createExternalActionAccountHttpBoundary({
+            serverUrl: homeOrigin, serverIdentityId: runtime.serverIdentityId, accountId: 'account-a',
+            machineId: 'm-target', tokenEpoch: 0, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+            machine: { active: true, activeAt: Date.now(), managedMachineRef },
+            execute: () => { finiteSends++; return null; },
+            failure: () => ({ errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
+                ...(isBetweenEnrollments ? { details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } }
+                    : { failureCause: { phase: 'machines.managed.wake', errorClass: 'Error', errorCode: 'target_unavailable',
+                        nativeErrorReason: 'managed_lifecycle_pending', httpStatus: null } }) }),
+        });
         const detailReads: string[] = [];
-        guestResumeHttp = { machine: oldMachine, request: async (input, init) => {
+        guestResumeHttp = { machine: earlySend ? sendHome!.machine : oldMachine, request: async (input, init) => {
             const url = new URL(String(input));
-            const predecessor = linked ? retired : oldMachine;
-            if (url.pathname === '/v1/machines') return Response.json([predecessor, successorRow]);
+            const predecessor = linked ? retired : earlySend ? sendHome!.machine : oldMachine;
+            if (url.pathname === '/v1/machines') return Response.json(linked ? [predecessor, successorRow] : [predecessor]);
             if (url.pathname === '/v1/machines/read-batch') {
                 return createMachineReadBatchResponseFixture(init?.body,
-                    id => id === successor.id ? successorRow : id === predecessor.id ? predecessor : null);
+                    id => id === successor.id && linked ? successorRow : id === predecessor.id ? predecessor : null);
             }
             if (url.pathname === '/v2/changes') {
                 const changes = linked && Number(url.searchParams.get('after')) < 2
@@ -2838,6 +2852,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await changeText(screen, 'Keep this queued input');
             await send(screen);
             await waitForSubmittedDraft(screen);
+            expect(finiteSends).toBe(earlySend ? 1 : 0);
             expect(pendingWrites()).toHaveLength(1);
             const [accepted] = pendingWrites();
             expect(accepted!.body).toMatchObject({ requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true });
@@ -2847,7 +2862,11 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 status: 'queued', deliveryStatus: { status: 'queued' }, position: 0, createdAt: row.createdAt, updatedAt: row.updatedAt,
             }] });
             await publishDurablePendingState(row, { requestId: row.localId!, requestedAt: row.createdAt, status: 'waiting' });
-            expect(queueLine(screen)?.text).toBe('session.pendingActivation.waiting_offline.title');
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+            const socket = focusedSocket;
+            if (!socket?.connected) throw new Error('Expected the connected Account sync socket');
+            expect(queueLine(screen)?.text).toBe(earlySend ? 'session.pendingActivation.waiting.title'
+                : 'session.pendingActivation.waiting_offline.title');
             expect(currentSession().replacementContinuation).toBeFalsy();
             expect(getVisibleSessionSurfaces()).toContainEqual({ serverId: runtime.serverId, sessionId: 's1' });
             expect(closed.filter(session => storage.getState().sessionListRowsByServerId[runtime.serverId]?.[session.id])).toHaveLength(50);
@@ -2856,22 +2875,21 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                 await act(async () => { updateSession({ active: true, presence: 'online' }); });
                 expect(currentSession().active).toBe(true);
             }
-            const socket = focusedSocket;
-            if (!socket?.connected) throw new Error('Expected the connected Account sync socket');
             const publishReplacement = (seq: number) => deliverServerSocketUpdate(socket, { id: `rebuilt-${seq}`, seq, createdAt: replacedAt,
                 body: { t: 'update-machine', machineId: retired.id, active: false, devcontainerChild: null,
                     replacedByMachineId: replacementId, replacedAt, replacementReason: retired.replacementReason,
                     replacementSource: retired.replacementSource, replacementActorUserId: 'account-a' },
             });
             await act(async () => {
+                linked = true;
+                publishMachineActivityForTest([successor]);
+                storage.getState().applyMachines([successor], false, { sourceServerId: runtime.serverId });
                 if (delivery === 'reconnect') {
                     socket.connected = false;
                     for (const listener of socket.listeners('disconnect')) listener('transport close');
-                    linked = true;
                     socket.connect();
                     await sync.resumeSync('socket-reconnect');
                 } else {
-                    linked = true;
                     publishReplacement(2);
                 }
             });

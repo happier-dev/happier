@@ -11,7 +11,8 @@ import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/re
 import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFailureCopy';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
-import { isManagedPowerOrDeleteActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedPowerOrDeleteActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
@@ -455,6 +456,15 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     }
     if (cause && !('kind' in cause) && cause.nativeErrorReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE) {
         return t('session.runtimeFailure.inputRejected');
+    }
+    if (cause && 'nativeErrorReason' in cause && cause.nativeErrorReason) {
+        if (cause.phase === MANAGED_REBUILD_ACTION_ID_V1) {
+            return describeManagedAcquisitionRefusal(cause.nativeErrorReason) ?? t('managedMachines.detail.controllerRequestFailed');
+        }
+        if (cause.phase === 'machines.managed.wake') {
+            if (cause.nativeErrorReason === MANAGED_LIFECYCLE_PENDING) return t('session.pendingActivation.waiting.title');
+            if (cause.nativeErrorReason === 'managed_not_found') return t('session.startFailure.cause.managed_not_found');
+        }
     }
     if (isMachineStartRequiredFailureCause(cause)) return t('managedWake.startBeforeSend');
     const openSurfaceReason = readPluginUiOpenSurfaceFailureReasonV1(cause ?? undefined);

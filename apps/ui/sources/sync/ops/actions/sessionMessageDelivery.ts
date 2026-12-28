@@ -1,4 +1,5 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -263,8 +264,8 @@ export function createSessionMessageDelivery(params: Readonly<{
       const reachability = machine ? resolveMachineReachability(account.accountLifetime.scope, machine) : 'unknown';
       // An ordinary message waits for a Machine that is away, unless the Home itself starts that Machine.
       // One that would join the running turn when it can is as ordinary: without that turn it waits too.
-      const mayWaitForMachine = (args.requestedAction?.kind === 'enqueue' || args.requestedAction?.kind === 'steer_if_active')
-        && machine?.managedMachineRef === null;
+      const ordinarySend = args.requestedAction?.kind === 'enqueue' || args.requestedAction?.kind === 'steer_if_active';
+      const mayWaitForMachine = ordinarySend && machine?.managedMachineRef === null;
       const pendingWhileOffline = !resumedOnReplacement && mayWaitForMachine && reachability === 'unreachable';
       // That Machine runs the Session without the person's sign-in, and the Action below would carry it there.
       const startsWithoutSignIn = isMachineStartedByWaitingInput(machine);
@@ -415,9 +416,13 @@ export function createSessionMessageDelivery(params: Readonly<{
           ? { status: 'held' as const, localId: waiting.localId, code: 'session_input_target_unavailable' as const } : waiting;
       }
       // The Home knew before the app that this Machine is away. It handed the message to nobody, so it waits there.
-      const waitsAfterRefusal = (refusal: Pick<ActionExecuteFailure, 'errorCode' | 'details'>) => !isApprovalResult && canWaitAtHome && mayWaitForMachine
-        && refusal.errorCode === 'target_unavailable'
-        && MachineAvailabilityDiagnosticV1Schema.safeParse(refusal.details).data?.reason === 'machine_offline';
+      const waitsAfterRefusal = (refusal: Pick<ActionExecuteFailure, 'errorCode' | 'details' | 'failureCause' | 'effectAttempted'>) => {
+        if (isApprovalResult || !canWaitAtHome || !ordinarySend || refusal.errorCode !== 'target_unavailable'
+          || refusal.effectAttempted === true) return false;
+        const cause = refusal.failureCause;
+        return cause?.phase === 'machines.managed.wake' && 'nativeErrorReason' in cause && cause.nativeErrorReason === MANAGED_LIFECYCLE_PENDING
+          || MachineAvailabilityDiagnosticV1Schema.safeParse(refusal.details).data?.reason === 'machine_offline';
+      };
       if (!isApprovalResult && isSessionMachineNotSharedV1({ role: isRecipient ? 'recipient' : 'owner', machineId })) return refuseSessionMachineNotSharedV1();
       const unavailableMachine = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } as const;
       if (!machineId || hiddenByHome) return unavailableMachine;

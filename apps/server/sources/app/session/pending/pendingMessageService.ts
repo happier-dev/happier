@@ -158,6 +158,7 @@ import { wasFullAccessRestoredForWaitingStartInTx } from '@/app/session/secretGr
 import { emitPendingChanged, type PendingResetStartWakeTarget } from "@/app/session/pending/publishPendingMutation";
 import { readSessionMachineBindingStateInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { assertManagedWakeOriginCurrentInTx } from '@/app/machines/managed/managedWake';
+import { readManagedSessionInputLifecycleInTx } from '@/app/machines/managed/managedWakeBinding';
 import { readManagedWakeForPendingReplayInTx } from '@/app/machines/managed/managedWakePlacement';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
@@ -2202,6 +2203,14 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     // accepted frontier past any earlier unresolved question.
                     return { ok: false, error: 'invalid-params', admissionRejectionCode: 'session_input_muted' } as const;
                 }
+            }
+            if (acknowledgesManagedActivation && transactionAdmittedTarget && messageRole === 'user'
+                && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active')) {
+                const lifecycle = await readManagedSessionInputLifecycleInTx(tx, transactionAdmittedTarget);
+                if (lifecycle?.kind === 'refused') return {
+                    ok: false, error: 'session-not-found', admissionRejectionCode: 'session_input_target_unavailable',
+                    failureCause: lifecycle.failureCause,
+                } as const;
             }
             const retainedRequester = usesHomeRunner && admission.kind === 'account' && !admission.requireOwner
                 ? storeHomeCloudPendingRequester({

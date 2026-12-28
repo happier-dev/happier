@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64, encodePlainMachineStoredContent,
+    sealSessionDataKeyBundleV0, sealEncryptedDataKeyEnvelopeV1,
     API_TOKEN_FULL_GRANT_V1,
     PluginManifestV2Schema, ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema,
     ManagedResourceV1Schema, createManagedPolicyProofV1, createManagedPolicyCensusProofV1, encodeManagedPolicyProofV1, MANAGED_POLICY_PROOF_HEADER,
@@ -120,17 +121,24 @@ describe('finite managed wake original Action authority (real storage)', () => {
         finally { restoreEnv(initialEnv); }
     });
 
-    async function setup() {
-        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    async function setup(mode: 'plain' | 'e2ee' = 'plain') {
+        const contentKeys = tweetnacl.box.keyPair();
+        const account = await db.account.create({ data: mode === 'plain' ? { encryptionMode: mode }
+            : { encryptionMode: mode, ...createSignedAccountContentBinding(contentKeys.publicKey) } });
+        const machineKey = tweetnacl.randomBytes(32);
         const controllerKeys = tweetnacl.sign.keyPair();
         const guestKeys = tweetnacl.sign.keyPair();
-        const machine = (active: boolean) => db.machine.create({ data: {
+        const metadata = { host: 'finite-wake', platform: 'linux', happyCliVersion: 'test',
+            homeDir: '/home/wake', happyHomeDir: '/home/wake/.happier' };
+        const machine = async (active: boolean) => db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, installationId: randomUUID(), active,
             installationPublicKey: new Uint8Array(active ? controllerKeys.publicKey : guestKeys.publicKey),
             installationXWingPublicKey: installationXWingPublicKeyFixture((active ? controllerKeys : guestKeys).publicKey),
-            metadata: encodePlainMachineStoredContent({ host: 'finite-wake', platform: 'linux', happyCliVersion: 'test',
-                homeDir: '/home/wake', happyHomeDir: '/home/wake/.happier' }),
-            dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),
+            metadata: mode === 'plain' ? encodePlainMachineStoredContent(metadata)
+                : encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(metadata, machineKey)), 'base64'),
+            dataEncryptionKey: mode === 'plain' ? new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'))
+                : new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
+                    recipientPublicKey: contentKeys.publicKey, randomBytes: tweetnacl.randomBytes })),
             operationProtocolCapabilitiesRevision: 1,
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                 projectFiniteExecution: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] } },
@@ -155,7 +163,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             origin: { kind: 'finite-command' as const, actionRequestId: requestId }, reason: 'admitted-work' as const };
         const check = (origin?: ExternalActionExecutionAuthorizationV1) => inTx(tx =>
             assertManagedWakeOriginCurrentInTx(tx, { row, target, ...{ actionOrigin: origin } }));
-        return { account, controller, controllerKeys, guest, guestKeys, row, target, actionOrigin, check, requestId };
+        return { account, controller, controllerKeys, guest, guestKeys, row, target, actionOrigin, check, requestId, machineKey };
     }
 
     function setupStoppedGuestDispatch(test: Awaited<ReturnType<typeof setup>>) {
@@ -1542,6 +1550,131 @@ describe('finite managed wake original Action authority (real storage)', () => {
             await pending;
             discovery.mockRestore();
         }
+    });
+
+    it.each([
+        { controller: 'personal', mode: 'plain', observedPower: 'stopped', guestReachable: false, state: 'rebuild' },
+        { controller: 'personal', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'rebuild' },
+        { controller: 'home', mode: 'plain', observedPower: 'stopped', guestReachable: false, state: 'rebuild' },
+        { controller: 'personal', mode: 'e2ee', observedPower: 'stopped', guestReachable: false, state: 'rebuild' },
+        { controller: 'home', mode: 'e2ee', observedPower: 'running', guestReachable: true, state: 'rebuild' },
+        { controller: 'home', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'linked' },
+        { controller: 'personal', mode: 'plain', observedPower: 'stopped', guestReachable: false, state: 'failed' },
+        { controller: 'personal', mode: 'plain', observedPower: 'stopped', guestReachable: false, state: 'delete' },
+        { controller: 'personal', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'unconfirmed resize', ingress: 'finite' },
+        { controller: 'personal', mode: 'plain', observedPower: 'stopped', guestReachable: false, state: 'unconfirmed resize', ingress: 'pending' },
+        { controller: 'home', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'pending creation', ingress: 'finite' },
+        { controller: 'personal', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'failed', ingress: 'finite' },
+        { controller: 'personal', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'failed', ingress: 'pending' },
+        { controller: 'personal', mode: 'plain', observedPower: 'running', guestReachable: true, state: 'unsubmitted rebuild', ingress: 'finite' },
+        { controller: 'personal', mode: 'plain', observedPower: 'stopped', guestReachable: false, state: 'unsubmitted rebuild', ingress: 'pending' },
+    ] as const)('handles $mode Send through $controller lifecycle $state (guest reachable: $guestReachable)', async (scenario) => {
+        const { controller, mode, observedPower, guestReachable, state } = scenario;
+        const ingress = 'ingress' in scenario ? scenario.ingress : 'both';
+        const test = await setup(mode);
+        const accountId = test.account.id;
+        const machineId = test.guest.id;
+        const session = await db.session.create({ data: { accountId, tag: randomUUID(), encryptionMode: mode, metadata: '{}' } });
+        await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
+            homeId, accountId, sessionId: session.id, machineId, installationId: test.guest.installationId!,
+        } } });
+        expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId, sessionId: session.id,
+            machineId, data: 'session-key', admittedMachineInstallationId: test.guest.installationId! }))).toMatchObject({ ok: true });
+        await db.machine.update({ where: { id: machineId }, data: {
+            active: guestReachable, lastActiveAt: new Date(), operationProtocolCapabilities: {
+                externalActionExecutionAuthorization: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] },
+            },
+        } });
+        if (state === 'unsubmitted rebuild') {
+            await db.machine.update({ where: { id: test.controller.id }, data: { active: false } });
+        }
+        await db.managedMachine.update({ where: { id: test.row.id }, data: {
+            ...(controller === 'home' ? { controllerMachineId: null, controllerInstallationId: null } : {}),
+            desired: state === 'delete' ? 'delete' : state === 'unconfirmed resize' || state === 'pending creation'
+                ? (guestReachable ? 'start' : 'stop') : 'rebuild',
+            admittedInput: state === 'rebuild' ? { submittedEffect: {
+                homeId, managedId: test.row.id, requestId: randomUUID(), intent: 'rebuild', expectedIntentRevision: test.row.intentRevision,
+                ...(controller === 'personal' ? { controller: test.target.controller } : {}),
+            } } : state === 'linked' || state === 'unsubmitted rebuild' ? { currentAdmission: {
+                kind: 'control', ...(state === 'linked' ? { rebuildSettled: true } : {}), request: {
+                action: 'machines.managed.rebuild', requestId: randomUUID(), input: { homeId, managedMachineId: test.row.id,
+                    expectedRevision: test.row.intentRevision - 1, kind: 'rebuild', reviewedEffectDigest: 'reviewed-rebuild' },
+            } } } : state === 'unconfirmed resize' ? { currentAdmission: { kind: 'control', request: {
+                action: 'machines.managed.resize', requestId: randomUUID(), input: { homeId, managedId: test.row.id, size: { cpuCores: 2 } },
+            } } } : state === 'pending creation' ? { homeCreation: { pending: true } } : {},
+            ...(state === 'failed' ? { cleanup: { disposition: 'unavailable', reason: 'native_action_failed' } } : {}),
+            observation: { observedAt: 1, availability: 'present', power: observedPower, storage: 'retained' },
+        } });
+        const localId = randomUUID();
+        const requestedAction = { v: 1, kind: 'enqueue' } as const;
+        const actionId = SESSION_MESSAGE_SEND_ACTION_ID_V1;
+        const requestId = test.requestId;
+        const acceptsDirectly = guestReachable && state !== 'rebuild';
+        const forwardRpc = vi.fn(async (_request: { method: string }) => acceptsDirectly ? {
+            ok: true as const, result: createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId, requestId, execution: { ok: true, result: { status: 'accepted', localId } },
+            })),
+        } : { ok: false as const, error: 'Rebuild owns power', errorCode: 'invalid_request' as const });
+        const dispatch = createExternalActionDaemonDispatcher({ io: new Server(), forwardRpc });
+        const authentication = { kind: 'account', tokenEpoch: test.account.tokenEpoch } as const;
+        const target = { kind: 'machine', machineId } as const;
+        const sendInput = { sessionId: session.id, localId, message: 'Keep during Rebuild', requestedAction, reply: 'none' };
+        const envelope = mode === 'plain' ? { v: 1 as const, requestId, target, input: sendInput }
+            : sealExternalActionRequestV2({
+                writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+                binding: { serverIdentityId: homeId, accountId, authentication, actionId, requestId, target }, input: sendInput,
+                material: { type: 'dataKey', machineKey: test.machineKey }, randomBytes: tweetnacl.randomBytes,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+            });
+        const token = await auth.createToken(accountId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as ServerFastify;
+        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        registerExternalActionRoutes(app, { dispatch });
+        sessionPendingRoutes(app);
+        const headers = { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` };
+        const failureCause = { phase: state === 'failed' ? 'machines.managed.rebuild' : 'machines.managed.wake',
+            nativeErrorReason: state === 'delete' ? 'managed_not_found' : state === 'failed' ? 'native_action_failed' : 'managed_lifecycle_pending' };
+        try {
+            if (ingress !== 'pending') {
+                const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers, payload: envelope });
+                if (acceptsDirectly) {
+                    expect(response.json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted', localId } } });
+                    expect(forwardRpc).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}` }));
+                    return;
+                }
+                expect(response.json()).toMatchObject(mode === 'plain'
+                    ? { execution: { ok: false, errorCode: 'target_unavailable', failureCause } }
+                    : { code: 'target_unavailable', failureCause });
+                expect(forwardRpc).not.toHaveBeenCalled();
+            }
+            const message = { role: 'user', content: { type: 'text', text: 'Keep during Rebuild' } };
+            const payload = { localId, requestedAction, resumeWhenAvailable: true, messageRole: 'user',
+                content: mode === 'plain' ? { t: 'plain', v: message } : { t: 'encrypted',
+                    c: encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(message, test.machineKey)), 'base64') } };
+            const queue = () => app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`, headers, payload });
+            const queued = await queue();
+            if (!guestReachable && (state === 'failed' || state === 'delete')) {
+                expect(queued.json()).toMatchObject({ failureCause });
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
+                return;
+            }
+            expect(queued.json()).toMatchObject({ didWrite: true, pending: { localId } });
+            expect((await queue()).json()).toMatchObject({ didWrite: false });
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(1);
+            if (ingress === 'pending' && guestReachable) return;
+            const waiting = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+            const activation = mapPendingActivationAuthorization(waiting);
+            expect(activation).toMatchObject({ requestId: localId, status: 'waiting' });
+            if (state === 'rebuild') {
+                expect(activation?.managedWakeTargetV1).toBeUndefined();
+                expect((await db.managedMachine.findUniqueOrThrow({ where: { id: test.row.id } })).desired).toBe('rebuild');
+            } else {
+                expect(activation?.managedWakeTargetV1).toMatchObject({
+                    managedId: test.row.id, enrolledMachineId: machineId, controller: test.target.controller,
+                });
+            }
+        } finally { await app.close(); }
     });
 
     it('admits a stopped guest only under its actual signed original finite Action request', async () => {
