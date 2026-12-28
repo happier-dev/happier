@@ -1331,8 +1331,8 @@ it.each([
             kind: 'declarative', document: { version: 1, root: { kind: 'text', text: publicText } },
         } } : {}),
     });
-    const instance: WidgetInstanceV1 = { v: 1, id: 'reader', definition: { kind: 'inline', definition },
-        bindings: { label: { kind: 'value', value: 'Sessions' } }, networkOverride: { network: 'none' } };
+    const instance = { v: 1, id: 'reader', definition: { kind: 'inline', definition },
+        bindings: { label: { kind: 'value', value: 'Sessions' } }, networkOverride: { network: 'none' } } satisfies WidgetInstanceV1;
     let project: ReturnType<typeof createLayoutArtifactHttpBoundary<ReturnType<typeof WidgetAreaLayoutV1Schema.parse>>> | undefined;
     const fixtureId = `preview-${host}-${flow}-${writer}`.toLowerCase().replaceAll(' ', '-');
     const connection = await restoreServerAccountForTest({

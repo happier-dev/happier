@@ -4,6 +4,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
@@ -161,7 +162,7 @@ it('waits for Load once in the picker and a posted GIF before another Home’s s
       const request = getActionSpec(ACTION_INVOKE_ACTION_ID_V1).inputSchema.parse(input);
       const response = await fixture.execute(fixture.machineId, {
         qualifiedActionId: buildQualifiedPluginContributionKey(request.action),
-        input: request.input,
+        input: request.input === undefined ? undefined : PluginJsonValueV2Schema.parse(request.input),
         executionSurface: 'ui',
       });
       if (!response.supported || !response.result.ok) throw new Error('Missing GIF provider fixture result');
@@ -186,7 +187,7 @@ it('waits for Load once in the picker and a posted GIF before another Home’s s
       reloadConnectedAccountProjection() {}, reloadClientExecutables() {},
     }}>
       <ExpressionPicker key={`picker-${mount}`} accountLifetime={lifetime} mode="compose"
-        initialTab="gifs" installedPacks={[]} onPick={() => {}} onClose={() => {}} />
+        installedPacks={[]} onPick={() => {}} onClose={() => {}} />
       <LinkedGifView key={`posted-${mount}`} accountLifetime={lifetime} testID="pending-posted-gif"
         expression={{ kind: 'linked_gif', providerId: fixture.sourceId, vendorId: 'ship-it',
           label: 'Ship it', attribution: 'Gifly' }} />
@@ -198,6 +199,7 @@ it('waits for Load once in the picker and a posted GIF before another Home’s s
   const loadPosted = 'pending-posted-gif';
   const providerActions = () => fixture.execute.mock.calls.map(([, request]) => request.qualifiedActionId);
   const hasPostedImage = () => screen.findAll(node => node.props.uri === 'https://media.example/ship-it.gif').length > 0;
+  await screen.pressByTestIdAsync('expression-picker-tab:gifs');
   await flushHookEffects();
   expect.soft(screen.findByTestId(loadPicker)).not.toBeNull();
   expect.soft(screen.findByTestId(loadPosted)?.props.onPress).toEqual(expect.any(Function));
@@ -218,6 +220,7 @@ it('waits for Load once in the picker and a posted GIF before another Home’s s
   await act(async () => saveAccountSettings(lifetime.scope,
     settingsParse({ askBeforeLoadingExternalGifs: true }), 1));
   await screen.update(render('accepted-ask'));
+  await screen.pressByTestIdAsync('expression-picker-tab:gifs');
   await flushHookEffects();
   expect(screen.findByTestId(loadPicker)).not.toBeNull();
   expect(screen.findByTestId(loadPosted)?.props.onPress).toEqual(expect.any(Function));

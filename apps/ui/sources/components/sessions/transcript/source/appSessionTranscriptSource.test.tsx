@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { Message } from '@happier-dev/session-core/messages';
 import { resolveTranscriptEventEmphasisByMessageId } from '../events/transcriptEventEmphasis';
@@ -81,7 +82,7 @@ beforeEach(async () => {
         route: ({ method, path, accountId, body, url }) => {
             if (method === 'GET' && path === '/v1/features') {
                 return Response.json(createRootLayoutFeaturesResponse({
-                    capabilities: { session: { messages: { role: true, turns: true } } },
+                    capabilities: { session: { ...DEFAULT_SESSION_CAPABILITIES, messages: { role: true, turns: true } } },
                 }));
             }
             if (accountId !== sessionAccountId) return undefined;

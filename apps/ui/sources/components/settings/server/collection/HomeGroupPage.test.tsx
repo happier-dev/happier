@@ -108,7 +108,7 @@ describe('Home group draft', () => {
         const { HappierListDetailLayout } = await import('@happier-dev/plugin-ui/presentation');
         const { HomesCollectionProvider, HomesCollectionRail } = await import('./HomesCollection');
         const screen = await renderScreen(<HomesCollectionProvider>
-            <HappierListDetailLayout testID="homes-layout" minListWidth={260} minDetailWidth={480}
+            <HappierListDetailLayout testID="homes-layout" minListWidth={260} minDetailWidth={480} preferredListRatio={0.5}
                 list={layout => layout?.mode === 'split' ? <HomesCollectionRail /> : null}
                 detail={<HomesSettingsIndex />} detailActive stackedPane="detail" />
         </HomesCollectionProvider>);

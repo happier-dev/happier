@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { AnchoredListPositionV1Schema, resolveAnchoredListMoveV1 } from '@happier-dev/protocol/actions/anchoredListOrderV1';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { createWebListDomHarness } from '@/dev/testkit/legend/webListDomHarness';
 import type { TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
@@ -60,7 +61,7 @@ describe('Manage spaces viewport work', () => {
                         : { status: 'allowed', effect: { actionId: 'settings.invoke', input: { source, position }, preview: entityReorderPreview(position, binding.items) } };
                 },
                 execute: async ({ input }) => {
-                    if (!input || typeof input !== 'object' || Array.isArray(input) || typeof input.source !== 'string') {
+                    if (!isJsonObject(input) || typeof input.source !== 'string') {
                         throw new Error('Missing Space to move');
                     }
                     const next = resolveAnchoredListMoveV1(savedOrder, input.source, AnchoredListPositionV1Schema.parse(input.position));

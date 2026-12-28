@@ -122,6 +122,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
         if (path.endsWith('/action.spec.get')) {
             result = { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'), { surface: 'ui', includeOutputSchema: false }) };
         } else {
+            if (envelope.v !== 1) throw new Error('Expected the plain Session message request');
             const message = SessionSendUserTextInputSchema.parse(envelope.input);
             submitted.push(message);
             await pendingReply?.promise;
@@ -274,7 +275,7 @@ describe('Main Session composer expression send', () => {
             const sendDraft = () => (readInput().props.onSend as () => void)();
             await act(async () => sendDraft());
             await vi.waitFor(() => expect(readText()).toBe(''));
-            expect(submitted).toHaveLength(3);
+            await vi.waitFor(() => expect(submitted, [...actionPaths].join(', ')).toHaveLength(3));
             expect(submitted[2]).toMatchObject({ message: 'Keep my draft',
                 structuredInput: { composerAttachments: [expect.objectContaining({ instanceId: customEmoji.instanceId })] } });
             expect(readInput().props.hasSendableAttachments).toBe(false);

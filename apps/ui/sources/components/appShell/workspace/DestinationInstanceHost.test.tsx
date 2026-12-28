@@ -526,20 +526,22 @@ describe('DestinationInstanceHost', () => {
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
         const { serverId } = getActiveServerSnapshot();
         const opened: string[] = [];
-        const screen = await renderScreen(React.createElement(InjectedAuthProvider, { credentials: null },
-            React.createElement(DestinationInstanceHost, {
-                tabId: 'tab-a', ref: { kind: 'session', params: { id: 'A', serverId } }, pathname: '/session/A',
-                focused: true, visible: true,
-                navigation: { push: () => { opened.push('tab-a'); }, replace: () => {}, back: () => {} },
-                children: React.createElement(NavigationProbe),
-            }),
-            React.createElement(DestinationInstanceHost, {
-                tabId: 'tab-b', ref: { kind: 'session', params: { id: 'B', serverId } }, pathname: '/session/B',
-                focused: false, visible: true,
-                navigation: { push: () => { opened.push('tab-b'); }, replace: () => {}, back: () => {} },
-                children: React.createElement(NavigationProbe),
-            }),
-        ));
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+            <DestinationInstanceHost
+                tabId="tab-a" ref={{ kind: 'session', params: { id: 'A', serverId } }} pathname="/session/A"
+                focused visible
+                navigation={{ push: () => { opened.push('tab-a'); }, replace: () => {}, back: () => {} }}
+            >
+                <NavigationProbe />
+            </DestinationInstanceHost>
+            <DestinationInstanceHost
+                tabId="tab-b" ref={{ kind: 'session', params: { id: 'B', serverId } }} pathname="/session/B"
+                focused={false} visible
+                navigation={{ push: () => { opened.push('tab-b'); }, replace: () => {}, back: () => {} }}
+            >
+                <NavigationProbe />
+            </DestinationInstanceHost>
+        </InjectedAuthProvider>);
         screen.root.findAllByType('NavigationProbe').forEach((node) => node.props.open());
         expect(opened).toEqual(['tab-a', 'tab-b']);
     });

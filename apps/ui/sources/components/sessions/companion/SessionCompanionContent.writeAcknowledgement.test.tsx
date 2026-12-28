@@ -10,7 +10,7 @@ import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHub
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { t } from '@/text';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -315,7 +315,8 @@ describe('Companion widget write acknowledgement', () => {
             dropdown.props.onOpenChange(true);
         });
         expect(current.pane?.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'companion' });
-        const hide = dropdown.props.items.find(item => item.checked && item.accessibilityLabel?.includes(t('sessionBoard.companion.actions.hide')));
+        const items: DropdownMenuProps['items'] = dropdown.props.items;
+        const hide = items.find(item => item.checked && item.accessibilityLabel?.includes(t('sessionBoard.companion.actions.hide')));
         expect(hide).toBeDefined();
         await act(async () => { dropdown.props.onSelect(hide!.id); });
         await vi.waitFor(() => expect(current.pane?.scopeState?.right.isOpen).toBe(false));
