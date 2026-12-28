@@ -259,6 +259,7 @@ function createMutableConnectionStateCollection() {
   });
   return {
     rows,
+    identityTag: queryCollection.identityTag.bind(queryCollection),
     get: async (rowId: string) => rows.get(rowId) ?? null,
     async put(value: MutableStateValue, input: Readonly<{ expectedRevision: number | 'absent' }>) {
       const current = rows.get(value.id);

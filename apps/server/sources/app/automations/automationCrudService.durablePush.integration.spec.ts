@@ -637,7 +637,7 @@ describe("Automation durable-push authoring", () => {
                 throw new Error(`Unexpected Automation Event transport Action ${actionId}`);
             } },
         });
-        const execute = async (actionId: string, input: unknown) => {
+        const execute = async (actionId: Parameters<typeof executeEvent>[0]["actionId"], input: unknown) => {
             const result = await executeEvent({ actionId, input, caller: {
                 kind: "plugin", pluginId, contributionLocalId: LINEAR_ACTIONS.automationWebhook,
                 occurrenceId, sourceCustody, materialization,
