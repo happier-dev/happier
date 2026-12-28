@@ -15,7 +15,6 @@ import type {
 } from '@/components/sessions/transcript/chatListTypes';
 import {
     getWebTranscriptDistanceFromBottom,
-    isWebTranscriptScrollable,
     type WebTranscriptScrollMetrics,
 } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
 import type { TranscriptListShellPlatformInteractionProps } from '@/components/sessions/transcript/viewport/shell/TranscriptListShell';
@@ -1216,9 +1215,7 @@ export function useTranscriptScrollObservationHost(
         const distanceFromBottom = usesWebDomMetrics
             ? getWebTranscriptDistanceFromBottom(params.webMetrics!)
             : params.distanceFromBottom;
-        const scrollable = usesWebDomMetrics
-            ? isWebTranscriptScrollable(params.webMetrics!, 16)
-            : resolveTranscriptPaneFit(contentHeight, layoutHeight) === 'scrollable';
+        const scrollable = resolveTranscriptPaneFit(contentHeight, layoutHeight) === 'scrollable';
         const followGateOpen = deps.platformOS === 'web'
             ? !(deps.wantsPinnedRef.current && distanceFromBottom <= deps.pinThresholdPx)
             : deps.bottomFollowModeStateRef.current.mode !== 'following' && !deps.wantsPinnedRef.current;

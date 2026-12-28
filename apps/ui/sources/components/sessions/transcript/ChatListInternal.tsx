@@ -2070,7 +2070,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         try {
             const metrics = resolveWebScrollMetrics();
             nextScrollable = metrics
-                ? isWebTranscriptScrollable(metrics, 1 + continuationHeight)
+                ? resolveTranscriptPaneFit(metrics.scrollHeight - continuationHeight, metrics.clientHeight) === 'scrollable'
                 : historyScrollable;
         } catch {
             nextScrollable = historyScrollable;

@@ -1,9 +1,14 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Platform } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import {
+    createChatListHarnessWebScroller,
+    withChatListHarnessWebScrollerDom,
+} from '@/dev/testkit/harness/chatListHarness';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { storage } from '@/sync/domains/state/storage';
 import '@/sync/syncEngine';
@@ -23,12 +28,52 @@ vi.mock('@legendapp/list/react-native', async (importOriginal) => {
     return createCapturingLegendListMock({
         original: await importOriginal<Record<string, unknown>>(),
         renderItems: false,
+        refHandle: {
+            getScrollableNode: vi.fn(() => Platform.OS === 'web'
+                ? document.querySelector<HTMLElement>('[data-testid="older-history-web-scroller"]')
+                : null),
+        },
     }).module;
 });
 
 describe('ChatList older continuation scope', () => {
     afterEach(() => {
         standardCleanup();
+    });
+
+    it.each([
+        { overflow: 8, showsContinuation: true },
+        { overflow: 16, showsContinuation: true },
+        { overflow: 17, showsContinuation: false },
+    ])('offers older history for $overflow pixels of web overflow when the edge cannot load', async ({ overflow, showsContinuation }) => {
+        const originalPlatform = Platform.OS;
+        const initialStorage = storage.getState();
+        const session = createSessionFixture({ id: 'web-older-continuation', metadata: null });
+        const clientHeight = 600;
+        const scroller = createChatListHarnessWebScroller({
+            clientHeight, scrollHeight: clientHeight + overflow, scrollTop: 0, testId: 'older-history-web-scroller',
+        });
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        storage.getState().applySessions([session]);
+        storage.getState().applyMessagesLoaded(session.id);
+        try {
+            await withChatListHarnessWebScrollerDom(scroller, async () => {
+                const screen = await renderScreen(
+                    <AppSessionTranscriptSourceProvider sessionId={session.id}>
+                        <ChatList session={session} sessionSurfaceKey={sessionAddressKey({ serverId: 'test-server', sessionId: session.id })} />
+                    </AppSessionTranscriptSourceProvider>,
+                );
+                try {
+                    const action = screen.findByTestId('transcript.olderLoad.continue.action');
+                    expect(action !== null).toBe(showsContinuation);
+                } finally {
+                    await screen.unmount();
+                }
+            });
+        } finally {
+            storage.setState(initialStorage, true);
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
     });
 
     it('does not offer the main older cursor while a non-scrollable target window is active', async () => {
