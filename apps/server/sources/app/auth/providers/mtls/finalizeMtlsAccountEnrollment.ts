@@ -26,6 +26,7 @@ import {
     prepareExistingMtlsSignInInTx,
     readMtlsAuthenticationIdentityInTx,
     retainMtlsTeamInvitationInTx,
+    type MtlsInvitationRestore,
     type PreparedExistingMtlsSignIn,
 } from './finalizeMtlsAuthentication';
 import { consumeAcquiredMtlsAuthenticationClaimInTx, type AcquiredMtlsAuthenticationClaim, type MtlsTeamInvitationReference } from './mtlsClaimCode';
@@ -103,10 +104,13 @@ export async function finalizeMtlsAccountEnrollmentInTx(
         termsAcceptance?: HostedTermsAcceptance;
         credentialKind?: 'terminal';
     }>,
-): Promise<Readonly<{ token: string; teamId?: string | null; teamInvitationContinuation?: TeamInvitationPostAuthContinuationV1 }>> {
+): Promise<MtlsInvitationRestore | Readonly<{ token: string; teamId?: string | null; teamInvitationContinuation?: TeamInvitationPostAuthContinuationV1 }>> {
     const { env, homeGovernancePolicy, identity } = context;
     const invitation = context.team?.invitation;
-    const admission = await resolveMtlsAccountEnrollmentInTx(tx, context, 'confirm_new');
+    const admission = await resolveMtlsAccountEnrollmentInTx(tx, context, 'confirm_new', claim);
+    if (admission.kind === 'restore_required') {
+        return { restoreRequired: true, teamInvitationContinuation: admission.teamInvitationContinuation };
+    }
     if (admission.kind !== 'new_enrollment') throw new MtlsEnrollmentIdentityUnavailable();
 
     let locator: ReturnType<typeof privacyKit.decodeBase64>;

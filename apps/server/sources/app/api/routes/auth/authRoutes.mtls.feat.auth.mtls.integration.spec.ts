@@ -1978,13 +1978,15 @@ describe("authRoutes (mTLS) (integration)", () => {
         await app.close();
     });
 
-    it.each(["join", "paid seat", "encrypted return", "keyed enrollment probe"] as const)(
+    it.each(["join", "paid seat", "encrypted return", "keyed enrollment race"] as const)(
         "keeps the browser invitation exact and handles %s",
         async (outcome) => {
         const proof = "native-certificate-sign-in-initiating-app-proof";
+        const enrollmentRace = outcome === "keyed enrollment race";
         const proofHash = createHash("sha256").update(proof).digest("hex");
         harness.resetEnv({
             HAPPIER_PUBLIC_SERVER_URL: "https://gateway.example.test",
+            HAPPIER_SERVER_IDENTITY_ID: "srv_mtls_invitation",
             ...(outcome === "paid seat" ? {
                 HAPPIER_FEATURE_PLANS__ENABLED: "true",
                 HAPPIER_PLANS__CONFIG: "cloud",
@@ -2013,7 +2015,7 @@ describe("authRoutes (mTLS) (integration)", () => {
                 authenticationPolicy: {
                     v: 1,
                     enabledMethodIds: ["mtls", "key_challenge"],
-                    admission: "invitation_only",
+                    admission: enrollmentRace ? "self_service" : "invitation_only",
                 },
             },
         });
@@ -2039,6 +2041,10 @@ describe("authRoutes (mTLS) (integration)", () => {
             expiresAt: new Date(Date.now() + 60_000),
         } });
         const app = createTestApp();
+        if (enrollmentRace) {
+            enableAuthentication(app);
+            registerKeyChallengeAuthRoute(app);
+        }
         registerMtlsAuthRoutes(app);
         await app.ready();
 
@@ -2082,7 +2088,7 @@ describe("authRoutes (mTLS) (integration)", () => {
                 returnTo: "happier://auth/return",
                 proofHash,
                 teamId: team.id,
-                ...(outcome === "keyed enrollment probe" ? { purpose: "mtls_account_enrollment" } : {}),
+                ...(enrollmentRace ? { purpose: "mtls_account_enrollment" } : {}),
                 admission: { kind: "team_invitation", token: invitationToken },
             },
         });
@@ -2097,17 +2103,15 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(started.statusCode, started.body).toBe(302);
         const completeUrl = String(started.headers.location);
         expect(completeUrl).not.toContain(invitationToken);
-        if (outcome === "keyed enrollment probe") {
-            const completed = await app.inject({
-                method: "GET", url: completeUrl,
-                headers: {
-                    "x-happier-client-cert-email": "native-joiner@example.com",
-                    "x-happier-client-cert-issuer": "CN=Example Root CA",
-                },
-            });
+        if (enrollmentRace) {
+            const headers = {
+                "x-happier-client-cert-email": "native-joiner@example.com",
+                "x-happier-client-cert-issuer": "CN=Example Root CA",
+            };
+            const completed = await app.inject({ method: "GET", url: completeUrl, headers });
             expect(completed.statusCode).toBe(302);
             const code = new URL(String(completed.headers.location)).searchParams.get("code");
-            expect(code).toEqual(expect.any(String));
+            if (!code) throw new Error("expected a browser enrollment code");
             const probe = await app.inject({
                 method: "POST", url: "/v1/auth/mtls/claim",
                 payload: { purpose: "mtls_account_enrollment", proof, code, admissionReference: preparation.admissionReference },
@@ -2117,6 +2121,57 @@ describe("authRoutes (mTLS) (integration)", () => {
             expect(await db.account.count()).toBe(1);
             expect(await db.teamMembership.count({ where: { teamId: team.id } })).toBe(1);
             expect(await db.teamSeatRequest.count({ where: { teamId: team.id } })).toBe(0);
+            const prepareClaim = async (pending: string, deviceProof: string, admissionReference?: string) => {
+                const operation = createMtlsAccountEnrollmentContinuationV1(pending);
+                const issued = await app.inject({
+                    method: "POST", url: "/v1/auth/challenge", payload: { continuation: operation },
+                });
+                expect(issued.statusCode).toBe(200);
+                const challenge = KeyChallengeV2IssueResponseSchema.parse(issued.json());
+                const signing = tweetnacl.sign.keyPair();
+                const contentPublicKey = tweetnacl.box.keyPair().publicKey;
+                const signature = tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
+                    proofSuite: "ed25519", credentialKind: "account", purpose: operation.kind,
+                    locator: signing.publicKey, continuation: operation.digest, challenge,
+                }), signing.secretKey);
+                const contentPublicKeySig = signAccountContentKeyBindingV1({
+                    accountSigningSecretKey: signing.secretKey, contentPublicKey,
+                });
+                return () => app.inject({
+                    method: "POST", url: "/v1/auth/mtls/claim",
+                    payload: {
+                        purpose: operation.kind, code: pending, proof: deviceProof, challengeId: challenge.challengeId,
+                        ...(admissionReference ? { admissionReference } : {}),
+                        proofSuite: "ed25519",
+                        publicKey: privacyKit.encodeBase64(signing.publicKey),
+                        signature: privacyKit.encodeBase64(signature),
+                        contentPublicKey: privacyKit.encodeBase64(contentPublicKey),
+                        contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
+                    },
+                });
+            };
+            const finishInvitedEnrollment = await prepareClaim(code, proof, preparation.admissionReference);
+            const otherProof = "second-device-certificate-enrollment";
+            const otherDevice = await app.inject({
+                method: "POST", url: "/v1/auth/mtls", headers,
+                payload: { purpose: "mtls_account_enrollment", proofHash: createHash("sha256").update(otherProof).digest("hex") },
+            });
+            expect(otherDevice.statusCode).toBe(200);
+            const finishOtherEnrollment = await prepareClaim(otherDevice.json().pending, otherProof);
+            expect((await finishOtherEnrollment()).statusCode).toBe(200);
+
+            const restore = await finishInvitedEnrollment();
+            expect(restore.statusCode).toBe(409);
+            expect(restore.json()).toMatchObject({ error: "restore-required" });
+            const continuation = TeamInvitationPostAuthContinuationV1Schema.parse(restore.json().teamInvitationContinuation);
+            const identity = await db.accountIdentity.findFirstOrThrow({ where: { provider: "mtls" } });
+            await expect(inTx(tx => readTeamInvitationPostAuthContinuationInTx(tx, {
+                continuation, accountId: identity.accountId,
+            }))).resolves.toMatchObject({ stored: { teamId: team.id, accountId: identity.accountId } });
+            await expect(db.teamMembership.count({ where: { teamId: team.id, accountId: identity.accountId } })).resolves.toBe(0);
+            await expect(db.teamInvitation.findFirstOrThrow({
+                where: { teamId: team.id }, select: { acceptedAt: true },
+            })).resolves.toEqual({ acceptedAt: null });
             await app.close();
             return;
         }
@@ -2653,6 +2708,7 @@ describe("authRoutes (mTLS) (integration)", () => {
         registerMtlsAuthRoutes(app);
         await app.ready();
 
+        const accountsBefore = await db.account.count();
         const res = await app.inject({
             method: "POST",
             url: "/v1/auth/mtls",
@@ -2664,7 +2720,7 @@ describe("authRoutes (mTLS) (integration)", () => {
 
         expect(res.statusCode, res.body).toBe(403);
         expect(res.json()).toEqual({ error: "not-eligible" });
-        expect(await db.account.count()).toBe(0);
+        expect(await db.account.count()).toBe(accountsBefore);
 
         await app.close();
     });

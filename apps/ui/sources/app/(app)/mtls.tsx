@@ -321,7 +321,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         },
                         current: async () => currentProfileAddress() === address && await ownsContinuation(),
                         confirmTeamInvitation: json.teamInvitation === true,
-                        onInvitationDeclined: async () => {
+                        onDeclined: async () => {
                             if (await ownsContinuation() && await clearExact() && mounted) {
                                 replaceAdmitted(admitInternalRouteHref(failureReturnTo));
                             }

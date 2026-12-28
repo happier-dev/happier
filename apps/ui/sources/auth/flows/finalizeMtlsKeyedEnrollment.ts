@@ -50,10 +50,13 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
     post: (path: string, body: object, signal?: AbortSignal) => Promise<Response>;
     signal?: AbortSignal;
     confirmTeamInvitation?: boolean;
-    onInvitationDeclined?: () => Promise<void>;
+    onDeclined?: () => Promise<void>;
 }>): Promise<Readonly<{ answer: ClaimAnswer | Readonly<{ token: string }>; recoverySecret: Uint8Array }> | null> {
     const hostedTermsRequired = isHappierCloudServerUrl(input.home.canonicalServerUrl);
-    if (hostedTermsRequired && !await requestHostedTermsAcceptance(input.signal)) return null;
+    if (hostedTermsRequired && !await requestHostedTermsAcceptance(input.signal)) {
+        if (!input.signal?.aborted && await input.current()) await input.onDeclined?.();
+        return null;
+    }
     let mayStart = false;
     await presentFirstKeyCredentialLifecycle({
         run: async () => {
@@ -70,7 +73,7 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
         });
         if (input.signal?.aborted || !await input.current()) return null;
         if (!accepted) {
-            await input.onInvitationDeclined?.();
+            await input.onDeclined?.();
             return null;
         }
     }

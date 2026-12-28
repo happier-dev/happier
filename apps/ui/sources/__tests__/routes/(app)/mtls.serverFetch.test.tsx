@@ -669,6 +669,74 @@ describe('MtlsCallbackScreen', () => {
         },
     );
 
+    it('returns to the known Team after recovering an Account with its new key', async () => {
+        const target = { serverId: 'srv_home_a', serverUrl: home.serverUrl };
+        const pending = await seedPending(true);
+        expect(await TokenStorage.setPendingExternalAuth({
+            ...pending, ...target, intent: 'signup',
+            teamContinuation: { ...pending.teamContinuation!, homeServerIdentityId: target.serverId },
+        }, target)).toBe(true);
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        const respond = request.getMockImplementation()!;
+        let enrolledPublicKey: string | undefined;
+        request.mockImplementation(async (input, init) => {
+            const { pathname } = new URL(String(input));
+            if (pathname === '/v1/auth/challenge') return json({
+                challengeId: 'enrollment-challenge', nonce: 'nonce', audience: { origin: home.serverUrl, serverIdentityId: target.serverId },
+                issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            });
+            if (pathname === '/v1/auth/mtls/claim') {
+                const body = JSON.parse(String(init?.body));
+                if (!body.challengeId) return json({ success: true, pending: body.code, teamInvitation: true });
+                enrolledPublicKey = body.publicKey;
+                throw new TypeError('Network request failed');
+            }
+            if (pathname === '/v1/auth') {
+                const { publicKey } = JSON.parse(String(init?.body));
+                return enrolledPublicKey && publicKey === enrolledPublicKey
+                    ? json({ success: true, token })
+                    : json({ error: 'account-not-found' }, 401);
+            }
+            return await respond(input, init);
+        });
+        const { SecretKeyBackupModal } = await import('@/components/account/SecretKeyBackupModal');
+
+        await mountRoute();
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
+        const modal = vi.mocked(Modal.show).mock.calls[0]![0];
+        expect(modal.component).toBe(SecretKeyBackupModal);
+        const backup = modal.props as React.ComponentProps<typeof SecretKeyBackupModal>;
+        await act(async () => { await backup.onSaved!(); });
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/teams/team-1/sign-in?target=srv_home_a'));
+        expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, target)).toMatchObject({ token, secret: expect.any(String) });
+        expect(claimCalls()).toHaveLength(2);
+        expect(request.mock.calls.some(([url]) => new URL(String(url)).pathname.includes('/join'))).toBe(false);
+        expect(Modal.alert).not.toHaveBeenCalled();
+    });
+
+    it('returns to its starting page after declining hosted terms during certificate signup', async () => {
+        const { HAPPIER_CLOUD_ORIGIN } = await import('@happier-dev/cli-common/happierCloud');
+        home = await adoptHomeProfile({ descriptor: { serverUrl: HAPPIER_CLOUD_ORIGIN, canonicalServerUrl: HAPPIER_CLOUD_ORIGIN,
+            homeServerIdentityId: 'srv_cloud_terms' }, source: 'manual' });
+        homes.push(home);
+        const pending = await seedPending();
+        expect(await TokenStorage.setPendingExternalAuth({ ...pending, intent: 'signup' },
+            { serverId: home.id, serverUrl: home.serverUrl })).toBe(true);
+        claimResponse = { success: true, pending: boundary.params.code };
+        vi.mocked(Modal.show).mockImplementationOnce((modal) => {
+            modal.onRequestClose?.();
+            return 'hosted-terms-modal';
+        });
+
+        await mountRoute();
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledOnce());
+        expect(claimCalls()).toHaveLength(1);
+        expect(request.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/auth/challenge')).toBe(false);
+        expect(login).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(boundary.replace).toHaveBeenCalledWith('/setup/wizard'));
+        expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
+    });
+
     it('checks a lost enrollment answer at the address the person kept without asking about the Home’s own address', async () => {
         const kept = 'https://kept.example.test';
         await adoptHomeProfile({ descriptor: { serverUrl: home.serverUrl, canonicalServerUrl: home.serverUrl, homeServerIdentityId: 'srv_home_a' },

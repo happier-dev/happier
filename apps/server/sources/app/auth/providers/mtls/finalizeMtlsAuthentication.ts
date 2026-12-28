@@ -85,7 +85,7 @@ export type PreparedExistingMtlsSignIn = Readonly<{
     account: NonNullable<Awaited<ReturnType<typeof readMtlsAuthenticationAccountInTx>>>;
 }>;
 
-type MtlsInvitationRestore = Readonly<{
+export type MtlsInvitationRestore = Readonly<{
     restoreRequired: true;
     teamInvitationContinuation: TeamInvitationPostAuthContinuationV1;
 }>;
