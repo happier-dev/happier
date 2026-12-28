@@ -49,6 +49,10 @@ export async function nativePickImages(params?: Readonly<{
     if (typeof requestMediaLibraryPermissionsAsync === 'function') {
         const permission = await requestMediaLibraryPermissionsAsync();
         if (!permission?.granted) {
+            if (params?.onPermissionDenied) {
+                params.onPermissionDenied();
+                return [];
+            }
             throw new Error('Photo library permission is required to pick images.');
         }
     }

@@ -3,7 +3,7 @@ import * as React from 'react';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
-import type { AttachmentFilePickerHandle, AttachmentFilePickerProps, PickedAttachment } from './AttachmentFilePicker.types';
+import type { AttachmentFilePickerHandle, AttachmentFilePickerProps } from './AttachmentFilePicker.types';
 import { nativePickFiles } from '@/utils/files/nativePickFiles';
 import { nativePickImages } from '@/utils/files/nativePickImages';
 
@@ -13,17 +13,20 @@ export const AttachmentFilePicker = React.forwardRef<AttachmentFilePickerHandle,
         onPickedRef.current = props.onAttachmentsPicked;
 
         const openFiles = React.useCallback(() => {
-            void (async () => {
-                const picked = await nativePickFiles({ multiple: props.multiple });
-                if (picked.length > 0) onPickedRef.current(picked as PickedAttachment[]);
-            })();
+            void nativePickFiles({ multiple: props.multiple }).then(
+                picked => { if (picked.length > 0) onPickedRef.current(picked); },
+                () => Modal.alert(t('common.addFile'), t('errors.tryAgain')),
+            );
         }, [props.multiple]);
 
         const openImages = React.useCallback(() => {
-            void (async () => {
-                const picked = await nativePickImages({ multiple: props.multiple });
-                if (picked.length > 0) onPickedRef.current(picked as PickedAttachment[]);
-            })();
+            void nativePickImages({
+                multiple: props.multiple,
+                onPermissionDenied: () => Modal.alert(t('status.permissionRequired'), t('common.addImage')),
+            }).then(
+                picked => { if (picked.length > 0) onPickedRef.current(picked); },
+                () => Modal.alert(t('common.addImage'), t('errors.tryAgain')),
+            );
         }, [props.multiple]);
 
         const takePhoto = React.useCallback(() => {

@@ -13,7 +13,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { runTransferFinalizeRecovery } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
-import { classifyTransferFailure, readTransferFailureCode } from '@/sync/domains/transfers/runtime/transferRuntime';
+import { classifyTransferFailure, observeTransferOperation, readTransferFailureCode } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { SessionAttachmentsUploadFinalizeResponse, SessionAttachmentTransferContext } from '@/sync/domains/transfers/runtime/transferRuntime/families/sessionAttachmentTransfers';
 
@@ -193,7 +193,7 @@ async function uploadAndRecoverDraft(args: DraftUploadArguments, draft: Attachme
     let uploads = folderUploads.get(draft.source);
     if (!uploads) { uploads = new Map(); folderUploads.set(draft.source, uploads); }
     const existing = uploads.get(key);
-    if (existing) return await existing;
+    if (existing) return await observeTransferOperation(Promise.resolve(existing), args.signal);
     const pending = upload();
     uploads.set(key, pending);
     const capturedUploads = uploads;

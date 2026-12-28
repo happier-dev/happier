@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
-import { recoverRejectedAttachmentDrafts, uploadAttachmentDraftsToSession } from './uploadAttachmentDraftsToSession';
+import { createDeferred } from '@/dev/testkit';
+import { AttachmentUploadCancelled, recoverRejectedAttachmentDrafts, uploadAttachmentDraftsToSession } from './uploadAttachmentDraftsToSession';
 import type { AttachmentDraft } from './attachmentDraftModel';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { t } from '@/text';
@@ -52,6 +53,38 @@ describe('uploadAttachmentDraftsToSession', () => {
             vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 }, applyDraftPatch: vi.fn() };
         await expect(uploadAttachmentDraftsToSession(args)).rejects.toThrow(describeUploadFailure('other', t('common.machine')));
         await expect(uploadAttachmentDraftsToSession(args)).resolves.toMatchObject({ uploaded: [{ attachmentHandle }] });
+    });
+
+    it('stops Send while its eager folder is pending and reuses the result on a later Send', async () => {
+        const { startEagerAttachmentDraftUploads } = await import('./attachmentDraftAdmission');
+        const attachmentHandle = { v: 1 as const, sessionId: 's1', id: 'issued-folder' };
+        const uploadedFolder = { success: true, path: 'folder', sizeBytes: 1, attachmentHandle };
+        const uploading = createDeferred<typeof uploadedFolder>();
+        sessionAttachmentsUploadFileSpy.mockReturnValueOnce(uploading.promise);
+        const source = { kind: 'folder' as const, name: 'project', mimeType: 'inode/directory' as const, entries: [{ relativePath: 'note.txt',
+            source: { kind: 'memory' as const, name: 'note.txt', bytes: new Uint8Array([1]) } }] };
+        let draft: AttachmentDraft = { id: 'folder-draft', status: 'pending', source };
+        const target = { sessionId: 's1', config: { uploadLocation: 'workspace' as const,
+            workspaceRelativeDir: '.happier/attachments', vcsIgnoreStrategy: 'none' as const,
+            vcsIgnoreWritesEnabled: false, maxFileBytes: 1024 } };
+        const applyDraftPatch = (_id: string, patch: Partial<Omit<AttachmentDraft, 'id' | 'source'>>) => { draft = { ...draft, ...patch }; };
+        startEagerAttachmentDraftUploads({ drafts: [draft], target, activeUploads: new Map(), applyDraftPatch });
+        await vi.waitFor(() => expect(sessionAttachmentsUploadFileSpy).toHaveBeenCalledTimes(1));
+        const send = new AbortController();
+        let stopped: unknown;
+        const sending = uploadAttachmentDraftsToSession({ ...target, drafts: [draft], applyDraftPatch, signal: send.signal })
+            .catch(error => { stopped = error; });
+        send.abort();
+        try {
+            await vi.waitFor(() => expect(stopped).toBeInstanceOf(AttachmentUploadCancelled));
+            expect(draft).toMatchObject({ status: 'pending', source });
+        } finally {
+            uploading.resolve(uploadedFolder);
+            await sending;
+        }
+        await expect(uploadAttachmentDraftsToSession({ ...target, drafts: [draft], applyDraftPatch }))
+            .resolves.toMatchObject({ uploaded: [{ attachmentHandle }] });
+        expect(sessionAttachmentsUploadFileSpy).toHaveBeenCalledTimes(1);
     });
 
     it('retires the refused eager folder handle before an explicit retry', async () => {
