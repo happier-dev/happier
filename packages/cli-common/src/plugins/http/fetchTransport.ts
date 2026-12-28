@@ -38,8 +38,10 @@ export function createFetchPluginHttpRuntime(fetch: Fetch): PluginHttpRuntimeAda
             throw new PluginError({ code: 'outcome_unknown',
                 failureCause: projectActionFailureCauseV1(error, 'plugin.http.execute') });
         }
+        // Android's fetch sets `redirected` on the unfollowed 3xx answer itself, which is what `manual` asks for.
+        const unfollowedRedirect = request.redirect === 'manual' && response.status >= 300 && response.status < 400;
         if (response.type === 'opaqueredirect' || response.status === 0
-            || (response.redirected && request.redirect !== 'follow')) {
+            || (response.redirected && request.redirect !== 'follow' && !unfollowedRedirect)) {
             await response.body?.cancel().catch(reportFetchBodyCancellationFailure);
             throw new PluginError({ code: 'plugin_fetch_redirect_refused',
                 message: 'This transport cannot expose the redirect response safely' });

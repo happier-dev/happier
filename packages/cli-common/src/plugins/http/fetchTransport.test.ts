@@ -181,6 +181,37 @@ describe.each([['Node', globalThis.fetch], ['browser', browserFetch]] as const)(
     });
 });
 
+// expo/fetch on Android (NativeResponse.kt) reports `redirected = response.isRedirect` for an answer it did not follow.
+const androidFetch: typeof fetch = async (input, init) => {
+    const response = await globalThis.fetch(input, init);
+    const isRedirect = [300, 301, 302, 303, 307, 308].includes(response.status) && response.headers.has('location');
+    return Object.defineProperty(response, 'redirected', { value: isRedirect });
+};
+
+it.each(['request', 'requestStream'] as const)('hands a manual redirect answer over on Android without following it (%s)', async method => {
+    let followed = false;
+    const target = await listen((_request, response) => { followed = true; response.end(); });
+    const origin = await listen((_request, response) => {
+        response.writeHead(302, { location: `${target}/log.txt` });
+        response.end();
+    });
+    const http = createPluginHttpService({ adapter: createFetchPluginHttpRuntime(androidFetch) });
+    await expect(http[method]({ url: origin, redirect: 'manual' }))
+        .resolves.toMatchObject({ status: 302, headers: { location: `${target}/log.txt` } });
+    expect(followed).toBe(false);
+});
+
+it.each(['request', 'requestStream'] as const)('refuses an answer that a transport reached by following a manual redirect (%s)', async method => {
+    const target = await listen((_request, response) => { response.end('followed'); });
+    const origin = await listen((_request, response) => {
+        response.writeHead(302, { location: target });
+        response.end();
+    });
+    const followingFetch: typeof fetch = (input, init) => globalThis.fetch(input, { ...init, redirect: 'follow' });
+    const http = createPluginHttpService({ adapter: createFetchPluginHttpRuntime(followingFetch) });
+    await expect(http[method]({ url: origin, redirect: 'manual' })).rejects.toMatchObject({ code: 'plugin_fetch_redirect_refused' });
+});
+
 it.each(['request', 'requestStream'] as const)('observes the second removal within the browser cache lifetime (%s)', async method => {
     // GitHub's observed private max-age=60 lets a browser retain /pulls/54
     // across mutations at the distinct /issues/54/assignees endpoint.
