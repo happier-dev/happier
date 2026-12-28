@@ -381,12 +381,23 @@ it('links a paused Folder Watch warning to the observing Machine on its Home', a
   expect(routerPush).toHaveBeenLastCalledWith(machinePageHref({ door: 'rail', target: { machineId: watcher.machineId, serverId } }));
 });
 
-it.each(['turned off there', 'removed the event', 'deleted'])('opens the right MCP recovery route when the source is %s', async (state) => {
+it.each([
+  { state: 'turned off there', otherSettingsHome: false },
+  { state: 'removed the event', otherSettingsHome: false },
+  { state: 'deleted', otherSettingsHome: false },
+  { state: 'turned off there', otherSettingsHome: true },
+])('opens the right MCP recovery route when the source is $state (other Settings Home: $otherSettingsHome)', async ({ state, otherSettingsHome }) => {
   const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
     await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
   const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
   const { buildMcpEventContributionLocalId, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } = await import('@happier-dev/protocol/mcp/protocol2026V1');
   const { MCP_COLLECTION_ROUTE, mcpServerRoute } = await import('@/components/settings/mcpServers/collection/mcpServerCollectionModel');
+  const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
+  const settingsScope = otherSettingsHome
+    ? { serverId: await home.addHome({ name: 'Settings Home', serverUrl: 'https://settings-home.test', accountId: 'account-b', active: false }),
+        accountId: 'account-b' }
+    : { serverId, accountId: 'account-a' };
+  storage.setState({ settingsScope });
   const mcpServerId = 'account_reports_east';
   const eventRef = { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: buildMcpEventContributionLocalId(mcpServerId, 'orders.created') };
   const watcher = { machineId: 'shop-machine', pluginId: eventRef.pluginId, materializationId: 'mcp-watcher' };
@@ -422,13 +433,21 @@ it.each(['turned off there', 'removed the event', 'deleted'])('opens the right M
       ...(state === 'turned off there' ? [rule('selected-off', mcpServerId, { t: 'machine', machineId: watcher.machineId }, false)] : []),
     ],
   } } } });
+  if (otherSettingsHome) {
+    home.answer(settingsScope.serverId, '/v1/account/entity-rows/mcp', { body: { status: 'present', revision: 1,
+      content: { t: 'plain', v: { v: 1, servers: [entry(mcpServerId, 'settings home server', true)],
+        bindings: [rule('settings-on', mcpServerId, { t: 'allMachines' }, true)] } } } });
+  }
   storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
   const warningId = 'session-work-trigger-history:hourly-observation';
   await waitForHomeGovernance(() => expect(screen.findByTestId(warningId)).not.toBeNull());
   expect(screen.getTextContent()).toContain(t('settingsPlugins.eventAutomationComposer.sourceStatusCode.mcp_event_source_unavailable'));
   await screen.pressByTestIdAsync(`${warningId}-action`);
-  expect(routerPush).toHaveBeenLastCalledWith(state === 'turned off there' ? mcpServerRoute(mcpServerId) : MCP_COLLECTION_ROUTE);
+  const route = otherSettingsHome
+    ? machinePageHref({ door: 'rail', target: { machineId: watcher.machineId, serverId } })
+    : state === 'turned off there' ? mcpServerRoute(mcpServerId) : MCP_COLLECTION_ROUTE;
+  expect(routerPush).toHaveBeenCalledExactlyOnceWith(route);
 });
 
 it('shows which Machine must return and when its webhook grant expires', async () => {

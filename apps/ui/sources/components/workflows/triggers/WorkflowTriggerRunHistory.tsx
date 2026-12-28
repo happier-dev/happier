@@ -30,6 +30,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { MCP_EVENT_SOURCE_UNAVAILABLE, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { readMcpEventTriggerSourceV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { MCP_COLLECTION_ROUTE, mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
+import { useSkillsDestination } from '@/components/settings/skills/skillsCollectionModel';
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { createWorkflowFailedStepEditRoute, createWorkflowRunAgainRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -529,7 +530,9 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         });
     });
 
-    const sourceHomeId = read.accountLifetime?.scope.serverId ?? props.accountLifetime?.scope.serverId;
+    const sourceScope = (read.accountLifetime ?? props.accountLifetime)?.scope;
+    const sourceHomeId = sourceScope?.serverId;
+    const { available: mcpSettingsAvailable } = useSkillsDestination(sourceScope);
     const automation = useAutomation(props.automationId, { serverId: sourceHomeId });
     const savedTrigger = automation?.triggers.find(trigger => trigger.id === props.triggerId);
     const eventTrigger = savedTrigger?.kind === 'pluginEvent' ? savedTrigger : undefined;
@@ -604,7 +607,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         {automation ? <AutomationHistoryGapRecoveryAction automation={automation} triggerId={props.triggerId}
             isCurrentRoute={isCurrentRoute} rereadAutomationStatus={rereadAutomationStatus} /> : null}
         {observationWarning ? <SurfaceFreshnessLine testID={`session-work-trigger-history:${props.automationId}-observation`}
-            tone="warning" reason={observationWarning} action={mcpSource !== undefined ? {
+            tone="warning" reason={observationWarning} action={mcpSettingsAvailable && mcpSource !== undefined ? {
                 label: t('capabilities.notice.openMcp'),
                 onPress: () => { if (isCurrentRoute()) router.push((mcpSource ? mcpServerRoute(mcpSource.serverId) : MCP_COLLECTION_ROUTE) as never); },
             } : observingMachineId && sourceHomeId ? {
