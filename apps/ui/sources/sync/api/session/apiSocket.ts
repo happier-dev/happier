@@ -130,7 +130,7 @@ import { FOREGROUND_SOCKET_VERIFICATION_GRACE_MS, SERVER_PEER_LIVENESS_WINDOW_MS
 import { withTimeout } from '@/utils/timing/time';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { runAdmittedMachineRpcRead, type MachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
-import type { ScopedSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
+import type { ScopedSocketClient, ScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import { createSocketAccountEncryptionObservation, invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { bindCurrentAccountEncryptionObservation, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 
@@ -422,6 +422,7 @@ class ApiSocket {
     private messageHandlers: Map<string, Set<SyncSocketMessageHandler>> = new Map();
     private messageHandlerSnapshots: Map<string, readonly SyncSocketMessageHandler[]> = new Map();
     private reconnectedListeners: Set<() => void | Promise<unknown>> = new Set();
+    private readonly borrowedAccountSocketRetirementListeners = new Set<() => void>();
     private sessionConsumptionAdmittedListeners = new Set<(event: Readonly<{ serverId: string; sessionIds: readonly string[] }>) => void>();
     private statusListeners: Set<(status: ApiSocketStatus) => void> = new Set();
     private connectionStateListeners: Set<(state: ManagedConnectionState, scope?: object) => void> = new Set();
@@ -1227,25 +1228,35 @@ class ApiSocket {
      * this socket installation and credential: once either is replaced it reports disconnected
      * and refuses to emit, so a captured caller can never be retargeted to another Home.
      */
-    lendScopedSocketClient(target: Readonly<{ serverUrl: string; reachabilityServerUrl?: string; token: string; certificateEndpoint?: PreparedHomeCertificateEndpoint }>): ScopedSocketClient | null {
-        return this.lendConnectedAccountSocket(config => {
+    lendScopedSocketClient(target: Pick<ScopedSocketConnectParams, 'serverUrl' | 'reachabilityServerUrl' | 'token' | 'certificateEndpoint' | 'onCertificateRetired'>): ScopedSocketClient | null {
+        return this.lendConnectedAccountSocket((config, socket) => {
             const endpointKey = createServerUrlComparableKey(config.endpoint);
-            return Boolean(config.token && config.token === target.token && endpointKey
+            // The supervisor keeps its original lookup token across a same-sign-in renewal.
+            const issuedToken = typeof socket.auth === 'object' ? socket.auth.token : undefined;
+            return Boolean(target.token && issuedToken === target.token && endpointKey
                 && config.certificateEndpoint?.endpoint.leaseId === target.certificateEndpoint?.endpoint.leaseId
                 && endpointKey === createServerUrlComparableKey(target.reachabilityServerUrl ?? target.serverUrl));
-        });
+        }, target.onCertificateRetired);
     }
 
-    private lendConnectedAccountSocket(matches: (config: SyncSocketConfig) => boolean): ScopedSocketClient | null {
+    private lendConnectedAccountSocket(
+        matches: (config: SyncSocketConfig, socket: Socket) => boolean,
+        onCertificateRetired?: () => void,
+    ): ScopedSocketClient | null {
         const config = this.config;
         const socket = this.socket;
         if (!config || !socket?.connected || config.request || config.isCurrent?.() === false) return null;
         if (this.socketClientType !== 'user-scoped' || this.currentConnectionState.phase === 'auth_failed') return null;
-        if (!matches(config) || !config.serverId || !config.credentials
+        if (!matches(config, socket) || !config.serverId || !config.credentials
             || !isAppliedActiveServerCredentialAdmitted(config.serverId, config.credentials)) return null;
         const token = config.token;
         const isCurrent = () => this.socket === socket && this.config === config && config.token === token
             && config.isCurrent?.() !== false;
+        const retirementListeners = this.borrowedAccountSocketRetirementListeners;
+        const notifyRetirement = onCertificateRetired && function notifyRetirement() {
+            if (!isCurrent() && retirementListeners.delete(notifyRetirement)) onCertificateRetired();
+        };
+        if (notifyRetirement) retirementListeners.add(notifyRetirement);
         const listeners: Array<readonly [string, (...args: any[]) => void]> = [];
         let released = false;
         const requireUsable = () => {
@@ -1273,6 +1284,7 @@ class ApiSocket {
             // The connection owner keeps the socket; a caller's disconnect only drops its listeners.
             disconnect: () => {
                 released = true;
+                if (notifyRetirement) retirementListeners.delete(notifyRetirement);
                 for (const [event, listener] of listeners.splice(0)) socket.off(event, listener);
             },
         };
@@ -2263,6 +2275,9 @@ class ApiSocket {
             }
             this.hasConnectedOnce = true;
             this.pendingReconnectNotification = false;
+            if (accountScoped) {
+                for (const listener of [...this.borrowedAccountSocketRetirementListeners]) listener();
+            }
         };
 
         this.detachSocketTransportListeners = [
