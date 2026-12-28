@@ -280,6 +280,60 @@ describe('machine managed installables projection', () => {
         }
     });
 
+    it('offers the JSON language server update after one version check and sends an upgrade', async () => {
+        const id = 'dep.web-json-language-server';
+        const projection = testState.projection as {
+            familiesById: { managedDependencies: { entriesById: Record<string, object> } };
+        };
+        projection.familiesById.managedDependencies.entriesById = { [id]: {
+            id, key: id, capabilityId: id, pluginId: 'happier.language.web', sourceKind: 'managed_package',
+            display: { name: 'JSON language server' },
+            defaultPolicy: { autoInstallWhenNeeded: false, autoUpdateMode: 'off' },
+        } };
+        let installedVersion = '1.2.3';
+        const release = createDeferred<void>();
+        const needsLatestVersion = (request: { requests?: Array<{ id: string; params?: { includeLatestVersion?: boolean } }> }) =>
+            request.requests?.some(entry => entry.id === id && entry.params?.includeLatestVersion === true);
+        testState.detect.mockImplementation(async request => {
+            const includeLatestVersion = needsLatestVersion(request);
+            if (includeLatestVersion) await release.promise;
+            return { protocolVersion: 1, results: { [id]: {
+                ok: true, checkedAt: Date.now(), data: {
+                    installed: true, installedVersion, sourceKind: 'managed_package',
+                    ...(includeLatestVersion ? { latestVersionCheck: { ok: true, latestVersion: '1.3.0', label: 'latest' } } : {}),
+                },
+            } } };
+        });
+        testState.invoke.mockImplementation(async () => {
+            installedVersion = '1.3.0';
+            return { supported: true, response: { ok: true, result: {} } };
+        });
+
+        const MachineInstallablesScreen = await loadMachineInstallablesSection();
+        const screen = await renderSettingsView(home!.element(MachineInstallablesScreen));
+        try {
+            await vi.waitFor(() => {
+                expect(screen.findRowByTitle('JSON language server')?.props.titleAccessory?.props.children).toBe('1.2.3');
+                expect(testState.detect.mock.calls.some(([request]) => needsLatestVersion(request))).toBe(true);
+            });
+            expect(screen.findRowByTitle('common.update')).toBeNull();
+
+            await act(async () => release.resolve());
+            await vi.waitFor(() => expect(screen.findRowByTitle('common.update')).not.toBeNull());
+            expect(testState.detect.mock.calls.filter(([request]) => needsLatestVersion(request))).toHaveLength(1);
+
+            await screen.pressByTestIdAsync(`machine-tool-${id}.action`);
+            await vi.waitFor(() => {
+                expect(testState.invoke).toHaveBeenCalledWith('machine-1', { id, method: 'upgrade' });
+                expect(screen.findRowByTitle('JSON language server')?.props.titleAccessory?.props.children).toBe('1.3.0');
+                expect(screen.findRowByTitle('common.update')).toBeNull();
+            });
+        } finally {
+            release.resolve();
+            await screen.unmount();
+        }
+    });
+
     it('refreshes Azure CLI inventory in Tools without requesting an update check', async () => {
         const { buildMachineUpdateFactsRequest, CAPABILITIES_REQUEST_MACHINE_DETAILS } = await import('@/capabilities/requests');
         const { prefetchMachineCapabilities } = await import('@/hooks/server/useMachineCapabilitiesCache');

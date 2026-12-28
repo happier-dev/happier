@@ -10,6 +10,7 @@ import {
     type AgentCliRuntimeDescriptor,
 } from '@happier-dev/cli-common/agents';
 
+import type { LatestVersionCheck } from '@/capabilities/deps/managedBinary';
 import { configuration } from '@/configuration';
 import type { RuntimeInstallableAdapter, RuntimeInstallableLaunchCommandResolution } from '../registry';
 
@@ -60,16 +61,23 @@ export function getManagedJavaScriptPackageRuntimeInstallableAdapter(
         async detectCapabilityStatus(params = {}) {
             const installedVersion = resolve(params.env)?.version ?? null;
             const installed = installedVersion !== null;
-            const latest = followsStable && params.includeLatestVersion && (installed || !params.onlyIfInstalled)
-                ? (await fetchAgentCliLatestVersion({
+            let latestVersionCheck: LatestVersionCheck | undefined;
+            if (followsStable && params.includeLatestVersion && (installed || !params.onlyIfInstalled)) {
+                const release = await fetchAgentCliLatestVersion({
                     runtimeSpec, installSource: 'managed', env: environment(params.env),
-                }).catch(() => null))?.latestVersion
-                : undefined;
+                }).catch(() => null);
+                latestVersionCheck = release?.latestVersion
+                    ? { ok: true, latestVersion: release.latestVersion, label: version }
+                    : { ok: false, errorMessage: 'Could not read the latest version from npm.' };
+            }
             // One producer serves managed-dependency readiness and the capability/Tools reader.
-            const availableVersion = followsStable ? latest : installedVersion;
+            const availableVersion = followsStable
+                ? (latestVersionCheck?.ok ? latestVersionCheck.latestVersion : null)
+                : installedVersion;
             return { installed, installedVersion, sourceKind: 'managed_package',
                 ...(installedVersion ? { version: installedVersion } : {}),
-                ...(availableVersion ? { availableVersion } : {}) };
+                ...(availableVersion ? { availableVersion } : {}),
+                ...(latestVersionCheck ? { latestVersionCheck } : {}) };
         },
         async detectLaunchResolution(params = {}) {
             const launch = resolveLaunch(params.env);
