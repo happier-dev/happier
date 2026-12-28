@@ -7,7 +7,13 @@ import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/acc
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { artifactListResponse } from '@/testkit/http/artifactHome';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
+import { decryptWithDataKey, decodeBase64, encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { randomBytes } from 'node:crypto';
+import { resolveVerifiedResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { sealArtifactHeaderForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
+import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1, CanvasEditAcceptTransportInputV1Schema,
+  DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { createEnrolledArtifactReader, createKeepingArtifactHome, readCarrierMutation } from './accountArtifactStore.testkit';
 
@@ -128,6 +134,86 @@ describe('accountArtifactStore writes to an Artifact encrypted before a recovery
     };
     return { ...f, artifacts, artifactId, otherId, carol, openAs, original: { encryption: { type: 'legacy' as const, secret: f.account.original } } };
   }
+
+  it('restores, accepts proposals, and opens a first comment on shared Documents with retained keys', async () => {
+    await withTempDir('rotated-shared-document-', async home => {
+      const fixture = await pairedHome(home);
+      const store = fixture.store(fixture.withoutOriginal);
+      const { default: axios } = await import('axios');
+      const getHome = vi.mocked(axios.get).getMockImplementation()!;
+      const postHome = vi.mocked(axios.post).getMockImplementation()!;
+      const recipient = await resolveVerifiedResourceRecipientV1({ ...fixture.account.originalCurrentness, homeId, accountId });
+      if (!recipient) throw new Error('Expected the signed Document recipient');
+      const key = new Uint8Array(32).fill(61);
+      const provenanceKey = new Uint8Array(32).fill(62);
+      const seal = (value: unknown, dataKey = key) => encodeBase64(encryptWithDataKey(value, dataKey));
+      const open = (value: string, dataKey = key) => decryptWithDataKey(decodeBase64(value), dataKey);
+      const wrap = async (dataKey: Uint8Array, purpose: 'artifact' | 'artifact-provenance') =>
+        (await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient }, purpose, dataKey, randomBytes })).encryptedDataKey;
+      const ownerAccountId = 'document-owner';
+      const revision = { headerVersion: 2, bodyVersion: 3 };
+      const stored = { ownerAccountId, access: 'edit', encryptionMode: 'e2ee', ...revision,
+        seq: 1, createdAt: 1, updatedAt: 1, body: seal({ body: 'Current' }), publicAudience: 'none',
+        dataEncryptionKey: await wrap(key, 'artifact'), provenanceDataEncryptionKey: await wrap(provenanceKey, 'artifact-provenance') };
+      const row = (id: string, kind: string) => ({ ...stored, id,
+        header: seal(sealArtifactHeaderForV1({ kind, title: 'Shared note' }, { artifactId: id, ownerAccountId })) });
+      const doc = row('doc', 'doc.v1');
+      const canvas = row('canvas', 'design_work.v1');
+      const proposalRef = { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'thread' }, messageId: 'proposal' } as const;
+      const acceptedRevision = { ...revision, bodyVersion: 4 };
+      const settled = { proposalRef, docEditProposalDispositionV1: { state: 'accepted', acceptedRevision,
+        decidedBy: { accountId, atMs: 1 } } };
+      const source = { sessionId: 'source', runId: 'run', machineId: 'machine', path: '/note', sha: 'a'.repeat(64) };
+      const restoredFromBodyVersion = 1;
+      const selected = { bodyVersion: restoredFromBodyVersion, body: seal({ body: 'Prior' }), createdAt: 1, sizeBytes: 16,
+        provenance: seal({ v: 1, artifactId: doc.id, bodyVersion: restoredFromBodyVersion, provenance: { savedBy, source } }, provenanceKey) };
+      const restoredRevision = { headerVersion: 3, bodyVersion: 4 };
+      vi.mocked(axios.get).mockImplementation(async (url, config) => {
+        switch (new URL(url).pathname) {
+          case '/v1/artifacts/doc': return { status: 200, data: doc };
+          case '/v1/artifacts/canvas': return { status: 200, data: canvas };
+          case '/v1/artifacts/doc/revisions/1': return { status: 200, data: selected };
+          default: return getHome(url, config);
+        }
+      });
+      vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+        switch (new URL(url).pathname) {
+          case '/v1/artifacts/read': return artifactReadResponse(body, id => id === doc.id ? doc : null);
+          case '/v1/artifacts/doc/revisions/1/restore':
+            expect(open(body.provenance, provenanceKey)).toMatchObject({ artifactId: doc.id, bodyVersion: restoredRevision.bodyVersion,
+              provenance: { savedBy, source, restoredFromBodyVersion } });
+            return { status: 200, data: { success: true, ...restoredRevision } };
+          case DOC_EDIT_PROPOSAL_HTTP_PATHS_V1.accept:
+            expect(open(DocEditAcceptTransportInputV1Schema.parse(body).preparation!.body)).toEqual({ body: 'Approved document' });
+            return { status: 200, data: settled };
+          case CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.accept:
+            expect(open(CanvasEditAcceptTransportInputV1Schema.parse(body).preparation!.body)).toEqual({ body: 'Approved canvas' });
+            return { status: 200, data: settled };
+          default: return postHome(url, body, config);
+        }
+      });
+      const context = { surface: 'cli', authority: 'present_user', serverId: 'home', actionCaller: { kind: 'host' } } as const;
+      const proposal = { v: 1, target: { v: 1, ref: { serverId: 'home', artifactId: canvas.id },
+        baseRevision: revision, frameId: 'desktop', frameRevision: 3, nodeId: 'copy' },
+        operations: [{ op: 'set_text', nodeId: 'copy', text: 'Approved canvas' }] } as const;
+      const readDiscussion = async () => ({ v: 1, serverId: 'home', discussionId: 'thread', hasMoreOlder: false,
+        messageSeq: 1, incomplete: false, messages: [{
+          id: proposalRef.messageId, discussionId: 'thread', messageRef: proposalRef, localId: 'draft', seq: 1, authorAccountId: ownerAccountId,
+          content: { kind: 'canvas_edit_proposal', proposal }, accountActor: { v: 1, accountId: ownerAccountId, profile: null },
+          producerV1: null, mentionedAccountIds: [], createdAt: 1, docEditProposalDispositionV1: { state: 'open' },
+        }] });
+
+      await expect.soft(store.revisions.restore({ artifactId: doc.id, bodyVersion: restoredFromBodyVersion, expectedRevision: revision, savedBy }))
+        .resolves.toEqual({ ok: true, revision: restoredRevision });
+      await expect.soft(store.decideDocEditProposal({ actionId: 'doc.edit.accept', input: { proposalRef, expectedRevision: revision,
+        preparation: { doc: { ref: { kind: 'doc', serverId: 'home', artifactId: doc.id }, revision }, body: 'Approved document' } } }))
+        .resolves.toEqual(settled);
+      await expect.soft(store.decideCanvasEditProposal({ decision: 'accept', proposalRef, expectedRevision: revision }, context, readDiscussion,
+        (_proposal, artifact) => { expect(artifact.body).toBe('Current'); return 'Approved canvas'; }))
+        .resolves.toEqual(settled);
+      await expect.soft(store.openCommentedItem(doc.id)).resolves.toEqual({ mode: 'e2ee', dataKey: key, ownerAccountId });
+    });
+  });
 
   it.each([header, { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'review-1', title: 'Before' }])('refreshes the owner\'s copies on the first edit, keeps the same keys, and lets a new person read after a share ($kind)', async header => {
     const contentPurpose = resolveArtifactDataKeyPurposeV1(header.kind);

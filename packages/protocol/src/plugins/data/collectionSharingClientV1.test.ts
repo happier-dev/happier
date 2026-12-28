@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { createPluginCollectionSharingClientV1 } from './collectionSharingClientV1.js';
+import { createPluginCollectionSharingClientV1, type PluginCollectionSharingClientOptionsV1 } from './collectionSharingClientV1.js';
 import { createActionExecutor } from '../../actions/actionExecutor.js';
 import { createPluginCollectionSharingActionExecuteV1 } from './collectionSharingActionsV1.js';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 } from './collectionSharingActionIdsV1.js';
@@ -161,9 +161,10 @@ describe('Collection sharing client through authenticated transport', () => {
     const mode = source === 'plain' ? 'plain' as const : 'e2ee' as const;
     const predecessor = source === 'retained-e2ee' ? randomBytes(32) : null;
     const ownerSecret = randomBytes(32);
+    const peerSecret = randomBytes(32);
     const material = { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(ownerSecret) };
     const recipients = mode === 'e2ee' ? await Promise.all([
-      enrolledRecipient(homeId, 'owner', ownerSecret), enrolledRecipient(homeId, 'peer', randomBytes(32)),
+      enrolledRecipient(homeId, 'owner', ownerSecret), enrolledRecipient(homeId, 'peer', peerSecret),
     ]) : [];
     const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: 12 });
     const value = { id: 'document', title: 'Visible title', note: 'Private note' };
@@ -175,6 +176,9 @@ describe('Collection sharing client through authenticated transport', () => {
       collectionId: contract.collectionId, rowId: 'document', access: 'owner', encryptionMode: mode,
       encryptedDataKey: null, row: { rowId: 'document', revision: 1, content: encoded.content, projection: encoded.projection } };
     let revoked = false;
+    let peerAccess: 'view' | 'edit' = 'edit';
+    let retiredPeer: (typeof recipients)[number] | undefined;
+    const peerOpenedKeys: Uint8Array[] = [];
     const wraps = new Map<string, string>();
     const bodies: unknown[] = [];
     const historyReads: string[] = [];
@@ -183,7 +187,7 @@ describe('Collection sharing client through authenticated transport', () => {
     const historyRefusal = Object.assign(new Error('Account sign-in expired'), { code: 'not_authenticated' });
     let refuseHistory = false;
     const ownerRecord = shareRecord();
-    const options = (accountId: 'owner' | 'peer') => ({ accountId, accountMode: mode,
+    const options = (accountId: 'owner' | 'peer'): PluginCollectionSharingClientOptionsV1<Document> => ({ accountId, accountMode: mode,
       openShareRecord: async () => mode === 'plain' ? { mode } as const : accountId === 'owner' ? ownerRecord.host : shareRecord().host, readHomeId: () => homeId, contract, isValidLogicalValue: valid,
       parseStoredLogicalValue: (input: unknown) => valid(input) ? input : null,
       requireCurrent: () => {},
@@ -193,11 +197,18 @@ describe('Collection sharing client through authenticated transport', () => {
           if (refuseHistory) throw historyRefusal;
           return accountId === 'owner' && predecessor
             ? { predecessorContentRoots: [Uint8Array.from(predecessor)], legacyContentKey: randomBytes(32) }
-            : null;
+            : accountId === 'peer' && retiredPeer
+              ? { predecessorContentRoots: [deriveAccountContentRootV2(peerSecret)], legacyContentKey: Uint8Array.from(peerSecret) }
+              : null;
         },
         readOwnXWingPublicKey: async () => recipients.find(({ row }) => row.recipientAccountId === accountId)?.key.publicKey,
-        openKey: async (envelope: string, history?: unknown) => {
+        openKey: async (envelope, history) => {
           if (accountId === 'owner') ownerOpenings.push(envelope);
+          if (accountId === 'peer' && retiredPeer && await history?.read()) {
+            const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope),
+              purpose: 'collection', recipient: retiredPeer.key, kem: await loadXWingDraft11() });
+            if (key) { peerOpenedKeys.push(key); return { dataKey: key, historical: true as const }; }
+          }
           const historical = accountId === 'owner' && history ? retiredOwner : undefined;
           const recipient = historical?.envelope === envelope
             ? historical : recipients.find(({ row }) => row.recipientAccountId === accountId);
@@ -234,13 +245,14 @@ describe('Collection sharing client through authenticated transport', () => {
         }
         if (path.endsWith('/revoke-grant')) { revoked = true; return { status: 200, body: { changed: true } }; }
         if (path.endsWith('/put')) {
+          if (accountId === 'peer' && peerAccess === 'view') throw new Error('Viewer attempted a write');
           const parsed = PluginCollectionSharingPutRequestV1Schema.parse(body);
           if (parsed.expectedRevision !== resource.row.revision)
             return { status: 409, body: { error: 'collection_revision_conflict' } };
           resource = { ...resource, row: { ...resource.row, revision: resource.row.revision + 1,
             content: parsed.content, projection: parsed.projection } };
         }
-        const projected = { ...resource, access: accountId === 'owner' ? 'owner' : 'edit', encryptedDataKey: wraps.get(accountId) ?? null };
+        const projected = { ...resource, access: accountId === 'owner' ? 'owner' : peerAccess, encryptedDataKey: wraps.get(accountId) ?? null };
         if (path.endsWith('/shared-with-me')) {
           const selected = PluginCollectionSharingListRequestV1Schema.parse(body);
           return { status: 200, body: {
@@ -308,12 +320,26 @@ describe('Collection sharing client through authenticated transport', () => {
     });
     await expect(executor.execute(listId, { collectionRef, sharedWithTeamId: 'another-team' },
       { surface: 'ui', authority: 'present_user' })).resolves.toEqual({ ok: true, result: { rows: [] } });
-    const edited = await peerClient.put({ ownerAccountId: 'owner', value: { ...value, note: 'Edited privately' }, expectedRevision: shared.revision });
-    expect(edited.value.note).toBe('Edited privately');
+    if (predecessor) {
+      retiredPeer = recipients[1];
+      recipients[1] = await enrolledRecipient(homeId, 'peer', randomBytes(32));
+      peerAccess = 'view';
+      await expect(peerClient.put({ ownerAccountId: 'owner', value, expectedRevision: shared.revision }))
+        .rejects.toMatchObject({ code: 'collection_content_unavailable' });
+      expect(resource.row.revision).toBe(shared.revision);
+      peerAccess = 'edit';
+    }
+    const updated = { ...value, note: 'Edited privately' };
+    const edited = await peerClient.put({ ownerAccountId: 'owner', value: updated, expectedRevision: shared.revision });
+    expect(edited).toMatchObject({ revision: shared.revision + 1, value: updated });
     await expect(peerClient.put({ ownerAccountId: 'owner', value, expectedRevision: shared.revision })).rejects.toMatchObject({ code: 'collection_revision_conflict' });
     await ownerClient.revokeGrant('document', { principal: { kind: 'account', accountId: 'peer' } });
     await expect(peerClient.get({ ownerAccountId: 'owner', rowId: 'document' })).rejects.toMatchObject({ code: 'collection_unavailable' });
-    expect(historyReads).toEqual(predecessor ? ['owner', 'owner', 'owner'] : []);
+    expect(historyReads).toEqual(predecessor ? ['owner', 'owner', 'owner', 'peer', 'peer'] : []);
+    if (retiredPeer) {
+      expect(peerOpenedKeys).toHaveLength(2);
+      expect(peerOpenedKeys.every(key => key.every(byte => byte === 0))).toBe(true);
+    }
     if (mode === 'plain') expect(wraps.size).toBe(0);
     else {
       expect(wraps.size).toBe(2);

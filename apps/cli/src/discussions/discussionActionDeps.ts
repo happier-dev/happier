@@ -628,12 +628,15 @@ export function createDiscussionActionDeps(options: Readonly<{
         } else if (internalTask) {
           const accountId = readAccountIdFromToken(options.credentials.token);
           if (!accountId) return failure('not_authenticated');
-          const prepared = await prepareTaskDiscussionKeyV1(internalTask, createCliTaskResourceOptions({ credentials: options.credentials,
-            serverBaseUrl: serverUrl, accountId, signal, requireCurrent: () => signal?.throwIfAborted(),
-            resolveAuthorizationHeaders: ({ method, path, body }) => {
-              const auth = authorizationFor(method, path, body);
-              return auth.ok ? auth.headers : null;
-            } }));
+          const prepare = (readHistory?: ResourceDataKeyHistory) => prepareTaskDiscussionKeyV1(internalTask,
+            createCliTaskResourceOptions({ credentials: options.credentials,
+              serverBaseUrl: serverUrl, accountId, signal, readHistory, requireCurrent: () => signal?.throwIfAborted(),
+              resolveAuthorizationHeaders: ({ method, path, body }) => {
+                const auth = authorizationFor(method, path, body);
+                return auth.ok ? auth.headers : null;
+              } }));
+          const prepared = readAccountE2eeCustody(options.credentials) === 'active'
+            ? await withDiscussionReadHistory(transport, signal, prepare) : await prepare();
           taskKey = prepared.taskKey;
           key = prepared.mode === 'plain' ? { mode: 'plain', dataKey: null, dataEncryptionKey: null }
             : { mode: 'e2ee', dataKey: prepared.dataKey, dataEncryptionKey: prepared.taskKey.wrappedDiscussionKey };

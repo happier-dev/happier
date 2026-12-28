@@ -1726,7 +1726,10 @@ export function createAccountArtifactStore(params: Readonly<{
     if (!stored) return null;
     if (stored.encryptionMode === 'plain') return { mode: 'plain' as const };
     try {
-      const codec = await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode, artifactDataKeyOpeningPurposesV1(stored.kindHint));
+      const open = (history?: ResourceDataKeyHistory) => openCodec(contentCredentials, stored.dataEncryptionKey,
+        stored.encryptionMode, artifactDataKeyOpeningPurposesV1(stored.kindHint), history);
+      const codec = readAccountE2eeCustody(params.credentials ?? contentCredentials) === 'active'
+        ? await withPredecessorHistory({ signal }, open) : await open();
       const opened = openForSealing(codec, null, stored);
       return opened && codec.mode === 'e2ee' ? { mode: 'e2ee' as const, ...opened, dataKey: codec.dataKey } : null;
     }
@@ -1831,7 +1834,7 @@ export function createAccountArtifactStore(params: Readonly<{
   const withContentEditHistory = <T>(stored: StoredArtifact, options: Parameters<typeof openStoredForWrite>[1],
     use: (history?: ResourceDataKeyHistory) => Promise<T>): Promise<T> =>
     stored.access !== 'owner' && stored.encryptionMode === 'e2ee' && hasResourceAccessLevelV1(stored.access, 'edit')
-      ? withPredecessorHistory(options, use) : use();
+      && readAccountE2eeCustody(params.credentials ?? contentCredentials) === 'active' ? withPredecessorHistory(options, use) : use();
   const openContentEditBasis = (stored: StoredArtifact, options: Parameters<typeof openStoredForWrite>[1],
     history?: ResourceDataKeyHistory) => history
     ? openStored(stored, undefined, options, undefined, history).then(codec => ({ stored, codec }))
@@ -2720,45 +2723,48 @@ export function createAccountArtifactStore(params: Readonly<{
         signal?.throwIfAborted();
         const basis = await fetchStored(input.artifactId, signal);
         if (!basis) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' } as const;
-        const { stored, codec } = await openStoredForWrite(basis, { signal });
-        if (stored.headerVersion !== input.expectedRevision.headerVersion || stored.bodyVersion !== input.expectedRevision.bodyVersion) {
-          return { ok: false, errorCode: 'version_mismatch', error: 'artifact_version_mismatch' } as const;
-        }
-        const { header, sealedFor } = openHeader(codec, stored.header, stored.id);
-        const selected = await fetchStoredRevision(input.artifactId, input.bodyVersion, { signal });
-        if (!selected) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' } as const;
-        const retained = { body: decodeBody(codec, selected.body),
-          provenance: readProvenance(await openProvenanceCodec(stored), selected.provenance, input.artifactId, input.bodyVersion) };
-        await prepare(stored, codec, signal);
-        const nextHeader = prepareArtifactHeaderForRevisionV1({ artifactId: input.artifactId,
-          header: header as Readonly<Record<string, unknown>>, body: retained.body, expectedRevision: input.expectedRevision,
-          nextRevision: { headerVersion: stored.headerVersion + 1, bodyVersion: stored.bodyVersion + 1 },
-          shared: (await sharedWriteContext(stored, header as Readonly<Record<string, unknown>>, header as Readonly<Record<string, unknown>>, signal, retained.body))?.shared });
-        signal?.throwIfAborted();
-        const provenance = await writeProvenance({ artifactId: input.artifactId, header: nextHeader, bodyVersion: stored.bodyVersion + 1,
-          savedBy: input.savedBy, source: retained.provenance?.source, restoredFromBodyVersion: input.bodyVersion, sealedFor, signal }, stored, codec);
-        const kind = await writeKind(nextHeader, stored.kindHint);
-        await assertOwnerAccountMode(stored, undefined, { signal });
-        signal?.throwIfAborted();
-        const savedHeader = encodeHeader(codec, stored.id, withArtifactExcerptV1(nextHeader, retained.body), keepSealedFor(stored, sealedFor));
-        const response = await axios.post(`${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(input.artifactId)}/revisions/${input.bodyVersion}/restore`,
-          { expectedHeaderVersion: input.expectedRevision.headerVersion, expectedBodyVersion: input.expectedRevision.bodyVersion,
-            header: savedHeader,
-            ...(stored.owner?.kind === 'team' ? { body: codec.encode(createArtifactBodyEnvelopeV1(retained.body, stored.owner,
-              input.savedBy === undefined ? params.savedBy : input.savedBy)) } : {}),
-            ...(kind === undefined ? {} : { kind, ...(artifactKindCarriesApprovalSessionHintV1(nextHeader.kind)
-              ? deriveApprovalArtifactQueryHintsV1(nextHeader) : {}) }),
-            ...provenance.wire }, accessConfig(signal));
-        const quota = readWriteFailure(response);
-        if (quota) return quota;
-        if (response.status === 409 || response.data?.error === 'version-mismatch') {
-          return { ok: false, errorCode: 'version_mismatch', error: 'artifact_version_mismatch' } as const;
-        }
-        if (response.status === 404) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' } as const;
-        if (response.status >= 200 && response.status < 300 && response.data?.success === true) await provenance.prepareRecipients?.(savedHeader);
-        return response.status >= 200 && response.status < 300 && response.data?.success === true
-          ? { ok: true, revision: readAcknowledgedRevision(response.data) } as const
-          : { ok: false, errorCode: 'restore_failed', error: 'artifact_restore_failed' } as const;
+        return withContentEditHistory(basis, { signal }, async history => {
+          const { stored, codec } = await openContentEditBasis(basis, { signal }, history);
+          if (stored.headerVersion !== input.expectedRevision.headerVersion || stored.bodyVersion !== input.expectedRevision.bodyVersion) {
+            return { ok: false, errorCode: 'version_mismatch', error: 'artifact_version_mismatch' } as const;
+          }
+          const { header, sealedFor } = openHeader(codec, stored.header, stored.id);
+          const selected = await fetchStoredRevision(input.artifactId, input.bodyVersion, { signal });
+          if (!selected) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' } as const;
+          const provenanceCodec = await openProvenanceCodec(stored, history);
+          const retained = { body: decodeBody(codec, selected.body),
+            provenance: readProvenance(provenanceCodec, selected.provenance, input.artifactId, input.bodyVersion) };
+          await prepare(stored, codec, signal);
+          const nextHeader = prepareArtifactHeaderForRevisionV1({ artifactId: input.artifactId,
+            header: header as Readonly<Record<string, unknown>>, body: retained.body, expectedRevision: input.expectedRevision,
+            nextRevision: { headerVersion: stored.headerVersion + 1, bodyVersion: stored.bodyVersion + 1 },
+            shared: (await sharedWriteContext(stored, header as Readonly<Record<string, unknown>>, header as Readonly<Record<string, unknown>>, signal, retained.body))?.shared });
+          signal?.throwIfAborted();
+          const provenance = await writeProvenance({ artifactId: input.artifactId, header: nextHeader, bodyVersion: stored.bodyVersion + 1,
+            savedBy: input.savedBy, source: retained.provenance?.source, restoredFromBodyVersion: input.bodyVersion, sealedFor, signal }, stored, codec, provenanceCodec);
+          const kind = await writeKind(nextHeader, stored.kindHint);
+          await assertOwnerAccountMode(stored, undefined, { signal });
+          signal?.throwIfAborted();
+          const savedHeader = encodeHeader(codec, stored.id, withArtifactExcerptV1(nextHeader, retained.body), keepSealedFor(stored, sealedFor));
+          const response = await axios.post(`${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(input.artifactId)}/revisions/${input.bodyVersion}/restore`,
+            { expectedHeaderVersion: input.expectedRevision.headerVersion, expectedBodyVersion: input.expectedRevision.bodyVersion,
+              header: savedHeader,
+              ...(stored.owner?.kind === 'team' ? { body: codec.encode(createArtifactBodyEnvelopeV1(retained.body, stored.owner,
+                input.savedBy === undefined ? params.savedBy : input.savedBy)) } : {}),
+              ...(kind === undefined ? {} : { kind, ...(artifactKindCarriesApprovalSessionHintV1(nextHeader.kind)
+                ? deriveApprovalArtifactQueryHintsV1(nextHeader) : {}) }),
+              ...provenance.wire }, accessConfig(signal));
+          const quota = readWriteFailure(response);
+          if (quota) return quota;
+          if (response.status === 409 || response.data?.error === 'version-mismatch') {
+            return { ok: false, errorCode: 'version_mismatch', error: 'artifact_version_mismatch' } as const;
+          }
+          if (response.status === 404) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' } as const;
+          if (response.status >= 200 && response.status < 300 && response.data?.success === true) await provenance.prepareRecipients?.(savedHeader);
+          return response.status >= 200 && response.status < 300 && response.data?.success === true
+            ? { ok: true, revision: readAcknowledgedRevision(response.data) } as const
+            : { ok: false, errorCode: 'restore_failed', error: 'artifact_restore_failed' } as const;
+        });
       },
     },
     listRevisionHeaders: async (artifactId: string, signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
@@ -3048,8 +3054,11 @@ export function createAccountArtifactStore(params: Readonly<{
           const { artifactId } = proposal.target.ref;
           const stored = await fetchStored(artifactId, signal);
           if (!stored) return refuse('not_found');
-          const { codec } = await openStoredForWrite(stored, { signal });
-          const artifact = await projectStoredArtifact(stored, { signal, prepareRecipients: false, includeSharedAudience: false }, codec);
+          const { codec, artifact } = await withContentEditHistory(stored, { signal }, async history => {
+            const { codec } = await openContentEditBasis(stored, { signal }, history);
+            const artifact = await projectStoredArtifact(stored, { signal, prepareRecipients: false, includeSharedAudience: false }, codec, history);
+            return { codec, artifact };
+          });
           if (artifact.revision.headerVersion !== request.expectedRevision.headerVersion
             || artifact.revision.bodyVersion !== request.expectedRevision.bodyVersion) return refuse('version_mismatch');
           if (artifact.body === null) return refuse('content_unavailable');
@@ -3080,7 +3089,8 @@ export function createAccountArtifactStore(params: Readonly<{
         if (input.preparation) {
           const stored = await fetchStored(input.preparation.doc.ref.artifactId, args.signal, args.authorizationHeaders);
           if (!stored) throw Object.assign(new Error('not_found'), { code: 'not_found' });
-          const { codec } = await openStoredForWrite(stored, { authorizationHeaders: args.authorizationHeaders, signal: args.signal });
+          const options = { authorizationHeaders: args.authorizationHeaders, signal: args.signal };
+          const { codec } = await withContentEditHistory(stored, options, history => openContentEditBasis(stored, options, history));
           body = DocEditAcceptTransportInputV1Schema.parse({ ...input,
             preparation: { ...input.preparation,
               body: codec.encode(createArtifactBodyEnvelopeV1(input.preparation.body, stored.owner, args.savedBy)) } });
