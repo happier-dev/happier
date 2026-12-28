@@ -28,6 +28,7 @@ import { DESIGN_BLOCK_ACTION_IDS, designBlockActions } from '../actions/designBl
 import { runDesignRenderAction, type DesignRenderEffects } from '../actions/designRenderActions.js';
 import { designActions } from '../actions/designActions.js';
 import { designExportActions } from '../actions/designExportActions.js';
+import { designMediaActions } from '../actions/designMediaActions.js';
 import { designBackgroundRemovalActions } from '../actions/designBackgroundRemoval.js';
 import { DesignProposalDiscussionReceiptSchema } from '../actions/designProposalContracts.js';
 import { encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
@@ -4299,12 +4300,16 @@ describe('Studio editing commands', () => {
             services: { actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
                 import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
                 if (id === 'artifact.get') {
-                    if (packageBytes) options?.artifactBinaryTransfer?.opened?.('work', packageBytes);
                     const selected = (value as { revision?: typeof head.revision }).revision;
                     const saved = selected ? versions.get(selected.bodyVersion) : head;
                     if (!saved) return { artifact: null };
+                    const bytes = selected && saved !== head
+                        ? saved.media && encodeDesignPackageV1({ snapshot: JSON.stringify(saved.work),
+                            assets: [...saved.media.assets.values()], fontFaces: saved.media.fontFaces })
+                        : packageBytes;
+                    if (bytes) options?.artifactBinaryTransfer?.opened?.('work', bytes);
                     return { artifact: { artifactId: 'work', header: { kind: work.kind, title: 'Pricing' }, access: 'owner',
-                        body: packageBytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : JSON.stringify(saved.work), revision: saved.revision } };
+                        body: bytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : JSON.stringify(saved.work), revision: saved.revision } };
                 }
                 if (id !== 'artifact.update') throw new Error(id);
                 const destination = value as { uploadHandle?: string; expectedRevision: typeof head.revision; body: string };
@@ -4436,6 +4441,18 @@ describe('Studio editing commands', () => {
                         expectedFrameRevision: head.work.frames[frameId]!.frameRevision, mutationId: 'outside-' + head.revision.bodyVersion,
                         operations: [{ op: 'set_text', nodeId, text }],
                     }, { ...artifactBoundary, accountScope: { serverId: 'home', accountId: author?.accountId ?? 'collaborator' } });
+                } finally {
+                    savedBy = undefined;
+                }
+            },
+            async uploadFromAnotherStudio() {
+                const author = { kind: 'person', accountId: 'collaborator' } as const;
+                savedBy = author;
+                try {
+                    await designMediaActions[DESIGN_ACTION_IDS.assetsAdd].run({
+                        ref: { serverId: 'home', artifactId: 'work' }, expectedRevision: head.revision,
+                        mime: 'image/png', data: btoa(String.fromCharCode(...png)),
+                    }, { ...artifactBoundary, accountScope: { serverId: 'home', accountId: author.accountId } });
                 } finally {
                     savedBy = undefined;
                 }
@@ -5475,6 +5492,58 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[textId]).toMatchObject({ text: 'Later outside edit' });
         expect(f.persist).toHaveBeenCalledTimes(4);
         expect(f.status).toHaveBeenLastCalledWith('This Design version is unavailable.');
+        expect(undo().disabled).toBe(true);
+    });
+
+    it.each(['separate', 'joined'] as const)('withdraws Agent Undo after a collaborator upload with %s notifications', async notifications => {
+        const f = await studio({ observeSaves: 'e2ee' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        await f.saveObservedText(textId, 'Agent edit', ownAgent);
+        if (notifications === 'separate') {
+            await act(async () => f.publishRevision());
+            expect(undo().disabled).toBe(false);
+        }
+        await f.uploadFromAnotherStudio();
+        await act(async () => f.publishRevision());
+        if (notifications === 'joined') {
+            expect(f.historical).toHaveBeenCalledExactlyOnceWith({ bodyVersion: 2, headerVersion: 1 });
+        }
+        const uploads = await openInsertPanel(f.host, 'uploads');
+        expect(insertChoice(uploads, 'Image')).toBeDefined();
+        await act(async () => undo().click());
+        expect(f.scene().assets).toEqual([createDesignPackageAssetV1('image/png', png).assetId]);
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Agent edit' });
+        expect(f.called()).not.toContain(DESIGN_ACTION_IDS.restore);
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        expect(undo().disabled).toBe(true);
+    });
+
+    it.each(['restore conflict', 'rebased layer edit'] as const)('withdraws Agent Undo after a collaborator upload first discovered by a %s', async recovery => {
+        const f = await studio({ observeSaves: 'e2ee' });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const undo = () => f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        await f.saveObservedText(textId, 'Agent edit', ownAgent);
+        await act(async () => f.publishRevision());
+        expect(undo().disabled).toBe(false);
+        await f.uploadFromAnotherStudio();
+
+        if (recovery === 'restore conflict') {
+            await act(async () => undo().click());
+            const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => void } | undefined;
+            expect(retry?.label).toBe('Retry');
+            await act(async () => retry!.run());
+            await act(async () => f.publishRevision());
+        } else {
+            const original = Object.keys(f.nodes());
+            await act(async () => { f.key('d', { ctrlKey: true }); });
+            expect(Object.keys(f.nodes()).length).toBeGreaterThan(original.length);
+            await act(async () => undo().click());
+            expect(Object.keys(f.nodes())).toEqual(original);
+        }
+        await act(async () => undo().click());
+        expect(f.scene().assets).toEqual([createDesignPackageAssetV1('image/png', png).assetId]);
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Agent edit' });
         expect(undo().disabled).toBe(true);
     });
 

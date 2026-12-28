@@ -2932,7 +2932,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       previous, previousBodyVersion, opened, selfAccountId: input.selfAccountId,
       readHistoricalWork: input.readHistoricalWork, isCurrent: () => !!root && !input.signal.aborted,
       recordRestore: (bodyVersion, work) => layerHistory.record({ restore: { bodyVersion, work } }),
-      invalidateOverlaps: (before, after) => layerHistory.invalidate(entry => historyLost(entry, before, after)),
+      invalidateOverlaps: (before, after) => {
+        const assetsChanged = !pluginJsonValuesEqual(before.assets, after.assets);
+        layerHistory.invalidate(entry => 'restore' in entry ? assetsChanged : historyLost(entry, before, after));
+      },
     });
   }
 
@@ -3470,7 +3473,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           const lastConfirmed = committed;
           write?.restoreDraft?.();
           try {
-            await reopen();
+            await reopen(undefined, undefined, isPluginError(error) && error.code === 'version_mismatch' ? 'revision-watch' : undefined);
           } catch (cause) {
             if (!root || input.signal.aborted) return;
             // Keep the saved scene visible while Retry obtains a writable basis.
@@ -3611,6 +3614,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       committed = foldLayerWrite(frameId, draft, nextRevision.bodyVersion);
       await adoptMutation(result);
     } else {
+      // A rebase may include a peer's upload. A whole-version Undo would overwrite it.
+      if (result.rebased === true) layerHistory.invalidate(entry => 'restore' in entry);
       // Reopen to load IDs materialized by the Action before making its inverse available.
       if (draft || cutoutNodeId) await adoptMutation(result, undefined, { frameId, frameRevision });
       else await reopen({ frameId, frameRevision });
