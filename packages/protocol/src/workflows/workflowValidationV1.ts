@@ -13,6 +13,7 @@ import {
   WorkflowInputDefinitionSchema,
   WorkflowStepSelectionV1Schema,
   WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS,
+  resolveWorkflowStepResultContractV1,
   workflowChildLists,
   workflowDefinitionInvocationBlocksV1,
   workflowGroupInvocationBlocksV1,
@@ -43,7 +44,7 @@ import {
   type WorkflowValueReference,
 } from './workflowReferenceV1.js';
 import { readWorkflowWorkspaceProducerRef } from './workflowWorkspaceV1.js';
-import { createWorkflowResultFieldLocator, findWorkflowStepFailureOwnerId, walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
+import { createWorkflowResultFieldLocator, findWorkflowBlock, findWorkflowStepFailureOwnerId, walkWorkflowBlocks } from './workflowDefinitionEditV1.js';
 import { readWorkflowClosedResultFieldNames } from './workflowResultFieldsV1.js';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from './workflowStepSelectionV1.js';
 import { WorkflowRoleV1Schema } from '../prompts/roles/rolesV1.js';
@@ -441,7 +442,12 @@ function validateClosedResultField(state: WalkState, reference: WorkflowValueRef
   const location = state.locateResultField(reference);
   if (location === null) return;
   const declared = state.closedResultFields.get(location.producerBlockId);
-  if (declared !== undefined && !declared.has(location.field)) {
+  // A Report must resolve its path. Other consumers can handle an absent result.
+  const reportProducer = path === '/finalOutput' && declared === undefined
+    ? findWorkflowBlock(state.definition, location.producerBlockId) : null;
+  if ((declared !== undefined && !declared.has(location.field))
+    || (reportProducer?.kind === 'step' && reportProducer.imageInputs === undefined
+      && resolveWorkflowStepResultContractV1(reportProducer).kind === 'text')) {
     state.issues.push(issue(
       'missing_reference',
       joinPath(path, 'path', location.pathIndex),

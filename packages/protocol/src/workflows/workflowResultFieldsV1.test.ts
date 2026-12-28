@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { validateExecutionRunProfileResult } from '../execution/runs/resultContract.js';
+import { decodeExecutionRunProfileResult, validateExecutionRunProfileResult } from '../execution/runs/resultContract.js';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from './builtins/examples.js';
 import {
   applyWorkflowDefinitionEditsV1,
@@ -531,6 +531,40 @@ describe('result field consumers and rename-with-consumers', () => {
         },
       ]),
     ).toEqual({ ok: false, issue: { opIndex: 0, code: 'invalid_target' } });
+  });
+
+  it('rejects a stale Report field on Agent text and still accepts the whole answer', () => {
+    const draft = { ...releaseDraft(), defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } };
+    const [agent] = draft.blocks;
+    if (agent?.kind !== 'step' || !draft.finalOutput) throw new Error('Expected an Agent Report');
+    const textAgent = { ...agent, result: { kind: 'text' as const } };
+    const stale = { ...draft, blocks: [textAgent] };
+    const answer = '{"fixed":true}';
+    const decoded = decodeExecutionRunProfileResult(answer, textAgent.result);
+    if (!decoded.ok) throw new Error('Expected a decoded reply');
+    expect(readWorkflowValuePathV1(decoded.value, draft.finalOutput.path)).toBeUndefined();
+    expect(readWorkflowValuePathV1(decoded.value, [])).toBe(answer);
+    expect(validateDraft(stale).issues).toContainEqual(expect.objectContaining({
+      code: 'missing_reference', path: '/finalOutput/path/0',
+    }));
+    expect(validateDraft({ ...stale, finalOutput: { ...draft.finalOutput, path: [] } }).valid).toBe(true);
+  });
+
+  it('keeps Report fields for decision answers and Code without an output contract', () => {
+    const draft = { ...releaseDraft(), defaults: { agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } };
+    const [agent] = draft.blocks;
+    if (agent?.kind !== 'step' || !draft.finalOutput) throw new Error('Expected an Agent Report');
+    const cases = [
+      { block: { ...agent, result: { kind: 'decision' as const, decisions: ['yes', 'no'] } }, path: ['decision'], value: { decision: 'yes' } },
+      { block: { ...agent, result: { kind: 'text' as const }, decisionMode: { kind: 'yesno' as const } }, path: ['value'], value: { value: true } },
+      { block: { kind: 'code' as const, id: agent.id, input: [], code: 'return { fixed: true };' }, path: ['fixed'], value: { fixed: true } },
+      // A step that takes images records its text beside the number it used.
+      { block: { ...agent, result: { kind: 'text' as const }, imageInputs: [] }, path: ['value'], value: { value: 'text', consumedImageCount: 0 } },
+    ];
+    for (const { block, path, value } of cases) {
+      expect(readWorkflowValuePathV1(value, path)).toBeDefined();
+      expect(validateDraft({ ...draft, blocks: [block], finalOutput: { ...draft.finalOutput, path } }).valid).toBe(true);
+    }
   });
 
   it('flags a reference to a field a closed result no longer declares, so removal is repairable', () => {
