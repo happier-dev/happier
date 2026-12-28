@@ -4,7 +4,7 @@ import { useLocalSearchParams, Stack } from '@/components/appShell/workspace/des
 
 import { ApprovalDetailScreen } from '@/components/approvals/ApprovalDetailScreen';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
-import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
+import { usePhoneDestinationBackActions } from '@/components/ui/layout/usePageBackControl';
 import { t } from '@/text';
 import { normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 
@@ -13,7 +13,7 @@ const single = (value: string | string[] | undefined) => Array.isArray(value) ? 
 export function ApprovalDetailPage() {
   const inheritedBack = useNavigationBackControl();
   // A phone opened straight on an approval (a link, a notification) goes back to the Inbox that lists it.
-  const phoneBack = usePhoneDestinationBack('approvals:back', '/inbox');
+  const { control: phoneBack, onBack } = usePhoneDestinationBackActions('approvals:back', '/inbox') ?? {};
   const { id, serverId, completionHref, completionFocusFrom, completionFocusTo } = useLocalSearchParams<{
     id: string;
     serverId?: string;
@@ -31,6 +31,7 @@ export function ApprovalDetailPage() {
   const detailProps: React.ComponentProps<typeof ApprovalDetailScreen> = {
     artifactId: id,
     serverId: single(serverId),
+    onBack,
     completionHref: normalizedCompletionHref,
     completionFocusFrom: single(completionFocusFrom),
     completionFocusTo: single(completionFocusTo),

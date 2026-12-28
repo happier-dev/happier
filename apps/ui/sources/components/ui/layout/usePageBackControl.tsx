@@ -48,6 +48,10 @@ export function usePageBackControl(testID: string, onBack: () => void): Navigati
  * Null on wider hosts, which keep whatever Back they inherit.
  */
 export function usePhoneDestinationBack(testID: string, fallbackHref: Href = '/'): NavigationBackControl | null {
+    return usePhoneDestinationBackActions(testID, fallbackHref)?.control ?? null;
+}
+
+export function usePhoneDestinationBackActions(testID: string, fallbackHref: Href = '/') {
     const router = useRouter();
     const phone = useDeviceType() === 'phone';
     const pathname = usePathname();
@@ -56,11 +60,12 @@ export function usePhoneDestinationBack(testID: string, fallbackHref: Href = '/'
     const pinned = usePhoneLauncherDestinationPinned(mainScreen);
     const canReturnToRetained = useOptionalWorkspaceNavigation(workspace =>
         Boolean(workspace && mainScreen && router.canReturnToRetained?.()));
-    const control = usePageBackControl(testID, () => {
+    const onBack = React.useCallback(() => {
         if (canReturnToRetained) router.returnToRetained?.();
         else safeRouterBack({ router, fallbackHref });
-    });
-    return phone && (!pinned || canReturnToRetained) ? control : null;
+    }, [canReturnToRetained, router, fallbackHref]);
+    const control = usePageBackControl(testID, onBack);
+    return phone && (!pinned || canReturnToRetained) ? { control, onBack } : null;
 }
 
 /**

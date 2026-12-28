@@ -19,7 +19,7 @@ import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactSt
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
-const navigation = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+const navigation = vi.hoisted(() => ({ params: {} as Record<string, string>, pathname: '/' }));
 // Hoisted: the testkit's own imports load the credential store, which must see the web platform to read browser storage.
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -30,7 +30,7 @@ installSessionFilesViewBoundaries({ platformOS: 'web' });
 // The router is the navigation boundary: it hands the route its link's query.
 vi.doMock('expo-router', async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-  return { ...createExpoRouterMock().module, useLocalSearchParams: () => navigation.params };
+  return { ...createExpoRouterMock({ pathname: () => navigation.pathname, router: { canGoBack: () => false } }).module, useLocalSearchParams: () => navigation.params };
 });
 await prepareSessionFilesViewTestkit();
 // The pages load here, once, so no case spends its own time on a cold module graph.
@@ -64,6 +64,7 @@ afterEach(async () => {
   for (const home of homes.reverse()) await home.fixture.dispose();
   homes = [];
   navigation.params = {};
+  navigation.pathname = '/';
   vi.unstubAllGlobals();
 });
 
@@ -394,6 +395,37 @@ describe('A link to a kind with its own page', () => {
     const page = await openLink(current, serverId);
     await vi.waitFor(() => expect(page.getTextContent()).toContain('Written on other-home'), WAIT);
     expect(page.getTextContent()).not.toContain('contentBase64');
+    await page.unmount();
+  });
+
+  it('returns from a missing mobile approval to Inbox or the previous page', async () => {
+    const { current, serverId } = await createHomes(approval, 'someone-else');
+    const { Dimensions } = await import('react-native');
+    const { router } = await import('expo-router');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const { ApprovalDetailPage } = await import('@/app/(app)/inbox/approvals/[id]');
+    const { t } = await import('@/text');
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+    vi.mocked(router.replace).mockClear();
+    vi.mocked(router.back).mockClear();
+    const history = vi.spyOn(router, 'canGoBack').mockReturnValue(false);
+    navigation.pathname = `/inbox/approvals/${ID}`;
+    navigation.params = { id: ID, serverId };
+    const page = await current.fixture.render(<ApprovalDetailPage />);
+    await vi.waitFor(() => expect(page.findByTestId('approvals.loadError')).not.toBeNull(), WAIT);
+
+    const goBack = async () => {
+      const button = page.findAllByType(RoundButton).find(node => node.props.title === t('common.back'));
+      expect(button).toBeDefined();
+      await act(async () => button?.props.onPress());
+    };
+    await goBack();
+    expect(router.replace).toHaveBeenCalledWith('/inbox');
+    expect(router.back).not.toHaveBeenCalled();
+
+    history.mockReturnValue(true);
+    await goBack();
+    expect(router.back).toHaveBeenCalledOnce();
     await page.unmount();
   });
 
