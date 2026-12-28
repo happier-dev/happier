@@ -2953,14 +2953,24 @@ it('previews another design as a template, copies its frames through the frame A
   const otherWork = createPricingWork();
   const writes: unknown[] = [];
   const restored: unknown[] = [];
-  const studio = await mountStudio({ subPath: 'work/scratch', otherWork, async workAction(id, value) {
+  let bodyVersion = 1;
+  const studio = await mountStudio({ subPath: 'work/scratch', otherWork, async readArtifact({ artifactId }) {
+    const launch = artifactId === 'launch';
+    return { bytes: new Uint8Array(), result: { artifact: {
+      artifactId: launch ? 'launch' : 'scratch',
+      header: { kind: otherWork.kind, title: launch ? 'Launch kit' : 'Scratch' },
+      access: 'owner', ownerAccountId: 'person', seq: bodyVersion, createdAt: 1, updatedAt: bodyVersion,
+      body: JSON.stringify(otherWork),
+      revision: { headerVersion: 1, bodyVersion: launch ? 1 : bodyVersion },
+    } } };
+  }, async workAction(id, value) {
     if (id === DESIGN_ACTION_IDS.restore) {
       restored.push(value);
-      return { artifactId: 'scratch', revision: { headerVersion: 1, bodyVersion: 3 } };
+      return { artifactId: 'scratch', revision: { headerVersion: 1, bodyVersion: ++bodyVersion } };
     }
     if (id !== DESIGN_ACTION_IDS.frame) throw new Error(id);
     writes.push(value);
-    return { artifactId: 'scratch', revision: { headerVersion: 1, bodyVersion: 2 }, frameIds: ['pricing-page'] };
+    return { artifactId: 'scratch', revision: { headerVersion: 1, bodyVersion: ++bodyVersion }, frameIds: ['pricing-page'] };
   } });
   const panel = await openInsertPanel(studio.root, 'templates');
   const launch = await vi.waitFor(() => {

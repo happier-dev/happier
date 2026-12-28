@@ -2319,12 +2319,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         fromWork: { ref: { serverId: input.serverId, artifactId: template.id }, ...(template.frameIds ? { frameIds: [...template.frameIds] } : {}) },
       }, options);
       const waiting = awaitingApproval(result, 'template', refuse);
+      let savedBodyVersion: number | undefined;
       if (!waiting) {
         await adoptMutation(result);
+        if (!repo) savedBodyVersion = artifactBasis().revision.bodyVersion;
         if (isRecord(result) && Array.isArray(result.frameIds) && typeof result.frameIds[0] === 'string') frameId = result.frameIds[0];
       }
       if (!repo) await reopen(undefined, undefined, 'own-write');
-      if (before !== undefined && frameId !== undefined && committed?.frames[frameId]) {
+      if (before !== undefined && savedBodyVersion === artifactBasis().revision.bodyVersion
+        && frameId !== undefined && committed?.frames[frameId]) {
         step = { restore: { bodyVersion: before, work: committed } };
         layerHistory.record(step);
       }
@@ -2984,7 +2987,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         return;
       }
       const confirmed = accepted && snapshot.frames[accepted.frameId]?.frameRevision === accepted.frameRevision;
-      layerHistory.invalidate(entry => historyLost(entry, previous, snapshot, confirmed ? accepted.frameId : undefined));
+      // A newer body may include a peer's upload even when the visible layers still match.
+      const advancedDuringWrite = source === 'own-write' && revision.bodyVersion > active.revision.bodyVersion;
+      layerHistory.invalidate(entry => (advancedDuringWrite && 'restore' in entry)
+        || historyLost(entry, previous, snapshot, confirmed ? accepted.frameId : undefined));
       committed = snapshot;
     }
     if (!root || input.signal.aborted) return;
@@ -3904,9 +3910,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ...mutationBasis(), bodyVersion: entry.restore.bodyVersion }, options);
       if (awaitingApproval(result, 'restore', refuse)) return;
       await adoptMutation(result);
+      const savedBodyVersion = artifactBasis().revision.bodyVersion;
       await reopen(undefined, undefined, 'own-write');
-      if (!committed) return;
-      layerHistory.record({ restore: { bodyVersion, work: committed } }, { direction, entry });
+      if (committed && savedBodyVersion === artifactBasis().revision.bodyVersion) {
+        layerHistory.record({ restore: { bodyVersion, work: committed } }, { direction, entry });
+      }
       input.onStatus('');
     });
     if (repo?.failure) {

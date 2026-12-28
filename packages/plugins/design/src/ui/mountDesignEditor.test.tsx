@@ -4273,7 +4273,7 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, refuseWaitingEdit, onImplement, handoffs, observeSaves, sameLayersInCheckout, background }: { sameLayersInCheckout?: boolean; background?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
+    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, refuseWaitingEdit, onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template }: { template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
         openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>;
         onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
@@ -4334,7 +4334,11 @@ describe('Studio editing commands', () => {
             services: { actions: { async execute(id: string, value: unknown, options?: { artifactBinaryTransfer?: NonNullable<
                 import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> }) {
                 if (id === 'artifact.get') {
-                    const selected = (value as { revision?: typeof head.revision }).revision;
+                    const request = value as { artifactId: string; revision?: typeof head.revision };
+                    if (template && request.artifactId === 'template') return { artifact: { artifactId: 'template',
+                        header: { kind: template.kind, title: 'Launch kit' }, access: 'owner',
+                        body: JSON.stringify(template), revision: opened.revision } };
+                    const selected = request.revision;
                     const saved = selected ? versions.get(selected.bodyVersion) : head;
                     if (!saved) return { artifact: null };
                     const bytes = selected && saved !== head
@@ -4360,6 +4364,10 @@ describe('Studio editing commands', () => {
             } } } } as unknown as PluginAccountActionContext;
         const executeAction = vi.fn(async (id: string, value: JsonValue, options?: { signal?: AbortSignal }) => {
             if (id === 'discussion.list') return emptyDiscussions;
+            if (template && id === 'artifact.list') return { items: [
+                { artifactId: 'template', header: { kind: template.kind, title: 'Launch kit' } },
+            ], nextCursor: null };
+            if (template && id === DESIGN_ACTION_IDS.frame) return designActions[id].run(value, artifactBoundary);
             if (id === 'projects.list' && handoffs) return { v: 1, items: [], coverage: 'complete', truncated: false };
             if (id === DESIGN_ACTION_IDS.assetsRemoveBackground && infer) {
                 return designBackgroundRemovalActions[id].run(value, {
@@ -4429,6 +4437,7 @@ describe('Studio editing commands', () => {
         const mount = () => act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: page.signal, serverId: 'home', chrome: 'studio',
             opened: head, reopen, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
+            ...(template ? { readTemplate: async () => ({ work: template }) } : {}),
             ...(observeSaves ? {
                 accountEncryptionMode: observeSaves, selfAccountId: 'owner', readHistoricalWork: historical,
                 watchRevision: async (_artifactId, listener) => { revisionListener = listener; return { dispose() {} }; },
@@ -4802,6 +4811,62 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[textId]).toMatchObject({ text: 'Local B' });
         expect(f.persist).toHaveBeenCalledTimes(3);
         expect(f.status).toHaveBeenLastCalledWith('');
+    });
+
+    it.each(['insert', 'undo', 'upload', 'rename', 'single writer'] as const)('keeps template history safe during %s', async scenario => {
+        const template = createPricingWork();
+        const f = await studio({ observeSaves: 'plain', template });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const startingFrames = Object.keys(f.scene().frames);
+        const band = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
+        const reopenAfter = (peerSave: () => Promise<unknown>) => {
+            const read = f.reopen.getMockImplementation()!;
+            f.reopen.mockImplementationOnce(async () => {
+                await peerSave();
+                return read();
+            });
+        };
+        const insertTemplate = async () => {
+            const panel = await openInsertPanel(f.host, 'templates');
+            const insert = () => [...panel.querySelectorAll('button')]
+                .find(button => button.textContent?.trim() === `Insert all ${Object.keys(template.frames).length}`);
+            if (!insert()) {
+                const launch = await vi.waitFor(() => insertChoice(panel, 'Launch kit'));
+                await act(async () => launch.click());
+            }
+            await act(async () => insert()!.click());
+        };
+        const peerText = () => f.saveObservedText(textId, 'Peer text');
+        if (scenario === 'insert') reopenAfter(peerText);
+        if (scenario === 'rename') reopenAfter(() => f.executeAction(DESIGN_ACTION_IDS.update, { title: 'Renamed by peer' }));
+        await insertTemplate();
+        const framesAfterInsert = Object.keys(f.scene().frames);
+        expect(framesAfterInsert.length).toBeGreaterThan(startingFrames.length);
+        if (scenario === 'upload') {
+            await insertTemplate();
+            expect(Object.keys(f.scene().frames).length).toBeGreaterThan(framesAfterInsert.length);
+            reopenAfter(f.uploadFromAnotherStudio);
+        }
+        if (scenario === 'undo') reopenAfter(peerText);
+
+        const restores = () => f.called().filter(id => id === DESIGN_ACTION_IDS.restore);
+        const undoOffered = f.status.mock.calls.some(([, action]) => action?.label === 'Undo');
+        await act(async () => band('Undo').click());
+        if (scenario === 'undo') await act(async () => band('Redo').click());
+        if (scenario === 'upload') {
+            expect(f.scene().assets).toHaveLength(1);
+            await act(async () => band('Undo').click());
+        }
+
+        await f.reload();
+        if (scenario === 'insert' || scenario === 'undo') expect(f.nodes()[textId]).toMatchObject({ text: 'Peer text' });
+        if (scenario === 'upload') expect(f.scene().assets).toHaveLength(1);
+        if (scenario === 'rename') {
+            expect(undoOffered).toBe(true);
+            expect(f.host.textContent).toContain('Renamed by peer');
+        }
+        expect(restores()).toHaveLength(scenario === 'insert' ? 0 : 1);
+        expect(Object.keys(f.scene().frames)).toEqual(scenario === 'insert' || scenario === 'upload' ? framesAfterInsert : startingFrames);
     });
 
     it.each(['disjoint save', 'later same-frame save'] as const)('settles queued edits after a %s', async scenario => {
