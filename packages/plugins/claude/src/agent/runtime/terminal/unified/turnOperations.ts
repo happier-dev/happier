@@ -88,7 +88,6 @@ import { CLAUDE_TERMINAL_YOLO_ALLOW_FLAG } from '../argv.js';
 import { buildClaudeEffortCliArgs, isClaudeUltracodeSupportedModelId } from '../../reasoningEffort.js';
 import {
   buildClaudePermissionModeArgs,
-  mapToClaudePermissionMode,
   readClaudeSessionPermissionModeOverride,
   resolveClaudePermissionModeFromRuntimeMode,
 } from '../../permissionMode.js';
@@ -3889,12 +3888,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       }
       if (key === 'permissionMode') {
         if (value === null) continue;
-        const permissionMode = readNonEmptyString(value);
-        if (permissionMode === null) return null;
-        sawRecognizedDirective = true;
-        if (hasPendingControls) return null;
-        if (mapToClaudePermissionMode(permissionMode) !== mapToClaudePermissionMode(launchPermissionMode)) return null;
-        continue;
+        return null;
       }
       if (key === 'configOption') {
         if (value === null) continue;

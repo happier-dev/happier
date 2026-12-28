@@ -346,13 +346,6 @@ export function createClaudeUnifiedTuiControlController(
       }
       return null;
     }
-    if (key === 'permissionMode' || key === 'sessionMode') {
-      const target = resolveTargetModeMarker({ permissionMode: desired.permissionMode, agentModeId: desired.agentModeId });
-      if (target.kind === 'cyclable' && lastVerified.modeMarker !== null && target.marker === lastVerified.modeMarker) {
-        return { kind: 'already_effective', effective: lastVerified.modeMarker };
-      }
-      return null;
-    }
     return null;
   }
 
@@ -407,8 +400,7 @@ export function createClaudeUnifiedTuiControlController(
     let scheduled: PendingRuntimeConfig = {};
     for (const plan of buildControlPlans(desired, reason)) {
       let result: ControlAttemptResult;
-      const modeAwaitingPaint = desired.modeCycle && (plan.key === 'sessionMode' || plan.key === 'permissionMode');
-      const alreadyVerified = modeAwaitingPaint ? null : resolveAlreadyVerifiedResult(plan.key, desired);
+      const alreadyVerified = resolveAlreadyVerifiedResult(plan.key, desired);
       if (alreadyVerified) {
         result = alreadyVerified;
         consecutiveUnsafeWindowDeferrals.delete(plan.key);

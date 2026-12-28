@@ -421,8 +421,8 @@ describe('createClaudeUnifiedTuiControlController — stuck-overlay escalation a
     expect(resolved.changes[0].effective).toBe('medium');
   });
 
-  it('skips a control whose requested value already matches the verified config (no TUI bytes)', async () => {
-    const port = createFakeControlPort({ captures: [IDLE] });
+  it('skips verified effort and checks the screen for the already-selected permission mode', async () => {
+    const port = createFakeControlPort({ captures: [ACCEPT] });
     const controller = await controllerFor(port);
     controller.reconcileAfterProviderPromptSubmit({ reasoningEffort: 'medium', permissionMode: 'acceptEdits' });
 
@@ -439,7 +439,7 @@ describe('createClaudeUnifiedTuiControlController — stuck-overlay escalation a
     ]);
     expect(port.sentLiteral).toHaveLength(0);
     expect(port.sentKeys).toHaveLength(0);
-    expect(port.captureCount()).toBe(0);
+    expect(port.captureCount()).toBe(1);
   });
 });
 

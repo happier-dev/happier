@@ -67,6 +67,7 @@ type TerminalVendor = SimulatedVendor & {
   emitStop(promptId: string, lastAssistantMessage?: string): Promise<void>;
   stopFailure(error: string, lastAssistantMessage: string): Promise<void>;
   readPermissionMode(): string;
+  pressShiftTab(): Promise<unknown>;
   readModeCaptures(): number;
   readModeChanges(): readonly string[];
   replayNextModePaint(frames: 'late' | 'without-plan'): void;
@@ -364,6 +365,7 @@ const withTerminal = (
         await hook({ hook_event_name: 'StopFailure', error, last_assistant_message: lastAssistantMessage });
       },
       readPermissionMode: () => permissionMode,
+      pressShiftTab: () => control.sendSpecialKey('ShiftTab'),
       readModeCaptures: control.captureCount,
       readModeChanges: () => modeChanges.slice(),
       replayNextModePaint(frames) { nextModePaint = frames; },
@@ -817,6 +819,25 @@ it('asks for ordinary, outside, and protected writes before and after reopening 
       expect((await session.outcome()).status).toBe('completed');
     } finally { await session.dispose(); }
   }, true));
+
+it.each([false, true])('restores App Ask after terminal Shift+Tab (previously selected: %s)', previouslySelected =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'Start the session');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.finishTurn();
+      await session.outcome();
+      if (previouslySelected) {
+        await session.chooseMode('ask-first');
+        expect(vendor.readPermissionMode()).toBe('default');
+      }
+      await vendor.pressShiftTab();
+      expect(vendor.readPermissionMode()).toBe('acceptEdits');
+      await expect(session.updateConfiguration({ permissionMode: 'default' })).resolves.toMatchObject({ status: 'applied' });
+      expect(vendor.readPermissionMode()).toBe('default');
+    } finally { await session.dispose(); }
+  }, true, 'app_only', false, true));
 
 const workflowResumeEngines = [
   { name: 'SDK', run: withClaudeEngine },
