@@ -40,11 +40,15 @@ function refusedAdapterDescriptor(pluginId: string, agentId: string): Readonly<R
     };
 }
 
+const focusedScope = { serverId: 'home-a', accountId: 'account-a' };
+
 async function publish(machineId: string, descriptorsByAgentId: Readonly<Record<string, unknown>>): Promise<void> {
     const { publishProjectedAgentUiBehaviorDescriptors } = await import(
         '@/agents/registry/agentUiBehaviorProjection'
     );
-    publishProjectedAgentUiBehaviorDescriptors({ machineId, descriptorsByAgentId });
+    publishProjectedAgentUiBehaviorDescriptors({
+        machineId, accountScope: focusedScope, accountLifetime: { isCurrent: () => true }, descriptorsByAgentId,
+    });
 }
 
 afterEach(async () => {
@@ -65,6 +69,8 @@ describe('PluginDetailDiagnosticsSection agent UI behavior refusals', () => {
             <PluginDetailDiagnosticsSection
                 pluginId="acme.tools"
                 machineId="machine-a"
+                accountScope={focusedScope}
+                descriptorProjection={null}
                 projection={null}
                 registryDiagnostics={[]}
             />,
@@ -82,6 +88,8 @@ describe('PluginDetailDiagnosticsSection agent UI behavior refusals', () => {
             <PluginDetailDiagnosticsSection
                 pluginId="acme.tools"
                 machineId={null}
+                accountScope={null}
+                descriptorProjection={null}
                 projection={{
                     pluginId: 'acme.tools', title: 'Acme tools', description: null, version: '1.0.0', enabled: true,
                     generation: 1, generationLabel: '1', status: null, provenance: null, actions: [], resources: [],
@@ -95,25 +103,39 @@ describe('PluginDetailDiagnosticsSection agent UI behavior refusals', () => {
         expect(screen.getTextContent()).not.toContain('data_refused message');
     });
 
-    it('never attributes another plugin\'s refusal to this plugin', async () => {
-        await publish('machine-a', {
-            'acme.agent': refusedAdapterDescriptor('acme.tools', 'acme.agent'),
+    it('shows only the routed Account’s latest refusal for a shared Machine id', async () => {
+        const { publishProjectedAgentUiBehaviorDescriptors } = await import('@/agents/registry/agentUiBehaviorProjection');
+        const { PluginDetailDiagnosticsSection } = await import('./PluginDetailDiagnosticsSection');
+        const machineId = 'common-machine';
+        const scope = { serverId: 'home-b', accountId: 'account-b' };
+        const lifetime = { isCurrent: () => true };
+        publishProjectedAgentUiBehaviorDescriptors({
+            machineId, descriptorsByAgentId: { 'focused.agent': refusedAdapterDescriptor('acme.tools', 'focused.agent') },
+        });
+        const descriptors = (agentId: string) => ({
+            [agentId]: refusedAdapterDescriptor('acme.tools', agentId),
             'other.agent': refusedAdapterDescriptor('other.tools', 'other.agent'),
         });
-        const { PluginDetailDiagnosticsSection } = await import('./PluginDetailDiagnosticsSection');
-
-        const screen = await renderScreen(
-            <PluginDetailDiagnosticsSection
-                pluginId="acme.tools"
-                machineId="machine-a"
-                projection={null}
-                registryDiagnostics={[]}
-            />,
-        );
-
-        const content = screen.getTextContent();
-        expect(content).toContain('acme.agent');
-        expect(content).not.toContain('other.agent');
+        const publishRouted = (agentId: string) => {
+            const descriptorProjection = descriptors(agentId);
+            publishProjectedAgentUiBehaviorDescriptors({
+                machineId, accountScope: scope, accountLifetime: lifetime, descriptorsByAgentId: descriptorProjection,
+            });
+            return descriptorProjection;
+        };
+        const render = (descriptorProjection: ReturnType<typeof descriptors>) => {
+            const routing = { accountScope: scope, descriptorProjection };
+            return <PluginDetailDiagnosticsSection {...routing} pluginId="acme.tools" machineId={machineId}
+                projection={null} registryDiagnostics={[]} />;
+        };
+        const screen = await renderScreen(render(publishRouted('initial.agent')));
+        const initial = screen.getTextContent();
+        await screen.update(render(publishRouted('updated.agent')));
+        const updated = screen.getTextContent();
+        expect(initial).toContain('initial.agent');
+        expect(updated).toContain('updated.agent');
+        expect(updated).not.toContain('initial.agent');
+        expect([initial, updated].join(' ')).not.toMatch(/focused\.agent|other\.agent/);
     });
 
     it('shows nothing for a machine that published no descriptor', async () => {
@@ -126,6 +148,8 @@ describe('PluginDetailDiagnosticsSection agent UI behavior refusals', () => {
             <PluginDetailDiagnosticsSection
                 pluginId="acme.tools"
                 machineId="machine-b"
+                accountScope={focusedScope}
+                descriptorProjection={null}
                 projection={null}
                 registryDiagnostics={[]}
             />,

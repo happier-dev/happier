@@ -21,6 +21,7 @@ import {
 } from '@/sync/ops/machineContributionRegistryProjection';
 import { resolveScopedPluginSettingsServerIdentity } from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
 import type { ScopedPluginSettingsTarget } from '@/sync/domains/plugins/settings/scopedPluginSettingsAdapter';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -166,6 +167,7 @@ export type PluginSettingsScreenState = Readonly<{
     executionServerIdentityId: string | null;
     executionServerId: string | null;
     executionMachineId: string | null;
+    executionAccountScope: ServerAccountScope | null;
     /** The administration owner's exact Account/Machine lifetime for installed selection. */
     installedSelectionScopeKey: string | null;
     /**
@@ -328,6 +330,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
         administration,
         selectedMachineScopeKey,
         daemonTransportOnline,
+        accountLifetime: executionAccountLifetime,
         daemonCacheFreshnessKey,
         machineCapabilities,
         capabilitiesAccountId,
@@ -1138,6 +1141,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
         executionServerIdentityId,
         executionServerId,
         executionMachineId,
+        executionAccountScope: executionAccountLifetime?.scope ?? null,
         installedSelectionScopeKey: selectedMachineScopeKey,
         executionMachineHomeDir,
         isDaemonSettingsTargetCurrent,

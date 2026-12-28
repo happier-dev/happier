@@ -296,6 +296,8 @@ function PluginDetailCurrentContent(props: Readonly<{
                 projection={props.projection}
                 registryDiagnostics={state.registryDiagnostics}
                 machineId={state.executionMachineId}
+                accountScope={state.executionAccountScope}
+                descriptorProjection={state.pluginProjectionV2?.agentsById ?? null}
             />
             <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             {installed ? (
