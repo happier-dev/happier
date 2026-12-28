@@ -1423,7 +1423,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // Keep the selected entry's controller in place; only its controls wait for the descriptor.
   const actionRegionAvailable = display !== null && actionPresentation !== null && selected !== null;
   const actionRegionShown = workflowSubject !== null && actionRegionAvailable;
-  const viewerIsAuthor = row.content?.outcome.viewer.involvement.includes('author') === true;
+  const viewerIsAuthor = observation?.viewer.involvement.includes('author') === true;
   // Pushed (the detail is the page), the actions pin to the foot; why the entry is here is a fact, so it stays with
   // the title and facts above the story rather than riding in the thumb bar.
   const pinned = props.pushed === true && actionRegionAvailable;

@@ -13,8 +13,9 @@ import {
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from '../../actions/entryDetailProtocol.js';
-import { testkitEntryRef, testkitObservation, testkitPresentOutcome } from '../../corpus/testkit/observations.test-support.js';
+import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1, TriageReadEntryDetailInputV1Schema } from '../../actions/entryDetailProtocol.js';
+import { testkitEntryRef, testkitObservation, testkitPresentOutcome, testkitViewer } from '../../corpus/testkit/observations.test-support.js';
+import { selectObservationInstance } from '../../corpus/selection/selectObservationInstance.js';
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../projection/listWindow.js';
 import { TRIAGE_DEFAULT_ACTIONS_V1 } from '../../settings/actions.js';
 import { TRIAGE_UNREAD_ACTIONS_V1 } from '../actions/actionsCommand.js';
@@ -35,7 +36,7 @@ afterEach(async () => {
     });
 });
 
-function createFixtureRow(sourceUpdatedAtMs: number) {
+function createFixtureRow(sourceUpdatedAtMs: number, authorInstanceId?: string) {
     const fixture = createTriageSourceV1Fixture();
     const prKind = fixture.descriptor.kinds.find((kind) => kind.workflowSubject === 'pullRequest') ?? fixture.descriptor.kinds[0]!;
     const entryRef = testkitEntryRef({
@@ -47,15 +48,23 @@ function createFixtureRow(sourceUpdatedAtMs: number) {
         observedAtMs: 1_760_000_100_000,
         outcome: testkitPresentOutcome({ sourceUpdatedAtMs }),
     });
+    const authorObservation = authorInstanceId === undefined ? [] : [{
+        ...testkitObservation({
+            sourceInstanceId: authorInstanceId,
+            outcome: testkitPresentOutcome({ viewer: testkitViewer({ involvement: ['author'] }) }),
+        }),
+        entryRef,
+    }];
+    const activeSourceInstanceIds = [observation.sourceInstanceId, ...authorObservation.map((author) => author.sourceInstanceId)];
     const row = foldTriageListWindow({
-        observations: [{ ...observation, entryRef }],
+        observations: [{ ...observation, entryRef }, ...authorObservation],
         lanes: [],
         configuredSourcesStatus: 'complete',
-        activeSourceInstanceIds: [observation.sourceInstanceId],
+        activeSourceInstanceIds,
         lens: TRIAGE_LIST_DEFAULT_LENS_V1,
         assembledAtMs: 1_760_000_100_000,
     }).rows[0]!;
-    return { fixture, entryRef, row };
+    return { fixture, entryRef, row, activeSourceInstanceIds };
 }
 
 describe('detail open and action click overlap cost contracts', () => {
@@ -147,10 +156,19 @@ describe('detail open and action click overlap cost contracts', () => {
         expect(detailReads).toBe(1);
     });
 
-    it('overlaps readComparison with resolveForExecution when clicking a reviewStart action', async () => {
-        const { fixture, entryRef, row } = createFixtureRow(1000);
+    it('opens Review on the selected connection and overlaps its comparison read with action resolution', async () => {
+        const authorInstanceId = '11111111-1111-4111-8111-111111111111';
+        const { fixture, entryRef, row: folded, activeSourceInstanceIds } = createFixtureRow(1000, authorInstanceId);
         const source = fixture.configuredInstance.instance.source;
         const selection = { sectionId: null, entryRef, sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId };
+
+        expect(folded.content?.sourceInstanceId).toBe(authorInstanceId);
+        const row = {
+            ...folded,
+            selected: selectObservationInstance(folded.observations, activeSourceInstanceIds, null, {
+                overrideSourceInstanceId: selection.sourceInstanceId,
+            }),
+        };
 
         const resolveGate = Promise.withResolvers<void>();
         const comparisonStarted = Promise.withResolvers<void>();
@@ -160,9 +178,9 @@ describe('detail open and action click overlap cost contracts', () => {
         const reviewAction = TRIAGE_DEFAULT_ACTIONS_V1.find((action) => action.target.kind === 'reviewStart')!;
 
         const catalog: TriageMountedActionsV1 = {
-            read: { kind: 'parsed', value: { v: 1, actions: [reviewAction] }, revision: 'rev-1' },
+            read: { kind: 'parsed', value: { v: 1, actions: TRIAGE_DEFAULT_ACTIONS_V1 }, revision: 'rev-1' },
             revision: 'rev-1',
-            actions: [reviewAction],
+            actions: TRIAGE_DEFAULT_ACTIONS_V1,
             loaded: true,
             busy: false,
             notice: null,
@@ -251,9 +269,11 @@ describe('detail open and action click overlap cost contracts', () => {
                     sessions: true,
                 }),
                 handlers: {
-                    executeAction: async ({ action }) => {
+                    executeAction: async ({ action, input }) => {
                         const id = typeof action === 'string' ? action : action.localId;
                         if (id === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
+                            expect(TriageReadEntryDetailInputV1Schema.parse(input).sourceInstanceId)
+                                .toBe(selection.sourceInstanceId);
                             return {
                                 kind: 'read',
                                 instance: fixture.configuredInstance,
