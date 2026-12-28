@@ -284,7 +284,7 @@ export function resolveTestRunCallResult(
         });
     // Prefer the last runner summary to failure-shaped text earlier in the output.
     const summaries = text.matchAll(
-        /^[ \t]*(?:Tests(?::[ \t]*|[ \t]{2,})(?<js>[^\r\n]+)|(?:=+[ \t]*)?(?<pytest>\d+ (?:failed|passed)(?:, \d+ \w+)* in \d+(?:\.\d+)?s)|(?:# |ℹ )fail (?<node>\d+))(?=[ \t=]*(?:\r?$|"))/gm,
+        /^[ \t]*(?:Tests(?::[ \t]*|[ \t]{2,})(?<js>[^\r\n]+)|(?:=+[ \t]*)?(?<pytest>\d+ (?:failed|passed)(?:, \d+ \w+)* in \d+(?:\.\d+)?s)|(?:# |\u2139 )fail (?<node>\d+))(?=[ \t=]*(?:\r?$|"))/gm,
     );
     let reportedFailure: boolean | undefined;
     for (const { groups } of summaries) {
