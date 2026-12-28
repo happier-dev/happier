@@ -5,6 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useWebViewBridgeMessenger } from '@/components/ui/webview/bridge/useWebViewBridgeMessenger';
+import { useWebViewHtmlAfterSnapshot } from '@/components/ui/webview/bridge/useWebViewHtmlAfterSnapshot';
 import type { WebViewBridgeEnvelopeV1 } from '@/components/ui/webview/bridge/chunkedBridge';
 
 import type {
@@ -411,16 +412,16 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                 buildTiptapWebViewHtml({
                     theme: webViewTheme,
                     proseInset: { vertical: proseVertical, horizontal: proseHorizontal },
-                    readOnly,
+                    // Not a dependency: a change reaches the living page through `init`.
+                    readOnly: latestReadOnlyRef.current,
                     sharedHistory,
                     changeDebounceMs,
                     maxChunkBytes,
                     uiFontScale,
                     osFontScale: typeof PixelRatio.getFontScale === 'function' ? PixelRatio.getFontScale() : 1,
                 }),
-            [webViewTheme, proseVertical, proseHorizontal, readOnly, changeDebounceMs, maxChunkBytes, uiFontScale, sharedHistory],
+            [webViewTheme, proseVertical, proseHorizontal, changeDebounceMs, maxChunkBytes, uiFontScale, sharedHistory],
         );
-        const webViewSource = React.useMemo(() => ({ html }), [html]);
 
         // Forward ref to `handleEnvelope` (defined below). The messenger reads its
         // `onEnvelope` callback fresh on every inbound message, so wiring through a
@@ -787,12 +788,6 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             }
         }, [page, reloadNonce, retirePage, reportUnavailable]);
 
-        React.useEffect(() => {
-            return () => {
-                clearPendingDocRequests();
-            };
-        }, [clearPendingDocRequests]);
-
         // The WebView owns unflushed keystrokes. Read its existing snapshot before
         // taking an incoming seed out of the usual setDoc conflict path.
         React.useEffect(() => {
@@ -823,11 +818,21 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             }
         }, [props.onAcceptSeed, props.resetKey, props.value, postEnvelope, requestDocumentSnapshot]);
 
-        // Re-send init when readOnly toggles after ready (mirrors CodeMirror).
+        // After the effect above, so an outside value reaches the page before it is read.
+        const shownHtml = useWebViewHtmlAfterSnapshot(html, readyRef, requestDocumentSnapshot);
+        const webViewSource = React.useMemo(() => ({ html: shownHtml }), [shownHtml]);
+        // Other HTML reloads the page, which is not ready again until it says so.
+        React.useEffect(() => retirePage, [shownHtml, retirePage]);
+
+        // Re-send init when readOnly toggles after ready. Init replaces the page's
+        // document, so typed text the page hasn't reported yet is read first.
         React.useEffect(() => {
             if (!readyRef.current) return;
-            sendInit();
-        }, [readOnly, sendInit]);
+            let cancelled = false;
+            const send = () => { if (!cancelled) sendInit(); };
+            void requestDocumentSnapshot().then(send, send);
+            return () => { cancelled = true; };
+        }, [readOnly, requestDocumentSnapshot, sendInit]);
 
         const handleEnvelope = React.useCallback(
             (decoded: WebViewBridgeEnvelopeV1) => {

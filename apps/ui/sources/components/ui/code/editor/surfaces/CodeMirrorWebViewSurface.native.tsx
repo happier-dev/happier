@@ -7,6 +7,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import type { CodeEditorCommand, CodeEditorDocumentChange, CodeEditorFindHandle, CodeEditorFindSnapshot, CodeEditorHandle, CodeEditorProps, CodeEditorHistory, EditorDecoration, EditorDecorationLayer } from '../codeEditorTypes';
 import { decodeChunkedEnvelope, serializeChunkedEnvelope } from '@/components/ui/webview/bridge/chunkedBridge';
+import { useWebViewHtmlAfterSnapshot } from '@/components/ui/webview/bridge/useWebViewHtmlAfterSnapshot';
 import { buildCodeMirrorWebViewHtml } from '../bridge/codemirrorWebViewHtml';
 import { resolveCodeMirrorWebViewLanguageSpec } from '../bridge/resolveCodeMirrorWebViewLanguageSpec';
 import { resolveCodeEditorTheme } from '../editorTheme';
@@ -208,8 +209,6 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
             wrapLines,
         ],
     );
-
-    const webViewSource = React.useMemo(() => ({ html }), [html]);
 
     const postEnvelope = React.useCallback(
         (envelope: { v: 1; type: string; payload: unknown }) => {
@@ -510,6 +509,10 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         }
     }, [props.value]);
 
+    // After the effect above, so an outside value reaches the page before it is read.
+    const shownHtml = useWebViewHtmlAfterSnapshot(html, readyRef, requestDocumentSnapshot);
+    const webViewSource = React.useMemo(() => ({ html: shownHtml }), [shownHtml]);
+
     React.useEffect(() => {
         if (!readyRef.current) return;
         sendInit();
@@ -542,7 +545,7 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
             intelligenceSubscriptionRef.current?.(); intelligenceSubscriptionRef.current = null;
             nextEditSubscriptionRef.current?.(); nextEditSubscriptionRef.current = null;
         };
-    }, [props.resetKey, html, retirePage]);
+    }, [props.resetKey, shownHtml, retirePage]);
 
     const handleProcessGone = React.useCallback(() => {
         if (page.retired || reloadNonce === null) return;

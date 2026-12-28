@@ -711,6 +711,33 @@ describe('CodeMirrorWebViewSurface (native)', () => {
         expect(findPostedInitPayload(0)).toBeNull();
     });
 
+    it('keeps typed text the page has not reported yet when the theme changes', async () => {
+        const ref = React.createRef<CodeEditorHandle>();
+        const onChange = vi.fn();
+        const render = () => <CodeMirrorWebViewSurface ref={ref} resetKey="draft" value="saved" language="text" onChange={onChange} />;
+        const screen = await renderScreen(render());
+        emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        const firstHtml = lastWebViewProps.source.html;
+
+        const start = postMessageSpy.mock.calls.length;
+        const previousTheme = unistylesState.themeOverride;
+        try {
+            unistylesState.themeOverride = { dark: true, colors: { syntax: { keyword: '#123456' } } };
+            await screen.update(render());
+            expect(lastWebViewProps.source.html).toBe(firstHtml);
+
+            await act(async () => {
+                emitEnvelope({ v: 1, type: 'docSnapshot', payload: { requestId: readRequestDocRequestIdFromPostedMessages(start), doc: 'typed' } });
+            });
+            expect(lastWebViewProps.source.html).toContain('#123456');
+            emitEnvelope({ v: 1, type: 'ready', payload: {} });
+            expect(findPostedInitPayload(start)?.doc).toBe('typed');
+            expect(onChange).toHaveBeenLastCalledWith('typed');
+        } finally {
+            unistylesState.themeOverride = previousTheme;
+        }
+    });
+
     it('rebuilds WebView HTML when syntax theme colors change', async () => {
         postMessageSpy.mockClear();
         lastWebViewProps = null;

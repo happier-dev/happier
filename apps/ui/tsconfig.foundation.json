@@ -2350,6 +2350,7 @@
     "sources/components/ui/treeDragDrop/widgetLayoutEntityDrop.ts",
     "sources/components/ui/webview/bridge/chunkedBridge.ts",
     "sources/components/ui/webview/bridge/useWebViewBridgeMessenger.ts",
+    "sources/components/ui/webview/bridge/useWebViewHtmlAfterSnapshot.ts",
     "sources/components/updates/describeUpdateItem.ts",
     "sources/components/updates/updatesRoute.ts",
     "sources/components/voice/light/resolveVoiceEnergyActive.ts",

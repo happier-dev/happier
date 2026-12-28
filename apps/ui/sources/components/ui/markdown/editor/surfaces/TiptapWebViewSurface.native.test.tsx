@@ -189,7 +189,12 @@ describe('TiptapWebViewSurface (native)', () => {
 
         const restartStart = postMessageSpy.mock.calls.length;
         if (restart === 'ready') emitEnvelope({ v: 1, type: 'ready', payload: {} });
-        else await screen.update(render('Edited notes', true));
+        else {
+            await screen.update(render('Edited notes', true));
+            await act(async () => {
+                emitEnvelope({ v: 1, type: 'docSnapshot', payload: { requestId: readRequestDocRequestId(restartStart), doc: 'Edited notes' } });
+            });
+        }
 
         expect(findPostedEnvelope('init', restartStart)?.payload.doc).toBe('Edited notes');
         expect(ref.current!.getValue()).toBe('Edited notes');
@@ -683,6 +688,55 @@ describe('TiptapWebViewSurface (native)', () => {
         ]);
 
         unsubscribe();
+    });
+
+    it.each(['theme', 'readOnly'] as const)('keeps typed text the page has not reported yet when %s changes', async (change) => {
+        const ref = React.createRef<MarkdownEditorSurfaceRef>();
+        const onChange = vi.fn();
+        const render = (readOnly = false) => (
+            <TiptapWebViewSurface ref={ref} resetKey="draft" value="Saved notes" onChange={onChange} readOnly={readOnly} />
+        );
+        const screen = await renderScreen(render());
+        emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        const firstHtml = lastWebViewProps.source.html;
+
+        const start = postMessageSpy.mock.calls.length;
+        if (change === 'theme') unistylesState.themeOverride = { dark: false, colors: { text: { primary: '#123456' } } };
+        await screen.update(render(change === 'readOnly'));
+
+        // The page still holds the typed text: it is neither replaced nor seeded again.
+        expect(lastWebViewProps.source.html).toBe(firstHtml);
+        expect(findPostedEnvelope('init', start)).toBeNull();
+
+        await act(async () => {
+            emitEnvelope({ v: 1, type: 'docSnapshot', payload: { requestId: readRequestDocRequestId(start), doc: 'Typed notes' } });
+        });
+        if (change === 'theme') {
+            expect(lastWebViewProps.source.html).toContain('#123456');
+            emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        } else {
+            expect(lastWebViewProps.source.html).toBe(firstHtml);
+        }
+
+        expect(onChange).toHaveBeenLastCalledWith('Typed notes');
+        expect(findPostedEnvelope('init', start)?.payload).toEqual({ doc: 'Typed notes', readOnly: change === 'readOnly' });
+        expect(ref.current!.getValue()).toBe('Typed notes');
+    });
+
+    it('takes the new HTML when the page does not answer', async () => {
+        vi.useFakeTimers();
+        try {
+            const render = () => <TiptapWebViewSurface resetKey="draft" value="Saved notes" onChange={vi.fn()} />;
+            const screen = await renderScreen(render());
+            emitEnvelope({ v: 1, type: 'ready', payload: {} });
+            unistylesState.themeOverride = { dark: false, colors: { text: { primary: '#654321' } } };
+            await screen.update(render());
+            expect(lastWebViewProps.source.html).not.toContain('#654321');
+            await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+            expect(lastWebViewProps.source.html).toContain('#654321');
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('rebuilds the WebView HTML when the theme changes', async () => {
