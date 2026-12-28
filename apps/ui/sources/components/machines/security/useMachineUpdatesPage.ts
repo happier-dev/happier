@@ -7,6 +7,11 @@ export type MachineUpdatesPageEntry = Readonly<{
   observation: NonNullable<MachineSetupObservationV1['updates']> | null;
 }>;
 
+/** These check outcomes can carry counts from the previous successful check. */
+export function isMachineUpdatesCheckUnavailable(status: NonNullable<MachineUpdatesPageEntry['observation']>['status'] | 'unknown' | undefined): boolean {
+  return status === 'unavailable' || status === 'unverifiable';
+}
+
 /** Existing pushed update facts for the visible page. Native checking remains an explicit per-Machine Action. */
 export function useMachineUpdatesPage(input: Readonly<{
   serverId: string; machineIds: readonly string[]; enabled: boolean;

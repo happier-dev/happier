@@ -50,6 +50,7 @@ import {
   type MachineSecurityReboot,
 } from './useMachineSecurityReboot';
 import type { useMachineUpdates } from './useMachineUpdates';
+import { isMachineUpdatesCheckUnavailable } from './useMachineUpdatesPage';
 import type { MachineSecurityGradeSays } from './grade/MachineSecurityGradeSummary';
 import {
   useMachineUpdatesReview,
@@ -489,7 +490,7 @@ export function describeUpdatesStatus(
   }
   const counted = describeUpdateCounts(security, all);
   if (counted) return counted;
-  if (updates.status === 'unavailable' || updates.status === 'unverifiable') {
+  if (isMachineUpdatesCheckUnavailable(updates.status)) {
     return {
       title: t(`${s}.uncheckedTitle`),
       subtitle: describeReason(updates.reason),
@@ -583,8 +584,7 @@ function UpdatesFreshness(
       </ItemGroup>
     );
   }
-  const unavailable =
-    updates.status === 'unavailable' || updates.status === 'unverifiable';
+  const unavailable = isMachineUpdatesCheckUnavailable(updates.status);
   const reason = offline
     ? props.offlineSaidAbove ? t(`${s}.staleFromLastCheck`) : t(`${s}.staleOffline`, { machine: props.machineName })
     : updates.refreshing

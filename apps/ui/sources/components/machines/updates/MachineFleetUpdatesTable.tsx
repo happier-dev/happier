@@ -152,7 +152,7 @@ export function MachineFleetUpdatesTable(
       // phone, lab fUpd · 390) that line also says their facts, and the check time stands at the row's end.
       byline: (row, layout) => [formatOSPlatform(row.platform), layout?.fieldColumns && fleetChecked ? describeHolds(row) : describeFacts(row, fleetChecked)]
         .filter(Boolean).join(' · ') || null,
-      ...(phone ? { titleMeta: (row: FleetUpdatesRow) => row.checkedAt === null ? null : <CheckedCell row={row} /> } : {}),
+      ...(phone || !fleetChecked ? { titleMeta: (row: FleetUpdatesRow) => row.checkedAt === null ? null : <CheckedCell row={row} /> } : {}),
       // While no Machine of the fleet has answered, every column would read "—" beside the count line's "Not checked
       // yet" (review N10): the table keeps the Machines and what they run, and the columns arrive with the first answer.
       fields: fleetChecked ? fields : [],
@@ -197,16 +197,16 @@ function CountCell(
 }
 
 /**
- * When the Machine last checked (lab fUpd Checked): the time it reported; an offline Machine's is its last one
- * ("As of 14:02"); never checked reads "—".
+ * When the Machine last checked. A retained time reads "As of 14:02"; never checked reads "—".
  */
 function CheckedCell(props: Readonly<{ row: FleetUpdatesRow }>) {
-  const { checkedAt, online } = props.row;
+  const { checkedAt } = props.row;
   if (checkedAt === null) return <Text style={styles.quiet}>—</Text>;
   const time = formatAsOfTime(checkedAt);
+  const current = known(props.row);
   return (
-    <Text numberOfLines={1} style={online === true ? styles.count : styles.quiet}>
-      {online === true ? time : t(`${s}.checkedAsOf`, { time })}
+    <Text numberOfLines={1} style={current ? styles.count : styles.quiet}>
+      {current ? time : t(`${s}.checkedAsOf`, { time })}
     </Text>
   );
 }

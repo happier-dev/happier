@@ -9,7 +9,7 @@ import { resumeActionExecutionResult, type ActionApprovalContinuation } from '@/
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { planMachineUpdates } from './machineUpdatesActions';
-import { useMachineUpdatesPage } from './useMachineUpdatesPage';
+import { isMachineUpdatesCheckUnavailable, useMachineUpdatesPage } from './useMachineUpdatesPage';
 
 export type MachineUpdatesObservation = NonNullable<MachineSetupObservationV1['updates']>;
 export type UseMachineUpdatesInput = Readonly<{
@@ -111,7 +111,7 @@ export function useMachineUpdates(input: UseMachineUpdatesInput, inspectSecurity
     pendingSecurity: observation?.pendingSecurity ?? null, pendingAll: observation?.pendingAll ?? null,
     rebootNeeded: observation?.rebootNeeded ?? null,
     stale: observation !== null && (input.reachable !== true || read.kind !== 'settled'
-      || observation.status === 'unavailable' || observation.status === 'unverifiable'),
+      || isMachineUpdatesCheckUnavailable(observation.status)),
     refreshing: demanded && read.kind === 'pending', read,
     failure: read.kind === 'failed' ? read.failure : null,
     approval: bound && demanded ? record.approval : null, projection,
