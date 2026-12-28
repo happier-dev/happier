@@ -79,7 +79,8 @@ export function ServiceCheckWidgetBody(props: Readonly<{ input: Readonly<Record<
   if (!address) return <ServiceCheckWidgetState text={t(`${m}.widgetChooseCheck`)} testID={`${props.testID}.choose`} />;
   if (row) return <ServiceCheckWidgetView row={row} environmentName={environment} testID={props.testID} />;
   return checks.coverage === 'loading' ? <ServiceCheckWidgetLoading testID={`${props.testID}.loading`} />
-    : <ServiceCheckWidgetState text={t(`${m}.widgetCheckMissing`)} testID={`${props.testID}.missing`} />;
+    : checks.coverage === 'available' ? <ServiceCheckWidgetState text={t(`${m}.widgetCheckMissing`)} testID={`${props.testID}.missing`} />
+    : <ServiceCheckWidgetCoverage count={0} continuation={checks.continuation} testID={`${props.testID}.coverage`} />;
 }
 
 function AllChecksWidget({ checks, scope, testID }: Readonly<{
@@ -174,11 +175,18 @@ export function AllChecksWidgetView({ rows, coverage, continuation, scope, offli
       onOpenAll={openDeployments} />
     : shown.length > 0 ? <ServiceCheckList rows={shown} {...(lead?.causeText ? { causeStatedFor: ordered[0]!.key } : {})} scope={scope} offlineObservers={offline} selection={selection}
       testID={testID} accessibilityLabel={title} /> : null}
-    {complete ? null : <SurfaceStateCard kind="unavailable" size="line" testID={`${testID}.coverage`}
-      // Some checks read: how many at least; none read: that the saved checks could not be read.
-      title={rows.length > 0 ? t(`${m}.checksAtLeast`, { count: rows.length }) : t(`${m}.widgetChecksUnread`)}
-      {...(continuation ? { action: { label: t('common.retry'), onPress: continuation } } : {})} />}
+    {complete ? null : <ServiceCheckWidgetCoverage count={rows.length} continuation={continuation} testID={`${testID}.coverage`} />}
   </>;
+}
+
+function ServiceCheckWidgetCoverage({ count, continuation, testID }: Readonly<{
+  count: number;
+  continuation: (() => void) | undefined;
+  testID: string;
+}>) {
+  return <SurfaceStateCard kind="unavailable" size="line" testID={testID}
+    title={count > 0 ? t(`${m}.checksAtLeast`, { count }) : t(`${m}.widgetChecksUnread`)}
+    {...(continuation ? { action: { label: t('common.retry'), onPress: continuation } } : {})} />;
 }
 
 function ServiceCheckWidgetState(props: Readonly<{ text: string; testID: string }>) {

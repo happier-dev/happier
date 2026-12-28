@@ -294,6 +294,47 @@ it.each(['available', 'retry'] as const)('settles the unbound Checks widget acro
   } finally { await screen.unmount(); }
 });
 
+it('restores a pinned Check when its incomplete read succeeds on retry', async () => {
+  const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  const { HOME_MONITOR_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
+  const triggerId = '33333333-3333-4333-8333-333333333341';
+  const saved = AutomationDefinitionDetailSchema.parse({
+    id: 'pinned-check', name: 'Checkout', description: null, enabled: true, existingSessionId: null,
+    templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, scheduleOccurrences: [],
+    scopeSessionId: null, workflowDefinitionId: null, targetType: null, assignments: [],
+    observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+    triggers: [{ id: triggerId, kind: 'pluginEvent', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+      sourceSelectorId: '00000000-0000-4000-8000-000000000001', sourceStatus: null, sourceCatalogStatus: null,
+      eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceContractVersion: 1,
+      observation: { kind: 'checkpointedPull', watcher: null },
+      triggerDefinitionEnvelope: JSON.stringify({ v: 1, consecutiveFailures: 0, definition: {
+        kind: 'http', target: { endpoint: 'https://checkout.test/health', expectStatus: 200 },
+        intervalSeconds: 60, timeoutMs: 30_000, consecutiveFailuresBeforeAlerting: 1,
+      } }),
+    }],
+  });
+  let readable = false;
+  await account.restore({ serverIdentityId: 'srv_check_widget_retry', machines: [], httpAnswers: {
+    'GET /v3/automations/pinned-check': { select: () => readable
+      ? { body: saved } : { status: 503, body: { error: 'database_connection_unavailable' } } },
+  } });
+  const scope = storage.getState().settingsScope!;
+  const { element, lent } = framed(
+    <ServiceCheckWidgetBody input={{ check: { serverId: scope.serverId, automationId: 'pinned-check', triggerId } }}
+      serverId={scope.serverId} testID="w" />,
+  );
+  const screen = await renderScreen(element);
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('w.coverage-action')).not.toBeNull());
+    expect(screen.findByTestId('w.missing')).toBeNull();
+    readable = true;
+    await screen.pressByTestIdAsync('w.coverage-action');
+    await vi.waitFor(() => expect(lent.identity?.mark).toBe('pulse'));
+    expect(screen.findByTestId('w.missing')).toBeNull();
+    expect(screen.findByTestId('w.coverage-action')).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
 it('opens only the saved Check by its address and leaves the Inbox closed', async () => {
   await account.restore({ serverIdentityId: 'srv_check_widget_scoped', machines: [], httpAnswers: {
     'GET /v3/automations/removed-check': { status: 404, body: { error: 'automation_not_found' } },
