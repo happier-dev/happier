@@ -59,7 +59,7 @@ import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, buildAccountDirectoryLinkHttpPathV1 
 import { accountDirectoryAuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
-import { resolveSelectedAccountServiceEndpoint, setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
+import { resolveSelectedAccountServiceEndpoint, setAccountServiceEndpoint, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { useRouter } from 'expo-router';
 import { storage } from '@/sync/domains/state/storage';
@@ -3083,6 +3083,20 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('document-share-level:account:ana:admin')).toBeNull();
         expect(screen.findByTestId('document-share-public-link')).toBeNull();
         expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
+    });
+
+    it('copies an address that names the Home the item lives on', async () => {
+        await setServerProfileIdentityForUrl(getServerProfileById(host.serverId)!.serverUrl, 'srv_share_sheet_home');
+        const writeText = vi.fn(async (_value: string) => undefined);
+        vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText } });
+        try {
+            const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" linkPath="/workflows/wf-1" />);
+            await settle();
+            await screen.pressByTestIdAsync('document-share-copy-link');
+            await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/\/workflows\/wf-1\?serverId=srv_share_sheet_home$/)));
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('copies the link that lets people in, and offers no address nobody new can open once that link is no longer known here', async () => {

@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { ArtifactNotFound } from '@/components/artifacts/ArtifactNotFound';
-import { homeShareLinkPath } from '@/components/artifacts/homeShareLinkPath';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { useStore } from 'zustand';
@@ -314,7 +313,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
         opensChooser: true,
         onSelect: (intent: Parameters<PageHeaderMenuAction['onSelect']>[0]) => showDocumentShareSheet({
           artifactId: skillId, kind: PROMPT_BUNDLE_ARTIFACT_KIND_V2, kindLabel: t('capabilities.store.kindWord.skill'), name,
-          linkPath: detail.library.scope ? homeShareLinkPath(skillHref(skillId), detail.library.scope.serverId) : skillHref(skillId),
+          linkPath: skillHref(skillId),
           ...(detail.library.scope ? { scope: detail.library.scope } : {}), ...(intent?.anchor ? { anchor: intent.anchor } : {}),
         }),
       }] : []),

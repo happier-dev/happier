@@ -8,6 +8,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
+import { homeShareLinkPath } from '@/components/artifacts/homeShareLinkPath';
 import { ShareRowAction, ShareSheet, type SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
 import type { ShareSheetActions, ShareSheetModel, ShareSheetPresentation } from '../shareSheetTypes';
 import { createDocumentShareAdapter, type DocumentShareKind } from './documentShareAdapter';
@@ -39,7 +40,7 @@ export type DocumentShareSheetProps = Readonly<{
     ownerNote?: string;
     /** A saved-copy handoff stays bound to the Account that acknowledged it. */
     scope?: ServerAccountScope;
-    /** The document's in-app route for Copy link. */
+    /** The document's in-app route for Copy link; the sheet adds the Home it lives on. */
     linkPath?: string;
     /** The host's existing copy hand-off (for example a workflow's JSON export). */
     onSendCopy?: () => void;
@@ -185,7 +186,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         grantRows: controller.model.grants,
         privateChoices: controller.privateChoices,
         ...(linkedDocuments.offer ? { linkedDocuments: linkedDocuments.offer } : {}),
-        ...(props.linkPath && !joinLinkUnknown ? { linkPath: props.linkPath } : {}),
+        ...(props.linkPath && !joinLinkUnknown ? { linkPath: homeShareLinkPath(props.linkPath, props.scope.serverId) } : {}),
         ...(props.onSendCopy ? { sendCopy: props.onSendCopy } : {}),
         loading: controller.loading,
         ...(controller.issue ? { issue: controller.issue } : {}),

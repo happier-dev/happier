@@ -82,9 +82,8 @@ describe('Artifact operations on a Home other than the focused Home', () => {
         await vi.waitFor(() => expect(home.requests.some(request => request.path.endsWith('/grants'))).toBe(true));
         expect(home.requests.filter(request => request.path.endsWith('/grants')).map(request => [request.home, request.accountId]))
             .toEqual([['source', 'source-owner']]);
-        // The link opens this document for a recipient who is on another Home.
         expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props)
-            .toMatchObject({ linkPath: `/artifacts/${artifact.id}?serverId=srv_artifact_source` });
+            .toMatchObject({ linkPath: `/artifacts/${artifact.id}`, scope: { accountId: 'source-owner' } });
         await screen.unmount();
     });
 

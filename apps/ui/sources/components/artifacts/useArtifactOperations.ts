@@ -25,7 +25,6 @@ import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentU
 import { createArtifactActionsClient, createMountedArtifactActionExecute } from './artifactActionsClient';
 import { artifactViewRoute, classifyArtifactViewKind, isArtifactProseDocument, type ArtifactBrowserArtifact } from './artifactBrowserModel';
 import { artifactKindLabel } from './artifactKindPresentation';
-import { homeShareLinkPath } from './homeShareLinkPath';
 import { showArtifactHistorySheet } from './ArtifactHistorySheet';
 import { presentArtifactActionFailure } from './artifactActionFailure';
 import { usePendingRows } from './useArtifactRowActivity';
@@ -76,7 +75,7 @@ export function shareArtifactFrom(scope: ServerAccountScope, target: ShareableAr
     const projectKey = readArtifactAccessCapabilities(target).isOwner ? header.projectKey : undefined;
     showDocumentShareSheet({ artifactId: target.id, kind: typeof header.kind === 'string' ? header.kind : null,
         kindLabel: artifactKindLabel(classifyArtifactViewKind(target)), scope,
-        name: target.title || t('artifacts.untitled'), linkPath: homeShareLinkPath(artifactViewRoute(target.id), scope.serverId), ...(anchor ? { anchor } : {}),
+        name: target.title || t('artifacts.untitled'), linkPath: artifactViewRoute(target.id), ...(anchor ? { anchor } : {}),
         ...(target.revision ? { revision: target.revision } : {}),
         ...(isArtifactProseDocument(target) ? { readersComment: true } : {}),
         ...(typeof projectKey === 'string' ? { projectKey } : {}),

@@ -3058,7 +3058,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         name: readShareName() || t('workflows.page.untitled'),
                         subtitle: savedDraftRef.current
                             ? t('workflows.examples.stepCount', { count: countWorkflowStepsV1(savedDraftRef.current.blocks) }) : undefined,
-                        linkPath: createWorkflowDefinitionRoute(saved.definitionId, props.accountLifetime?.scope.serverId),
+                        linkPath: createWorkflowDefinitionRoute(saved.definitionId),
                         // "Send a copy instead" is the existing JSON export (INT I2).
                         onSendCopy: () => editorCommandsRef.current?.exportJson(),
                     });
