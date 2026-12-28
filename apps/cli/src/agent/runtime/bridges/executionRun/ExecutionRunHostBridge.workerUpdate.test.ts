@@ -694,15 +694,26 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
     const signal = new AbortController().signal;
     const bounded = await bridge.takeWorkerUpdate('parent_session', signal);
     expect(bounded?.update.result).toBe('Bounded report');
-    bounded!.acknowledgeAccepted();
     expect(await bridge.takeWorkerUpdate('parent_session', signal)).toBeNull();
+    const waitingOnTakenReport = new AbortController();
+    const repeated = bridge.waitForWorkerUpdateChange('parent_session', waitingOnTakenReport.signal);
+    // Join recovery before settling the waiter to expose an immediately repeated wake.
+    const retained = await bridge.prepareWorkerUpdates('parent_session', { signal });
+    waitingOnTakenReport.abort();
+    expect(await repeated).toBe(false);
+    expect(retained.map(item => item.localId)).toEqual([bounded?.localId]);
+    expect(await bounded?.recheckAdmission(signal)).toBe(true);
+
     await retainTerminalRun('Successful report', undefined, 'succeeded', { preset: 'important' }, 'long_lived');
     expect(await bridge.takeWorkerUpdate('parent_session', signal)).toBeNull();
     const quiet = await bridge.prepareWorkerUpdates('parent_session', { signal });
-    expect(quiet.map(item => item.update.result)).toEqual(['Successful report']);
+    expect(quiet.map(item => item.update.result)).toEqual(['Bounded report', 'Successful report']);
     await retainTerminalRun({ summary: 'Failed report' }, undefined, 'failed');
+    expect(await bridge.waitForWorkerUpdateChange('parent_session', signal)).toBe(true);
     const wake = await bridge.takeWorkerUpdate('parent_session', signal);
     expect(wake?.update).toMatchObject({ ownerState: 'failed', result: 'Failed report' });
+    expect(await bridge.takeWorkerUpdate('parent_session', signal)).toBeNull();
+    bounded!.acknowledgeAccepted();
     wake!.acknowledgeAccepted();
     const remaining = await bridge.prepareWorkerUpdates('parent_session', { signal });
     expect(remaining.map(item => item.update.result)).toEqual(['Successful report']);

@@ -19569,6 +19569,127 @@ describe('runHostSessionRuntime', () => {
   });
 
   it.each([
+    { code: 'provider_binding_changed', restart: true },
+    { code: 'native_agent_session_mode_unavailable', restart: false },
+  ])('rests after a retained Run report is refused at startup ($code)', async ({ code, restart }) => {
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    const directory = await mkdtemp(join(tmpdir(), 'happier-host-worker-refused-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    envScope.patch({ HAPPIER_HOME_DIR: directory });
+    reloadConfiguration();
+    try {
+      const [{ ExecutionRunHostBridge }, { finishExecutionRun }, { PluginError }] = await Promise.all([
+        import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge'),
+        import('@/agent/runtime/bridges/executionRun/finishExecutionRun'),
+        import('@happier-dev/plugin-sdk'),
+      ]);
+      const sessionId = 'session-1';
+      const run: import('@/agent/runtime/bridges/executionRun/executionRunTypes').ExecutionRunState = {
+        runId: 'refused-wake-child', callId: 'child-call', sidechainId: 'child-side', sessionId,
+        depth: 0, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'acme.actual' }, backendId: 'acme.actual',
+        instructions: 'Complete the task.', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: true, status: 'running', startedAtMs: 1,
+      };
+      const result = 'The child finished its task.';
+      await finishExecutionRun({
+        runId: run.runId, next: { status: 'succeeded', finishedAtMs: 2 }, toolResult: { output: result },
+        runs: new Map([[run.runId, run]]), controllers: new Map(), budgetRegistry: null,
+        parentProvider: 'acme.parent', sendAcp: async () => undefined,
+        enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: new Map(),
+      });
+
+      const runSession = async ({ cancel, sendUserMessage }: { cancel: boolean; sendUserMessage: boolean }) => {
+        const harness = createHarness(sessionId, { accountId: 'worker-update-account' });
+        const bridge = new ExecutionRunHostBridge({
+          parentProvider: 'acme.parent', cwd: directory, happyHomeDir: directory, sendAcp: async () => undefined,
+        });
+        harness.config.processLifecycleOwnership = 'caller';
+        const userInput: { receive?: (message: import('@/api/types').UserMessage) => boolean | void } = {};
+        harness.session.onUserMessage = (handler: typeof userInput.receive) => { userInput.receive = handler; };
+        delete harness.deps.createPermissionModeQueueStateFn;
+        const restOrRepeat = createDeferred<void>();
+        const refusedInputIds: string[] = [];
+        let failureRows = 0;
+        let starts = 0;
+        let refuseStart = true;
+        harness.session.hasPendingProviderInput = vi.fn(() => false);
+        harness.session.takeExecutionRunWorkerUpdate = async (signal: AbortSignal) => {
+          const update = await bridge.takeWorkerUpdate(sessionId, signal);
+          if (update) refusedInputIds.push(update.localId);
+          else if (failureRows > 0) restOrRepeat.resolve();
+          return update;
+        };
+        harness.session.prepareExecutionRunWorkerUpdates = (input: Readonly<{ signal: AbortSignal }>) => bridge.prepareWorkerUpdates(sessionId, input);
+        harness.session.waitForExecutionRunWorkerUpdateChange = (signal: AbortSignal) => bridge.waitForWorkerUpdateChange(sessionId, signal);
+        harness.session.enqueueAgentMessageCommitted = vi.fn(async (_provider: string, _body: unknown,
+          options: Parameters<ApiSessionClient['enqueueAgentMessageCommitted']>[2]) => {
+          if (options.meta?.runtimeIssueCode && options.localId.endsWith(':runtime_issue')) {
+            failureRows++;
+          }
+          return { persisted: true, delivered: false };
+        });
+        harness.runtime.readSessionIdentity = vi.fn(() => ({ sessionId: null }));
+        harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
+        harness.config.onAfterStart = () => {
+          starts++;
+          if (refuseStart) throw new PluginError({ code, message: 'Startup refused', retryable: false });
+        };
+        let refusals = 0;
+        harness.deps.runPermissionModePromptLoopFn = (params: Parameters<typeof runPermissionModePromptLoop>[0]) =>
+          runPermissionModePromptLoop({
+            ...params,
+            onPromptFailure: async (error, context) => {
+              expect(error).toMatchObject({ code });
+              await params.onPromptFailure?.(error, context);
+              refusals++;
+              if (cancel && refusals === 1) {
+                const abort = harness.handlers.get('abort');
+                if (!abort) throw new Error('Cancel RPC was not registered');
+                await abort();
+              }
+              // End the RED observation on a repeat so the fixture cannot spin.
+              if (refusals === 2) restOrRepeat.resolve();
+            },
+          });
+        const running = runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+        const ended = running.then(() => { throw new Error('Session exited before resting'); });
+        try {
+          await Promise.race([restOrRepeat.promise, ended]);
+          expect({ starts, failureRows }).toEqual({ starts: 1, failureRows: 1 });
+          expect(refusedInputIds).toEqual([expect.stringMatching(/^execution-run-worker-update:/)]);
+          expect(harness.runtime.sendPrompt).not.toHaveBeenCalled();
+          if (cancel) expect(harness.session.settleExplicitStopTurn).toHaveBeenCalledOnce();
+          if (sendUserMessage) {
+            refuseStart = false;
+            if (!userInput.receive) throw new Error('User input was not registered');
+            userInput.receive({
+              role: 'user', content: { type: 'text', text: 'Continue the parent Session.' }, localId: 'user-after-refusal', meta: {},
+            });
+            await vi.waitFor(() => {
+              expect(harness.runtime.sendPrompt).toHaveBeenCalledOnce();
+              const [prompt] = harness.runtime.sendPrompt.mock.calls[0];
+              expect(prompt).toContain(result);
+              expect(prompt).toContain('Continue the parent Session.');
+            });
+          }
+          return refusedInputIds[0];
+        } finally {
+          await harness.metrics.killHandler?.();
+          await running;
+        }
+      };
+      const inputId = await runSession({ cancel: false, sendUserMessage: !restart });
+      if (restart) {
+        expect(await runSession({ cancel: true, sendUserMessage: true })).toBe(inputId);
+      }
+    } finally {
+      envScope.restore();
+      reloadConfiguration();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
     { delivery: 'newTurn', persisted: true }, { delivery: 'steer', persisted: true },
     { delivery: 'newTurn', persisted: false }, { delivery: 'steer', persisted: false },
     { delivery: 'busy', persisted: true },

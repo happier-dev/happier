@@ -627,8 +627,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   private readonly connectedAccountProviderLaunch: ExecutionRunHostBridgeOptions['connectedAccountProviderLaunch'];
   private readonly readModelProjection: ExecutionRunHostBridgeOptions['readModelProjection'];
   private readonly prepareManagedEndpoint: ExecutionRunHostBridgeOptions['prepareManagedEndpoint'];
-  /** Rebuildable projection of the marker owner's retained terminal completions. Taking never consumes. */
+  /** Rebuildable projection of the marker owner's retained terminal completions. */
   private readonly workerUpdates = new Map<string, RetainedExecutionRunWorkerUpdate>();
+  /** Taking consumes this process's wake offer. The report stays retained until acceptance. */
+  private readonly takenWorkerUpdateWakes = new Set<string>();
   private readonly workerUpdateWaiters = new Set<(sessionId: string) => void>();
   private workerUpdatePublisher: Readonly<{
     sessionId: string;
@@ -3607,7 +3609,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       this.workerUpdateRecovery = readPendingExecutionRunWorkerUpdates(undefined, this.workerUpdates.values()).then(async (updates) => {
         const retainedIds = new Set(updates.map((update) => update.localId));
         for (const id of this.workerUpdates.keys()) {
-          if (!retainedIds.has(id)) this.workerUpdates.delete(id);
+          if (!retainedIds.has(id)) this.forgetWorkerUpdate(id);
         }
         for (const update of updates) {
           if (!this.workerUpdates.has(update.localId)) this.workerUpdates.set(update.localId, update);
@@ -3621,6 +3623,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     await this.workerUpdateAcknowledgements;
   }
 
+  private forgetWorkerUpdate(localId: string): void {
+    this.workerUpdates.delete(localId);
+    this.takenWorkerUpdateWakes.delete(localId);
+  }
+
+  private findWorkerUpdateWake(sessionId: string): RetainedExecutionRunWorkerUpdate | undefined {
+    for (const input of this.workerUpdates.values()) {
+      if (input.sessionId === sessionId && !input.parentRunId && !this.takenWorkerUpdateWakes.has(input.localId)
+        && shouldWakeParentForExecutionRunUpdate(input)) return input;
+    }
+  }
+
   private projectWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Extract<HostContextOnlySourceInput, { kind: 'worker_update' }> {
     return {
       kind: 'worker_update', localId: input.localId, update: input.update,
@@ -3630,7 +3644,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       acknowledgeAccepted: () => {
         this.workerUpdateAcknowledgements = this.workerUpdateAcknowledgements.then(async () => {
           if (this.workerUpdates.get(input.localId) !== input) return;
-          if (await acknowledgeExecutionRunWorkerUpdate(input)) this.workerUpdates.delete(input.localId);
+          if (await acknowledgeExecutionRunWorkerUpdate(input)) this.forgetWorkerUpdate(input.localId);
         }).catch((error: unknown) => {
           logger.warn('[EXECUTION RUN] Failed to acknowledge parent worker update', {
             runId: input.update.workerId, error: error instanceof Error ? error.message : String(error),
@@ -3643,9 +3657,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   async takeWorkerUpdate(sessionId: string, signal: AbortSignal): Promise<Extract<HostContextOnlySourceInput, { kind: 'worker_update' }> | null> {
     await this.recoverWorkerUpdates();
     if (signal.aborted) return null;
-    const pending = [...this.workerUpdates.values()].find((input) => input.sessionId === sessionId && !input.parentRunId
-      && shouldWakeParentForExecutionRunUpdate(input));
-    return pending ? this.projectWorkerUpdate(pending) : null;
+    const pending = this.findWorkerUpdateWake(sessionId);
+    if (!pending) return null;
+    this.takenWorkerUpdateWakes.add(pending.localId);
+    return this.projectWorkerUpdate(pending);
   }
 
   async prepareWorkerUpdates(sessionId: string, input: Readonly<{ signal: AbortSignal }>): Promise<readonly PreparedWorkerContextItem[]> {
@@ -3668,15 +3683,15 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         signal.removeEventListener('abort', onAbort);
         resolve(changed);
       };
-      const hasWake = () => [...this.workerUpdates.values()].some((pending) => pending.sessionId === sessionId && !pending.parentRunId
-        && shouldWakeParentForExecutionRunUpdate(pending));
-      const onChange = (changedSessionId: string) => { if (changedSessionId === sessionId && hasWake()) finish(true); };
+      const onChange = (changedSessionId: string) => {
+        if (changedSessionId === sessionId && this.findWorkerUpdateWake(sessionId)) finish(true);
+      };
       const onAbort = () => finish(false);
       this.workerUpdateWaiters.add(onChange);
       signal.addEventListener('abort', onAbort, { once: true });
       if (signal.aborted) finish(false);
       void this.recoverWorkerUpdates().then(() => {
-        if (hasWake()) finish(true);
+        if (this.findWorkerUpdateWake(sessionId)) finish(true);
       }, (error: unknown) => {
         this.workerUpdateWaiters.delete(onChange);
         signal.removeEventListener('abort', onAbort);
