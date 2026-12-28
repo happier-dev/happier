@@ -100,7 +100,9 @@ export async function sendWorkflowHomeOriginInput(params: Readonly<{
     });
     const result = projectPendingInputAdmissionResult(localId, enqueued);
     if (!enqueued.ok && result.status === 'rejected') {
-        return { kind: 'refused', code: enqueued.code ?? enqueued.admissionRejectionCode
+        const code = 'code' in enqueued ? enqueued.code : undefined;
+        const admissionCode = 'admissionRejectionCode' in enqueued ? enqueued.admissionRejectionCode : undefined;
+        return { kind: 'refused', code: code ?? admissionCode
             ?? (enqueued.error === 'session-not-found' || enqueued.error === 'team_seat_required' ? enqueued.error : result.code) };
     }
     if (enqueued.ok) {
