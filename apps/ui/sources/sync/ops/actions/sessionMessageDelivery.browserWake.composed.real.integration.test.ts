@@ -727,3 +727,244 @@ it.each([
         } finally { vi.useRealTimers(); cancellation.abort(); releaseStoppedRead.resolve(); scope.dispose(); }
     } finally { await homes.dispose(); }
 }, 30_000);
+
+it.each([
+    { mode: 'plain', opened: 'before' },
+    { mode: 'plain', opened: 'after' },
+    { mode: 'e2ee', opened: 'before' },
+    { mode: 'e2ee', opened: 'after' },
+] as const)('lets the replacement report missing Pi history on the first App Send ($mode, opened $opened Rebuild)', async ({ mode, opened }) => {
+    const { submitAppSessionComposerMessage } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
+    const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
+    const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+    const { readMachineControlTargetForSessionAuthority } = await import('@/sync/ops/sessionMachineTarget');
+    const { runWithServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
+    const { applyMachineReplacement } = await import('../../../../../server/sources/app/machines/applyMachineReplacement');
+    const { inTx } = await import('../../../../../server/sources/storage/inTx');
+    const { Server } = await import('socket.io');
+    const { startSocket } = await import('../../../../../server/sources/app/api/socket');
+    const { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } = await import('@happier-dev/protocol/actions/externalActionApi');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    const { resolveResumeFailurePresentation } = await import('@/sync/domains/session/resume/resolveResumeFailurePresentation');
+    const { registerExternalActionRpcHandler } = await import('../../../../../cli/src/rpc/handlers/externalAction');
+    const { testAccountActionCustody } = await import('../../../../../cli/src/rpc/handlers/externalAction.testkit');
+    const { createDaemonExternalActionExecution, createRequesterAccountOperationContext } = await import('../../../../../cli/src/daemon/externalActions/execution');
+    const { createDaemonShutdownCancellationDomains } = await import('../../../../../cli/src/daemon/startup/shutdownCancellationDomains');
+    const { prepareInstalledRequesterAccountActionContext } = await import('../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection');
+    const { projectInstalledAccountEncryption } = await import('../../../../../cli/src/daemon/externalActions/installedAccountEncryption');
+    const { createDaemonExternalActionTargetResolver, createDaemonApprovalExecutionOriginCurrentnessFromCredentials } = await import('../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver');
+    const { verifyExternalActionExecutionAuthorizationCurrent } = await import('../../../../../cli/src/api/externalActionExecutionAuthorization');
+    const { buildChildExitBeforeWebhookFailure } = await import('../../../../../cli/src/daemon/spawn/childStderrDiagnostic');
+    const { registerAuthPingRoute } = await import('../../../../../server/sources/app/api/routes/auth/registerAuthPingRoute');
+    const { featuresRoutes } = await import('../../../../../server/sources/app/api/routes/features/featuresRoutes');
+    const { registerAutomationActionIndexRoutes } = await import('../../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes');
+    const { registerAccountSettingsRoutes } = await import('../../../../../server/sources/app/api/routes/account/registerAccountSettingsRoutes');
+    const { registerExternalActionRoutes } = await import('../../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes');
+    const { createExternalActionDaemonDispatcher } = await import('../../../../../server/sources/app/api/socket/externalActionDispatcher');
+
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+        runtimeOptions: { pluginIds: ['happier.agent.pi'] } });
+    onTestFinished(() => plugin.dispose());
+    const secret = randomBytes(32);
+    const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
+    const cliEncryption = encryption ? { type: 'legacy' as const, secret } : null;
+    const account = await db.account.create({ data: { encryptionMode: mode,
+        ...(encryption ? createSignedAccountContentBinding(encryption.contentDataKey, tweetnacl.sign.keyPair.fromSeed(secret)) : {}) } });
+    const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+    const machineMetadata = { host: 'rebuild', platform: 'linux', happyCliVersion: 'test', homeDir: tmpdir(), happyHomeDir: tmpdir() };
+    const createMachine = (active: boolean, installationKey = tweetnacl.sign.keyPair()) => db.machine.create({ data: {
+        id: randomUUID(), accountId: account.id, active, lastActiveAt: new Date(), installationId: randomUUID(),
+        installationPublicKey: installationKey.publicKey, operationProtocolCapabilitiesRevision: 1,
+        operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        metadata: encryption ? Buffer.from(encrypt(secret, 'legacy', machineMetadata)).toString('base64') : encodePlainMachineStoredContent(machineMetadata),
+        ...(encryption ? {} : { dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') }),
+    } });
+    const former = await createMachine(false);
+    const successorKey = tweetnacl.sign.keyPair();
+    const successor = await createMachine(true, successorKey);
+    const controller = await createMachine(true);
+    const provider = { pluginId: 'fixture.compute', localId: 'vm' };
+    const managed = await db.managedMachine.create({ data: {
+        homeId, custodianAccountId: account.id, enrolledMachineId: former.id,
+        controllerMachineId: controller.id, controllerInstallationId: controller.installationId,
+        admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: 'bound', creationState: 'active',
+        launch: { provider, schemaVersion: 1, name: 'Rebuild', choices: {} },
+        resource: { contributionRef: provider, schemaVersion: 1, value: {} },
+        desired: 'rebuild', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
+        observation: { observedAt: Date.now(), availability: 'present', power: 'running', storage: 'retained' },
+    } });
+    const sessionId = randomUUID();
+    const stored = buildSessionMetadataEnvelopeCreateFields({
+        credentials: { token, encryption: cliEncryption },
+        writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+        accountEncryptionMode: mode, preparedFinalSessionId: sessionId,
+        ...(mode === 'e2ee' ? { storedContentMode: mode, encryptionKey: secret, encryptionVariant: 'legacy' } : { storedContentMode: mode }),
+        metadata: createTestMetadata({ machineId: former.id, path: tmpdir(), flavor: 'pi', piSessionId: randomUUID(),
+            runtimeDescriptorV1: { v: 1, agentId: 'pi', agent: {} } }),
+        agentState: null,
+    });
+    const daemonToken = await createAccountTokenForTests(account.id, { kind: 'terminal', authority: 'account_automation' });
+    const credentials = { token: daemonToken, encryption: cliEncryption };
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    sessionRoutes(app);
+    sessionPendingRoutes(app);
+    machinesRoutes(app);
+    registerAccountEncryptionRoutes(app);
+    registerAccountSettingsRoutes(app);
+    registerAutomationActionIndexRoutes(app);
+    registerAuthPingRoute(app);
+    featuresRoutes(app);
+    const baseFeatures = createRootLayoutFeaturesResponse();
+    const featurePayload = {
+        ...baseFeatures, capabilities: { ...baseFeatures.capabilities, serverIdentity: { serverIdentityId: homeId } },
+    };
+    const closeSocket = startSocket(app);
+    const io = new Server();
+    type RpcHandler = import('../../../../../cli/src/api/rpc/types').RpcHandler;
+    const handlers = new Map<string, RpcHandler>();
+    const forwards: string[] = [];
+    const forwardRpc: import('../../../../../server/sources/app/api/socket/externalActionDispatcher').ExternalActionForwardRpcCall =
+        async ({ callParams, authorization, admittedMachineTarget, machineAdmission }) => {
+            forwards.push(admittedMachineTarget.machineId);
+            const result = await runWithServerHttpBaseUrl(origin, () =>
+                handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!(callParams, { authorization, machineAdmission }));
+            return { ok: true, result };
+        };
+    registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io, forwardRpc }) });
+    const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+    onTestFinished(async () => { await closeSocket(); await app.close(); });
+    const created = await app.inject({ method: 'POST', url: '/v1/sessions',
+        headers: { authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+        payload: { ...stored, preparedFinalSessionId: sessionId, tag: randomUUID(), encryptionMode: mode },
+    });
+    expect(created.statusCode, created.body).toBe(200);
+    await db.session.update({ where: { id: sessionId }, data: { active: false, runtimeMachineTarget: {
+        homeId, accountId: account.id, sessionId, machineId: former.id, installationId: former.installationId!,
+    } } });
+    const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: origin, serverIdentityId: homeId, accountId: account.id,
+        accountMode: mode, currentAccount: true, settings: { sessionInactiveResumePolicy: 'online_only' },
+        credentials: { token, ...(encryption ? { secret: secret.toString('base64url') } : {}) },
+    }], route: async request => {
+        if (request.url.pathname === '/v1/features' || request.url.pathname === '/v1/features/authenticated') {
+            return Response.json(featurePayload);
+        }
+        const response = await app.inject({ method: request.method, url: request.url.pathname + request.url.search,
+            headers: Object.fromEntries(request.headers), ...(request.body === undefined ? {} : { payload: request.body }) });
+        return new Response(response.body || null, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
+    } });
+    onTestFinished(() => homes.dispose());
+    const serverId = homes.homes.home!.id;
+    const historyCode = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+    const spawn = vi.fn(async (method: string, _request: unknown) => {
+        expect([RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE]).toContain(method);
+        return buildChildExitBeforeWebhookFailure({ pid: 123, code: 1, signal: null,
+            failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', code: historyCode },
+        });
+    });
+    const installationId = successor.installationId!;
+    const installation = { version: 1 as const, installationId, createdAt: Date.now(),
+        publicKey: Buffer.from(successorKey.publicKey).toString('base64url'),
+        privateKey: Buffer.from(successorKey.secretKey).toString('base64url'),
+    };
+    const installed = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
+    onTestFinished(() => installed.mockRestore());
+
+    function unmounted<T>(name: string): T {
+        const unavailable = () => { throw new Error(`Unexpected daemon capability: ${name}`); };
+        return new Proxy(unavailable, { get: unavailable }) as T;
+    }
+    const resolveCurrentMachineExecutionOriginContext = async () => ({ machineId: successor.id, serverIdentityId: homeId });
+    const isSessionCallerCurrent = async () => true;
+    const executor = createDaemonExternalActionExecution({
+        params: {
+            machineId: successor.id, serverId, serverBaseUrl: origin, credentials,
+            getApiMachineForSessions: () => new Proxy({
+                getMachineEncryptionMode: () => mode,
+                createFilesystemActionExecutor: () => undefined,
+                invokeLocalMachineAction: spawn,
+                createWorkspaceFileReplaceActionExecutor: () => undefined,
+                createWorkspaceFileReplacePreviewActionExecutor: () => undefined,
+                createWorkspaceFileExecActionExecutor: () => undefined,
+                createLanguageIntelligenceApplyActionExecutor: () => undefined,
+                createMachineSkillActionExecutor: () => undefined,
+            }, { get: (target, key) => key in target ? Reflect.get(target, key) : unmounted(`apiMachine.${String(key)}`) }) as never,
+            resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: featurePayload }),
+            resolveCurrentMachineExecutionOriginContext,
+        },
+        requiresPortableSessionSpawnServerIdentity: () => false,
+        requesterAccountOperationContext: createRequesterAccountOperationContext({ machineId: successor.id, custodianAccountId: account.id, installationIdentity: installation }),
+        acquireDaemonPluginRuntimeRegistryLease: unmounted('pluginRuntimeLease'),
+        shutdownCancellationDomains: createDaemonShutdownCancellationDomains(),
+        isSessionCallerCurrent,
+        externalActionApprovalExecutionOriginCurrentness: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
+            credentials, serverId, serverApiUrl: origin, machineId: successor.id, isSessionCallerCurrent,
+        }),
+        externalActionIngressOwner: undefined,
+        externalActionContributedApprovalReplay: null,
+        observeContributedPluginExecution: unmounted('pluginObservation'),
+        relayDiscussionAgentPublication: unmounted('discussion'),
+        externalActionInstallationIdentity: installation,
+        ownerRemainder: unmounted('processRemainder'),
+        isRuntimePublicationQuiescing: () => false,
+        pluginRuntimeController: pluginReloadController,
+        connectedAccountRequestAuthRegistry: unmounted('connectedAccounts'),
+        requireConnectedAccountRequestAuthHttpPort: unmounted('connectedAccountHttp'),
+        localServicesActionFeatureGate: unmounted('localServicesGate'),
+        localServicesRuntimeActionRoutes: unmounted('localServicesRoutes'),
+        localServicesRuntime: unmounted('localServices'),
+        externalActionContributedInvoker: null,
+        externalActionContributedDefinitionLister: null,
+        externalActionTranscriptFollowLeaseRegistry: null,
+    });
+    const installedEncryption = projectInstalledAccountEncryption(credentials);
+    registerExternalActionRpcHandler({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+        machineId: successor.id, currentServerId: serverId, currentServerHttpBaseUrl: origin,
+        resolveAccountId: async () => account.id, resolveInstallationId: () => installationId,
+        resolveRestrictedMachineScope: () => undefined,
+        externalActionMachineRequestPrivateKey: successorKey.secretKey,
+        receivingCustody: { ...testAccountActionCustody, readInstalledAccountKeys: async () => credentials },
+        resolveEncryption: async () => installedEncryption && { serverIdentityId: homeId, ...installedEncryption },
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials }),
+        executor: { execute: (actionId, input, context) => executor(credentials).execute(actionId, input, context) },
+        prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({
+            ...request, purpose: request.purpose ?? { kind: 'external_action' },
+            machineId: successor.id, serverId, serverHttpBaseUrl: origin, ownCredentials: credentials,
+            resolveAuthenticatedOwnAccountId: async () => account.id,
+            resolveCurrentMachineExecutionOriginContext,
+            createExecutor: admitted => executor(admitted.credentials, undefined, undefined, undefined, undefined, undefined, admitted),
+        }),
+        verifyExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
+            privateKey: successorKey.secretKey, installationId, serverHttpBaseUrl: origin }),
+    });
+    const scope = await captureLazyActionAccountContext(serverId);
+    onTestFinished(() => scope.dispose());
+    const load = () => runWithServerRequestAuthorityForServerAccountScope({ scope: scope.accountLifetime.scope, activeRequest: scope.request },
+        authority => readMachineControlTargetForSessionAuthority({ authority, sessionId }));
+    const publish = (replaced: boolean) => publishMachineInventoryForTest({ serverId, accountId: account.id }, [
+        createMachineFixture({ id: former.id, active: false, ...(replaced ? { replacedByMachineId: successor.id } : {}) }),
+        createMachineFixture({ id: successor.id, active: true, activeAt: Date.now() }),
+    ]);
+    await publish(false);
+    const before = opened === 'before' ? (await load()).session : undefined;
+    if (before) expect(before.replacementContinuation).toBeUndefined();
+    await inTx(tx => applyMachineReplacement({ tx, accountId: account.id, oldMachineId: former.id,
+        replacementMachineId: successor.id, reason: 'manual_repair', source: 'manual', actorUserId: account.id }));
+    await db.managedMachine.update({ where: { id: managed.id }, data: { enrolledMachineId: successor.id } });
+    await publish(true);
+    const current = (await load()).session;
+    expect(current.replacementContinuation).toMatchObject({ status: 'resume', machineId: successor.id, installationId: successor.installationId });
+    const session = { ...(before ?? current), serverId };
+    storage.getState().applySessions([session]);
+    const result = await submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
+        sessionId, session, serverId, accountLifetime: scope.accountLifetime, text: 'Continue on the replacement',
+        configuredMode: 'server_pending', sessionInactiveResumePolicy: 'online_only', callerSurface: 'session_composer',
+        resumeCapabilityOptions: { accountSettings: storage.getState().settings },
+    });
+    expect(forwards).toEqual([successor.id]);
+    expect(result).toMatchObject({ type: 'send_failed', errorCode: historyCode });
+    if (result.type !== 'send_failed') throw new Error('Expected Pi to report unavailable native history');
+    expect(resolveResumeFailurePresentation(result, 'Resume failed')).toMatchObject({ recovery: 'continue_from_transcript' });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0]?.[1]).toMatchObject({ type: 'resume-session', sessionId });
+}, 60_000);

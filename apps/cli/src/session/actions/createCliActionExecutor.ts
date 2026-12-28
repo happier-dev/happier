@@ -60,7 +60,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { copyAdmittedStart, readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { isManagedControllerCodecRootV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { isSameRetainedVerifiedExternalActionRequester, readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { prepareRunStartPresetV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
@@ -878,9 +878,16 @@ export function createCliActionHost(params: CliActionExecutorParams):
       } : undefined);
     if (authorization && reviewKey && !readRequesterReviewKey(authorization)) retainRequesterReviewKey(authorization, reviewKey);
     const requesterPolicy = readExternalActionRequesterPolicy(invocation?.actionId, context);
+    // Requester projection can wrap a verified root. Keep its receipt paired with the authorization used for the effect.
+    const previousRequester = context?.verifiedExternalActionRequester;
+    const verifiedRequester = authorization && previousRequester && previousRequester.authorization !== authorization
+      && isSameRetainedVerifiedExternalActionRequester(previousRequester.authorization, authorization)
+      ? { ...previousRequester, ...readRetainedVerifiedExternalActionRequester(authorization) }
+      : undefined;
     return ({
     ...(context ?? {}),
     ...(authorization ? { externalActionExecutionAuthorization: authorization } : {}),
+    ...(verifiedRequester ? { verifiedExternalActionRequester: verifiedRequester } : {}),
     ...((currentWorkspaceWrites || context?.workspaceWrites) ? {
       workspaceWrites: currentWorkspaceWrites === 'deny' || context?.workspaceWrites === 'deny'
         ? 'deny' as const : currentWorkspaceWrites ?? context?.workspaceWrites,
