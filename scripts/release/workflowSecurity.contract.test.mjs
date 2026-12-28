@@ -180,7 +180,6 @@ const exceptions = {
       && everyTruthyPathRequires(job.if, (atom) => atom === 'inputs.run_providers'),
   },
   'issue-triage.yml/triage': { rules: ['actor-admission'], reason: 'Inline collaborator admission intentionally accepts triage/write/maintain/admin.', matches: triageAdmission },
-  'issue-triage-manual.yml/triage-manual': { rules: ['actor-admission'], reason: 'Manual triage shares the inline collaborator policy.', matches: triageAdmission },
   'roadmap-add-to-project.yml/add-to-project': {
     rules: ['actor-admission'], reason: 'Event automation uses issue data only. CI lead owns the outstanding roadmap environment branch-policy setting.',
     matches: (workflow, job) => job.environment === 'roadmap'
@@ -490,7 +489,7 @@ test('workflow security W4: the real install shell forwards flags without execut
 });
 
 test('workflow security W5: maintainer installs cannot inherit an App token', async () => {
-  for (const file of ['issue-triage.yml', 'issue-triage-manual.yml']) {
+  for (const file of ['issue-triage.yml']) {
     const workflow = workflows.get(file);
     assert.deepEqual(await securityViolations(new Map([[file, workflow]]), 'app-token-scope'), []);
     const token = Object.values(workflow.jobs)[0].steps.find((step) => actionName(step.uses) === 'actions/create-github-app-token');
@@ -547,7 +546,7 @@ test('workflow security W7: the real validation shells accept quoted credentials
 
 test('workflow security W9: real triage admission accepts triage and maintain roles and refuses read', async () => {
   const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
-  for (const file of ['issue-triage.yml', 'issue-triage-manual.yml']) {
+  for (const file of ['issue-triage.yml']) {
     const job = Object.values(workflows.get(file).jobs)[0];
     const script = job.steps[0].with.script;
     for (const [role, permission, admitted] of [
