@@ -60,7 +60,7 @@ it('makes the preset for a source of hours once, starts on it, and uses it again
         await waitForHomeGovernance(() => expect(screen.findByTestId(`pick-managed-machine:srv_studio:${row}`)).not.toBeNull());
         const text = screen.getTextContent();
         // The Project's Team stands first, each source beside its own hours.
-        expect(text.indexOf('Atelier'), text).toBeLessThan(text.indexOf('30 h'));
+        expect(text.indexOf('Atelier'), text).toBeLessThan(text.indexOf('30\u00a0h'));
         expect(text).toContain('Atelier');
         await act(async () => screen.pressByTestId(`pick-managed-machine:srv_studio:${row}`));
         await waitForHomeGovernance(() => expect(use).toHaveBeenCalledTimes(1));

@@ -56,8 +56,9 @@ function ProviderPage(props: Readonly<{ context: TeamSectionContext; banners: Re
     {...(managesTeamCompute(context.team.capabilities) ? {} : { denied: <Denied /> })} />;
 }
 
+/** Says who can, as the Home's own page does. */
 function Denied() {
-  return <SurfaceStateCard replacesContent testID="team-compute-forbidden" kind="unavailable" title={t('errors.permissionDenied')} />;
+  return <SurfaceStateCard replacesContent testID="team-compute-forbidden" kind="denied" title={t('errors.permissionDenied')} reason={t('teams.compute.managersOnly')} />;
 }
 
 /** Without a provider the page itself offers the first one, so its head does not ask twice. */

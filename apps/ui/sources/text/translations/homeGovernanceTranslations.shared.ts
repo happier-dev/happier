@@ -1092,7 +1092,7 @@ export const en = {
         runningNow: 'Running now',
         stoppedCount: ({ count }: { count: number }): string => (count === 1 ? '1 stopped' : `${count} stopped`),
         hoursThisMonth: 'Hours this month',
-        hoursDetail: 'Counted as 4 vCPU · 8 GB',
+        hoursDetail: 'Counted as 4\u00a0vCPU · 8\u00a0GB',
         spend: 'Estimated spend this month',
         notTracked: 'Not tracked',
         anHour: ({ amount }: { amount: string }) => `${amount} an hour`,

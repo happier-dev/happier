@@ -467,14 +467,15 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
 
   const usageSummary = usage.value ? teamUsageOverviewSummary(usage.value.quota, locale) : null;
 
-  // A just-created Team's page is its setup: only the destinations the steps lead to stay, and its plan (Seats,
-  // Usage), which is the Team's from the start (lab `ts2Overview-A`).
+  // A just-created Team's page is its setup: only the destinations the steps lead to stay, and what is the Team's
+  // from the start: its plan (Seats, Usage) and its own cloud computers (lab `ts2Overview-A`).
   const shown = (id: (typeof destinations)[number]) =>
     destinations.includes(id) &&
     (setupSteps === null ||
       id === 'members' ||
       id === 'seats' ||
       id === 'usage' ||
+      id === 'compute' ||
       id === 'authentication' ||
       id === 'settings');
 
@@ -578,7 +579,7 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
         {shown('compute') ? (
           <Item
             testID="team-overview-compute"
-            icon={<Icon name="desktop" />}
+            icon={<Icon name="cloud" />}
             title={t('homeGovernance.compute.title')}
             subtitle={t('teams.compute.overview')}
             onPress={() => router.push(teamComputePath(address))}

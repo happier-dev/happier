@@ -62,7 +62,7 @@ describe('PlanQuotaSection', () => {
     // 20 of the 30 included are used, whatever was credited.
     expect(row('cloudComputerHours')).toMatchObject({ value: '10 of 30 h left', fillPct: expect.closeTo(66.7, 1) });
     // A computer that is on holds 8 of the 10 added ones, as the machine picker says.
-    expect(row('addedCloudHours')).toMatchObject({ label: 'Added cloud hours', value: '2 h left', sub: 'Used after the included hours' });
+    expect(row('addedCloudHours')).toMatchObject({ label: 'Added cloud hours', value: '2\u00a0h left', sub: 'Used after the included hours' });
   });
 
   it('reads an applied reset against the plan limit, with its mark and the plan-limit tick', async () => {

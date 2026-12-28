@@ -27,6 +27,7 @@ installHomeGovernanceBoundaries(harness);
 const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { resetTeamActionClientForTests } = await import('@/sync/ops/teams/teamActionClient');
+const { t } = await import('@/text');
 const { TeamComputeProviderScreen, TeamComputeScreen } = await import('./TeamComputeScreen');
 
 type Machine = TeamComputeMachinesListResultV1['items'][number];
@@ -121,6 +122,7 @@ describe('Team › Cloud computers', () => {
     const team = await openTeam({ manages: false });
     const page = await team.open();
     await appears(page, 'team-compute-forbidden');
+    expect(page.getTextContent()).toContain(t('teams.compute.managersOnly'));
     const detail = await renderScreen(<TeamComputeProviderScreen serverId={team.serverId} teamId="team-1" providerId="first" />);
     await appears(detail, 'team-compute-forbidden');
     expect(sent('get')).toEqual([]);

@@ -150,7 +150,7 @@ function ProviderRow(props: Readonly<{
                 title={props.name}
                 leftElement={<ConnectedServiceMark legacyServiceId={null} service={row.service ?? entry.provider} size="row" />}
                 subtitle={problem ? `${problem}\n${facts}` : facts}
-                subtitleLines={problem ? 3 : 2}
+                subtitleLines={problem ? (phone ? 4 : 3) : 2}
                 {...(problem ? { subtitleLeading: <View style={collectionListStyles.troubleDot} /> } : {})}
                 rightElement={phone ? undefined : (
                   <View style={styles.cells}>
@@ -158,6 +158,7 @@ function ProviderRow(props: Readonly<{
                     <ComputeCell width={144} value={spent} detail={ofMonth} />
                   </View>
                 )}
+                rightElementPassive
                 keepChevronWithRightElement
                 showDivider={props.showDivider}
                 onPress={() => router.push(providerPath(entry.id) as Href)}

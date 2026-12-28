@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { formatMachineDuration } from '@/components/machines/durationWords';
@@ -13,6 +13,7 @@ import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
+import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -135,6 +136,7 @@ type RowProps = Readonly<{
 
 const MachineRow = React.memo(function MachineRow(props: RowProps) {
   const { machine, phone } = props;
+  const { theme } = useUnistyles();
   const person = resolveAccountDisplayName({ profile: machine.profile, accountId: machine.accountId, viewerAccountId: props.viewerAccountId });
   const state = machine.status === 'starting' ? t('homeGovernance.compute.starting')
     : machine.status === 'stopping' ? t('homeGovernance.compute.stopping')
@@ -153,7 +155,12 @@ const MachineRow = React.memo(function MachineRow(props: RowProps) {
       title={person.name}
       leftElement={<Avatar id={machine.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={machine.profile.avatarUrl ?? null} />}
       subtitle={phone && used ? `${what}\n${used}` : what}
-      subtitleAccessory={<Text variant="meta" style={styles.quiet}>{state}</Text>}
+      subtitleAccessory={(
+        <View style={styles.state}>
+          <StatusDot size={6} color={machine.status === 'running' ? theme.colors.status.connected : theme.colors.text.tertiary} />
+          <Text variant="meta" style={styles.quiet}>{state}</Text>
+        </View>
+      )}
       subtitleLines={phone && used ? 3 : 2}
       showChevron={false}
       rightElement={phone || hours === null ? action : (
@@ -199,6 +206,7 @@ function MachineAction(props: RowProps & Readonly<{ name: string }>) {
 
 const styles = StyleSheet.create((theme) => ({
   quiet: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
+  state: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
   cells: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s24 },
   action: { minWidth: theme.space.s32, alignItems: 'flex-end' },
 }));

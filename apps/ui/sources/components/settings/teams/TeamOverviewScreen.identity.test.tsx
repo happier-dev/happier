@@ -159,6 +159,15 @@ describe('TeamOverviewScreen Team identity', () => {
         await waitForTestId(screen, 'team-overview-setup-invite-action');
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-overview-invite');
     });
+    it('lets the owner of a new Team connect its own cloud computers before inviting anybody', async () => {
+        const serverId = await addHome({
+            capabilities: teamCapabilitiesFixture({ manageInvitations: true, manageMembers: true }),
+            counts: { members: 1, suspendedMembers: 0, waitingInvitations: 0, groups: 0 },
+        });
+        const screen = await renderOverview(serverId);
+        await waitForTestId(screen, 'team-overview-setup-invite-action');
+        expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('team-overview-compute');
+    });
     it.each([false, true])('mounts Team content and its readers only with viewTeam=%s', async (viewTeam) => {
         const serverId = await addHome({
             viewerRole: 'member',

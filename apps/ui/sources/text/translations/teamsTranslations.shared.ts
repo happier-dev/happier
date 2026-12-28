@@ -148,6 +148,7 @@ export const english = {
             unreadableTitle: 'Can’t be used any more',
             unreadableBody: 'This Home can’t read these providers. The others keep working.',
             unreadableProvider: ({ id }: { id: string }) => `Provider ${id}`,
+            managersOnly: 'Only this Team’s owners and admins manage its cloud computers. Ask one of them.',
             eachMember: 'Each member',
             eachMemberBody: 'Optional. Empty means no limit, and 0 means nobody starts a computer here.',
             memberHoursBody: 'Counted as 4 vCPU · 8 GB, on all of the Team’s providers together. Bigger computers use them faster.',
