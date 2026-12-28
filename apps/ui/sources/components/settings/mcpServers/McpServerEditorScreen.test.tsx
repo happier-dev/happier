@@ -378,7 +378,7 @@ async function renderEditorScreen(
     installLink?: string;
     initialSelection?: McpAddSelection;
     storeListing?: boolean;
-    beforeRegistryRead?: () => Promise<void>;
+    beforeRegistryRead?: (path: string) => Promise<Response | void>;
     dismissGuard?: { current: CustomModalDismissGuard | null };
     registry?: Readonly<{
       sourceId: string;
@@ -575,7 +575,8 @@ async function renderEditorScreen(
         ),
       );
       if (!selected) return Response.json({}, { status: 404 });
-      await options.beforeRegistryRead?.();
+      const response = await options.beforeRegistryRead?.(path);
+      if (response) return response;
       // A mutable latest endpoint intentionally differs from the reviewed list pin.
       return Response.json(
         path.endsWith('/latest') || path.endsWith('/2.0.0')
@@ -1280,15 +1281,38 @@ describe('McpServerEditorScreen', () => {
     async (pinned) => {
       const registry = createMcpAddRegistryFixture();
       const selected = registry.servers[42]!.server;
+      let pinAvailable = pinned;
+      let latestVersion = '2.0.0';
       const screen = await renderEditorScreen({
         registry,
         storeListing: true,
+        beforeRegistryRead: async (path) => {
+          if (path.endsWith('/latest')) {
+            return Response.json({ server: { ...selected, version: latestVersion } });
+          }
+          if (path.endsWith('/2.0.0') && !pinAvailable) {
+            return Response.json({}, { status: 503 });
+          }
+        },
         initialSelection: {
           sourceId: registry.sourceId,
           itemId: selected.name,
           ...(pinned ? { version: selected.version } : {}),
         },
       });
+      if (!pinned) {
+        await vi.waitFor(() => {
+          expect(screen.findByTestId('mcp.add.detail.retry')).toBeTruthy();
+        });
+        expect(
+          screen
+            .findAllByTestId('store.mcp.primary')
+            .find((node) => typeof node.props.action === 'function')?.props.disabled,
+        ).toBe(true);
+        pinAvailable = true;
+        latestVersion = '3.0.0';
+        await screen.pressByTestIdAsync('mcp.add.detail.retry');
+      }
       await vi.waitFor(() =>
         expect(
           // The listing's name heads the shared listing header.
@@ -1319,6 +1343,7 @@ describe('McpServerEditorScreen', () => {
           ? ['/v0.1/servers/org.example%2Fserver-42/versions/1.2.0']
           : [
               '/v0.1/servers/org.example%2Fserver-42/versions/latest',
+              '/v0.1/servers/org.example%2Fserver-42/versions/2.0.0',
               '/v0.1/servers/org.example%2Fserver-42/versions/2.0.0',
             ],
       );

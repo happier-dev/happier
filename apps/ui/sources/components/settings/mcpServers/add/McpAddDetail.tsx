@@ -265,7 +265,7 @@ export const McpAddDetail = React.memo(function McpAddDetail(
               {t('capabilities.mcpAdd.detail.deprecated')}
             </Text>
           ) : null}
-          {read.error && !read.item ? (
+          {read.error && !item ? (
             <View style={styles.partial}>
               <Text
                 variant="meta"
