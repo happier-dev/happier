@@ -92,8 +92,11 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
     { family: 'guest-replay', selection: 'running' },
     { family: 'guest-replay', selection: 'stopped' },
     { family: 'guest-fork', selection: 'running' },
+    { family: 'guest-fork', selection: 'stopped' },
   ] as const)('preserves inherited policy and Replay custody ($family, selection=$selection)', async ({ family, selection }) => {
     const guest = family === 'guest-replay' || family === 'guest-fork';
+    const detachedForkSummary = family === 'guest-fork';
+    const expectsSummary = detachedForkSummary || selection === 'running';
     const actionId = family === 'fork' ? 'session.fork' : 'session.continue_with_replay';
     const profileId = 'shared-profile';
     const policyActionId = 'daemon.filesystem.readFile';
@@ -228,7 +231,8 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
           }
           const input = parsedStart.data;
           expect(input.instructions).toContain('Continue the workspace task');
-          const execution = { ok: true as const, result: start };
+          expect(Reflect.get(envelope.input as object, 'waitForCompletion')).toBe(true);
+          const execution = { ok: true as const, result: completedRun };
           return { status: 200, data: prepareExternalActionResponseEnvelopeV1(JSON.parse(
             JSON.stringify({ v: 1, actionId, requestId, execution }),
           )).response };
@@ -337,14 +341,14 @@ describe('approval profile provenance through Session lifecycle Actions', () => 
       expect.soft(installedSignIn).not.toHaveBeenCalled();
       expect.soft(installedHomeSignIn).not.toHaveBeenCalled();
       expect.soft(nativeSignIn).not.toHaveBeenCalled();
-      expect.soft(summarySourceSessions, JSON.stringify(unexpectedRequests)).toEqual(selection === 'running' ? [parentSessionId] : []);
-      expect.soft(summaryRefusals, JSON.stringify(unexpectedRequests)).toEqual(selection === 'running' ? []
+      expect.soft(summarySourceSessions, JSON.stringify(unexpectedRequests)).toEqual(expectsSummary ? [detachedForkSummary ? null : parentSessionId] : []);
+      expect.soft(summaryRefusals, JSON.stringify(unexpectedRequests)).toEqual(expectsSummary ? []
         : ['execution_run_target_unavailable: Session is held after explicit Stop']);
-      // Reaching child creation proves the summary refusal was consumed by Replay.
+      // Inspect the child seed written by the creator, including the continuation fallback.
       expect(result).toMatchObject(family === 'guest-fork' ? { ok: false } : { type: 'error' });
       expect(openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope: createdOwnerMetadata })).toMatchObject({
         ok: true, ownerMetadata: { history: { replaySeedV1: {
-          seedText: expect.stringContaining(selection === 'running' ? 'Guest model summary' : 'Continue the workspace task'),
+          seedText: expect.stringContaining(expectsSummary ? 'Guest model summary' : 'Continue the workspace task'),
         } } },
       });
       return;

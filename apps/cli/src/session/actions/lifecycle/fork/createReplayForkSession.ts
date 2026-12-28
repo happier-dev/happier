@@ -127,7 +127,8 @@ export async function createReplayForkSession(params: Readonly<{
         candidateLimit: configuration.replaySeedCandidateLimit,
         ...(typeof params.maxTextChars === 'number' ? { maxTextChars: params.maxTextChars } : {}),
         summaryRunner: params.replaySummaryRunner ?? null,
-        summaryExecution: params.summaryExecution,
+        // The summary prepares the child, so it can run while the parent stays stopped.
+        summaryExecution: { ...params.summaryExecution, sessionId: null },
         ...(params.deps?.runReplaySummaryForDialog
             ? { deps: { runReplaySummaryForDialog: params.deps.runReplaySummaryForDialog } }
             : {}),
