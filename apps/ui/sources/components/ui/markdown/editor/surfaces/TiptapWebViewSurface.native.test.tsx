@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { WebView } from 'react-native-webview';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -10,6 +11,7 @@ import { installSignedOutAuthForTest } from '@/dev/testkit/fixtures/signedOutAut
 const postMessageSpy = vi.fn();
 const openURLSpy = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 let lastWebViewProps: any = null;
+let lastWebViewInstance: object | null = null;
 let webViewRenderCount = 0;
 const unistylesState = vi.hoisted(() => ({
     themeOverride: {
@@ -38,6 +40,7 @@ vi.mock('react-native-webview', () => ({
     WebView: React.forwardRef((props: any, ref: any) => {
         webViewRenderCount += 1;
         lastWebViewProps = props;
+        lastWebViewInstance = React.useRef({}).current;
         if (ref) {
             ref.current = {
                 postMessage: postMessageSpy,
@@ -109,6 +112,66 @@ function readRequestDocRequestId(callStartIndex: number): string {
 }
 
 describe('TiptapWebViewSurface (native)', () => {
+
+    it('restarts after a process exit, rejects the interrupted save, and confirms edits on the replacement', async () => {
+        const ref = React.createRef<MarkdownEditorSurfaceRef>();
+        const onChange = vi.fn();
+        await renderScreen(<TiptapWebViewSurface ref={ref} resetKey="draft" value="original" onChange={onChange} />);
+        const editor = ref.current!;
+        const history = vi.fn();
+        editor.subscribeHistory!(history);
+        emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        emitEnvelope({ v: 1, type: 'docChanged', payload: { doc: 'confirmed draft' } });
+        emitEnvelope({ v: 1, type: 'selectionState', payload: { marks: { bold: false, italic: false, strike: false, code: false }, blockType: 'paragraph', isLinkActive: false, canUndo: true, canRedo: false } });
+        expect(history).toHaveBeenLastCalledWith({ canUndo: true, canRedo: false });
+        const options = { matchCase: true, regex: false };
+        editor.find!.set('draft', options);
+        const interrupted = editor.flushPendingChange().then(() => 'saved', () => 'unconfirmed');
+        const deadPage = lastWebViewProps;
+        const deadInstance = lastWebViewInstance;
+        const start = postMessageSpy.mock.calls.length;
+
+        await act(async () => {
+            deadPage.onContentProcessDidTerminate({ nativeEvent: {} });
+            deadPage.onMessage({ nativeEvent: { data: JSON.stringify({ v: 1, type: 'docChanged', payload: { doc: 'late stale draft' } }) } });
+        });
+
+        expect(lastWebViewInstance).not.toBe(deadInstance);
+        expect(await Promise.race([interrupted, Promise.resolve('still waiting')])).toBe('unconfirmed');
+        expect(history).toHaveBeenLastCalledWith({ canUndo: false, canRedo: false });
+        emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        expect(findPostedEnvelope('init', start)?.payload).toMatchObject({ doc: 'confirmed draft', readOnly: false });
+        expect(postMessageSpy.mock.calls.slice(start).map(([raw]) => JSON.parse(raw))).toContainEqual(
+            expect.objectContaining({ type: 'find.set', payload: { query: 'draft', options } }),
+        );
+
+        emitEnvelope({ v: 1, type: 'docChanged', payload: { doc: 'kept typing' } });
+        expect(onChange).toHaveBeenLastCalledWith('kept typing');
+        const saveStart = postMessageSpy.mock.calls.length;
+        const save = editor.flushPendingChange();
+        emitEnvelope({ v: 1, type: 'docSnapshot', payload: { requestId: readRequestDocRequestId(saveStart), doc: 'kept typing' } });
+        await expect(save).resolves.toBeUndefined();
+        expect(editor.getValue()).toBe('kept typing');
+    });
+
+    it('retries before first ready, restores its retry after ready, and falls back after consecutive exits', async () => {
+        const ref = React.createRef<MarkdownEditorSurfaceRef>();
+        const onUnavailable = vi.fn();
+        const screen = await renderScreen(<TiptapWebViewSurface ref={ref} resetKey="draft" value="original" onChange={vi.fn()} onUnavailable={onUnavailable} />);
+        const initialPage = lastWebViewInstance;
+        const exit = () => act(async () => { lastWebViewProps.onContentProcessDidTerminate({ nativeEvent: {} }); });
+        await exit();
+        expect(lastWebViewInstance).not.toBe(initialPage);
+        const start = postMessageSpy.mock.calls.length;
+        emitEnvelope({ v: 1, type: 'ready', payload: {} });
+        expect(findPostedEnvelope('init', start)?.payload).toMatchObject({ doc: 'original' });
+
+        await exit();
+        expect(onUnavailable).not.toHaveBeenCalled();
+        await exit();
+        expect(onUnavailable).toHaveBeenCalledWith('original');
+        expect(screen.findAllByType(WebView)).toHaveLength(0);
+    });
     it.each(['ready', 'readOnly'] as const)('keeps the latest confirmed text when %s initializes the editor again', async (restart) => {
         const ref = React.createRef<MarkdownEditorSurfaceRef>();
         const onChange = vi.fn();

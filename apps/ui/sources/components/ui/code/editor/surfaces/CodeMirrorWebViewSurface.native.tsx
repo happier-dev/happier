@@ -84,6 +84,10 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     );
     const webViewRef = React.useRef<WebView>(null);
     const readyRef = React.useRef(false);
+    const retryingRef = React.useRef(false);
+    const [reloadNonce, setReloadNonce] = React.useState<number | null>(0);
+    // Native messages already queued can arrive before React unmounts the dead WebView.
+    const page = React.useMemo(() => ({ retired: false }), [props.resetKey, reloadNonce]);
     const intelligenceRef = React.useRef<CodeEditorLanguageIntelligence | null>(null);
     const intelligenceSubscriptionRef = React.useRef<(() => void) | null>(null);
     const nextEditSubscriptionRef = React.useRef<(() => void) | null>(null);
@@ -141,6 +145,8 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
     React.useEffect(() => {
         lastDocRef.current = props.value;
         historyCommandRef.current = null;
+        retryingRef.current = false;
+        setReloadNonce(nonce => nonce ?? 0);
         pendingRevealRef.current = props.initialLine ? { line: props.initialLine, behavior: 'instant' } : null;
         historyRef.current = { canUndo: false, canRedo: false };
         for (const listener of historyListenersRef.current) listener(historyRef.current);
@@ -509,28 +515,52 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
         sendInit();
     }, [props.language, readOnly, sendInit, props.lineNumberDigits, props.reviewLaneWidth]);
 
+    const retirePage = React.useCallback(() => {
+        readyRef.current = false;
+        settleNextEditApply(false);
+        for (const request of intelligenceRequestsRef.current.values()) request.abort();
+        intelligenceRequestsRef.current.clear();
+        for (const resolve of formatRequestsRef.current.values()) resolve();
+        formatRequestsRef.current.clear();
+        focusedRef.current = false;
+        cursorRef.current = null;
+        inlineContextRef.current = null;
+        inlineSuggestionRef.current = null;
+        for (const listener of inlineListenersRef.current) listener();
+        for (const listener of pointerListenersRef.current) listener(null);
+        publishSelection(null);
+        for (const pending of pendingDocRequestRef.current.values()) {
+            clearTimeout(pending.timeoutId);
+            pending.resolve(false);
+        }
+        pendingDocRequestRef.current.clear();
+    }, [publishSelection, settleNextEditApply]);
+
     React.useEffect(() => {
         return () => {
-            readyRef.current = false;
-            settleNextEditApply(false);
+            retirePage();
             intelligenceSubscriptionRef.current?.(); intelligenceSubscriptionRef.current = null;
             nextEditSubscriptionRef.current?.(); nextEditSubscriptionRef.current = null;
-            for (const request of intelligenceRequestsRef.current.values()) request.abort(); intelligenceRequestsRef.current.clear();
-            for (const resolve of formatRequestsRef.current.values()) resolve(); formatRequestsRef.current.clear();
-            focusedRef.current = false;
-            cursorRef.current = null;
-            inlineContextRef.current = null;
-            inlineSuggestionRef.current = null;
-            for (const listener of inlineListenersRef.current) listener();
-            for (const listener of pointerListenersRef.current) listener(null);
-            publishSelection(null);
-            for (const pending of pendingDocRequestRef.current.values()) {
-                clearTimeout(pending.timeoutId);
-                pending.resolve(false);
-            }
-            pendingDocRequestRef.current.clear();
         };
-    }, [props.resetKey, html, settleNextEditApply]);
+    }, [props.resetKey, html, retirePage]);
+
+    const handleProcessGone = React.useCallback(() => {
+        if (page.retired || reloadNonce === null) return;
+        page.retired = true;
+        retirePage();
+        historyCommandRef.current = null;
+        geometryRef.current.clear();
+        signatureRef.current = null;
+        for (const listener of signatureListenersRef.current) listener();
+        historyRef.current = { canUndo: false, canRedo: false };
+        for (const listener of historyListenersRef.current) listener(historyRef.current);
+        if (retryingRef.current) {
+            setReloadNonce(null);
+        } else {
+            retryingRef.current = true;
+            setReloadNonce(reloadNonce + 1);
+        }
+    }, [page, reloadNonce, retirePage]);
 
     const onMessageRef = React.useRef<(event: { nativeEvent: { data: string } }) => void>(() => {});
     onMessageRef.current = (event) => {
@@ -691,7 +721,11 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
                         sendInit();
                         return;
                     }
-                    if (decoded.type === 'editor.ready') { onReadyRef.current?.(); return; }
+                    if (decoded.type === 'editor.ready') {
+                        retryingRef.current = false;
+                        onReadyRef.current?.();
+                        return;
+                    }
                     if (decoded.type === 'find.open') { find.open(); return; }
                     if (decoded.type === 'keyboard.shortcut') {
                         const payload = decoded.payload;
@@ -824,8 +858,8 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
                     }
     };
     const handleWebViewMessage = React.useCallback((event: { nativeEvent: { data: string } }) => {
-        onMessageRef.current(event);
-    }, []);
+        if (!page.retired) onMessageRef.current(event);
+    }, [page]);
 
     const containerStyle = React.useMemo(
         () => ({
@@ -846,13 +880,17 @@ export const CodeMirrorWebViewSurface = React.forwardRef<CodeEditorHandle, CodeE
             testID={props.testID}
             style={containerStyle}
         >
-            <MemoizedWebView
-                key={props.resetKey}
-                ref={webViewRef}
-                source={webViewSource}
-                style={CODEMIRROR_WEBVIEW_STYLE}
-                onMessage={handleWebViewMessage}
-            />
+            {reloadNonce !== null && (
+                <MemoizedWebView
+                    key={`${props.resetKey}:${reloadNonce}`}
+                    ref={webViewRef}
+                    source={webViewSource}
+                    style={CODEMIRROR_WEBVIEW_STYLE}
+                    onMessage={handleWebViewMessage}
+                    onContentProcessDidTerminate={handleProcessGone}
+                    onRenderProcessGone={handleProcessGone}
+                />
+            )}
         </View>
     );
 });
