@@ -48,14 +48,17 @@ afterEach(async () => {
 });
 
 async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = null,
-    { mode = 'plain', labelSource, editProfile, beforeMount, onListRequest }: Readonly<{
+    { mode = 'plain', labelSource, editProfile, contentKey, beforeMount, onListRequest }: Readonly<{
         mode?: 'plain' | 'e2ee'; labelSource?: 'app' | 'person'; editProfile?: boolean;
+        /** The Account's key, or the key of its own that a limited token gets. */
+        contentKey?: 'account' | 'own';
         onListRequest?: () => void | Promise<void>;
         beforeMount?: (harness: Awaited<ReturnType<typeof createApiTokenSettingsControllerHarness>>) => void;
     }> = {}, surface: 'detail' | 'rail' | 'page' | 'rail-and-detail' | 'collection' = 'detail') {
     const token = AccountApiTokenSummaryV1Schema.parse(apiTokenReadWireFixture({ tokenId, label: 'Claude',
         displayPrefix: 'hap_v1_11111111', createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null, expiresAt,
-        hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+        hasEncryptionAccess: contentKey !== undefined, hasUnattendedTeamAccess: false, grant, parentTokenId: null, activeChildCount: 0, embedConfig: null,
+        ...(contentKey === 'own' ? { embedSessionRecipient: { publicKey: encodeBase64(new Uint8Array(1216).fill(1), 'base64url') } } : {}),
         ...(labelSource ? { labelSource } : {}) }));
     const harness = await createApiTokenSettingsControllerHarness({ mode, rows: [token], onListRequest });
     const { getCurrentAuth, InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -243,6 +246,16 @@ describe('a key’s record', () => {
     ] as const)('explains who can answer for a credential %s', async (_kind, grant, detail) => {
         const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, approve: true, ...grant } as ApiTokenGrantV1);
         expect(screen.getTextContent().match(/apiTokenRecord\.(?:itAnswersDetail|youAnswerDetail)\w*/g)).toEqual([detail]);
+    });
+
+    it('says Encryption access only for a key that carries the Account’s own key', async () => {
+        const limited = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.list'] } };
+        const own = (await openRecord(limited, null, { contentKey: 'own' })).getTextContent();
+        expect(own).toContain('settingsApiTokens.detail.contentOwnSessions');
+        expect(own).not.toContain('settingsApiTokens.encryption.enabled');
+        await standardCleanup();
+        expect((await openRecord(API_TOKEN_FULL_GRANT_V1, null, { contentKey: 'account' })).getTextContent())
+            .toContain('settingsApiTokens.encryption.enabled');
     });
 
     it('names a limited key’s Actions and shows a key’s own facts instead of a connection’s', async () => {

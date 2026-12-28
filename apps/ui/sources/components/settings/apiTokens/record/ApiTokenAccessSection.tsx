@@ -68,9 +68,11 @@ export const ApiTokenAccessSection = React.memo(function ApiTokenAccessSection(p
         ...(grant.oauth ? [] : [{
             key: 'content',
             label: t('settingsApiTokens.detail.content'),
-            value: t(token.hasEncryptionAccess ? 'settingsApiTokens.encryption.enabled' : 'settingsApiTokens.encryption.bearerOnly'),
-            detail: t(!token.hasEncryptionAccess ? 'settingsApiTokens.detail.contentOff'
-                : opensOnlyOwnSessions(token) ? 'settingsApiTokens.detail.contentOwnSessions' : 'settingsApiTokens.detail.contentOn'),
+            // "Encryption access" is the Account's own key, which a limited key never carries.
+            ...(token.hasEncryptionAccess && opensOnlyOwnSessions(token) ? { value: t('settingsApiTokens.detail.contentOwnSessions') } : {
+                value: t(token.hasEncryptionAccess ? 'settingsApiTokens.encryption.enabled' : 'settingsApiTokens.encryption.bearerOnly'),
+                detail: t(token.hasEncryptionAccess ? 'settingsApiTokens.detail.contentOn' : 'settingsApiTokens.detail.contentOff'),
+            }),
         }]),
         ...(token.hasUnattendedTeamAccess ? [{
             key: 'team', label: t('settingsApiTokens.unattended.choice'), value: t('settingsApiTokens.unattended.authorized'),

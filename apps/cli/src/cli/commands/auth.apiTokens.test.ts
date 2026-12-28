@@ -414,6 +414,8 @@ describe('trusted auth api-tokens commands', () => {
             },
             displayPrefix: 'hap_v1_22345678',
             hasUnattendedTeamAccess: true,
+            hasEncryptionAccess: true,
+            embedSessionRecipient: { publicKey: encodeBase64(new Uint8Array(1216).fill(1), 'base64url') },
             grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.transcript.get'] } },
           },
         ],
@@ -456,7 +458,10 @@ describe('trusted auth api-tokens commands', () => {
       expect(output.text()).toContain('Access');
       expect(output.text()).toContain('Full access');
       expect(output.text()).toContain('Limited');
-      expect(output.text().split('\n').find((line) => line.includes(unavailableTokenId))).toMatch(/label unavailable/i);
+      const limitedLine = output.text().split('\n').find((line) => line.includes(unavailableTokenId));
+      expect(limitedLine).toMatch(/label unavailable/i);
+      // A limited token has a key of its own, not the Account's.
+      expect(limitedLine).toContain('content of its own sessions');
       env.patch({ HAPPIER_TOKEN: `hap_v1_${tokenId}_${'A'.repeat(43)}` });
       for (const command of [['create', '--label', 'denied'], ['list'], ['revoke', tokenId], ['revoke-all']]) {
         output.lines.length = 0;

@@ -95,7 +95,7 @@ function formatTokenAccess(
   if (grant.create) parts.push('managed creation');
   parts.push(grant.approve ? 'approvals on' : 'approvals off');
   if (grant.origins.length) parts.push(`${grant.origins.length} websites`);
-  if (token.hasEncryptionAccess) parts.push('content access');
+  if (token.hasEncryptionAccess) parts.push(token.embedSessionRecipient ? 'content of its own sessions' : 'content access');
   return parts.join('; ');
 }
 
