@@ -259,7 +259,10 @@ describe('configured action execution through the shared Session owner', () => {
             entries: [{ ...entry, workflowSubject: 'pullRequest' }], destination: 'single', singleIntent: input.singleIntent });
         expect(result.status).toBe('seeded');
         expect(seeds).toHaveLength(1);
-        expect(seeds[0]).toMatchObject({ attachments: [expect.objectContaining({ attachmentLocalId: 'entry' })] });
+        expect(seeds[0]).toMatchObject({
+            attachments: [expect.objectContaining({ attachmentLocalId: 'entry' })],
+            postCreateAction: { destination: { kind: 'scmReview', comparison, view: 'walkthrough' } },
+        });
     });
 
     it('retains workspace recovery guidance and diagnostic identity through a configured composer refusal', async () => {

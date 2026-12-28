@@ -1121,7 +1121,9 @@ export function createTriageEntrySessionStartController(
                     const seeded = await requestTriageNewSessionAuthoringV1(host, {
                         entries: [request], linkEntry: request, promptText, profileId: action.profileId,
                         actionDefault: triageActionDefaultSeedV1(request.savedAction ?? action),
-                        ...(request.comparisonDestination === undefined ? { creationReview: triageSessionCreationReviewV1(action) } : {}),
+                        ...(request.comparisonDestination === undefined
+                            ? { creationReview: triageSessionCreationReviewV1(action) }
+                            : { comparisonDestination: request.comparisonDestination }),
                         attachments: request.forgeEvidence === undefined ? [] : [buildTriageForgeEvidenceAttachmentDraftV1(request.forgeEvidence)],
                         ...(explicitAgent?.status === 'resolved' ? { agentTarget: explicitAgent.agentTarget } : {}),
                         ...(request.teamModelFromSessionId === undefined ? {} : { teamModelFromSessionId: request.teamModelFromSessionId }),

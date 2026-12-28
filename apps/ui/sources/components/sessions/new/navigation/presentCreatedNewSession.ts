@@ -25,6 +25,8 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { requireSpawnedSessionVisibleForRoute } from '@/sync/runtime/orchestration/serverScopedRpc/localSessionRouteReadiness';
 import { sessionScreenSingular } from '@/components/navigation/root/sessionScreenSingular';
 import { buildManualSessionCreationKey } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
+import { resolveSessionOpenDestinationRoute } from '@/sync/ops/actions/sessionOpenDestinationRoute';
+import type { SessionOpenDestination } from '@happier-dev/protocol/actions/sessionOpenDestination';
 
 type CreatedNewSessionRouter = Readonly<{
     replace(path: unknown, options?: unknown): void;
@@ -202,6 +204,18 @@ export function clearLaunchingNewSessionFirstTurn(params: Readonly<{ sessionId: 
     if (row) clearLocalOutboundUserMessage(params);
 }
 
+export function buildCreatedNewSessionHref(params: Readonly<{
+    sessionId: string;
+    serverId: string;
+    destination?: SessionOpenDestination;
+    suffix?: string;
+}>): string {
+    return buildScopedSessionRouteHref({
+        ...params,
+        ...(params.destination === undefined ? null : resolveSessionOpenDestinationRoute(params.destination)),
+    });
+}
+
 /**
  * Owns the visual custody handoff from New Session to the created session.
  * The source surface remains intact until the destination can render, and any
@@ -216,6 +230,7 @@ export async function presentCreatedNewSession(params: Readonly<{
     /** A Docked composer goes to the Session instead of presenting it in place. */
     opensDestination?: boolean;
     href?: string | null;
+    destination?: SessionOpenDestination;
     isStillActive?: () => boolean;
     prepareDestination?: () => void;
     operation?: QualifiedActionOperation;
@@ -228,10 +243,7 @@ export async function presentCreatedNewSession(params: Readonly<{
     }
 
     params.prepareDestination?.();
-    params.router.replace(params.href ?? buildScopedSessionRouteHref({
-        sessionId: params.sessionId,
-        serverId: params.serverId,
-    }), {
+    params.router.replace(params.href ?? buildCreatedNewSessionHref(params), {
         dangerouslySingular: sessionScreenSingular,
         ...(params.opensDestination ? { opensDestination: true } : {}),
     });

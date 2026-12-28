@@ -13,6 +13,7 @@ export { PluginUiJsonObjectV1Schema, PluginUiQualifiedActionReferenceV1Schema, P
 export type { PluginUiJsonObjectV1, PluginUiQualifiedActionReferenceV1, PluginUiSelectActionInputTargetedSubmittedV1 } from './selectedActionInput.js';
 import { SESSION_WORK_STATUS_BUCKETS_V1, SESSION_WORK_STATUS_TONES_V1 } from '../../sessions/awareness/presentationV1.js';
 import { SessionForkPointSchema } from '../../sessions/forkPoint.js';
+import { SessionOpenDestinationSchema } from '../../actions/sessionOpenDestination.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { PluginActionHandlerInvocationV1Schema } from '../actions/failureResponse.js';
@@ -870,6 +871,8 @@ const PluginUiNewSessionPostCreateActionV1Schema = lazyZodSchema(() => z.strictO
   sessionIdPath: InputPathSchema,
   /** Action input path that receives the text the person sent, which they may have edited in the draft. */
   promptPath: z.optional(InputPathSchema),
+  /** Where to open the created Session after the Action runs. */
+  destination: z.optional(SessionOpenDestinationSchema),
 }).check(z.refine(intent => isWritableInputPath(intent.input, intent.sessionIdPath),
   { message: 'The Action input path must address a writable field.', path: ['sessionIdPath'] },
 ), z.refine(intent => intent.promptPath === undefined || isWritableInputPath(intent.input, intent.promptPath),

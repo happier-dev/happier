@@ -66,6 +66,7 @@ export async function requestTriageNewSessionAuthoringV1(
             & Partial<Pick<TriageEntrySessionStartRequestV1, 'sourceInstance'>>;
         actionDefault?: TriageNewSessionSeedV1['actionDefault'];
         creationReview?: TriageNewSessionSeedV1['creationReview'];
+        comparisonDestination?: TriageEntrySessionStartRequestV1['comparisonDestination'];
         attachments?: readonly TriageEntryAttachmentDraftV1[];
         promptText: string | null;
         profileId: string | null;
@@ -128,6 +129,7 @@ export async function requestTriageNewSessionAuthoringV1(
                     ...(entry.sourceInstance === undefined ? {} : { sourceInstanceId: entry.sourceInstance.sourceInstanceId }),
                 },
                 sessionIdPath: 'sessionId',
+                ...(input.comparisonDestination === undefined ? {} : { destination: input.comparisonDestination }),
             } }),
             ...(sessionName === undefined ? {} : { sessionName }),
             ...(delivery.kind === 'compose' && delivery.text !== undefined ? { prompt: delivery.text } : {}),

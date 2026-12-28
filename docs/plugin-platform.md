@@ -11255,7 +11255,11 @@ surfaces its typed cause and Action request ID in the same notice. Clearing
 the draft discards the intent. If the create acknowledgement is lost, the Action is
 skipped and the person can link the entry from the recovered Session.
 Triage declares its `sessions/link-entry-v1` Action on both its single-entry
-Create session and Add instructions drafts.
+Create session and Add instructions drafts. A Walkthrough draft also carries
+the exact comparison as the optional post-create `destination`. New Session
+uses the shared Session destination resolver when it opens the created Session.
+Drafts without a destination open the ordinary Session route. Earlier strict
+0.3 development hosts require matching plugin source for the new field.
 
 Session reads expose that exact `agentTarget` independently of the catalog's
 display identity. Their optional `acceptedWorkspace` contains an accepted

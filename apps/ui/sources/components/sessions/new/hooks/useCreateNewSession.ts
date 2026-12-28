@@ -130,6 +130,7 @@ import {
     confirmNewSessionFirstTurn,
     getFirstTurnRefusalLabelKey,
     hasManualNewSessionFirstTurnArrived,
+    buildCreatedNewSessionHref,
     presentCreatedNewSession,
     projectLaunchingNewSessionFirstTurn,
     projectSettledNewSessionFirstTurn,
@@ -1845,9 +1846,12 @@ export function useCreateNewSession(params: Readonly<{
                 ? getSessionDraftSnapshot(current.draftScope, { kind: 'newSession', draftId: current.draftId })
                 : null;
             const sourceDraftExisted = sourceDraft !== null;
-            const sessionCreationReview = current.draftScope && current.draftId
-                ? readNewSessionDraftFromRepository({ scope: current.draftScope, draftId: current.draftId })?.creationReview
+            const seededDraft = current.draftScope && current.draftId
+                ? readNewSessionDraftFromRepository({ scope: current.draftScope, draftId: current.draftId })
                 : undefined;
+            const sessionCreationReview = seededDraft?.creationReview;
+            const postCreateAction = seededDraft?.postCreateAction;
+            const createdDestination = postCreateAction && 'intent' in postCreateAction ? postCreateAction.intent.destination : undefined;
             const hasSeededPostCreateAction = sourceDraft?.localSupplement.newSessionLocalState?.postCreateAction !== undefined;
             // Files need this page to upload them: keep the composer and its Retry until they and the first turn are through.
             const waitsForComposerFollowUp = hasSeededPostCreateAction
@@ -2084,6 +2088,7 @@ export function useCreateNewSession(params: Readonly<{
                         present: () => presentCreatedNewSession({
                             sessionId, serverId: resolvedTargetServerId, accountId: executionAccountScope.accountId,
                             requestId: attempt.attemptId, router: launchRouter, isStillActive: isLaunchScopeStillActive,
+                            destination: createdDestination,
                             prepareDestination: initialMessage ? () => {
                                 const text = readFirstMessageTitle(initialMessage)?.body ?? initialMessage;
                                 projectSettledNewSessionFirstTurn({
@@ -3313,10 +3318,11 @@ export function useCreateNewSession(params: Readonly<{
                     ? presentedFirstTurn.presented() : null;
                 let createdSessionRouteOpened = presentedAtCommit !== null;
 
-                const buildCreatedSessionRoute = () => buildScopedSessionRouteHref({
+                const buildCreatedSessionRoute = () => buildCreatedNewSessionHref({
                     sessionId: createdSessionId,
                     serverId: resolvedTargetServerId,
                     suffix: postSpawnSessionRouteSuffix,
+                    destination: createdDestination,
                 });
 
                 const settledFirstTurnLocalId = initialInputResult?.status === 'outcomeUnknown'

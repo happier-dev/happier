@@ -913,7 +913,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
   it.each([
     'agent', 'linked', 'refused', 'confirmation', 'account-mismatch',
     'docked-fix-start', 'docked-add-instructions', 'docked-investigate', 'docked-refused', 'docked-plain',
-    'docked-fix-review', 'docked-add-instructions-review',
+    'docked-fix-review', 'docked-add-instructions-review', 'docked-walkthrough',
   ] as const)('settles a New Session draft with an ordinary Triage Action (%s)', async scenario => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy, actionOperationGetRpcSpy, seedOwnedSession, seedTemporaryDestination } = await setupHarness();
     const docked = scenario.startsWith('docked-');
@@ -926,7 +926,10 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         ? { title: 'Add instructions', body: 'Create a Session for Direct fix with the instructions from this draft.' }
         : undefined;
     const linksEntry = scenario === 'agent' || scenario === 'linked'
-      || scenario === 'docked-fix-start' || scenario === 'docked-add-instructions' || scenario === 'docked-investigate';
+      || scenario === 'docked-fix-start' || scenario === 'docked-add-instructions' || scenario === 'docked-investigate'
+      || scenario === 'docked-walkthrough';
+    const comparison = { kind: 'pullRequest', locator: { providerId: 'forge', repository: 'example/repository',
+      number: 17, baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) } } as const;
     const { seedAndOpenNewSession } = await import('../newSessionSeedComposer');
     const { readNewSessionDraftFromRepository } = await import('../../composer/newSessionDraftRepositoryAdapter');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -1113,6 +1116,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         const authoring = {
           entries: [],
           linkEntry: { entryRef, display: TESTKIT_LINK_DISPLAY, sourceInstance: configured.instance },
+          ...(scenario === 'docked-walkthrough' ? {
+            comparisonDestination: { kind: 'scmReview', comparison, view: 'walkthrough' } as const,
+          } : {}),
           ...(reviewCopy === undefined ? {} : {
             creationReview: reviewCopy,
             actionDefault: { pluginId: manifest.id, configuredActionId: 'custom-fix', label: 'Direct fix', launchMode: 'start' as const },
@@ -1153,7 +1159,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       const createRequestId = 'triage-docked-create';
       const operationId = 'triage-docked-spawn';
       const presentedWithInvocationCounts: number[] = [];
-      const router = { push: vi.fn(), replace: vi.fn(() => presentedWithInvocationCounts.push(invocations.length)) };
+      const router = { push: vi.fn(), replace: vi.fn((_href: unknown) => presentedWithInvocationCounts.push(invocations.length)) };
       const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
       const host = { kind: 'docked' as const, params: {}, demanded: true, createdSessionPresentation: 'inPlace' as const,
         setParams: vi.fn(), openDraft: vi.fn(), onHandedOff: vi.fn() };
@@ -1201,6 +1207,14 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
         if (docked) expect(presentedWithInvocationCounts).toEqual([plain ? 0 : 1]);
         if (plain) expect(actionOperationGetRpcSpy).toHaveBeenCalledWith({ operationId, waitForTerminal: true });
+        if (plain || scenario === 'docked-walkthrough') {
+          const href = new URL(String(router.replace.mock.calls[0]?.[0]), 'https://app.example');
+          expect(href.pathname).toBe('/session/sess_new');
+          const { parseSessionPaneUrlState } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
+          const details = parseSessionPaneUrlState(Object.fromEntries(href.searchParams))?.details;
+          if (plain) expect(details).toBeUndefined();
+          else expect(details).toMatchObject({ kind: 'scmReview', view: 'walkthrough', comparison: { locator: comparison.locator } });
+        }
         expect(invocations, JSON.stringify({ alerts: modalAlertSpy.mock.calls, confirms: modalConfirmSpy.mock.calls,
           retainedIntent: Boolean(readNewSessionDraftFromRepository({ scope, draftId })?.postCreateAction) }))
           .toEqual(linksEntry || refused ? [{ sessionId: 'sess_new', accountScope: scope }] : []);
