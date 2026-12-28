@@ -3758,12 +3758,25 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   /** A Run started by another Run's Agent takes that Run's selection. A side question continues the Session's own conversation. */
-  private readAppliedParentSelectionReader(params: ExecutionRunManagerStartParams): ExecutionRunAppliedParentSelectionReader | undefined {
+  private readAppliedParentSelectionReader(
+    params: ExecutionRunManagerStartParams,
+    useSessionIdentityIfUnavailable = false,
+  ): ExecutionRunAppliedParentSelectionReader | undefined {
     const callingRunId = params.intent === 'side_question' ? undefined : params.workerUpdateParentRunId;
     if (callingRunId) return () => readExecutionRunAppliedChildSelection(this.runs.get(callingRunId));
-    const read = this.sessionInteractionHost?.readAppliedChildSelection;
+    const host = this.sessionInteractionHost;
+    const read = host?.readAppliedChildSelection;
     const { nativeRequester } = params;
-    if (!read || nativeRequester === undefined || nativeRequester?.requester.accountId === this.runtimeAccountId) return read;
+    if (nativeRequester === undefined || nativeRequester?.requester.accountId === this.runtimeAccountId) {
+      if (!useSessionIdentityIfUnavailable || !host || host.session.sessionId !== params.sessionId) return read;
+      return async options => {
+        const selection = await read?.(options) ?? { status: 'unavailable' as const };
+        if (selection.status === 'applied') return selection;
+        const backendTarget = resolveBackendTargetFromSessionMetadata(host.session.getMetadataSnapshot());
+        return backendTarget ? { ...selection, backendTarget } : selection;
+      };
+    }
+    if (!read) return;
     // Somebody else's Run takes nothing its person has no right to: no account, and no model that needs an account, a connection or a Team.
     return async options => {
       const selection = await read(options);
@@ -4244,7 +4257,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         childSelectionContext: {
           lifecycle: preparedParams.sessionId === null || preparedParams.workflowRunId
             || crewRowNamesOwnSelection(preparedParams) || usesBackgroundTaskRunner ? 'independent' : 'attached',
-          readAppliedParentSelection: this.readAppliedParentSelectionReader(preparedParams),
+          readAppliedParentSelection: this.readAppliedParentSelectionReader(
+            preparedParams, preparedParams.intent === 'delegate' && (requestedBy === 'account_owner'
+              || (this.runtimeAccountId !== undefined && preparedParams.personStarterAccountId === this.runtimeAccountId)),
+          ),
           ...(summarySelection ? { resolvedSelection: summarySelection } : {}),
         },
         profileCatalog: resolution.profileCatalog,

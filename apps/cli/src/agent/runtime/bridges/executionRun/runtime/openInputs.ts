@@ -28,6 +28,8 @@ import { areExecutionRunBackendTargetsEqual, resolveExecutionRunRuntimeBackendId
 export type ExecutionRunAppliedParentSelection = Readonly<
     | {
         status: 'unavailable';
+        /** A Session's known Agent even when it could not supply an applied model or credential route. */
+        backendTarget?: BackendTargetRefV2Input;
         reason?: ConnectedServiceAppliedParentSelectionUnavailableReason;
         /** The parent's typed model refusal, carried unchanged to the start refusal. */
         failureCause?: ActionFailureCauseV1;
@@ -234,6 +236,10 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
                 ...input, targetKey: resolveBackendTargetKeyV2(input.backendTarget),
                 profileId: undefined, connectedServices: input.connectedServices,
             }, { directParentCustody: true });
+        }
+        if (parent?.backendTarget && !areExecutionRunBackendTargetsEqual(parent.backendTarget, input.backendTarget)) {
+            throw childSelectionRefusal('execution_run_child_choice_required',
+                'Choose a model and credential route supported by the child Agent.');
         }
         throw childSelectionRefusal('execution_run_parent_selection_unavailable',
             describeSessionSelectionUnavailableV1('the Run', parent?.failureCause),

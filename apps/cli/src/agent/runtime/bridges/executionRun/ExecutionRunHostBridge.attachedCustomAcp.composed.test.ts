@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
     import('@/plugins/projection/registry/builtIn/locators.testkit'));
@@ -8,7 +8,7 @@ vi.mock('node:fs', async importOriginal => {
 });
 
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
-import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -16,6 +16,8 @@ import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messag
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 
 async function enqueuePersonMessage(fixture: AdmittedSessionRunFixture, runId: string, localId: string) {
@@ -35,6 +37,8 @@ function admittedRunActions(fixture: AdmittedSessionRunFixture) {
         cwd: fixture.directory, sessionId: fixture.session.sessionId,
         ...fixture.requesterWorkAttributionV1,
         runtimeAccountId: fixture.requesterWorkAttributionV1.accountId,
+        readRequesterWorkAttributionV1: async () => fixture.requesterWorkAttributionV1,
+        resolveAccountSettings: () => getActiveAccountSettingsSnapshot()?.rawSettings ?? null,
     };
     const actions = createExecutionRunRpcActionExecutor({ manager: bridge, context,
         isExecutionRunsEnabled: () => true,
@@ -44,6 +48,67 @@ function admittedRunActions(fixture: AdmittedSessionRunFixture) {
 }
 
 
+it('offers the selected configured Agent’s default while the Session’s applied model is unavailable', { timeout: 75_000 }, async () => {
+    await withAdmittedSessionRun({
+        directOwner: true,
+        accountSettings: {},
+        parentMetadata: { acpConfiguredBackendV1: { v: 1, backendId: 'current-acp', title: 'Current ACP', updatedAt: 2 } },
+        runtimePluginIds: ['happier.agent.custom-acp'],
+        acpCatalog(directory) {
+            const script = writeAcpTestAgentScript({ dir: directory, fileName: 'handoff-acp.mjs', source: `
+                import { createInterface } from 'node:readline';
+                const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+                for await (const line of createInterface({ input: process.stdin })) {
+                    const { id, method, params } = JSON.parse(line);
+                    if (method === 'initialize') send({ id, result: { protocolVersion: 1, authMethods: [], agentCapabilities: {} } });
+                    else if (method === 'session/new') send({ id, result: { sessionId: 'handoff-thread' } });
+                    else if (method === 'session/prompt') {
+                        send({ method: 'session/update', params: { sessionId: params.sessionId, update: {
+                            sessionUpdate: 'agent_message_chunk',
+                            content: { type: 'text', text: JSON.stringify({ summary: 'The other Agent answered.', deliverables: [] }) },
+                        } } });
+                        send({ id, result: { stopReason: 'end_turn' } });
+                    } else if (id != null) send({ id, result: {} });
+                }
+            ` });
+            return AcpCatalogRecordV1Schema.parse({ v: 1, definitions: ['current-acp', 'previous-acp'].map(id => ({
+                id, name: id, title: id, launch: { kind: 'command', command: process.execPath, args: [script] }, env: {},
+                capabilities: { supportsLoadSession: false, supportsModes: 'unknown', supportsModels: 'unknown',
+                    supportsConfigOptions: 'unknown', promptImageSupport: 'no' }, createdAt: 1, updatedAt: 2,
+            })) });
+        },
+        run: async fixture => {
+            const sessionId = fixture.session.sessionId;
+            const { accountId } = fixture.requesterWorkAttributionV1;
+            const { actions, bridge } = admittedRunActions(fixture);
+            expect(fixture.session.getMetadataSnapshot()?.acpConfiguredBackendV1).toMatchObject({ backendId: 'current-acp' });
+            const actionAutomationPort = createEmptyActionAutomationPort(accountId);
+            onTestFinished(() => actionAutomationPort.dispose());
+            const person = { surface: 'ui', authority: 'account_automation', actionCaller: { kind: 'host' },
+                admittedSessionRunStarter: { sessionId, accountId }, actionAutomationPort,
+                requesterWorkAttributionV1: fixture.requesterWorkAttributionV1, defaultSessionId: sessionId } as const;
+            const start = (backendId: string, childSelection?: 'agentDefault') => actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+                sessionId, intent: 'delegate', backendTarget: { kind: 'configuredAcpBackend', backendId },
+                instructions: 'Hand off this task.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+                runClass: 'bounded', ioMode: 'request_response', ...(childSelection ? { childSelection } : {}),
+            }, person);
+            expect(await start('current-acp')).toMatchObject({
+                ok: false, errorCode: 'execution_run_parent_selection_unavailable', details: { executionRunStart: { runCreation: 'noRunCreated' } },
+            });
+            expect(await start('previous-acp')).toMatchObject({
+                ok: false, errorCode: 'execution_run_child_choice_required', details: {
+                    executionRunStart: { runCreation: 'noRunCreated' },
+                    childChoice: { agentTargetKey: 'agent:happier.agent.custom-acp/custom-acp:definition:previous-acp', parentModelSelection: null, parentRouteCompatibility: 'incompatible' },
+                },
+            });
+            const retried = await start('previous-acp', 'agentDefault');
+            if (!retried.ok) throw new Error(JSON.stringify(retried));
+            const { runId } = ExecutionRunStartResponseSchema.parse(retried.result);
+            await bridge.waitForTerminal(runId);
+            expect(bridge.get(runId)).toMatchObject({ status: 'succeeded', summary: 'The other Agent answered.' });
+        },
+    });
+});
 
 it.each([true, false])('continues a settled side question on the same Custom ACP conversation (loadSession %s)', { timeout: 75_000 }, async loadSession => {
     await withAdmittedSessionRun({
