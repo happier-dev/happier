@@ -481,7 +481,7 @@ export function listWorkflowConditionValueOptions(
       t('workflows.condition.whereItWorks'),
       `${distinctLabel(producer)} · ${formatWorkflowWorkspaceFieldLabel('directory')}`,
       { kind: 'workspace', producer: source, field: 'directory' },
-      UNKNOWN, undefined, producer.mayNotHaveRun,
+      TEXT, undefined, producer.mayNotHaveRun,
     );
     pushWithFacts(
       workspace,
@@ -489,7 +489,7 @@ export function listWorkflowConditionValueOptions(
       t('workflows.condition.whereItWorks'),
       `${distinctLabel(producer)} · ${formatWorkflowWorkspaceFieldLabel('checkoutRootPath')}`,
       { kind: 'workspace', producer: source, field: 'checkoutRootPath' },
-      UNKNOWN, undefined, producer.mayNotHaveRun,
+      TEXT, undefined, producer.mayNotHaveRun,
     );
   }
   return [...inputs, ...events, ...results, ...failure, ...loop, ...workspace, ...unavailable];

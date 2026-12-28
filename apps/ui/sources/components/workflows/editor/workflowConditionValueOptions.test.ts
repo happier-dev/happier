@@ -3,6 +3,7 @@ import type { WorkflowCodeLeafV1, WorkflowStep } from '@happier-dev/protocol/wor
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { workflowConditionWithValue } from '../presentation/workflowConditionRules';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { formatWorkflowValueOptionLabel, listWorkflowConditionValueOptions, resolveWorkflowConditionValueFacts } from './workflowConditionValueOptions';
 
@@ -12,6 +13,20 @@ const step = (id: string): WorkflowStep => ({ kind: 'step', id, name: id,
     document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' } });
 
 describe('workflow prompt reference scope', () => {
+    it('switches numeric comparisons to text rules when selecting either workspace field', () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'workspace-rule', blocks: [step('producer'), step('consumer')] });
+        const options = listWorkflowConditionValueOptions(draft, 'consumer');
+        for (const field of ['directory', 'checkoutRootPath'] as const) {
+            const option = options.find(candidate => candidate.reference.kind === 'workspace' && candidate.reference.field === field);
+            expect(option).toBeDefined();
+            expect(workflowConditionWithValue({
+                kind: 'compare', operator: 'gt', left: { kind: 'literal', value: 1 }, right: { kind: 'literal', value: 0 },
+            }, option!.reference, option!.facts)).toEqual({
+                kind: 'compare', operator: 'eq', left: option!.reference, right: { kind: 'literal', value: '' },
+            });
+        }
+    });
+
     it('types the whole completed Repeat result as a list', () => {
         const draft = createWorkflowEditorDraft({ draftId: 'repeat-values', name: 'Report', blocks: [
             { kind: 'loop', id: 'repeat', name: 'Repeat', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
