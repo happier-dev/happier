@@ -100,6 +100,7 @@ const INVENTORY_OPTIONS_SOURCE_IDS: ReadonlySet<string> = new Set([
   'agents.session_modes.available',
   'execution.backends.enabled',
   'host-input:machine',
+  'host-input:machine:machineId',
   'host-input:workspace',
   'machines.volumes.available',
   'review.engines.available',

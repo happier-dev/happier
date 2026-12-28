@@ -16,7 +16,7 @@ import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { PluginAvailabilityActionHttpPathsV1, type PluginAccountAvailabilityIntentReadResponseV1 } from '@happier-dev/protocol/plugins/availability';
 import { PluginUiHostApiRequestEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { HealthCheckSetupInputV1ProtocolSchema, HealthCheckSetupPreviewResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
@@ -49,7 +49,7 @@ import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machine
 import { configurePluginEventAutomationSetup } from './pluginEventAutomationSetup';
 import { readPluginEventAutomationWatcherFailure } from './pluginEventAutomationObservationBinding';
 import type { PluginContributedActionDispatch } from '@/components/plugins/actions/pluginContributedActionController';
-import { PLUGIN_MANIFEST } from '../../../../../../packages/plugins/machine-services/src/manifest';
+import { PLUGIN_MANIFEST, plugin } from '../../../../../../packages/plugins/machine-services/src/manifest';
 import { HEALTH_CHECK_NOW_ACTION_ID } from '../../../../../../packages/plugins/machine-services/src/actionIds';
 import { renderSurface } from '@happier-dev/plugins-machine-services/happier-plugin-ui/health-setup';
 import { createPluginEventAutomationSetupSurfaceBinding } from './presentPluginEventAutomationSetupSurface';
@@ -548,6 +548,51 @@ function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_h
     };
     return { inputs, projection, event, fresh, source, machineId, pluginId, checkNowAction };
 }
+
+it.each([
+    ['machine-online', 'watched-machine'],
+    ['machine-online', undefined],
+    ['machine-offline', 'watched-machine'],
+    ['machine-offline', undefined],
+] as const)('configures %s on the selected watcher Home (target %s)', async (eventId, machineId) => {
+    const actionId = `${eventId}/setup`;
+    const { inputs, event, fresh, source } = healthSetupFixture('watcher-home', undefined, false, { eventId, actionId });
+    rpc.respond = request => request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ
+        ? { ok: true, inputSchema: event.setupAction.inputSchema } : undefined;
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin });
+    const execute = async (_actionId: string, input: unknown) => {
+        expect(machineId).toBeDefined();
+        expect(input).toEqual({ serverId: source.serverId, machineId });
+        return { kind: 'present', machineId, transitions: { v: 1, revision: 7,
+            offline: { revision: 7, occurredAt: 1000 }, online: null }, occurrences: [] };
+    };
+    let presentForm: (form: SetupForm) => void = () => {};
+    const presented = new Promise<SetupForm>(resolve => { presentForm = resolve; });
+    const setup = configurePluginEventAutomationSetup({ eligibleEvent: event, observationTransport: 'checkpointedPull',
+        filter: null, maximumObservationAgeMs: null, resolveExecutionOrigin: () => fresh,
+        accountLifetime: { scope: { serverId: source.serverId, accountId: 'presence-account' }, isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }) },
+        loadCurrentProjection: async () => inputs, present: ({ form }) => presentForm(form),
+        dispatch: async ({ input }) => ({ ok: true, result: await kit.invokeAction(actionId, input, {
+            surface: 'ui', services: { actions: { execute } },
+        }) }),
+    });
+    const form = await Promise.race([presented, setup.then(() => null)]);
+    try {
+        expect(form).not.toBeNull();
+        if (!form) return;
+        expect(form.getInput()).toEqual({ v: 1, serverId: source.serverId });
+        expect(form.getFields()).toEqual(expect.arrayContaining([
+            expect.objectContaining({ path: 'serverId', required: true }),
+            expect.objectContaining({ path: 'machineId', widget: 'select', inputType: { hostType: 'machine', field: 'machineId' } }),
+        ]));
+        if (machineId !== undefined) form.replaceInput({ ...form.getInput(), machineId });
+        expect(await form.submit()).toMatchObject({ kind: 'settled', outcome: { ok: true } });
+        expect(await setup).toMatchObject({ kind: 'configured', trigger: { sourceConfig: {
+            v: 1, serverId: source.serverId, ...(machineId ? { machineId } : {}), afterRevision: machineId ? 7 : 0,
+        } } });
+    } finally { form?.cancel(); await setup; await kit.dispose(); }
+});
 
 it('enrolls a placed Machine online source when the person saves the sentence', async () => {
     const { RoundButton } = await import('@/components/ui/buttons/RoundButton');

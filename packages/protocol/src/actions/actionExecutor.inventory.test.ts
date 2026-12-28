@@ -611,6 +611,22 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect(options[0]).toEqual({ value: { serverId: 'home', machineId: 'm-1' }, label: 'Machine 1', description: 'Online' });
     expect(options.at(-1)).toEqual({ value: { serverId: 'home', machineId: 'm-0' }, label: 'Machine 0', description: 'Offline' });
   });
+  it('offers exact online and offline Machine ids from the selected Home for a scalar Machine input', async () => {
+    const executor = createActionExecutor({ ...createDeps(), machinesList: async ({ serverId }) => ({
+      items: [
+        { serverId, machineId: `${serverId}-away`, label: 'Laptop', presence: 'offline' },
+        { serverId, machineId: `${serverId}-online`, label: 'Build box', presence: 'online' },
+      ],
+    }) });
+    const result = await executor.execute('action.options.resolve', {
+      optionsSourceId: inputTypeOptionsSourceId({ hostType: 'machine', field: 'machineId' }),
+      draftInput: { serverId: 'other-home' },
+    }, { surface: 'ui', authority: 'present_user', serverId: 'watcher-home' });
+    expect(result).toMatchObject({ ok: true, result: { options: [
+      { value: 'watcher-home-online', label: 'Build box', description: 'Online' },
+      { value: 'watcher-home-away', label: 'Laptop', description: 'Offline' },
+    ] } });
+  });
   it('offers a Machine picker its named, current Machines with the ones that can answer now first', async () => {
     const machinesList = vi.fn(async () => ({ items: [
       { serverId: 'home', machineId: 'old', label: 'Build box · 3ca2', presence: 'online', replacedByMachineId: 'new' },

@@ -658,7 +658,8 @@ export async function resolveInputOptions(params: Readonly<{
     return { ok: true, result: options };
   }
 
-  if (optionsSourceId === 'host-input:machine' || optionsSourceId === DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1) {
+  const machineIdOptions = optionsSourceId === inputTypeOptionsSourceId({ hostType: 'machine', field: 'machineId' });
+  if (optionsSourceId === 'host-input:machine' || machineIdOptions || optionsSourceId === DEPLOYMENT_TARGET_MACHINES_OPTIONS_SOURCE_ID_V1) {
     const selectedServerId = readNonEmptyString(ctx.serverId);
     if (!selectedServerId) return { ok: false, errorCode: 'server_not_selected', error: 'server_not_selected' };
     if (!deps.machinesList) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:machines.list' };
@@ -678,7 +679,7 @@ export async function resolveInputOptions(params: Readonly<{
         });
         return installed.success ? { value: [installed.data], label } : null;
       }
-      return { value: target.data, label };
+      return { value: machineIdOptions ? target.data.machineId : target.data, label };
     });
     if (!options) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
     return { ok: true, result: options };
