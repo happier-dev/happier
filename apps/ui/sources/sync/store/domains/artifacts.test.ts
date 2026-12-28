@@ -566,6 +566,19 @@ describe('createArtifactsDomain', () => {
         expect(notify).not.toHaveBeenCalled();
     });
 
+    it('keeps who saved a Team body with the body it retains', () => {
+        const store = createHarness();
+        const opened: DecryptedArtifact = { ...artifact(1), storageMode: 'plain', access: 'edit',
+            owner: { kind: 'team', teamId: 'team' }, bodyVersion: 2, body: 'Already opened content',
+            bodySavedBy: { kind: 'person', accountId: 'member' } };
+        store.getState().applyArtifacts([opened]);
+
+        const { bodySavedBy: _bodySavedBy, ...headerOnly } = structuredClone(opened);
+        store.getState().applyArtifacts([{ ...headerOnly, body: undefined }]);
+
+        expect(store.getState().artifacts[opened.id]).toMatchObject({ body: opened.body, bodySavedBy: opened.bodySavedBy });
+    });
+
     it('retains demanded provenance without a body only while exact revision and custody remain unchanged', () => {
         const store = createHarness();
         const provenance = { savedBy: { kind: 'person' as const, accountId: 'owner' } };
