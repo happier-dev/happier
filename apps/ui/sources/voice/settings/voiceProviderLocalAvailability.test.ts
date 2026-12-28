@@ -24,7 +24,7 @@ beforeEach(() => {
 });
 
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
-import { DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR } from '@happier-dev/protocol/daemon/voiceInference';
+import { DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR, DaemonVoiceInferenceModelStatusSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import type {
     DaemonVoiceInferenceModelStatus} from '@happier-dev/protocol/daemon/voiceInference';
 import type {
@@ -145,7 +145,55 @@ function modelStatus(
     };
 }
 
+// Captured from getModelsStatus after the daemon reconciled the predecessor's
+// checkpoint in voiceInferenceWorker.lifecycle.test.ts.
+const interruptedInstall = DaemonVoiceInferenceModelStatusSchema.parse(
+    {
+        "packId": "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17",
+        "pluginIdentity": null,
+        "kind": "stt_sherpa",
+        "task": "automatic-speech-recognition",
+        "model": "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17",
+        "version": "catalog-fixture",
+        "executionSupport": [
+            "daemon"
+        ],
+        "runtimeFamily": "sherpa_zipformer_streaming",
+        "runtimeSupported": true,
+        "installState": "error",
+        "progress": {
+            "phase": "error",
+            "progress": 1,
+            "bytesDownloaded": null,
+            "totalBytes": null,
+            "message": "inference_install_interrupted"
+        },
+        "lastError": "inference_install_interrupted",
+        "updatedAtMs": 1798476367176,
+        "runtimeState": "cold",
+        "inUse": false,
+        "licenseReview": null
+    },
+);
+
 describe('resolveVoiceProviderLocalAvailability', () => {
+    it.each([
+        { label: 'interrupted download', status: interruptedInstall, readiness: 'missing', rowState: 'error', retry: true },
+        { label: 'failed verification', status: { ...interruptedInstall, lastError: 'model_pack_sha256_mismatch' },
+            readiness: 'missing', rowState: 'error', retry: true },
+        { label: 'unsupported runtime', status: { ...interruptedInstall, runtimeSupported: false },
+            readiness: 'incompatible', rowState: 'unsupported', retry: false },
+    ])('agrees with the model picker after $label', ({ status, readiness, rowState, retry }) => {
+        const { packId } = status;
+        const availability = resolveVoiceDaemonModelKindAvailabilityFromCatalogState({
+            statuses: [status], loading: false, errorCode: null, kind: 'stt_sherpa', selectedPackId: packId,
+        });
+        expect(buildModelCatalogRows({ statuses: [status], selectedSttPackId: packId, selectedTtsPackId: null }).stt)
+            .toContainEqual(expect.objectContaining({ packId, state: rowState, canInstall: retry }));
+        expect(availability.runtimeState).toBe(retry ? 'available' : 'unavailable');
+        expect(projectVoiceDaemonModelReadinessFact(availability)).toBe(readiness);
+    });
+
     it('offers installation again when a compatible speech pack download was stopped', () => {
         const status = modelStatus('tts_sherpa', {
             installState: 'error',
@@ -641,7 +689,7 @@ describe('resolveVoiceProviderLocalAvailability', () => {
         });
     });
 
-    it('derives missing, installing, and error daemon model availability from selected catalog rows', () => {
+    it('derives missing and installing availability from selected catalog rows, including a failed install without a reason', () => {
         const missing = resolveVoiceDaemonModelAvailabilityFromCatalogState({
             loading: false,
             errorCode: null,
@@ -677,7 +725,7 @@ describe('resolveVoiceProviderLocalAvailability', () => {
         expect(missing.runtimeState).toBe('available');
         expect(installing.modelState).toBe('installing');
         expect(installing.runtimeState).toBe('available');
-        expect(errored.modelState).toBe('error');
+        expect(errored.modelState).toBe('missing');
         expect(errored.runtimeState).toBe('available');
     });
 

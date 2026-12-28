@@ -6,10 +6,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { getDefaultModelPackId, resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { resolveMachineRpcRelayFallbackDecision, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
-import {
-    DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR,
-    type DaemonVoiceInferenceModelStatus,
-} from '@happier-dev/protocol/daemon/voiceInference';
+import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
 import type {
     FeaturesResponse} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type {
@@ -272,18 +269,17 @@ function resolveSelectedCatalogPackId(kind: ModelPackKind, selectedPackId: strin
     return getDefaultModelPackId(kind);
 }
 
-function resolveModelStateForStatus(status: DaemonVoiceInferenceModelStatus | null): VoiceDaemonModelAvailability {
-    if (!status) return 'unknown';
-    if (status.installState === 'not_installed') {
-        return 'missing';
+function resolveModelStateForStatus(
+    status: DaemonVoiceInferenceModelStatus,
+    runtimeSupported: boolean,
+): VoiceDaemonModelAvailability {
+    switch (status.installState) {
+        case 'not_installed': return 'missing';
+        case 'installing': return 'installing';
+        // Failed attempts are retryable on supported runtimes, as in the catalog.
+        case 'error': return runtimeSupported ? 'missing' : 'error';
+        case 'installed': return 'ready';
     }
-    if (status.installState === 'installing') {
-        return 'installing';
-    }
-    if (status.installState === 'error') {
-        return status.lastError === DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR ? 'missing' : 'error';
-    }
-    return 'ready';
 }
 
 export function resolveVoiceDaemonModelKindAvailabilityFromCatalogState(input: Readonly<{
@@ -310,12 +306,10 @@ export function resolveVoiceDaemonModelKindAvailabilityFromCatalogState(input: R
 
     const status = input.statuses.find((candidate) => candidate.packId === selectedPackId) ?? null;
     if (!status) return { modelState: 'unknown', runtimeState: 'unknown' };
-    const modelState = resolveModelStateForStatus(status);
+    const runtimeSupported = isDaemonVoiceModelRuntimeSupported(status);
     return {
-        modelState,
-        runtimeState: !isDaemonVoiceModelRuntimeSupported(status)
-            ? 'unavailable'
-            : 'available',
+        modelState: resolveModelStateForStatus(status, runtimeSupported),
+        runtimeState: runtimeSupported ? 'available' : 'unavailable',
     };
 }
 

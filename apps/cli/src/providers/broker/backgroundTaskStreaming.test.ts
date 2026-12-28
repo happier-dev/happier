@@ -7,6 +7,12 @@ import { createStreamingSpeechTextChunker } from '@happier-dev/protocol/voice/sp
 import { parseProviderCatalogResponse } from '@happier-dev/protocol/providers/catalog/response';
 import { projectProviderCatalogProbeModelDescriptorV1 } from '@happier-dev/protocol/providers/catalog/merge';
 
+import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
+import { VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
+import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
+
+import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
+import { createBackgroundTaskRuntime } from '@/agent/runtime/bridges/executionRun/runtime/backgroundTaskRuntime';
 import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { bindBackgroundTaskBrokerRequest, bindBackgroundTaskGeneration, bindBackgroundTaskStreamingGeneration, bindManagedBackgroundTaskBrokerRequest } from './backgroundTaskRequest';
@@ -136,6 +142,110 @@ describe('Broker streaming generation', () => {
             }
         });
     });
+
+    it.each(['invalid last', 'invalid first', 'invalid alone', 'valid batch', 'stop during repair'] as const)(
+        'handles a direct Voice batch through the manager and broker (%s)', async scenario => {
+            const send = { t: 'sendSessionMessage', args: { message: 'Please continue.' } };
+            const list = { t: 'listSessions', args: { limit: 2 } };
+            const malformed = { t: list.t, args: { limit: 'not-a-number' } };
+            const sendCall = { id: 'initial-send', action: send };
+            const invalidCall = { id: 'invalid-list', action: malformed };
+            const calls = scenario === 'invalid alone' ? [invalidCall]
+                : scenario === 'invalid first' ? [invalidCall, sendCall]
+                  : scenario === 'valid batch' ? [sendCall, { id: 'initial-list', action: list }]
+                    : [sendCall, invalidCall];
+            const toolResponse = (batch: typeof calls) => [
+                chat({ tool_calls: batch.map(({ id, action }, index) => ({
+                    index, id, type: 'function', function: { name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action) },
+                })) }),
+                chat({}, 'tool_calls'),
+                '[DONE]' as const,
+            ].map(sse).join('');
+            const repairRequested = createDeferred<void>();
+            const releaseRepair = createDeferred<void>();
+            const requests: { messages: { role: string; tool_call_id?: string; content: string }[] }[] = [];
+            await withUpstream(async (req, res) => {
+                const bytes: Buffer[] = [];
+                for await (const chunk of req) bytes.push(chunk);
+                requests.push(JSON.parse(Buffer.concat(bytes).toString()));
+                res.writeHead(200, { 'content-type': 'text/event-stream' });
+                if (requests.length === 1) {
+                    res.end(toolResponse(calls));
+                } else if (requests.length === 2 && scenario !== 'valid batch') {
+                    repairRequested.resolve();
+                    if (scenario === 'stop during repair') await releaseRepair.promise;
+                    res.end(toolResponse([{ id: 'repaired', action: scenario === 'invalid alone' ? list : send }]));
+                } else {
+                    res.end(sse(chat({ content: 'Done.', }, 'stop')) + sse('[DONE]'));
+                }
+            }, async endpointUrl => {
+                const direct = bindDirectVoiceTurn(tools => bindBackgroundTaskStreamingGeneration({
+                    route: readProviderBrokerGenerationRouteV1('openai-chat')!,
+                    modelId: 'selected-model',
+                    request: bindBackgroundTaskBrokerRequest({
+                        endpointUrl, credentialHeader: 'authorization', credentialValue: 'Bearer fixture',
+                    }),
+                    tools,
+                }));
+                const manager = new VoiceAgentManager({
+                    createRuntime: () => createBackgroundTaskRuntime('direct-voice', async () => {
+                        throw new Error('Expected the direct Voice stream');
+                    }, direct),
+                });
+                const readResults = (requestIndex: number) => requests[requestIndex]?.messages
+                    .filter(message => message.role === 'tool').slice(-calls.length)
+                    .map(message => ({ id: message.tool_call_id, output: JSON.parse(message.content) }));
+                const expectRefusal = () => {
+                    expect(readResults(1)).toEqual(calls.map(({ id }) => ({
+                        id,
+                        output: id === invalidCall.id
+                            ? expect.objectContaining({ ok: false, errorCode: 'invalid_parameters',
+                                details: { issues: [expect.objectContaining({ path: ['limit'] })] } })
+                            : expect.objectContaining({ ok: false, error: expect.stringMatching(/another call.*invalid/i) }),
+                    })));
+                };
+                try {
+                    const { voiceAgentId } = await manager.start({
+                        backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID },
+                        chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
+                        idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
+                    });
+                    const answer = manager.sendTurn({ voiceAgentId, userText: 'Continue the work.' });
+                    if (scenario === 'stop during repair') {
+                        const first = await Promise.race([
+                            repairRequested.promise.then(() => 'repair requested'),
+                            answer.then(() => 'action emitted'),
+                        ]);
+                        expect(first).toBe('repair requested');
+                        expectRefusal();
+                        const cancelled = expect(answer).rejects.toBeDefined();
+                        await manager.stop({ voiceAgentId });
+                        releaseRepair.resolve();
+                        await cancelled;
+                        return;
+                    }
+
+                    const expected = scenario === 'valid batch' ? [send, list]
+                        : [scenario === 'invalid alone' ? list : send];
+                    const { actions } = await answer;
+                    expect(actions).toEqual(expected);
+                    if (scenario !== 'valid batch') expectRefusal();
+                    else expect(requests).toHaveLength(1);
+                    const clientResults = expected.map(action => ({ ...action, result: { ok: true, action: action.t } }));
+                    await expect(manager.sendTurn({ voiceAgentId, userText: formatVoiceToolResultsFollowUp({
+                        toolResults: actions?.map((action, index) => ({ ...action, result: clientResults[index].result })) ?? [],
+                    }) })).resolves.toEqual({ assistantText: 'Done.' });
+                    const lastResults = requests.at(-1)?.messages.filter(message => message.role === 'tool').slice(-expected.length);
+                    const resultIds = scenario === 'valid batch' ? ['initial-send', 'initial-list'] : ['repaired'];
+                    expect(lastResults?.map(message => [message.tool_call_id, JSON.parse(message.content)]))
+                        .toEqual(clientResults.map(({ result }, index) => [resultIds[index], result]));
+                } finally {
+                    releaseRepair.resolve();
+                    await manager.dispose();
+                }
+            });
+        },
+    );
 
     it('sends fresh pictures only for a probed picture model across the attached Runner relay', async () => {
         const bodies: unknown[] = [];

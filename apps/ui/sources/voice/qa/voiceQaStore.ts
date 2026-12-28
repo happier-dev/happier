@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -61,71 +62,57 @@ function appendEntry(state: VoiceQaState, entry: VoiceQaEntry): VoiceQaState {
   };
 }
 
-export const useVoiceQaStore = create<VoiceQaState>((set) => ({
-  provider: null,
-  sessionId: null,
-  targetSessionAddress: null,
-  runtimeSessionId: null,
-  status: 'idle',
-  entries: [],
-  begin: (provider, sessionId, options) =>
-    set((state) => ({
-      ...state,
-      provider,
-      sessionId: sessionId.trim(),
-      targetSessionAddress: normalizeSessionAddress(options?.targetSessionAddress?.serverId, options?.targetSessionAddress?.sessionId),
-      runtimeSessionId: normalizeText(options?.runtimeSessionId) || null,
-      status: 'starting',
-    })),
-  setStatus: (status) =>
-    set((state) => ({
-      ...state,
-      status,
-    })),
-  setResolvedSessions: ({ targetSessionAddress, runtimeSessionId }) =>
-    set((state) => ({
-      ...state,
-      targetSessionAddress: normalizeSessionAddress(targetSessionAddress?.serverId, targetSessionAddress?.sessionId),
-      runtimeSessionId: normalizeText(runtimeSessionId) || null,
-    })),
-  clear: () =>
-    set((state) => ({
-      ...state,
-      entries: [],
-    })),
-  appendSystem: (text) =>
-    set((state) => {
-      const normalized = normalizeText(text);
-      if (!normalized) return state;
-      return appendEntry(state, createEntry('system', normalized));
-    }),
-  appendUser: (text) =>
-    set((state) => {
-      const normalized = normalizeText(text);
-      if (!normalized) return state;
-      return appendEntry(state, createEntry('user', normalized));
-    }),
-  appendAssistant: (text) =>
-    set((state) => {
-      const normalized = normalizeText(text);
-      if (!normalized) return state;
-      return appendEntry(state, createEntry('assistant', normalized));
-    }),
-  appendError: (text) =>
-    set((state) => {
-      const normalized = normalizeText(text);
-      if (!normalized) return state;
-      return appendEntry(state, createEntry('error', normalized));
-    }),
-}));
+function resetVoiceQaStore(): void {
+  useVoiceQaStore.setState(useVoiceQaStore.getInitialState());
+}
 
-export function resetVoiceQaStoreForTests(): void {
-  useVoiceQaStore.setState({
+export const useVoiceQaStore = create<VoiceQaState>((set) => {
+  const append = (kind: VoiceQaEntryKind, text: string) => {
+    const normalized = normalizeText(text);
+    if (!normalized) return;
+    captureActiveServerAccountScopeLifetime()?.onRetire(resetVoiceQaStore);
+    set(state => appendEntry(state, createEntry(kind, normalized)));
+  };
+
+  return {
     provider: null,
     sessionId: null,
     targetSessionAddress: null,
     runtimeSessionId: null,
     status: 'idle',
     entries: [],
-  });
-}
+    begin: (provider, sessionId, options) => {
+      captureActiveServerAccountScopeLifetime()?.onRetire(resetVoiceQaStore);
+      set((state) => ({
+        ...state,
+        provider,
+        sessionId: sessionId.trim(),
+        targetSessionAddress: normalizeSessionAddress(options?.targetSessionAddress?.serverId, options?.targetSessionAddress?.sessionId),
+        runtimeSessionId: normalizeText(options?.runtimeSessionId) || null,
+        status: 'starting',
+      }));
+    },
+    setStatus: (status) =>
+      set((state) => ({
+        ...state,
+        status,
+      })),
+    setResolvedSessions: ({ targetSessionAddress, runtimeSessionId }) =>
+      set((state) => ({
+        ...state,
+        targetSessionAddress: normalizeSessionAddress(targetSessionAddress?.serverId, targetSessionAddress?.sessionId),
+        runtimeSessionId: normalizeText(runtimeSessionId) || null,
+      })),
+    clear: () =>
+      set((state) => ({
+        ...state,
+        entries: [],
+      })),
+    appendSystem: text => append('system', text),
+    appendUser: text => append('user', text),
+    appendAssistant: text => append('assistant', text),
+    appendError: text => append('error', text),
+  };
+});
+
+export { resetVoiceQaStore as resetVoiceQaStoreForTests };
