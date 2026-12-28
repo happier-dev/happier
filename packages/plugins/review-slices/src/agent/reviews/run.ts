@@ -5,13 +5,13 @@ import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/e
 import type { FileSystemService } from '@happier-dev/plugin-sdk/fs';
 import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
 import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
-import { readSliceFinding, readSliceReviewCheckpoint, readSliceRun, readSliceSelection, readSlicePaths,
+import { readSliceFinding, readSliceLastAttempt, readSliceReviewCheckpoint, readSliceRun, readSliceSelection, readSlicePaths,
   wasOpenFindingSavedInReview, type SliceFindingEvidence } from './state.js';
 
 export type ClawpatchReviewResult = Readonly<{
   status: 'completed' | 'partial' | 'failed';
   nativeRunId: string | null;
-  coverage?: Readonly<{ reviewed: number; mapped: number; failed?: number }>;
+  coverage?: Readonly<{ reviewed: number; mapped: number; failed?: number; limited?: true }>;
   recoveredCount?: number;
   findings: readonly ReviewFinding[];
   findingEvidence: readonly SliceFindingEvidence[];
@@ -31,6 +31,7 @@ export type RunClawpatchReviewInput = Readonly<{
   changedSince?: string;
   includeDirty?: boolean;
   excludeFolders?: readonly string[];
+  limit?: number;
   mode?: 'default' | 'deslopify';
   provider?: string;
   model?: string;
@@ -206,17 +207,19 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
         || typeof mappedRepository.features !== 'number' || !Number.isSafeInteger(mappedRepository.features)
         || mappedRepository.features < 0) throw new Error('Invalid native clawpatch mapped feature count');
     const mappedCount = mappedRepository.features;
+    let mappedFeatures: ReturnType<typeof readFeatures> | undefined;
+    const readMappedFeatures = () => mappedFeatures ??= readFeatures();
     const scopeArgs = [
       ...(input.folder ? ['--project', input.folder] : []),
       ...(input.changedSince ? ['--since', input.changedSince, ...(input.includeDirty ? ['--include-dirty'] : [])] : []),
     ];
     let featureIds = input.featureIds;
-    const features = excluded.length ? (await readFeatures()).map(readSliceSelection) : undefined;
+    const features = excluded.length || scoped && input.limit !== undefined ? (await readMappedFeatures()).map(readSliceSelection) : undefined;
     const skipped = new Set(features?.filter(feature => feature.status === 'skipped').map(feature => feature.featureId));
-    if (scoped && features && mappedCount > 0) {
+    if (scoped && (features || input.limit !== undefined) && mappedCount > 0) {
       // Changed-since selection includes skipped records. Keep native scope and
       // sort order, intersected with the current mapping.
-      const nativeSelection = await invoke(['review', '--dry-run', '--limit', String(features.length), ...scopeArgs, ...providerArgs]);
+      const nativeSelection = await invoke(['review', '--dry-run', '--limit', String(features?.length ?? mappedCount), ...scopeArgs, ...providerArgs]);
       requireSuccess(nativeSelection);
       featureIds = readDryRunFeatureIds(decode(nativeSelection));
     }
@@ -229,7 +232,7 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     if (defaultHunt || input.reviewAll && featureIds === undefined) {
       let dirtyPaths: Promise<readonly string[] | null> | undefined;
       const changesByCommit = new Map<string, Promise<ReadonlySet<string> | null>>();
-      const activeFeatures = (await readFeatures()).map(native => ({ native, ...readSliceSelection(native) }))
+      const activeFeatures = (await readMappedFeatures()).map(native => ({ native, ...readSliceSelection(native) }))
         .filter(feature => feature.status !== 'skipped');
       const selected = await Promise.all(activeFeatures.map(async ({ native, featureId, status }) => {
         if (input.reviewAll || status === 'pending' || status === 'error') return featureId;
@@ -261,9 +264,24 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
       };
     }
     // Without an explicit limit the native selector takes just one eligible slice.
+    const eligibleCount = featureIds ? new Set(featureIds).size : mappedCount;
+    const limited = input.limit !== undefined && eligibleCount > input.limit;
+    if (limited && featureIds) {
+      // Preserve the selector's order for ties. Native records failed attempts
+      // as well as successful reviews in the same history.
+      const eligible = new Set(featureIds);
+      const lastAttempt = new Map((await readMappedFeatures()).flatMap(feature => {
+        const { featureId } = readSliceSelection(feature);
+        return eligible.has(featureId) ? [[featureId, readSliceLastAttempt(feature)] as const] : [];
+      }));
+      const lastAttemptFor = (id: string) => lastAttempt.get(id) ?? Number.NEGATIVE_INFINITY;
+      featureIds = [...featureIds].sort((a, b) => lastAttemptFor(a) - lastAttemptFor(b));
+    }
     const selectionPath = join(selection.path, 'slices.txt');
     if (featureIds) await writeFile(selectionPath, featureIds.join('\n') + '\n');
-    const selectionArgs = featureIds ? ['--feature-list', selectionPath] : ['--limit', String(mappedCount)];
+    const selectionArgs = featureIds
+      ? ['--feature-list', selectionPath, ...(limited ? ['--limit', String(input.limit)] : [])]
+      : ['--limit', String(mappedCount)];
     const promptPath = join(selection.path, 'instructions.txt');
     if (input.instructions) await writeFile(promptPath, input.instructions);
     const result = await invoke(['review', ...selectionArgs,
@@ -294,7 +312,8 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     return { status: run.status === 'failed' && failed > 0 && reviewed > 0 ? 'partial'
       : !succeeded(result) || run.status !== 'completed' ? 'failed'
         : errors.length || scoped || reviewed < mappedCount ? 'partial' : 'completed',
-      ...(defaultHunt || failed > 0 ? { coverage: { reviewed, mapped: mappedCount, ...(failed ? { failed } : {}) } } : {}),
+      ...(defaultHunt || failed > 0 || limited ? { coverage: { reviewed, mapped: limited ? eligibleCount : mappedCount,
+        ...(failed ? { failed } : {}), ...(limited ? { limited: true } : {}) } } : {}),
       ...(defaultHunt ? { recoveredCount: mapped.filter(item => item.evidence.runId !== runId).length } : {}),
       nativeRunId: runId, findings: mapped.map(item => item.finding), findingEvidence: mapped.map(item => item.evidence), errors };
   } finally {

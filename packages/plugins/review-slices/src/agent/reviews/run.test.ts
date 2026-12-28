@@ -82,6 +82,48 @@ describe('native clawpatch review', () => {
     expect(f.selected()).toEqual(['slice-b']);
     expect(f.configs.at(-1)).toMatchObject({ exclude: ['dist/**', 'packages/*/fixtures/**', 'src/*/**'] });
   });
+  it('measures a capped diff against its own eligible slices', async () => {
+    const f = await fixture('success', undefined, false, ['slice-a', 'slice-b', 'untouched']);
+    await writeFile(join(f.directory, 'slice-a.ts'), 'export const value = 2;');
+    await writeFile(join(f.directory, 'slice-b.ts'), 'export const value = 2;');
+    const result = await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      changedSince: 'HEAD', includeDirty: true, limit: 1, signal: f.controller.signal });
+    expect(result).toMatchObject({ status: 'partial', coverage: { reviewed: 1, mapped: 2, limited: true } });
+    expect(result.findings).toHaveLength(1);
+  });
+  it('does not spend the limit on a slice whose files are gone', async () => {
+    const f = await fixture('success', undefined, false, ['slice-a', 'slice-b']);
+    await f.run();
+    await unlink(join(f.directory, 'slice-a.ts'));
+    f.unmapped.add('slice-a');
+    await writeFile(join(f.directory, 'slice-b.ts'), 'export const value = 2;');
+    const result = await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      changedSince: 'HEAD', includeDirty: true, limit: 1, signal: f.controller.signal });
+    expect(f.selected()).toEqual(['slice-b']);
+    // Everything that still exists was reviewed, so nothing is called left.
+    expect(result.coverage).toBeUndefined();
+  });
+  it.each([{ selection: undefined }, { selection: 'HEAD' }, { selection: ['slice-a', 'slice-b'] }] as const)(
+    'rotates capped Hunts across dirty slices (selection $selection)', async ({ selection }) => {
+      const f = await fixture();
+      await writeFile(join(f.directory, 'slice-a.ts'), 'export const value = 2;');
+      await writeFile(join(f.directory, 'slice-b.ts'), 'export const value = 3;');
+      const run = () => runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+        ...(typeof selection === 'string' ? { changedSince: selection, includeDirty: true } : { featureIds: selection }),
+        limit: 1, signal: f.controller.signal });
+      expect((await run()).findings.map(finding => finding.title)).toEqual(['Defect one']);
+      expect((await run()).findings.map(finding => finding.title)).toEqual(['Defect two']);
+      expect((await run()).findings.map(finding => finding.title)).toEqual(['Defect one']);
+    });
+  it('moves past a failed attempt when a Hunt is capped', async () => {
+    const f = await fixture('all-failed');
+    const run = () => runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      limit: 1, signal: f.controller.signal });
+    await run();
+    expect(f.selected()).toEqual(['slice-a']);
+    await run();
+    expect(f.selected()).toEqual(['slice-b']);
+  });
   it('joins changed, pending and failed slices in one native review', async () => {
     const slices = ['slice-a', 'slice-b', 'open', 'unchanged', 'deleted', 'unknown', 'missing', 'pending', 'failed', 'untracked'];
     const f = await fixture('success', undefined, false, slices);
@@ -118,10 +160,12 @@ describe('native clawpatch review', () => {
   });
   it('explains partial and empty default Hunts in the Review overview', async () => {
     const f = await fixture();
-    const run = async (featureIds?: string[]) => {
+    const run = async (featureIds?: string[], limit?: number) => {
       const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId: 'host-run', cwd: f.directory,
         profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
-        input: { text: 'Review', structuredInput: { scope: 'repository', engines: featureIds ? { clawpatch: { featureIds } } : {}, scmReviewScope: {
+        input: { text: 'Review', structuredInput: { scope: 'repository', engines: { clawpatch: {
+          ...(featureIds && { featureIds }), ...(limit !== undefined && { limit }),
+        } }, scmReviewScope: {
           scope: 'repository', status: 'supported', worktreeRoot: f.directory,
         } } },
       }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
@@ -134,7 +178,9 @@ describe('native clawpatch review', () => {
         return ReviewFindingsV2Schema.parse(JSON.parse(output.join('')));
       } finally { await runtime.dispose(); }
     };
-    await run(['slice-a']);
+    const capped = await run(undefined, 1);
+    expect(capped.findings).toHaveLength(1);
+    expect(capped.overviewMarkdown).toBe('Reviewed 1 of 2 slices selected for this Hunt. 1 is left.');
     expect((await run()).overviewMarkdown).toMatch(/Reviewed 1 of 2 slices\./u);
     expect((await run()).overviewMarkdown).toMatch(/^Nothing new to review: /u);
   });

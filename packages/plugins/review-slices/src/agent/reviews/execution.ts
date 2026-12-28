@@ -19,7 +19,7 @@ const CLAWPATCH_RUNNERS = [
 export const CLAWPATCH_RUNNER_AGENTS = CLAWPATCH_RUNNERS.map(runner => runner.declaration);
 const runnerNames = new Map(CLAWPATCH_RUNNERS.map(runner => [buildAgentTargetKeyV2(runner.declaration.agentTarget), runner.nativeName]));
 
-export type ClawpatchReviewOptions = Pick<RunClawpatchReviewInput, 'provider' | 'model' | 'featureIds' | 'reviewAll' | 'jobs' | 'folder' | 'changedSince' | 'mode' | 'includeDirty' | 'excludeFolders'>;
+export type ClawpatchReviewOptions = Pick<RunClawpatchReviewInput, 'provider' | 'model' | 'featureIds' | 'reviewAll' | 'jobs' | 'folder' | 'changedSince' | 'mode' | 'includeDirty' | 'excludeFolders' | 'limit'>;
 
 function isJsonArray(value: JsonValue): value is readonly JsonValue[] {
   return Array.isArray(value);
@@ -99,7 +99,10 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
           const failureCoverage = coverage?.failed
             ? `${coverage.failed.toLocaleString()} / ${(coverage.reviewed + coverage.failed).toLocaleString()}`
             : undefined;
-          const overview = failureCoverage ? 'Native clawpatch repository review.' : coverage?.reviewed === 0
+          const remaining = coverage ? coverage.mapped - coverage.reviewed : 0;
+          const overview = coverage?.limited
+            ? `Reviewed ${coverage.reviewed} of ${coverage.mapped} slices selected for this Hunt. ${remaining} ${remaining === 1 ? 'is' : 'are'} left.`
+            : failureCoverage ? 'Native clawpatch repository review.' : coverage?.reviewed === 0
             ? `Nothing new to review: ${coverage.mapped === 0 ? 'no slices were mapped.' : `none of the ${coverage.mapped} slices changed since they were last reviewed.`}`
             : coverage && coverage.reviewed < coverage.mapped
               ? `Reviewed ${coverage.reviewed} of ${coverage.mapped} slices. The others have not changed since they were last reviewed.`

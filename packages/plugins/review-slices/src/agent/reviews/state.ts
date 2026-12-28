@@ -46,6 +46,11 @@ export function readSlicePaths(value: unknown): readonly string[] {
     array(native[key] ?? []).map(ref => text(record(ref).path)));
 }
 
+export function readSliceLastAttempt(value: unknown): number {
+  const latest = array(versioned(value).analysisHistory).at(-1);
+  return latest ? Date.parse(text(record(latest).createdAt)) : Number.NEGATIVE_INFINITY;
+}
+
 export function readSliceReviewCheckpoint(value: unknown, expectedId: string) {
   const native = versioned(value);
   if (native.featureId !== expectedId) throw new Error('Native slice identity mismatch');

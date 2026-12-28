@@ -49,6 +49,11 @@ paths, one per line. Folder patterns can use wildcards, such as `packages/*/fixt
 and exclude all files below each match. Leave the list blank to use clawpatch’s usual exclusions.
 **Parallel slices** overrides how many slices
 clawpatch reviews at once. If you leave it blank, clawpatch chooses the number.
+Set **First N slices** to review at most that many eligible slices. Leave it
+blank to review all eligible slices. When the limit cuts the selection short,
+clawpatch starts with slices it has never attempted, then takes the oldest
+attempts first. The Review overview shows how many selected slices it reviewed
+and how many are left.
 The tool does not report review cost.
 
 A Hunt with clawpatch does not work yet on a computer that runs sessions as a
