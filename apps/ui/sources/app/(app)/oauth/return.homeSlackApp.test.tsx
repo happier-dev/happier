@@ -80,13 +80,15 @@ it.each([
   ['discord', '/channels?machineId=computer'],
   ['github', '/settings/plugins/webhooks'],
 ])('returns an approved %s app through the Home that asked even when another Home is focused', async (provider, returnTo) => {
-  const homeA = homeProfileForTests('home-return-a', 'https://home-return-a.test', { serverIdentityId: 'srv_home_return_a' });
-  const homeB = homeProfileForTests('home-return-b', 'https://home-return-b.test', { serverIdentityId: 'srv_home_return_b' });
+  const homeAIdentity = 'srv_home_return_a';
+  const homeBIdentity = 'srv_home_return_b';
+  const homeA = homeProfileForTests('home-return-a', 'https://home-return-a.test', { serverIdentityId: homeAIdentity });
+  const homeB = homeProfileForTests('home-return-b', 'https://home-return-b.test', { serverIdentityId: homeBIdentity });
   await seedPersistedHomeProfilesForTests({ profiles: [homeA, homeB], activeServerId: homeB.id, browserStorage: browser.storage });
   await setActiveServerId(homeB.id, { scope: 'device' });
-  expect(getActiveServerId()).toBe(homeB.serverIdentityId);
-  const requester = { serverId: homeA.serverIdentityId, accountId: 'account-a' };
-  const otherAccount = { serverId: homeB.serverIdentityId, accountId: 'account-b' };
+  expect(getActiveServerId()).toBe(homeBIdentity);
+  const requester = { serverId: homeAIdentity, accountId: 'account-a' };
+  const otherAccount = { serverId: homeBIdentity, accountId: 'account-b' };
   expect(await TokenStorage.setPendingExternalConnect({
     provider, returnTo, ...requester, serverUrl: homeA.serverUrl,
   })).toBe(true);
@@ -103,7 +105,7 @@ it.each([
   }) : 'pending-approval';
   await renderReturn({ provider, flow: 'connect', channelAppInstallation });
   await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(returnTo));
-  expect(getActiveServerId()).toBe(homeA.serverIdentityId);
+  expect(getActiveServerId()).toBe(homeAIdentity);
   expect(getDeviceDefaultServerId()).toBe(homeB.id);
   const returned = readHomeChannelAppReturn();
   expect(returned).toMatchObject({ installation: channelAppInstallation, requestedBy: requester });

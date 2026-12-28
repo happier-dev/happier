@@ -790,8 +790,7 @@ describe('Machine guard current admission and original Action restoration', () =
     const browserOwner = { kind: 'browser_sidecar' } as const;
     const f = await setup(false, false, undefined, identity, 'owner', undefined, ({ browserAdapter }) => {
       const adapters = createProcessActionOwnerAdapters({ getBrowserAdapter: () => browserAdapter });
-      const root = proc.roots[0]!;
-      proc.roots.push(adapters.captureBrowserRoot({ root: { ...root, owner: browserOwner, pid: 201, start: root.start! },
+      proc.roots.push(adapters.captureBrowserRoot({ root: { ...proc.root, owner: browserOwner, pid: 201 },
         ownerRef: 'browser', idle: true, label: 'Browser', wayBack: [
           { label: 'reopen', actionId: 'browser.view.open', input: { commandId: 'reopen', browserSessionId: 'browser-session',
             viewId: 'view', kind: 'openView', platform: 'desktop',
@@ -802,8 +801,11 @@ describe('Machine guard current admission and original Action restoration', () =
       return { machineProcessesAction: ({ input, signal }) => processes.startAgain(MachineProcessesStartAgainInputV1Schema.parse(input),
         { accountId: 'owner', isCustodian: true }, { signal }) };
     });
-    const restoration = readLeftBehindRestoration({ owner: browserOwner, endedRoots: proc.roots, machineId: 'machine' })!;
-    await f.activity.append(entry('left-behind-browser', { ...restoration, kind: 'closed_browser', subject: { kind: 'browser' } }));
+    const restoration = readLeftBehindRestoration({ owner: browserOwner, endedRoots: proc.roots, machineId: 'machine' });
+    if (!restoration) throw new Error('Expected a browser restoration');
+    await f.activity.append(entry('left-behind-browser', {
+      ...restoration, wayBack: [...restoration.wayBack], kind: 'closed_browser', subject: { kind: 'browser' },
+    }));
     const undo = () => f.client.execute('machines.guard.activity.undo', { machineId: 'machine', entryId: 'left-behind-browser' },
       { surface: 'ui', authority: 'present_user', serverId: 'home' });
     const refused = await undo();
@@ -823,8 +825,9 @@ describe('Machine guard current admission and original Action restoration', () =
       return { machineProcessesAction: ({ input, signal }) => processes.startAgain(MachineProcessesStartAgainInputV1Schema.parse(input),
         { accountId: 'owner', isCustodian: true }, { signal }) };
     });
-    const restoration = readLeftBehindRestoration({ owner: guardLeftBehindOwner, endedRoots: proc.roots, machineId: 'machine' })!;
-    await f.activity.append(entry('left-behind-session', restoration));
+    const restoration = readLeftBehindRestoration({ owner: guardLeftBehindOwner, endedRoots: proc.roots, machineId: 'machine' });
+    if (!restoration) throw new Error('Expected a Session restoration');
+    await f.activity.append(entry('left-behind-session', { ...restoration, wayBack: [...restoration.wayBack] }));
     const result = await f.client.execute('machines.guard.activity.undo', { machineId: 'machine', entryId: 'left-behind-session' },
       { surface: 'ui', authority: 'present_user', serverId: 'home' });
     expect({ result, undoneAt: (await f.activity.read('left-behind-session'))?.undoneAt }).toMatchObject({

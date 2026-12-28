@@ -149,7 +149,7 @@ function emptyMachineRpcLifecycleRegistration(
         downloadStore: new TransferSessionStore({ ttlMs: 1 }), dispose: async () => {} });
     return {
         restoreSessionAccountUsageLimitRecovery: async () => {}, disposeTerminalSessions: async () => {}, probeInactiveUsageLimitRecovery: unreached,
-        hostCapabilities: { invokeRpc: unreached, invoke: unreached },
+        hostCapabilities: { invokeRpc: unreached, invoke: unreached, stopWarmup: async () => {} },
         retireFiniteExecution: async () => {}, cleanupRequesterMachineTerminals: async () => ({ kind: 'settled' }),
         getFiniteTerminalSessions: unreached, readRecordedProgramFailures: unreached, projectFiniteExecutionInstalled: false,
         sessionsRoleFamily: { handlers }, connectivityResources: [],

@@ -11,7 +11,8 @@ import * as undici from 'undici';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PLUGIN as MARITIME } from '@happier-dev/plugins-machine-maritime';
-import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 
 import { createGlobalFetchRuntime } from './globalFetchRuntime';
 import { createPluginHttpService } from './service';
@@ -331,8 +332,9 @@ describe('createGlobalFetchRuntime', () => {
             const url = new URL(String(request));
             if (url.hostname === guestHost) {
                 expect(url.pathname).toBe('/v1/commands');
-                expect(new Headers(init?.headers as HeadersInit).get('authorization')).toBeNull();
-                expect(new Headers(init?.headers as HeadersInit).get('x-maritime-token')).toBe('sandbox-token');
+                const headers = new native.Headers(init?.headers);
+                expect(headers.get('authorization')).toBeNull();
+                expect(headers.get('x-maritime-token')).toBe('sandbox-token');
                 const response = await native.fetch(`http://127.0.0.1:${address.port}${url.pathname}`, init);
                 return new native.Response(response.body, { status: response.status, headers: response.headers });
             }
@@ -352,8 +354,11 @@ describe('createGlobalFetchRuntime', () => {
         });
         const service = createPluginHttpService({ adapter: createGlobalFetchRuntime() });
         const kit = await createPluginTestkit({ manifest: MARITIME.manifest, module: MARITIME, services: {
-            connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } }) },
-            http: { request: (request, options) => service.request(request, options) },
+            connectedAccounts: {
+                ...createUnavailablePluginServices().connectedAccounts,
+                materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } }),
+            },
+            http: createPluginHttpFixture(service),
         } });
         const pending = kit.invokeAction('prepare-build', { operationId: 'daemon', input: {
             launch: { provider: { pluginId: MARITIME.manifest.id, localId: 'maritime-sandbox' }, schemaVersion: 1, choices },
