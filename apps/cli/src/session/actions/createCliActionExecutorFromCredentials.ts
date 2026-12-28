@@ -2305,7 +2305,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2'),
                     import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1'),
                   ]);
-                  const { sessionId: _sessionId, serverId: _serverId, ...forkInput } = readRecord(admittedInput);
+                  const { sessionId: _sessionId, serverId: _serverId, ...forkInput }: Readonly<Record<string, unknown>> = readRecord(admittedInput) ?? {};
                   const input = SessionForkRpcParamsSchema.parse({
                     ...forkInput, v: 1, parentSessionId: transport.sessionId, forkPoint: forkInput.forkPoint ?? { type: 'latest' },
                   });

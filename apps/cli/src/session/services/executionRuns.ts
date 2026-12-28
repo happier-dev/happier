@@ -49,9 +49,10 @@ type ExecutionRunRpcContext = Readonly<{
 
 /** A start or a next turn says who it works for: the admitted context, or undefined when the Home's own admission names them. */
 type ExecutionRunTurnRpcContext = ExecutionRunRpcContext & Readonly<{ localActionContext: ExecutionRunRpcContext['localActionContext'] }>;
-/** A Session whose key isn't here is started only through its own process on this computer. */
-type ExecutionRunStartRpcContext = ExecutionRunTurnRpcContext
-    | Omit<ExecutionRunTurnRpcContext, 'mode' | 'ctx'> & DeferredSessionRpcEncryption & Readonly<{ localActionContext: object }>;
+/** A Session whose key isn't here starts and waits for a Run only through its own process on this computer. */
+type ExecutionRunOwnProcessRpcContext = Omit<ExecutionRunRpcContext, 'mode' | 'ctx' | 'localActionContext'>
+    & DeferredSessionRpcEncryption & Readonly<{ localActionContext: NonNullable<ExecutionRunRpcContext['localActionContext']> }>;
+type ExecutionRunStartRpcContext = ExecutionRunTurnRpcContext | ExecutionRunOwnProcessRpcContext;
 
 export type ExecutionRunTerminalStatus = ProtocolExecutionRunTerminalStatus;
 type ExecutionRunServiceFailure = Readonly<Pick<ActionExecuteFailure, 'requestId' | 'failureCause' | 'effectAttempted'> & {
@@ -936,7 +937,7 @@ type ExecutionRunWaitRequest = Readonly<{
     onSnapshot?: (snapshot: ExecutionRunGetResponse) => void | Promise<void>;
 }>;
 
-type ExecutionRunWaitContext = (ExecutionRunRpcContext | Readonly<{
+type ExecutionRunWaitContext = (ExecutionRunRpcContext | ExecutionRunOwnProcessRpcContext | Readonly<{
     credentials: StoredCredentials;
     machineId: string;
     serverUrl?: string;
@@ -1050,7 +1051,7 @@ export async function waitForExecutionRun(
             const fallbackCode = classifyExecutionRunRpcFallback(error);
             if (!fallbackCode) throw error;
             if ((params.condition && params.condition !== 'terminal') || params.onSnapshot) return { ok: false, code: fallbackCode };
-            if ('machineId' in observedParams || observedParams.invokeWait) return { ok: false, code: fallbackCode };
+            if ('machineId' in observedParams || observedParams.mode === 'deferred' || observedParams.invokeWait) return { ok: false, code: fallbackCode };
             const fallback = await readExecutionRunWaitCompatibilitySnapshot(observedParams);
             return fallback ?? {
                 ok: false,
@@ -1082,7 +1083,7 @@ export async function waitForExecutionRun(
             // other execution-run reads do; only successes use the strict wait schema.
             const fallbackCode = classifyExecutionRunServiceFallback(normalized);
             const failure = fallbackCode ? { ...normalized, code: fallbackCode } : normalized;
-            if (!('machineId' in observedParams) && !observedParams.invokeWait
+            if (!('machineId' in observedParams) && observedParams.mode !== 'deferred' && !observedParams.invokeWait
                 && (!params.condition || params.condition === 'terminal') && !params.onSnapshot && isFallbackSafeExecutionRunServiceError(normalized)) {
                 return await readExecutionRunWaitCompatibilitySnapshot(observedParams) ?? failure;
             }

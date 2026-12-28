@@ -78,11 +78,11 @@ export async function prepareScopedReplayFork(params: Readonly<{
       ...(agentModeId === undefined ? {} : { agentModeId }),
       ...(sessionConfigOptionOverrides ? {
         configuration: {
-          model: { value: null, updatedAt: 0 },
-          mode: { value: agentModeId ?? null, updatedAt: inherited.spawn.agentModeUpdatedAt ?? 0 },
-          permissionIntent: { value: permissionMode ?? null, updatedAt: inherited.spawn.permissionModeUpdatedAt ?? 0 },
+          model: { value: null, updatedAtMs: 0 },
+          mode: { value: agentModeId ?? null, updatedAtMs: inherited.spawn.agentModeUpdatedAt ?? 0 },
+          permissionIntent: { value: permissionMode ?? null, updatedAtMs: inherited.spawn.permissionModeUpdatedAt ?? 0 },
           options: Object.fromEntries(Object.entries(sessionConfigOptionOverrides.overrides)
-            .map(([id, { value, updatedAt }]) => [id, { value, updatedAt }])),
+            .map(([id, { value, updatedAt }]) => [id, { value, updatedAtMs: updatedAt }])),
         },
       } : {}),
       ...(connectedServices ? { connectedServices } : {}),

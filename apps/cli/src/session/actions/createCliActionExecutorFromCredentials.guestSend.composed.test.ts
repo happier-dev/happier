@@ -171,7 +171,8 @@ it.each([
       const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
         credentials, accountEncryptionMode: mode, storedContentMode: mode,
         ...(mode === 'e2ee' ? sourceEncryption : {}),
-        metadata: { machineId, path: '/repo', lifecycleState: 'running', ...(forkMode ? { flavor: 'opencode' } : {}) }, agentState: null });
+        metadata: { machineId, path: '/repo', lifecycleState: 'running', ...(forkMode ? { flavor: 'opencode',
+          sessionConfigOptionOverridesV1: { v: 1, updatedAt: 5, overrides: { reasoning_effort: { updatedAt: 5, value: 'high' } } } } : {}) }, agentState: null });
       const machineKey = mode === 'e2ee' ? await createResourceDataKey({ suite: 'legacy', purpose: 'machine', credentials: { token, encryption: material }, mode }) : null;
       const session = { ...createSessionNotificationContextFixture(sessionId), active: true, encryptionMode: mode, metadataLayoutVersion: 1,
         metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, machineId,
@@ -289,6 +290,9 @@ it.each([
             } } } });
             expect(JSON.stringify(body)).not.toContain(sessionId);
             const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+            const child = openExternalActionRequestV2({ envelope, binding, material: opened.material,
+              projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+            expect(child?.input).toMatchObject({ configuration: { options: { reasoning_effort: { value: 'high', updatedAtMs: 5 } } } });
             return { status: 200, data: prepareExternalActionResponseV2({ request: envelope, binding, material: opened.material,
               executedMachineId: machineId, randomBytes: tweetnacl.randomBytes,
               execution: { ok: true, result: { type: 'success', disposition: 'created',
