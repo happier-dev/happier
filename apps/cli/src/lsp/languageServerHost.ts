@@ -534,6 +534,7 @@ export function createLanguageServerHost(options: LanguageServerHostOptions = {}
                             const processOwner = target ? undefined : session.readProcessRoots()[0]?.owner;
                             if (!target && !processOwner) throw new LanguageServerSessionError('session_unavailable');
                             const check = await projectChecker.run({ definition: session.definition, rootPath: session.workspaceRoot,
+                                path: localPath(session, root, input.path),
                                 ...(target ? { target } : { processOwner: processOwner! }),
                                 signal: context?.signal ?? new AbortController().signal, platform,
                                 requesterWorkAttributionV1: context?.requesterWorkAttributionV1 });

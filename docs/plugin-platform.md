@@ -9061,8 +9061,12 @@ An optional `projectCheck` contribution declares `executable`, `args`, a
 workspace-relative `projectFile`, and `output: { kind: 'typescript' }`. It uses
 the same managed-dependency/system-tool reference admission as the server.
 An explicit project diagnostics request runs it when the server does not
-advertise workspace pull diagnostics. For a target Session, the workspace
-source resolves the declared command on the target's PATH and runs it there.
+advertise workspace pull diagnostics. The checker looks for the declared
+project file from the language server's workspace root down to the active
+file's directory. It runs from the first matching directory and falls back to
+the server's workspace root when there is no match. For a target Session, the
+workspace source resolves the declared command on the target's PATH and runs
+it there.
 The output codec
 accepts file diagnostics, continuation lines and source-less configuration
 errors (attributed to `projectFile`). Unknown output or a failing process

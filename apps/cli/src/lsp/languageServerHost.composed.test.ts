@@ -230,6 +230,38 @@ describe('language intelligence composed host', () => {
             } finally { await f.host.dispose(); }
         });
     });
+    it.runIf(process.platform === 'linux' && process.arch === 'x64')('checks the active nested TypeScript project and prefers a root config when present', async () => {
+        await withTempDir('happier-lsp-project-config-', async rootPath => {
+            const activePath = 'packages/example/src/active.ts';
+            const source = 'export const value: number = "wrong";';
+            await mkdir(join(rootPath, 'packages/example/src'), { recursive: true });
+            await writeFile(join(rootPath, activePath), source);
+            await writeFile(join(rootPath, 'packages/example/tsconfig.json'), JSON.stringify({ files: ['src/active.ts'] }));
+            await writeFile(join(rootPath, 'root.ts'), source);
+            const projectChecker = createLanguageServerProjectChecker({ async acquireExec(input) {
+                const service = createStablePluginExecService({ signal: input.signal,
+                    processOwner: input.processOwner, isOccurrenceCurrent: () => !input.signal.aborted,
+                    resolveExecutable: async () => ({ command: resolve('../../node_modules/@typescript/typescript-linux-x64/lib/tsc') }),
+                    resolvePath: async () => input.rootPath });
+                return { service, signal: input.signal, release: async () => {} };
+            } });
+            const f = await fixture(rootPath, 1, {}, undefined, undefined, [{
+                projectCheck: { executable: { kind: 'systemTool', id: 'checker' },
+                    args: ['--noEmit', '--pretty', 'false', '--incremental', 'false', '-p', 'tsconfig.json'],
+                    projectFile: 'tsconfig.json', output: { kind: 'typescript' } },
+            }], undefined, projectChecker);
+            try {
+                await f.open('root.ts', source);
+                const query = () => f.query('diagnostics', activePath, { scope: 'project', text: 'disk' });
+                const nested = await query();
+                await writeFile(join(rootPath, 'tsconfig.json'), JSON.stringify({ files: ['root.ts'] }));
+                expect(await query()).toMatchObject({ status: 'ok', diagnostics: [{ path: 'root.ts', code: 'TS2322' }] });
+                expect(nested).toMatchObject({ status: 'ok', diagnostics: [{ path: activePath, code: 'TS2322' }] });
+                expect(f.protocolHandles).toHaveLength(1);
+            } finally { await f.host.dispose(); }
+        });
+    });
+
     it.each([false, true])('fences a delayed declared project checker only after a real edit (edited=%s)', async edited => {
         await withTempDir('happier-lsp-declared-check-fence-', async rootPath => {
             await writeFile(join(rootPath, 'a.ts'), 'stable');

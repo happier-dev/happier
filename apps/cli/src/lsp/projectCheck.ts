@@ -18,10 +18,12 @@ import type { LanguageServerDefinition } from './languageServerDefinitions';
 import { createLanguageServerManagedExecAcquirer,
     type AcquireLanguageServerManagedExec, type LanguageServerManagedExec } from './managedProtocol';
 import { resolveWorkspacePath, workspaceUriToPath } from './workspaceUris';
+import { resolveLanguageServerRoot } from './rootResolution';
 
 export type LanguageServerProjectCheckInput = Readonly<{
     definition: LanguageServerDefinition;
     rootPath: string;
+    path?: string;
     signal: AbortSignal;
     platform?: NodeJS.Platform;
     requesterWorkAttributionV1?: RequesterWorkAttributionV1;
@@ -35,7 +37,7 @@ export type LanguageServerProjectCheckResult =
     | Readonly<{ status: 'unsupported' }>;
 
 /** Decode the declared compiler format incrementally, independently of custody buffers. */
-function createOutputDecoder(input: Pick<LanguageServerProjectCheckInput, 'definition' | 'rootPath' | 'platform'>) {
+function createOutputDecoder(input: Pick<LanguageServerProjectCheckInput, 'definition' | 'rootPath' | 'platform'>, cwd: string) {
     const platform = input.platform ?? process.platform;
     const api = platform === 'win32' ? win32 : posix;
     const context = { rootPath: input.rootPath, platform };
@@ -62,7 +64,7 @@ function createOutputDecoder(input: Pick<LanguageServerProjectCheckInput, 'defin
             const sourcePath = file?.[1] ?? input.definition.projectCheck!.projectFile;
             let path = paths.get(sourcePath);
             if (path === undefined) {
-                const absolute = api.resolve(input.rootPath, sourcePath);
+                const absolute = api.resolve(cwd, sourcePath);
                 const mapped = workspaceUriToPath(context, pathToFileURL(absolute, { windows: platform === 'win32' }).href);
                 if (mapped.outsideWorkspace || !mapped.path) throw new Error('Diagnostic outside the workspace');
                 path = mapped.path;
@@ -124,17 +126,18 @@ function finishCheck(output: ReturnType<typeof createOutputDecoder>, exitCode: n
 }
 
 async function runTargetProjectCheck(input: LanguageServerProjectCheckInput, target: SourceLanguageServerCommands,
-    declaration: NonNullable<LanguageServerDefinition['projectCheck']>,
+    declaration: NonNullable<LanguageServerDefinition['projectCheck']>, cwd: string,
 ): Promise<LanguageServerProjectCheckResult> {
     const command = await target.resolveCommand(declaration.executable, input.definition.pluginId, input.signal);
-    const output = createOutputDecoder({ ...input, rootPath: target.source.commandPaths?.toCommandPath(input.rootPath) ?? input.rootPath,
-        platform: target.source.commandPaths ? 'linux' : input.platform });
+    const commandPaths = target.source.commandPaths;
+    const output = createOutputDecoder({ ...input, rootPath: commandPaths?.toCommandPath(input.rootPath) ?? input.rootPath,
+        platform: commandPaths ? 'linux' : input.platform }, commandPaths?.toCommandPath(cwd) ?? cwd);
     let child: WorkspaceChildProcess | undefined;
     let exitCode = 0;
     try {
         await execFileWithDeadline(command, declaration.args, {
             signal: input.signal,
-            spawnChild: (command, args) => (child = target.source.spawn({ command, args, cwd: input.rootPath })),
+            spawnChild: (command, args) => (child = target.source.spawn({ command, args, cwd })),
             terminateOnAbort: async () => { await child?.terminateTree(); },
             inputBytes: new Uint8Array(),
             onStdoutChunk: text => output.text('stdout', text),
@@ -174,12 +177,15 @@ export function createLanguageServerProjectChecker(options: Readonly<{
             try {
                 input.signal.throwIfAborted();
                 resolveWorkspacePath(input, declaration.projectFile);
-                if (input.target) return await runTargetProjectCheck(input, input.target, declaration);
-                const output = createOutputDecoder(input);
+                const cwd = input.path === undefined ? input.rootPath
+                    : await resolveLanguageServerRoot({ ...input, path: input.path, rootMarkers: [declaration.projectFile] });
+                input.signal.throwIfAborted();
+                if (input.target) return await runTargetProjectCheck(input, input.target, declaration, cwd);
+                const output = createOutputDecoder(input, cwd);
                 managed = await acquireExec({ ...input,
                     definition: { ...input.definition, executable: declaration.executable, args: declaration.args } });
                 handle = await managed.service.spawn({ executable: declaration.executable,
-                    args: declaration.args, cwd: input.rootPath, stdin: new Uint8Array() });
+                    args: declaration.args, cwd, stdin: new Uint8Array() });
                 subscription = handle.onOutput(output.output);
                 processes.set(handle, input);
                 invalidateProcessLaunchDiscovery();

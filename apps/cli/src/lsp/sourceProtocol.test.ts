@@ -78,6 +78,63 @@ describe('language servers in a workspace target', () => {
             });
         });
     });
+    it.runIf(process.platform === 'linux' && process.arch === 'x64')('checks nested and root TypeScript configs on the target workspace', async () => {
+        await withTempDir('happier-lsp-target-project-', async base => {
+            const root = join(base, 'controller');
+            const targetRoot = join(base, 'target');
+            const targetPath = (path: string) => resolve(targetRoot, relative(root, path));
+            const activePath = 'packages/example/src/active.ts';
+            const source = 'export const value: number = "wrong";';
+            await mkdir(join(targetRoot, 'packages/example/src'), { recursive: true });
+            await writeFile(join(targetRoot, activePath), source);
+            await writeFile(join(targetRoot, 'packages/example/tsconfig.json'), JSON.stringify({ files: ['src/active.ts'] }));
+            await writeFile(join(targetRoot, 'root.ts'), source);
+            const contribution = { provenance: 'external', source: { kind: 'path' }, pluginId: 'example.fixture',
+                manifestPath: join(base, 'plugin.json') } as const;
+            const registry = createResolvedContributionRegistry({
+                systemTools: [
+                    { ...contribution, definition: { id: 'fixture-server', title: 'Editor', executableNames: ['fixture-server'] } },
+                    { ...contribution, definition: { id: 'fixture-checker', title: 'Checker', executableNames: ['fixture-checker'] } },
+                ],
+                languageServers: [{ ...contribution, identity: { pluginId: 'example.fixture', localId: 'editor' },
+                    definition: { id: 'editor', title: 'Editor', args: [], languageIds: { typescript: 'typescript' },
+                        executable: { kind: 'systemTool', id: 'fixture-server' },
+                        projectCheck: { executable: { kind: 'systemTool', id: 'fixture-checker' },
+                            args: ['--noEmit', '--pretty', 'false', '--incremental', 'false', '-p', 'tsconfig.json'],
+                            projectFile: 'tsconfig.json', output: { kind: 'typescript' } } } }],
+            });
+            const log = join(base, 'messages.jsonl');
+            const target: WorkspaceSource = { ...localWorkspaceSource, kind: 'target', id: 'target:project',
+                rootPath: root,
+                commandPaths: { toCommandPath: targetPath, fromCommandPath: path => resolve(root, relative(targetRoot, path)) },
+                open: (path, options) => localWorkspaceSource.open(targetPath(path), options),
+                readFile: path => localWorkspaceSource.readFile(targetPath(path)),
+                stat: path => localWorkspaceSource.stat(targetPath(path)),
+                resolveExecutable: name => join(targetRoot, name),
+                spawn: ({ command, args, cwd }) => command === join(targetRoot, 'fixture-server')
+                    ? localWorkspaceSource.spawn({ command: process.execPath, cwd: targetPath(cwd ?? root),
+                        args: [resolve('src/lsp/__fixtures__/languageServer.cjs'), log, '{}'] })
+                    : localWorkspaceSource.spawn({ command: resolve('../../node_modules/@typescript/typescript-linux-x64/lib/tsc'),
+                        args, cwd: targetPath(cwd ?? root) }),
+            };
+            await runWithWorkspaceSource(target, async () => {
+                const host = createLanguageServerHost({ readCurrentContributionRegistry: () => registry });
+                try {
+                    const open = await host.sync({ rootPath: root,
+                        op: { op: 'open', path: 'root.ts', languageId: 'typescript', version: 1, text: source, unsaved: false } });
+                    expect(open).toMatchObject({ status: 'ok', servers: [{ state: 'ready' }] });
+                    const query = () => host.query({ rootPath: root, path: activePath, kind: 'diagnostics', scope: 'project' });
+                    const nested = await query();
+                    await writeFile(join(targetRoot, 'tsconfig.json'), JSON.stringify({ files: ['root.ts'] }));
+                    expect(await query()).toMatchObject({ status: 'ok', diagnostics: [{ path: 'root.ts', code: 'TS2322' }] });
+                    expect(nested).toMatchObject({ status: 'ok', diagnostics: [{ path: activePath, code: 'TS2322' }] });
+                    const messages = await readFile(log, 'utf8');
+                    expect(messages.match(/"method":"initialize"/g)).toHaveLength(1);
+                } finally { await host.dispose(); }
+            });
+        });
+    });
+
     it.each([false, true])('uses target protocol addresses with equal roots: %s', async equal => {
         await withTempDir('happier-lsp-addresses-', async base => {
             const targetRoot = join(base, 'target');
