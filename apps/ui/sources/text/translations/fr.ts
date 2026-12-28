@@ -5339,6 +5339,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         tokenLabel: 'Token',
       },
       missingHostname: 'Saisis un nom d’hôte pour continuer.',
+      missingUpstreamUrl: 'Saisis l’URL du serveur en amont pour continuer.',
     },
     accessEndpoints: {
       status: {

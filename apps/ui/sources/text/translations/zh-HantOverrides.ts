@@ -4961,6 +4961,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
   settings: {
         writeValueRefused: "無法套用此選項。請重新整理設定，檢查目前值後重新選擇。",
         relayAccess: {
+            missingUpstreamUrl: '請輸入上游 URL 以繼續。',
             tailscaleOperatorAuthorizationRefused: "Tailscale 拒絕了操作員存取。請使用 sudo 重新執行此步驟。在 Linux 上，可用 sudo usermod --comment <user> <user> 將帳戶顯示名稱設為登入名稱，或用 sudo tailscale set --operator=<user> 設定操作員。",
             title: 'Home 存取',
             footer: '選擇你的手機如何存取此 Home。',

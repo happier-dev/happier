@@ -5512,6 +5512,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         tokenLabel: 'Token',
       },
       missingHostname: 'Introduce un nombre de host para continuar.',
+      missingUpstreamUrl: 'Introduce una URL del servidor de destino para continuar.',
     },
     accessEndpoints: {
       status: {

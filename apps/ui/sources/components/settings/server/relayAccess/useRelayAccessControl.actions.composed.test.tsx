@@ -291,22 +291,32 @@ it.each(['reject', 'retire'] as const)('keeps native Relay input private and uni
     expect(home.artifacts(serverId).list()).toEqual([]);
 });
 
-it.each(['tailscaleServe', 'lan'] as const)('starts relay configuration without an upstream only when %s allows it', async provider => {
+it.each(['ui', 'mcp'] as const)('names the required Upstream URL to the %s caller before starting a task', async surface => {
+    const { serverId } = await openRelay({ v: 1, approvalWaivedSurfaces: { 'relay.access.configure': ['mcp'] } }, undefined, true);
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+    const startCount = bridge.specs.length;
+    const outcome = await createDefaultActionExecutor({ homeRuntimeRunner: getSystemTasksRunner() }).execute(
+        'relay.access.configure', { config: relaySelection('tailscaleServe') }, { surface,
+            ...(surface === 'ui' ? { authority: 'present_user' as const, actionCaller: { kind: 'host' as const } } : {}),
+            serverId, expectedAccountId: 'account' });
+    expect(bridge.specs.slice(startCount)).toEqual([]);
+    expect(outcome).toMatchObject({ ok: false, errorCode: 'invalid_access_provider_selection', effectAttempted: false });
+    expect(outcome).toMatchObject({ error: 'Enter an Upstream URL to continue.' });
+    expect(resolveActionExecutionFailureMessage(outcome, 'Fallback')).toBe('Enter an Upstream URL to continue.');
+});
+
+it('starts LAN relay configuration without an Upstream URL', async () => {
     const { serverId } = await openRelay({ v: 1 }, undefined, true);
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-    const config = provider === 'lan' ? relaySelection('lan', { url: 'https://relay.test' }) : relaySelection(provider);
+    const config = relaySelection('lan', { url: 'https://relay.test' });
     const startCount = bridge.specs.length;
     const outcome = await createDefaultActionExecutor({ homeRuntimeRunner: getSystemTasksRunner() }).execute(
         'relay.access.configure', { config }, { surface: 'ui', authority: 'present_user',
             actionCaller: { kind: 'host' }, serverId, expectedAccountId: 'account' });
     const started = bridge.specs.slice(startCount);
-    if (provider === 'tailscaleServe') {
-        expect(started).toEqual([]);
-        expect(outcome).toMatchObject({ ok: false, errorCode: 'invalid_access_provider_selection', effectAttempted: false });
-    } else {
-        expect(outcome).toMatchObject({ ok: true, result: { status: 'task_started' } });
-        expect(started).toMatchObject([{ kind: 'relay.access.configure.v1', params: { config } }]);
-    }
+    expect(outcome).toMatchObject({ ok: true, result: { status: 'task_started' } });
+    expect(started).toMatchObject([{ kind: 'relay.access.configure.v1', params: { config } }]);
 });
 
 it('native task cancellation is scoped to the admitted Account and requests cancellation without claiming termination', async () => {

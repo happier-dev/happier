@@ -5232,6 +5232,7 @@ export const ru: TranslationStructure = {
         tokenLabel: "Токен",
       },
       missingHostname: "Введите имя хоста, чтобы продолжить.",
+      missingUpstreamUrl: 'Введите URL вышестоящего сервера, чтобы продолжить.',
     },
     accessEndpoints: {
       status: {

@@ -28,6 +28,12 @@ import { presentActionExecutionFailure, presentPluginSettingSaveFailure, resolve
 import { resolveSessionSpawnErrorDetailFailureMessage, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
 
 describe('Action failure presentation', () => {
+    it('names the Upstream URL for an older Relay Action refusal', () => {
+        const failure = { ok: false, errorCode: 'invalid_access_provider_selection', error: 'missing_upstream_url', effectAttempted: false };
+        expect(resolveActionExecutionFailureMessage(failure, 'Fallback', { closedCodesOnly: true }))
+            .toBe('Enter an Upstream URL to continue.');
+    });
+
     it('shows the sandbox refusal when a Session spawn tries to rejoin an archived Session', () => {
         const code = SESSION_MANAGED_TARGET_BUSY_CODE;
         const expected = 'The shared sandbox already has a Session';

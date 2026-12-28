@@ -5359,6 +5359,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         tokenLabel: 'Token',
       },
       missingHostname: 'Wpisz nazwę hosta, aby kontynuować.',
+      missingUpstreamUrl: 'Wpisz adres URL serwera docelowego, aby kontynuować.',
     },
           accessEndpoints: {
       status: {

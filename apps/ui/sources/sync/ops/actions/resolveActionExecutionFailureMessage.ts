@@ -371,6 +371,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (isMachineAgentStartRefusalCode(code)) return t('machineAgents.agentNotReady');
     if (record.error === API_TOKEN_ENCRYPTED_CONTENT_REFUSAL) return t('errors.apiTokenEncryptedContentRefusal');
     if (record.error === API_TOKEN_PRESENT_USER_REFUSAL) return t('errors.apiTokenPresentUserRefusal');
+    if (code === 'invalid_access_provider_selection' && record.error === 'missing_upstream_url') {
+        return t('settings.relayAccess.missingUpstreamUrl');
+    }
     if (code === 'api_token_required') return t('approvalProfileConnections.failure.connectionGone');
     if (code === REASONING_EFFORT_NOT_ALLOWED) return t('teams.credentials.share.reasoningEffortNotAllowed');
     const savedSecret = presentStartSavedSecretUnavailable(code, record.details);

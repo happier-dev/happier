@@ -5850,6 +5850,7 @@ localTailscale: {
         tokenLabel: 'トークン',
       },
       missingHostname: '続行するにはホスト名を入力してください。',
+      missingUpstreamUrl: '続行するにはアップストリーム URL を入力してください。',
     },
     accessEndpoints: {
       status: {

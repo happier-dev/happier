@@ -5621,6 +5621,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         tokenLabel: 'Token',
       },
       missingHostname: 'Introduza um nome do host para continuar.',
+      missingUpstreamUrl: 'Insira o URL do servidor de destino para continuar.',
     },
     accessEndpoints: {
       status: {

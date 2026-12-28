@@ -5280,6 +5280,7 @@ export const zhHans: TranslationStructure = {
         tokenLabel: '令牌',
       },
       missingHostname: '请输入主机名以继续。',
+      missingUpstreamUrl: '请输入上游 URL 以继续。',
     },
     accessEndpoints: {
       status: {

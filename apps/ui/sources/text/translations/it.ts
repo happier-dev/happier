@@ -5709,6 +5709,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         tokenLabel: 'Token',
       },
       missingHostname: 'Inserisci un nome host per continuare.',
+      missingUpstreamUrl: 'Inserisci l’URL del server a monte per continuare.',
     },
       accessEndpoints: {
       status: {

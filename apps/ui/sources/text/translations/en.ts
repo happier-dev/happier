@@ -4774,6 +4774,7 @@ const enSettings = {
       tokenLabel: 'Token',
     },
     missingHostname: 'Enter a hostname to continue.',
+    missingUpstreamUrl: 'Enter an Upstream URL to continue.',
   },
   systemTaskStepPrepare: 'Prepare task',
   systemTaskStepInstallRuntime: 'Install runtime',

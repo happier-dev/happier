@@ -3,6 +3,8 @@ import { SYSTEM_TASK_PROTOCOL_VERSION, type SystemTaskSpec } from '@happier-dev/
 import { getRelayAccessProviderDescriptor, parseRelayAccessConfig, type RelayAccessConfig } from '@happier-dev/cli-common/relayAccess/catalog';
 import type { RelayAccessTaskTarget } from '@happier-dev/cli-common/systemTasks';
 
+import { t } from '@/text';
+
 import { buildRelayAccessTailscaleSecureAccessSystemTaskSpec as buildTailscaleSecureAccessRelayAccessSystemTaskSpec } from './buildRelayAccessTailscaleSecureAccessSystemTaskSpec';
 import { normalizeTailscaleSecureAccessTaskTarget } from '@happier-dev/protocol/system/tasks/tailscaleSecureAccessTaskContract';
 
@@ -63,7 +65,7 @@ export function buildRelayAccessExecutionSystemTaskSpec(params: Readonly<{
         throw createActionExecuteFailureError({
             ok: false,
             errorCode: 'invalid_access_provider_selection',
-            error: 'missing_upstream_url',
+            error: t('settings.relayAccess.missingUpstreamUrl'),
             effectAttempted: false,
         });
     }
