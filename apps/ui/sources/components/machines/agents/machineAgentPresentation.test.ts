@@ -14,7 +14,7 @@ import {
     resolveAgentSessionStartBlock,
     shouldOfferFirstAgentSetup,
     resolveMachineAgentPickerPlacement,
-    splitMachineAgents,
+    resolveMachineAgentInventoryPresentation,
     resolveMachineAgentRowAction,
     resolveMachineAgentStatus,
 } from './machineAgentPresentation';
@@ -242,12 +242,13 @@ describe('machine agent presentation', () => {
             agentId: 'antigravity', state: 'needsSignIn', installed: true, version: '1.1.1',
             job: { jobId: 'j', intent: 'install', startedAtMs: 0, logLine: null, steps: [], outcome: { kind: 'succeeded', version: '1.1.1' } },
         });
-        const split = splitMachineAgents([installed, missing, unsupported, justInstalled], (entry) => entry === justInstalled);
+        const split = resolveMachineAgentInventoryPresentation({
+            agents: [installed, missing, unsupported, justInstalled], status: 'ready', lastCheckedAt: 1,
+        }, (entry) => entry === justInstalled);
         expect(split.installed.map((entry) => entry.agentId)).toEqual(['claude']);
         expect(split.available.map((entry) => entry.agentId)).toEqual(['gemini', 'antigravity']);
-        expect(split.anyInstalled).toBe(true);
-        // Once its form closes, the agent is listed with what is installed (R88).
-        const closed = splitMachineAgents([missing, justInstalled], () => false);
+        expect(split.installedCount).toBe(2);
+        const closed = resolveMachineAgentInventoryPresentation({ agents: [missing, justInstalled], status: 'ready', lastCheckedAt: 1 });
         expect(closed.installed.map((entry) => entry.agentId)).toEqual(['antigravity']);
         expect(closed.available.map((entry) => entry.agentId)).toEqual(['gemini']);
     });

@@ -9,15 +9,17 @@ import { useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { useMachineAgentSignInSessions } from '@/agents/machineAgents/signIn/useAgentSignIn';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useServerScopedMachine } from '@/sync/store/hooks';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { MachineAgentCard, MachineAgentCardGrid } from './MachineAgentCard';
 import { MachineAgentMark } from './MachineAgentMark';
+import { MachineAgentInventoryLine } from './MachineAgentInventoryLine';
+import { resolveMachineAgentInventoryPresentation } from './machineAgentPresentation';
 import { useMachineAgentRowActions } from './useMachineAgentRowActions';
 
 /**
@@ -40,7 +42,7 @@ export const ThisComputerAgentsPane = React.memo(function ThisComputerAgentsPane
 }>) {
     const { theme } = useUnistyles();
     const inventory = useMachineAgents({ serverId: props.serverId, machineId: props.machineId });
-    const installed = inventory.agents.filter((agent) => agent.installed);
+    const { installed, line } = resolveMachineAgentInventoryPresentation(inventory);
     const signIns = useMachineAgentSignInSessions({ serverId: props.serverId, machineId: props.machineId, agents: installed });
     const { onOpenAgent, onOpenMachine } = props;
     // Actions that need the agent's form (sign in, the terminal) open the machine page at it.
@@ -56,10 +58,9 @@ export const ThisComputerAgentsPane = React.memo(function ThisComputerAgentsPane
                 <Icon name="check-circle" size={16} color={theme.colors.state.success.foreground} />
                 <Text style={styles.connectedText}>{t('machineAgents.alreadySetUp', { machine: props.machineName, home: props.homeName })}</Text>
             </View>
-            {inventory.status === 'loading' && inventory.agents.length === 0 ? (
-                <SurfaceStateCard testID={`${props.testID}.loading`} size="line" kind="loading" title={t('machineAgents.checking')} />
-            ) : installed.length === 0 ? (
-                <SurfaceStateCard testID={`${props.testID}.empty`} size="line" kind="empty" title={t('machineAgents.emptyInstalled')} />
+            {line ? (
+                <MachineAgentInventoryLine line={line} status={inventory.status} failure={inventory.failure} testID={props.testID}
+                    onCheckAgain={() => { fireAndForget(inventory.refresh(), { tag: 'ThisComputerAgentsPane.refresh' }); }} />
             ) : (
                 <MachineAgentCardGrid testID={`${props.testID}.agents`}>
                     {installed.map((agent) => (

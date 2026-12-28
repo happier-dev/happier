@@ -335,24 +335,43 @@ export function resolveMachineAgentPickerPlacement(
 }
 
 /**
- * The machine's agents in the section's two groups: installed first, then what could run here; never what can't.
- * An agent whose form was opened before it was installed keeps its place (Add an agent) while that form stays open,
- * so it does not jump groups mid-setup; closed, it is listed as installed and stays there when it is opened again.
- * `anyInstalled` is the one "is anything on this machine" fact, whichever group shows the agent.
+ * One inventory presentation for the Machines list and the connected-computer cards.
+ * An installed agent counts wherever its row is placed. An open setup keeps its place
+ * in Add while online, but an offline inventory only shows previously installed rows.
  */
-export function splitMachineAgents(
-    agents: readonly MachineAgent[],
-    isInOpenSetup: (agent: MachineAgent) => boolean,
-): Readonly<{ installed: MachineAgent[]; available: MachineAgent[]; anyInstalled: boolean }> {
+export function resolveMachineAgentInventoryPresentation(
+    { agents, status, lastCheckedAt }: Pick<MachineAgentsSnapshot, 'agents' | 'status' | 'lastCheckedAt'>,
+    isInOpenSetup?: (agent: MachineAgent) => boolean,
+): Readonly<{
+    installed: MachineAgent[];
+    available: MachineAgent[];
+    installedCount: number | null;
+    line: 'loading' | 'offline' | 'error' | 'empty' | null;
+}> {
     const installed: MachineAgent[] = [];
     const available: MachineAgent[] = [];
-    let anyInstalled = false;
+    const offline = status === 'offline';
+    let installedCount = 0;
     for (const agent of agents) {
-        if (agent.installed) anyInstalled = true;
-        if (agent.installed && !isInOpenSetup(agent)) installed.push(agent);
-        else if (agent.platform.supported) available.push(agent);
+        if (agent.installed) {
+            installedCount += 1;
+            if (offline || !isInOpenSetup?.(agent)) {
+                installed.push(agent);
+                continue;
+            }
+        }
+        if (!offline && agent.platform.supported) available.push(agent);
     }
-    return { installed, available, anyInstalled };
+    if (installedCount > 0) return { installed, available, installedCount, line: null };
+
+    // An unanswered check and descriptor-only rows carry no evidence of an empty inventory.
+    const unresolved = (lastCheckedAt === null && (offline || status === 'idle'))
+        || agents.some((agent) => agent.state === 'checking' || agent.state === 'unknown');
+    const line = status === 'loading' && (unresolved || agents.length === 0) ? 'loading'
+        : offline && unresolved ? 'offline'
+        : status === 'error' || unresolved ? 'error'
+        : 'empty';
+    return { installed, available, installedCount: line === 'empty' ? 0 : null, line };
 }
 
 /**

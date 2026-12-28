@@ -141,6 +141,80 @@ it('opens and starts the connected computer on the Add draft Home with the same 
   }
 });
 
+it.each(['failed', 'unresolved', 'offline'] as const)('presents the first inventory read on This computer (%s)', async (firstRead) => {
+  const { MachineAddForm } = await import('./MachineAddForm');
+  const { updateMachineAddFlowDraft } = await import('./machineAddFlowStore');
+  const { createManualSystemTaskRunner } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
+  const { publishLocalDaemonStatus } = await import('@/components/settings/machines/localControl/localDaemonSharedState');
+  const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+  const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+  const { MachineAgentInventoryItemSchema } = await import('@happier-dev/protocol/capabilities');
+  const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+  const transport = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+  const runtime = await import('@/components/systemTasks/systemTasksRuntime');
+  const manual = createManualSystemTaskRunner('tauri');
+  vi.spyOn(runtime, 'getSystemTasksRunner').mockReturnValue(manual.runner);
+  host.desktop = true;
+  const serverId = await harness.addHome({ name: 'Studio', serverUrl: 'https://connected-inventory.invalid', accountId: 'owner' });
+  const machineId = 'studio-' + firstRead;
+  const online = firstRead !== 'offline';
+  const machine = createHydratedPlainMachineFixture({
+    id: machineId, accountId: 'owner', machine: { active: online, activeAt: online ? Date.now() : 0 },
+  });
+  await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
+  const projection = PluginProjectionV2Schema.parse({
+    v: 2, generation: 1, installedPackagesById: {}, actionsById: {}, familiesById: {}, resourcesById: {},
+    settingsById: {}, diagnostics: [],
+    agentsById: { codex: { id: 'codex', title: 'Codex', capabilities: {
+      surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true },
+    } } },
+  });
+  const missing = MachineAgentInventoryItemSchema.parse({
+    agentId: 'codex', title: 'Codex', installed: false, version: null, latestVersion: null,
+    update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
+    platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
+  });
+  let recovered = false;
+  const checkAt = Date.now();
+  // Only the daemon replies are supplied. The form opens the pane and the inventory owner reads them.
+  const rpc = vi.spyOn(transport, 'machineRpcWithServerScope').mockImplementation(async ({ method }) => {
+    if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
+    if (method === 'capabilities.detect') {
+      if (!recovered && firstRead === 'failed') throw new Error('test daemon did not answer');
+      return { protocolVersion: 1, results: recovered ? { 'cli.codex': { ok: true, checkedAt: checkAt, data: missing } } : {} };
+    }
+    return { jobs: [] };
+  });
+  publishLocalDaemonStatus(manual.runner, { serviceInstalled: true, daemonRunning: true, needsAuth: false, machineId });
+  updateMachineAddFlowDraft(draft => ({ ...draft, serverId, path: 'thisComputer' }));
+  const screen = await renderScreen(<MachineAddForm layout="panel" testID="form" onClose={() => {}} onStartSession={() => {}} />);
+  const prefix = `${PANE}.connected`;
+  const line = firstRead === 'offline' ? 'offline' : 'error';
+  try {
+    if (online) {
+      await waitForHomeGovernance(() => expect(rpc.mock.calls.some(([request]) => request.method === 'capabilities.detect')).toBe(true));
+      await flushHookEffects();
+    }
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId(`${prefix}.loading`)).toBeNull();
+      expect(screen.findByTestId(`${prefix}.empty`) ?? screen.findByTestId(`${prefix}.${line}`)).not.toBeNull();
+    });
+    expect.soft(screen.findByTestId(`${prefix}.empty`)).toBeNull();
+    const status = screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === `${prefix}.${line}`);
+    expect(status?.props.kind).toBe(firstRead === 'failed' ? 'error' : 'unavailable');
+    expect(status?.props.action).toBeDefined();
+    if (firstRead !== 'failed') return;
+
+    recovered = true;
+    await screen.pressByTestIdAsync(`${prefix}.error-action`);
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`${prefix}.empty`)).not.toBeNull());
+    expect(screen.findByTestId(`${prefix}.error`)).toBeNull();
+  } finally {
+    await screen.unmount();
+  }
+});
+
 describe('Over SSH', () => {
   it('frees a place through the Machine actions when the Home has none left for the new one', async () => {
     const { formatRemoteEnrollmentCommandFailure } = await import('@happier-dev/protocol/ssh/commandFailure');

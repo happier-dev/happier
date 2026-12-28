@@ -247,13 +247,15 @@ describe('machine agent inventory recovery', () => {
         expect(screen.findAllByType(MachineAgentRow).map(row => row.props.agent)).toEqual([held]);
     });
 
-    it('never says no agent is installed while an agent just installed here stays in the add list (R88)', async () => {
+    it('counts an installed agent in open setup and keeps its row visible when the machine goes offline', async () => {
         const justInstalled = { ...definitions[0]!, installed: true, state: 'needsSignIn' as const, version: '0.162.1',
             job: { jobId: 'j', intent: 'install' as const, startedAtMs: 0, logLine: null, steps: [], outcome: { kind: 'succeeded' as const, version: '0.162.1' } } };
-        const view = (agent: typeof definitions[number], open: boolean) => <ListPresentationProvider value="page"><MachineAgentsSectionView testID="machine-agents"
-            agents={[definitions[1]!, agent]} status="ready" lastCheckedAt={1} machineName="Workstation"
+        const count = vi.fn();
+        const view = (agent: typeof definitions[number], open: boolean, status: 'ready' | 'offline' = 'ready') => (
+            <ListPresentationProvider value="page"><MachineAgentsSectionView testID="machine-agents"
+            agents={[definitions[1]!, agent]} status={status} lastCheckedAt={1} machineName="Workstation" onInstalledCountChange={count}
             renderMark={() => null} sessionFor={() => null} renderForm={() => null}
-            expandedAgentIds={new Set(open ? [buildMachineAgentInventoryKey(agent)] : [])} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} /></ListPresentationProvider>;
+            expandedAgentIds={new Set(open ? [buildMachineAgentInventoryKey(agent)] : [])} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} /></ListPresentationProvider>);
         const screen = await renderSettingsView(view(definitions[0]!, true));
         const rows = () => screen.findAllByType(MachineAgentRow).map(row => row.props.agent);
         // The row keeps the place its setup form opened in, also while its sign-in can't be read.
@@ -261,7 +263,12 @@ describe('machine agent inventory recovery', () => {
             await screen.update(view({ ...justInstalled, state }, true));
             expect(screen.findByTestId('machine-agents.empty')).toBeNull();
             expect(rows()).toEqual([definitions[1], { ...justInstalled, state }]);
+            expect.soft(count).toHaveBeenLastCalledWith(1);
         }
+        const retained = { ...justInstalled, stale: true, staleReason: 'offline' as const };
+        await screen.update(view(retained, true, 'offline'));
+        expect.soft(rows()).toEqual([retained]);
+        expect.soft(count).toHaveBeenLastCalledWith(1);
         // Nor does an open setup disappear while the computer is asked again before the install.
         const again = { ...definitions[0]!, state: 'checking' as const };
         await screen.update(view(again, true));
