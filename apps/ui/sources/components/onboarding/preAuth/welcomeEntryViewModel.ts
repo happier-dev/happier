@@ -291,7 +291,8 @@ export function projectWelcomeEntryViewModel(
     if (model.homeChangeLocked && !input.place && input.policy?.kind !== 'invalid'
         && !(input.policy?.kind === 'managed' && input.policy.field === 'home')) {
         notices.push({ slot: 'home_change', testID: 'welcome-home-change-unavailable', kind: 'unavailable',
-            title: t('welcome.useDifferentHome'), reason: t('common.unavailable') });
+            title: t(input.hasHome ? 'welcome.useDifferentHome' : 'connect.addPhoneChooseHomeTitle'),
+            reason: t('organizationPolicy.lockedExplanation') });
     }
     if (status === 'loading') {
         notices.push({

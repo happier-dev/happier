@@ -155,13 +155,18 @@ it.each([
     expect((await screenPromise).findByTestId('welcome-trust')?.props.children).toBe(line());
 });
 
-it('explains when this build locks the Home choice', async () => {
+it.each([
+    ['a Home is known', {}, () => t('welcome.useDifferentHome')],
+    ['no Home is known', { homeTarget: null, serverUrlForCopy: '', homeAddress: null }, () => t('connect.addPhoneChooseHomeTitle')],
+] as const)('says who set the Home choice and who can change it when %s', async (_case, options, title) => {
     const screen = await renderScreen(
-        <WelcomeDecisionPanel authEntryOptions={baseOptions} canChangeHome={false}
+        <WelcomeDecisionPanel authEntryOptions={{ ...baseOptions, ...options }} canChangeHome={false}
             onOpenRestore={vi.fn()} onChangeRelay={vi.fn()} onContinueWithHomeAuthentication={vi.fn()} />,
     );
     expect(screen.findByTestId('welcome-self-hosting')).toBeNull();
     expect(screen.findByTestId('welcome-home-change-unavailable')).toBeTruthy();
+    expect(screen.getTextContent()).toContain(title());
+    expect(screen.getTextContent()).toContain(t('organizationPolicy.lockedExplanation'));
 });
 
 // The controller supplies the camera affordance to the panel as a fact.
