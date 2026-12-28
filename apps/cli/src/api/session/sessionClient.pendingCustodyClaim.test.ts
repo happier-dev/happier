@@ -65,6 +65,40 @@ afterEach(() => {
 });
 
 describe('ApiSessionClient Pending custody before a claim', () => {
+    it('reopens the pending Run under its owning Session when another hosted Session delivers the Home update', async () => {
+        vi.resetModules();
+        const socket = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+        sessionSocketStub = socket;
+        userSocketStub = createApiSessionSocketStub();
+        const { runAddedHostedSession, sessionProcessEnvironment } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+        const { ApiSessionClient } = await import('./sessionClient');
+        const notices: { runId: string; authority: string | undefined }[] = [];
+        const client = runAddedHostedSession({
+            environment: { HAPPIER_TEST_RUN_AUTHORITY: 'run-owner' }, workingDirectory: '/run-owner', end() {},
+        }, () => {
+            const ownClient = createTestApiSessionClient(ApiSessionClient, 'fake-token', createPlainSessionFixture({ id: 'session-1' }));
+            ownClient.subscribeExecutionRunPendingTarget(runId => {
+                notices.push({ runId, authority: sessionProcessEnvironment().HAPPIER_TEST_RUN_AUTHORITY });
+            });
+            return ownClient;
+        });
+        try {
+            await runAddedHostedSession({
+                environment: { HAPPIER_TEST_RUN_AUTHORITY: 'second-session' }, workingDirectory: '/second-session', end() {},
+            }, async () => {
+                socket.trigger('update', {
+                    id: 'pending-run-wake', seq: 1, createdAt: 1,
+                    body: { t: 'pending-changed', sid: 'session-1', pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1,
+                        recipient: { kind: 'execution_run', runId: 'run-1' }, pendingExecutionRunIds: ['run-1'] },
+                });
+                await Promise.resolve();
+            });
+            expect(notices).toEqual([{ runId: 'run-1', authority: 'run-owner' }]);
+        } finally {
+            await client.close();
+        }
+    });
+
     it('reads no delivery-status list before 3 claims while its held custody is settled, and keeps the archived outcome', async () => {
         vi.resetModules();
         sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });

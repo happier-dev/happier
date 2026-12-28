@@ -6689,11 +6689,11 @@ export class ApiSessionClient extends EventEmitter {
      * Only tells the Run host that messages wait; nobody may wait for its work on them. Reopening a Run
      * needs the started Session, while the Session's start and reconnect are what give this notice.
      */
-    private notifyExecutionRunPendingTarget(runId: string): void {
+    private readonly notifyExecutionRunPendingTarget = bindToHostedSessionScope((runId: string): void => {
         const binding = this.executionRunPendingBindings.get(runId);
         if (binding?.isCurrent()) binding.wake?.();
         for (const listener of this.executionRunPendingTargetListeners) this.tellExecutionRunPendingTarget(listener, runId);
-    }
+    });
 
     private tellExecutionRunPendingTarget(listener: (runId: string) => void | Promise<void>, runId: string): void {
         void Promise.resolve().then(() => listener(runId)).catch((error) => {
