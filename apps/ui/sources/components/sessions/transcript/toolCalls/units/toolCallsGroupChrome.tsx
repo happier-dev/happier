@@ -150,11 +150,6 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
     runLine?: Readonly<{ title: string | null; count: number; running: ToolCallsGroupRunningCall | null }>;
 }>) {
     const { theme } = useUnistyles();
-    const title = props.runLine?.title ?? t('session.toolCalls');
-    const count = props.runLine?.count ?? props.count;
-    const showCount = props.runLine?.title == null && count > 0;
-    // A fast call keeps the line for its hold, so a run of quick calls reads as steady words.
-    const running = useHeldRunningCall(props.runLine?.running ?? null);
     const terminalStatusLabel =
         props.status === 'error'
             ? resolveGroupFailureLabel(props.outcomes)
@@ -165,6 +160,13 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
                 : props.status === 'stopped' ? t('machineGuard.session.stopped')
                 : props.status === 'machine_offline' ? props.outcomes?.machinePowerWord ?? t('sessionWork.workerFollow.offline')
                 : null;
+
+    // A fast call keeps the line for its hold. A stopped or unsuccessful group clears it immediately.
+    const runLine = terminalStatusLabel === null ? props.runLine : undefined;
+    const running = useHeldRunningCall(runLine?.running ?? null, terminalStatusLabel === null);
+    const title = runLine?.title ?? t('session.toolCalls');
+    const count = runLine?.count ?? props.count;
+    const showCount = runLine?.title == null && count > 0;
 
     const status = shouldShowToolCallsGroupStatusIndicator(props) ? (
         terminalStatusLabel ? (

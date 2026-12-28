@@ -497,6 +497,26 @@ describe('ToolCallsGroupView (collapsed preview)', () => {
         expect(setExpanded).toHaveBeenCalledWith(true);
     });
 
+    it('drops the held running line when the Machine goes offline', async () => {
+        const { ToolCallsGroupView } = await import('./ToolCallsGroupView');
+        collapsedPreviewCount = 0;
+        const running = createToolCallMessageFixture({ id: 'm1', tool: { ...createToolCallMessageFixture().tool, state: 'running' } });
+        const props = {
+            id: 'toolCalls:1', metadata: null, sessionId: 's1', expanded: false, setExpanded: vi.fn(),
+            interaction: { canSendMessages: true, canApprovePermissions: true },
+        };
+        const screen = await renderToolCallsGroupView({ ...props, status: 'running', toolMessages: [running] });
+        expect(screen.findByTestId('transcript-tool-calls-running')).not.toBeNull();
+        await screen.update(<ToolCallsGroupView {...props} status="completed"
+            toolMessages={[{ ...running, tool: { ...running.tool, state: 'completed' } }]} />);
+        expect(screen.findByTestId('transcript-tool-calls-running')).not.toBeNull();
+        await screen.update(<ToolCallsGroupView {...props} status="machine_offline" toolMessages={[running]}
+            interaction={{ ...props.interaction, machineOffline: true }} />);
+        expect(screen.findByTestId('tool-calls-group-status:machine_offline')).not.toBeNull();
+        expect(screen.findByTestId('transcript-tool-calls-running')).toBeNull();
+        expect(screen.findByTestId('transcript-tool-calls-header')?.props.accessibilityLabel).toBe('session.toolCalls: 1');
+    });
+
     it('preserves nested route identities while the source withholds navigation', async () => {
         const { ToolCallsGroupView } = await import('./ToolCallsGroupView');
         collapsedPreviewCount = 2;

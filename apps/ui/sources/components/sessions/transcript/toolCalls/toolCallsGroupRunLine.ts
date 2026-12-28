@@ -105,7 +105,7 @@ function isSameCall(a: ToolCallsGroupRunningCall | null, b: ToolCallsGroupRunnin
 }
 
 /** The running call to show: a new call, or the line's end, waits until the shown call has had its hold. */
-export function useHeldRunningCall(running: ToolCallsGroupRunningCall | null): ToolCallsGroupRunningCall | null {
+export function useHeldRunningCall(running: ToolCallsGroupRunningCall | null, hold = true): ToolCallsGroupRunningCall | null {
     const [shown, setShown] = React.useState(running);
     const shownAtRef = React.useRef(Date.now());
     const latestRef = React.useRef(running);
@@ -117,13 +117,13 @@ export function useHeldRunningCall(running: ToolCallsGroupRunningCall | null): T
             shownAtRef.current = Date.now();
             setShown(latestRef.current);
         };
-        const remainingMs = shown === null ? 0 : RUNNING_CALL_MIN_HOLD_MS - (Date.now() - shownAtRef.current);
+        const remainingMs = !hold || shown === null ? 0 : RUNNING_CALL_MIN_HOLD_MS - (Date.now() - shownAtRef.current);
         if (remainingMs <= 0) {
             apply();
             return;
         }
         const timer = setTimeout(apply, remainingMs);
         return () => clearTimeout(timer);
-    }, [changed, running, shown]);
-    return shown;
+    }, [changed, hold, running, shown]);
+    return hold ? shown : running;
 }

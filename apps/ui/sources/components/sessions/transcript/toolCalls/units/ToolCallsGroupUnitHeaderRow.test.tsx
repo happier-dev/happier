@@ -122,6 +122,23 @@ describe('ToolCallsGroupUnitHeaderRow', () => {
         expect(screen.getTextContent()).not.toContain('· 0');
     });
 
+    it('clears the running line and restores the count when the Session stops', async () => {
+        const common = createTranscriptSessionCommonPropsFixture();
+        const props = {
+            ...common, sessionId: 's1', groupId: 'toolCalls:t1:m1', metadata: null, interaction,
+            expanded: false, setExpanded: vi.fn(),
+            toolChromeCommon: { ...common.toolChromeCommon, transcriptToolCallsCollapsedPreviewCount: 0 },
+            toolMessages: [createToolCallMessageFixture({ id: 'm1', tool: { ...createToolCallMessageFixture().tool, state: 'running' } })],
+        };
+        const screen = await renderScreen(<ToolCallsGroupUnitHeaderRowWithSessionCommon {...props} />);
+        expect(screen.findByTestId('transcript-tool-calls-running')).not.toBeNull();
+        await screen.update(<ToolCallsGroupUnitHeaderRowWithSessionCommon {...props}
+            interaction={{ canSendMessages: false, canApprovePermissions: false, permissionDisabledReason: 'inactive' }} />);
+        expect(screen.findByTestId('tool-calls-group-status:stopped')).not.toBeNull();
+        expect(screen.findByTestId('transcript-tool-calls-running')).toBeNull();
+        expect(screen.findByTestId('transcript-tool-calls-header')?.props.accessibilityLabel).toBe('session.toolCalls: 1');
+    });
+
     it('derives a running status spinner when any tool is still running', async () => {
         const screen = await renderHeaderRow({
             toolMessages: [

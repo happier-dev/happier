@@ -13,6 +13,7 @@ import {
 } from '@/components/sessions/transcript/transcriptSessionCommon';
 
 import {
+    resolveToolCallMessageForSession,
     resolveToolCallsGroupChromeVariant,
     resolveToolCallsGroupSummary,
     toolCallsGroupChromeModeForVariant,
@@ -57,7 +58,12 @@ export const ToolCallsGroupUnitHeaderRowWithSessionCommon = React.memo(function 
     const { setExpanded } = props;
     const onToggleExpanded = React.useCallback(() => setExpanded(!props.expanded), [props.expanded, setExpanded]);
 
-    const toolMessages = useToolMessagesInFlight(props.toolMessages);
+    const { machineOffline, permissionDisabledReason } = props.interaction;
+    const projectedMessages = React.useMemo(
+        () => props.toolMessages.map((message) => resolveToolCallMessageForSession(message, { machineOffline, permissionDisabledReason })),
+        [machineOffline, permissionDisabledReason, props.toolMessages],
+    );
+    const toolMessages = useToolMessagesInFlight(projectedMessages);
     const summary = resolveToolCallsGroupSummary({
         showToolCalls: props.toolChromeCommon.showToolCalls,
         toolMessages,
