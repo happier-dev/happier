@@ -3023,6 +3023,38 @@ describe('ProjectScriptsBody with thousands of found scripts', () => {
     .findAll(node => typeof node.props?.testID === 'string' && new RegExp(`^${prefix}:\\d+$`).test(node.props.testID))
     .map(node => node.props.testID as string)).size;
 
+  it('names and imports a later Found candidate after Show more', async () => {
+    const lateIndex = 127;
+    const found = scaled(lateIndex + 1, 3);
+    const late = found.sources[lateIndex]!;
+    const original = { source: { kind: 'command' as const, command: 'echo original' } };
+    shared.inspection = {
+      definition: presentDefinition({ version: 1, scripts: { [late.target]: original } }),
+      detection: found.detection, importCandidates: found.importCandidates,
+    };
+    const screen = await render('page', 'scripts.edit');
+    const prefix = 'project-manifest-editor.found';
+    await screen.pressByTestIdAsync('scripts.edit');
+    await vi.waitFor(() => expect(screen.findByTestId(`${prefix}.open`)).toBeTruthy());
+    await screen.pressByTestIdAsync(`${prefix}.open`);
+    await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:0`)).toBeTruthy());
+    const lateRow = `${prefix}:${lateIndex}`;
+    expect(screen.findByTestId(lateRow)).toBeNull();
+
+    await screen.pressByTestIdAsync(`${prefix}.showMore`);
+    expect(screen.findByTestId(`${prefix}.showMore`)).toBeNull();
+    await screen.pressByTestIdAsync(lateRow);
+    await act(async () => { screen.changeTextByTestId(`${lateRow}.name`, 'native-later'); });
+    await screen.pressByTestIdAsync(`${lateRow}.save`);
+    expect(shared.calls.filter(call => call.actionId === 'projects.inspect' && call.input.read.kind === 'imports')).toHaveLength(1);
+
+    shared.responses['projects.manifest.update'] = { status: 'refused', code: 'write_failed' };
+    await screen.pressByTestIdAsync('project-manifest-editor.save');
+    const saved = JSON.parse(shared.calls.find(call => call.actionId === 'projects.manifest.update')?.input.bytes);
+    expect(saved.scripts[late.target]).toEqual(original);
+    expect(saved.scripts['native-later']).toEqual({ source: late });
+  });
+
   it('opens the no-project-file page with a bounded set of mounted rows and every script one Show more away', async () => {
     const found = scaled(6_230, 300);
     shared.inspection = { definition: { basis: { kind: 'absent' }, document: null }, detection: found.detection, importCandidates: found.importCandidates };

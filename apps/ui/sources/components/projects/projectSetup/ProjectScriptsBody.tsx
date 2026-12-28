@@ -96,7 +96,7 @@ import {
 } from './projectScriptRuns';
 import { ProjectScriptRow } from './ProjectScriptRow';
 import { ProjectEnvironmentBindings } from './ProjectEnvironmentBindings';
-import { DetectedRow, FoundScriptReferenceRow } from './ProjectDetectedScriptRow';
+import { DetectedRow, FoundScriptReferenceRow, FoundShowMore, useFoundRowPage } from './ProjectDetectedScriptRow';
 import { ProjectSetupReview } from './ProjectSetupReview';
 import { ProjectSetupReviewPage, ProjectSetupReviewRefusal, useProjectSetupReviewDecision } from './ProjectSetupReviewPage';
 import { useRestoreFocusToTrigger, type FocusReturnTarget } from '@/keyboard/focusReturn';
@@ -1573,33 +1573,6 @@ function DetectedGroups(
 /** The fewest rows a Scripts widget shows (lab p-overview HOME: three scripts), more when its frame has room. */
 const WIDGET_SCRIPT_ROWS = 3;
 
-/**
- * Found references mount a page at a time: a checkout can declare thousands (happier-dev: 6,230), and mounting
- * them all froze the tab. A page is a few screens of rows; every reference stays one Show more away.
- */
-const FOUND_PAGE_ROWS = 120;
-
-function useFoundRowPage() {
-  const [rows, setRows] = React.useState(FOUND_PAGE_ROWS);
-  const more = React.useCallback(() => setRows((current) => current + FOUND_PAGE_ROWS), []);
-  return { rows, more };
-}
-
-/** The way to the next page of found references, under the rows it continues. */
-function FoundShowMore(props: Readonly<{ testID: string; hidden: number; onPress: () => void }>) {
-  return (
-    <View style={styles.showMore}>
-      <RoundButton
-        testID={props.testID}
-        size="small"
-        display="secondary"
-        title={t('projects.scripts.showMore', { count: Math.min(props.hidden, FOUND_PAGE_ROWS) })}
-        onPress={props.onPress}
-      />
-    </View>
-  );
-}
-
 /** One pending opening per checkout; its outcome stays with the checkout that asked. */
 function useSetupOpening(
   onSetUpWithAgent: ReturnType<
@@ -1776,7 +1749,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.space.s8,
   },
   mono: { ...Typography.mono() },
-  showMore: { flexDirection: 'row', paddingHorizontal: PAGE_LIST_METRICS.pageTextInsetPx, paddingTop: theme.space.s8 },
   groupMeta: {
     ...Typography.default(),
     ...happierPageTextMetrics('meta'),

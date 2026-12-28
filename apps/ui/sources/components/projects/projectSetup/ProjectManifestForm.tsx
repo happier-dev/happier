@@ -38,6 +38,7 @@ import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import { t } from '@/text';
 
 import type { ProjectManifestEditorModel } from './projectManifestEditorModel';
+import { FoundShowMore, useFoundRowPage } from './ProjectDetectedScriptRow';
 import { getProjectManifestImportSelection } from './projectManifestImportSelection';
 import {
   describeProjectCommandSource,
@@ -1051,6 +1052,7 @@ function FoundSection(
 ) {
   const { model, manifest } = props;
   const { theme } = useUnistyles();
+  const page = useFoundRowPage();
   const [namingIndex, setNamingIndex] = React.useState<number | null>(null);
   const [importName, setImportName] = React.useState('');
   // The draft owns selection: preserve the first declaration/step for each exact canonical source.
@@ -1076,7 +1078,7 @@ function FoundSection(
       title={props.showHeading === false ? undefined : t('projects.scripts.editor.found')}
       description={t('projects.scripts.editor.foundBody')}
     >
-      {rows.map(({ index, candidate, enabled }) => {
+      {rows.slice(0, page.rows).map(({ index, candidate, enabled }) => {
         const { source, usage } = candidate;
         const collection: Collection | null =
           usage === 'setup'
@@ -1194,6 +1196,9 @@ function FoundSection(
           </React.Fragment>
         );
       })}
+      {rows.length > page.rows && (
+        <FoundShowMore testID={`${ID}.found.showMore`} hidden={rows.length - page.rows} onPress={page.more} />
+      )}
     </ItemGroup>
   );
 }
