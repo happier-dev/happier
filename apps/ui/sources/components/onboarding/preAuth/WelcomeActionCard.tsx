@@ -256,6 +256,7 @@ type AdmittedWelcomeWay = Readonly<{
 function admittedWelcomeWay(way: AdmittedWelcomeWay, admission: React.ContextType<typeof WelcomeActionAdmissionContext>): StepWay {
     const actionId = way.actionId ?? way.testID;
     return {
+        id: actionId,
         testID: way.testID,
         title: way.title,
         subtitle: way.subtitle,
