@@ -8,7 +8,7 @@ import { eventRouter } from "@/app/events/eventRouter";
 import { addTeamMemberForActorInTx } from "@/app/teams/memberships/memberAdministration";
 import { decodeBase64 } from "privacy-kit";
 import { admitTeamMemberInTx } from "@/app/teams/memberships/membershipService";
-import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, enrollE2eeFixtureAccount, sealSessionGrantEnvelopeFixture } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding, enrollE2eeFixtureAccount, sealResourceRecipientEnvelopeFixture, sealSessionGrantEnvelopeFixture } from "@/testkit/accountEncryption";
 import { applyMembershipSessionDataKeyEnvelopes, readMembershipSessionDataKeyEnvelopePage } from "./membershipSessionDataKeyEnvelopeService";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
@@ -181,8 +181,63 @@ describe("Session envelope due storage", () => {
             })).toEqual({ ok: true, appliedCount: 2 });
             expect((await due()).teamMembers).not.toContainEqual(expect.objectContaining({ teamMembershipId }));
             await publishSessionRecipientReadinessWake(recipientAccountId);
-            expect(await teamCursor()).toBe(enrollmentCursor);
-            expect(sharerWakes()).toHaveLength(1);
+            expect(await teamCursor()).toBeGreaterThan(enrollmentCursor);
+            expect(sharerWakes().slice(1)).toEqual([expect.objectContaining({
+                changeKinds: ["account"],
+                entityIds: [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+            })]);
+        } finally {
+            emitUpdate.mockRestore();
+        }
+    });
+
+    it("wakes the open App of a regular Team sharer who has shared only a Document", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_TEAMS__ENABLED", "1");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+        const sharer = await createRotatedE2eeAccount();
+        const owner = await createRotatedE2eeAccount();
+        const outsider = await createRotatedE2eeAccount();
+        const recoverySecret = randomBytes(32);
+        const { id: recipientAccountId } = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)),
+            encryptionMode: "e2ee",
+        } });
+        const team = await db.team.create({ data: { name: randomUUID() } });
+        await inTx(async tx => {
+            await admitTeamMemberInTx(tx, {
+                teamId: team.id, accountId: owner.accountId, role: "owner", historyAccess: "all_existing",
+            });
+            await admitTeamMemberInTx(tx, {
+                teamId: team.id, accountId: sharer.accountId, role: "member", historyAccess: "all_existing",
+            });
+        });
+        const key = await sealResourceRecipientEnvelopeFixture(sharer.accountId, "artifact", randomBytes(32));
+        const artifact = await db.artifact.create({ data: {
+            id: randomUUID(), accountId: sharer.accountId, kind: "document",
+            header: randomBytes(32), body: randomBytes(32),
+            dataEncryptionKey: Buffer.from(decodeBase64(key.encryptedDataKey)),
+        } });
+        await db.artifactGrant.create({ data: {
+            artifactId: artifact.id, principalKind: "team", teamId: team.id,
+            createdByAccountId: sharer.accountId, accessLevel: "view",
+        } });
+        const added = await inTx(tx => addTeamMemberForActorInTx(tx, {
+            teamId: team.id, actorAccountId: owner.accountId, accountId: recipientAccountId,
+            role: "member", historyAccess: "all_existing",
+        }));
+        expect(added).toMatchObject({ ok: true, value: { id: expect.any(String) } });
+
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        const teamWakes = () => emitUpdate.mock.calls.flatMap(([update]) => {
+            const body = update.payload.body;
+            return body.t === "account-change" && body.entityIds?.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)
+                ? [update.userId] : [];
+        });
+        try {
+            await enrollE2eeFixtureAccount(recipientAccountId, recoverySecret);
+            await expect.poll(() => teamWakes().sort(), { timeout: 10_000 })
+                .toEqual([owner.accountId, sharer.accountId].sort());
+            expect(teamWakes()).not.toContain(outsider.accountId);
         } finally {
             emitUpdate.mockRestore();
         }

@@ -42,6 +42,7 @@ import {
     type SessionAccessProjectionRow,
 } from "@/app/session/access/sessionAccess";
 import { readCollectiveSessionGrantIdsForAccountInTx } from "@/app/session/access/sessionAccessMembershipImpact";
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
 import { inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
@@ -115,8 +116,8 @@ function hasCurrentDirectGrant(access: EffectiveSessionAccess | null | undefined
 /**
  * Account key setup can make collective audiences sealable.
  * Run after the Account mutation commits so it never holds its key-admission
- * locks while publishing to the Session owners. The App reads Team history
- * work from the teams feed, and the daemon reads Session work from the share feed.
+ * locks while publishing. Apps discover resource repair work on the Team feed,
+ * and daemons discover Session repair work on the share feed.
  */
 export async function publishSessionRecipientReadinessWake(accountId: string): Promise<void> {
     await inTx(async tx => {
@@ -124,7 +125,6 @@ export async function publishSessionRecipientReadinessWake(accountId: string): P
         if (!currentRecipient) return;
         const sessionIds = await readCollectiveSessionGrantIdsForAccountInTx(tx, accountId);
         const shareRecipientsBySession = new Map<string, readonly string[]>();
-        const teamHistorySharers = new Set<string>();
         for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
             const candidates = await tx.session.findMany({
                 where: { id: { in: [...ids] }, accountId: { not: accountId }, encryptionMode: "e2ee",
@@ -143,16 +143,23 @@ export async function publishSessionRecipientReadinessWake(accountId: string): P
             for (const row of owed) {
                 const recipient = access.get(row.id)?.get(accountId);
                 if (!recipient?.capabilities.readTranscript) continue;
-                const hasTeamGrant = recipient.relationshipKinds.includes("team");
-                if (hasTeamGrant) teamHistorySharers.add(row.accountId);
-                if (hasTeamGrant || recipient.sources.some(source => source.kind === "group")) {
+                if (recipient.relationshipKinds.includes("team") || recipient.sources.some(source => source.kind === "group")) {
                     shareRecipientsBySession.set(row.id, [row.accountId]);
                 }
             }
         }
         await markAccountProjectionChanges(tx, "share", shareRecipientsBySession);
+        const { team, ...membership } = EFFECTIVE_TEAM_MEMBERSHIP_WHERE;
+        const teammates = await tx.teamMembership.findMany({
+            where: {
+                ...membership,
+                accountId: { not: accountId },
+                team: { ...team, memberships: { some: { ...membership, accountId } } },
+            },
+            select: { accountId: true },
+        });
         await markAccountsChanged(tx, {
-            accountIds: [...teamHistorySharers],
+            accountIds: teammates.map(teammate => teammate.accountId),
             entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
         });
     });
