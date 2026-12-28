@@ -5964,7 +5964,7 @@ export function useSessionComposerController({
         const handleAgentInputSend = React.useCallback(
             (options?: AgentInputSendOptions) => {
                 if (!sessionAccountLifetime) return;
-                const submission = activeComposerRefRef.current.kind === 'session' && !options?.permissionRedirect
+                const submission = activeComposerRefRef.current.kind === 'session' && !options?.permissionRedirect && !options?.preserveDraft
                     ? submitSessionDraft({ sessionTarget: { ...sessionAccountLifetime.scope, sessionId }, sendOptions: options })
                     : agentInputSendRef.current(options);
                 fireAndForget(submission.then(result => {
@@ -7957,10 +7957,11 @@ export function useSessionComposerController({
                     const outboundAccountLifetime = sessionAccountLifetime;
                     if (!outboundAccountLifetime?.isCurrent()) return submissionResult;
                     const acceptedOutboundAccountLifetime = readServerAccountScopeOwnerLifetime(outboundAccountLifetime);
+                    const submittedBrowserContext = sendOptions?.preserveDraft ? null : browserContextStateForComposer;
                     const clearSubmittedBrowserContext = () => {
-                        if (!browserContextStateForComposer || !browserContextComposerContext
+                        if (!submittedBrowserContext || !browserContextComposerContext
                             || !acceptedOutboundAccountLifetime.isCurrent()) return;
-                        for (const { attachmentId } of selectBrowserContextComposerAttachments(browserContextStateForComposer)) {
+                        for (const { attachmentId } of selectBrowserContextComposerAttachments(submittedBrowserContext)) {
                             browserContextComposerContext.onRemoveAttachment(attachmentId);
                         }
                     };
@@ -8254,7 +8255,7 @@ export function useSessionComposerController({
 
                     // The kept, unchanged first message goes out under its original id, exactly as its notice's Send again.
                     const uneditedFirstTurn = redirectTargets || (resolved !== null && resolved.kind !== 'send')
-                        || sendOptions?.resetStart || recipientState.recipient
+                        || sendOptions?.resetStart || sendOptions?.preserveDraft || recipientState.recipient
                         || recipientState.sessionMessage || recipientState.scmDiffSummaryDiscussion || hasIncludedReviewCommentDrafts
                         || getAttachmentDraftsSnapshot().length > 0 ? null
                         : findUneditedFirstTurn(storage.getState().sessionPending[sessionId]?.messages ?? [],
@@ -8284,7 +8285,7 @@ export function useSessionComposerController({
                         const busySteerSendPolicy = storage.getState().settings.sessionBusySteerSendPolicy;
                         const sessionInactiveResumePolicy = storage.getState().settings.sessionInactiveResumePolicy;
                         const nonSteerableSendPrompt = storage.getState().settings.sessionNonSteerableSendPrompt;
-                        const submittedPermissionMode = readSessionNextPromptPermissionModeFromDraft(
+                        const submittedPermissionMode = sendIntent?.preserveDraft ? null : readSessionNextPromptPermissionModeFromDraft(
                             getCurrentSessionDraftSnapshot()?.document,
                         );
                         const permissionModeApplyTiming = submittedPermissionMode !== null || storage.getState().settings.sessionPermissionModeApplyTiming === 'next_prompt'
@@ -8311,8 +8312,11 @@ export function useSessionComposerController({
                             return;
                         }
                         const sourceComposerSubmissionSnapshot = readSessionComposerSubmissionSnapshot(composerTextBeforeSend);
+                        const submittedSnapshot = sendIntent?.preserveDraft
+                            ? { ...sourceComposerSubmissionSnapshot, text: messageToSend, references: [], attachments: [] }
+                            : sourceComposerSubmissionSnapshot;
                         const composerSubmissionSnapshot = prepareComposerSubmissionSnapshot(
-                            sourceComposerSubmissionSnapshot, submittedAttachmentDrafts.map(draft => draft.id),
+                            submittedSnapshot, submittedAttachmentDrafts.map(draft => draft.id),
                         );
                         if (messageToSend === sourceComposerSubmissionSnapshot.text) messageToSend = composerSubmissionSnapshot.text;
                         const additionalMessage = messageToSend;
@@ -8424,7 +8428,7 @@ export function useSessionComposerController({
                             }
                             const capturedLegacyDrafts = hasAttachments ? captureSessionMessageAttachmentDrafts(submittedAttachmentDrafts) : [];
                             const browserContextMeta = mergeBrowserContextMessageMetaOverrides({
-                                state: browserContextStateForComposer, metaOverrides: structuredInputMetaOverrides,
+                                state: submittedBrowserContext, metaOverrides: structuredInputMetaOverrides,
                             });
                             if (!browserContextMeta.ok) {
                                 Modal.alert(t('common.error'), t('browserContext.composer.contextUnavailable'));
@@ -8667,7 +8671,7 @@ export function useSessionComposerController({
                         // contain attachments, context, or a staged permission change as messages.
                         if (redirectTargets && trimmedText.length > 0 && !hasAttachments && !hasComposerAttachments
                             && !shouldSendReviewComments && !submittedPermissionMode
-                            && !hasBrowserContextComposerAttachments(browserContextStateForComposer)
+                            && !hasBrowserContextComposerAttachments(submittedBrowserContext)
                             && Object.keys(structuredInputMetaOverrides ?? {}).every(key => key === COMPOSER_SOURCE_REF_PRIVATE_META_FIELD_V1)) {
                             for (const target of redirectTargets) {
                                 const answer = buildSessionPermissionChoiceActionAnswer(target.choice, trimmedText);
@@ -8799,7 +8803,7 @@ export function useSessionComposerController({
                             uploadedAttachments?: Parameters<typeof mergeBrowserContextMessageMetaOverrides>[0]['uploadedAttachments'],
                         ): Record<string, unknown> | undefined | null => {
                             const result = mergeBrowserContextMessageMetaOverrides({
-                                state: browserContextStateForComposer,
+                                state: submittedBrowserContext,
                                 uploadedAttachments,
                                 metaOverrides: submittedPermissionMode
                                     ? { ...metaOverrides, permissionMode: submittedPermissionMode }
@@ -8867,7 +8871,7 @@ export function useSessionComposerController({
                         };
                         // The draft's retained Send identity (the one `submitSessionDraft` already uses): a resend of the
                         // same draft rejoins its input instead of creating a second one when an acknowledgement was lost.
-                        const directSendAttempt = executionRunRecipient || hasAttachments || resetStart
+                        const directSendAttempt = sendIntent?.preserveDraft || executionRunRecipient || hasAttachments || resetStart
                             || outboundDestination.kind === 'armedAgentContinuation' ? null : getOrCreateSessionMessagingDraftMutationAttempt({
                                 scope: outboundAccountLifetime.scope, sessionId,
                                 currentness: semanticDraftSnapshot.repositoryCurrentness, intent: { kind: 'send', target: sessionId },
