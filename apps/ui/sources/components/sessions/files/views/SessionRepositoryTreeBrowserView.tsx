@@ -21,7 +21,9 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { HAPPIER_TREE_ROW_METRICS as TREE_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { usePaneHeaderSlotContent, type PaneHeaderLine } from '@/components/appShell/panes/paneHeaderSlot';
-import { selectScmChangedFiles } from '@/scm/scmStatusFiles';
+import { selectScmChangedFileByPath } from '@/scm/scmStatusFiles';
+import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
+import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
 import { RepositoryTreeCreateMenu } from '@/components/workspaces/files/repositoryTree/RepositoryTreeCreateMenu';
 import type { FileMenuContext } from '@/components/workspaces/files/file/fileMenus';
 import { applyFileDiscardAction } from '@/scm/operations/applyFileDiscardAction';
@@ -135,14 +137,17 @@ function SessionRepositoryTreeBrowserContent(props: SessionRepositoryTreeBrowser
     // A changed file's row menu ends with Discard all changes in this file, the Session's own discard (lab FB1k).
     const scmWriteEnabled = useFeatureEnabled('scm.writeOperations');
     const commitStrategy = useSetting('scmCommitStrategy');
-    const changedFiles = React.useMemo(() => scmSnapshot?.capabilities?.writeDiscard === true ? selectScmChangedFiles(scmSnapshot) : [],
-        [scmSnapshot]);
-    const buildFileMenuContext = React.useCallback((path: string): Partial<FileMenuContext> => {
-        const file = scmWriteEnabled ? changedFiles.find(entry => entry.fullPath === path) : undefined;
+    const buildFileMenuContext = React.useCallback((path: string, changedOnly: boolean): Partial<FileMenuContext> => {
+        if (!scmWriteEnabled || !scmSnapshot || scmSnapshot.capabilities?.writeDiscard !== true) return {};
+        // All files names a row from this Session's folder; changes are named from the repository's, which can be further up.
+        const repositoryPath = changedOnly ? path : rootPath && scmSnapshot.repo.rootPath ? resolvePathRelativeToRoot({
+            path: resolveMachineAbsolutePath({ rootPath, requestPath: path, pathKind: 'workspace_entry' }),
+            root: scmSnapshot.repo.rootPath, preservePathSpelling: true }) : null;
+        const file = repositoryPath ? selectScmChangedFileByPath(scmSnapshot, repositoryPath) : undefined;
         if (!file) return {};
         return { changes: { discardAll: () => applyFileDiscardAction({ sessionId: props.sessionId, serverId: serverId ?? undefined,
-            sessionPath: rootPath, file, snapshot: scmSnapshot ?? null, scmWriteEnabled, commitStrategy, surface: 'files' }) } };
-    }, [changedFiles, commitStrategy, props.sessionId, rootPath, scmSnapshot, scmWriteEnabled, serverId]);
+            sessionPath: rootPath, file, snapshot: scmSnapshot, scmWriteEnabled, commitStrategy, surface: 'files' }) } };
+    }, [commitStrategy, props.sessionId, rootPath, scmSnapshot, scmWriteEnabled, serverId]);
 
     // A folder's gallery opens big in Details beside the pane; a phone's Files tab is already the full-screen host,
     // so there the pane itself switches (lab pr974 SG2).

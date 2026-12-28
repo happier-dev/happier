@@ -95,7 +95,8 @@ export type WorkspaceRepositoryTreeBrowserViewProps = Readonly<{
     webDropHoverPath?: string | null;
     renderRowActions?: React.ComponentProps<typeof WorkspaceRepositoryTreeList>['renderRowActions'];
     /** Target-aware review callbacks (Discard) are supplied by the Session/Project opener owner. */
-    buildFileMenuContext?: (path: string) => Partial<FileMenuContext>;
+    /** A row's path starts at the repository when only changed files are shown, otherwise at this scope's folder. */
+    buildFileMenuContext?: (path: string, changedOnly: boolean) => Partial<FileMenuContext>;
     /** Where a row's Copy Happier link opens; a Session tree defaults to its Session. */
     fileLinkTarget?: WorkspaceFileTarget | null;
     /** An inline create/rename field retains its rows until the interaction finishes. */
@@ -723,7 +724,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         const transferSizeBytes = node.type === 'file' && typeof node.sizeBytes === 'number'
             ? node.sizeBytes
             : null;
-        const fileMenuContext = nodeKind === 'file' ? props.buildFileMenuContext?.(node.path) : undefined;
+        const fileMenuContext = nodeKind === 'file' ? props.buildFileMenuContext?.(node.path, showChangedOnly) : undefined;
         return (
             <RepositoryTreeRowActionsMenu
                 href={node.type === 'file' ? props.fileHref?.(node.path) : null}
@@ -745,7 +746,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                 control={control}
             />
         );
-    }, [allowCreateActions, createFolder, handleTreeOpenFile, machineRpcTargetAvailable, openFolderAsGallery, props.buildFileMenuContext, props.fileHref, rowActions, rowShareTarget, transferActionsAvailable, uploadInto]);
+    }, [allowCreateActions, createFolder, handleTreeOpenFile, machineRpcTargetAvailable, openFolderAsGallery, props.buildFileMenuContext, props.fileHref, rowActions, rowShareTarget, showChangedOnly, transferActionsAvailable, uploadInto]);
 
     // This pane has no header of its own, so its + menu ends the toolbar (the session pane's header carries it).
     // Only a real name goes into "Couldn't list files on {machine}": a Machine still loading has a placeholder title,

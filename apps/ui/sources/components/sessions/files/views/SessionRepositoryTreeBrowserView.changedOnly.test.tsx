@@ -8,6 +8,10 @@ import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesVie
 installSessionFilesViewBoundaries();
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key, params) => params ? `${key}:${JSON.stringify(params)}` : key }));
+const discardedPaths = vi.hoisted(() => [] as string[]);
+vi.mock('@/scm/operations/applyFileDiscardAction', () => ({
+    applyFileDiscardAction: async (input: { file: { fullPath: string } }) => { discardedPaths.push(input.file.fullPath); },
+}));
 await prepareSessionFilesViewTestkit();
 
 const changedEntries = ['src/a.ts', 'src/b.ts', 'README.md', 'scratch/'].map(path => ({
@@ -55,6 +59,37 @@ describe('Session shared browser changed-only, header and View menu', () => {
         // All | Changed is one segmented view switch (lab FB1); All restores every file in place.
         await screen.pressByTestIdAsync('repository-tree-show-all');
         expect(screen.findByTestId(rowId('src/a.ts'))).toBeNull();
+    });
+
+    it('discards the row\'s own file when the Session works in a subfolder with a file of the same name', async () => {
+        const repoRoot = `/nested-${fixtureIndex}`;
+        const nested = await createSessionFilesViewFixture({ rootPath: `${repoRoot}/packages/app`, serverUrl: 'https://nested-session-files.test',
+            rpc: request => request.method === RPC_METHODS.LIST_DIRECTORY
+                ? { success: true, truncated: false, gitIgnoreAvailable: true, entries: ['package.json', 'README.md'].map(name => ({ name, type: 'file' })) }
+                : { success: false, error: 'Unavailable boundary operation' } });
+        secondary.push(nested);
+        nested.setSnapshot(fileViewSnapshot({ rootPath: repoRoot, entries: ['package.json', 'packages/app/package.json', 'README.md']
+            .map(path => ({ ...changedEntries[0]!, path })) }));
+        const { SessionRepositoryTreeBrowserView } = await import('./SessionRepositoryTreeBrowserView');
+        const { WorkspaceRepositoryTreeList } = await import('@/components/projects/files/WorkspaceRepositoryTreeList');
+        const screen = await nested.render(<SessionRepositoryTreeBrowserView sessionId="s1" serverId={nested.scope.serverId} onOpenFile={() => {}} />);
+        // A row builds its menu when it is opened; ask the list's own builder for the row that is shown.
+        const discardOf = (path: string) => {
+            expect(screen.findByTestId(rowId(path))).toBeTruthy();
+            return screen.findAllByType(WorkspaceRepositoryTreeList)[0]!.props.renderRowActions({ type: 'file', path, name: path }, { open: true })
+                .props.fileMenuContext?.changes?.discardAll;
+        };
+        await vi.waitFor(() => expect(screen.findByTestId(rowId('package.json'))).toBeTruthy());
+        discardedPaths.length = 0;
+        await discardOf('package.json')?.();
+        expect(discardedPaths).toEqual(['packages/app/package.json']);
+        // Only the root's README.md changed; the Session's own one has nothing to discard.
+        expect(discardOf('README.md')).toBeUndefined();
+
+        await screen.pressByTestIdAsync('repository-tree-show-changed');
+        await discardOf('package.json')?.();
+        await discardOf('packages/app/package.json')?.();
+        expect(discardedPaths).toEqual(['packages/app/package.json', 'package.json', 'packages/app/package.json']);
     });
 
     it('reads the working tree of the Home named by the route, not the active Home', async () => {
