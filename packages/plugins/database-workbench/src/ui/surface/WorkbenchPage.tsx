@@ -71,7 +71,7 @@ import { OpenSavedQueryIntent, savedQueryRevisionLabel, useSavedQueryList, useSa
 import { savedQueryRef, savedQueryRowKey, type SavedQuery } from '../savedQueries.js';
 import { SavedQueryViewChartPage } from './SavedQueryViewForm.js';
 import { openWorkbenchDescriptorPage, openWorkbenchPage } from './openWorkbenchPage.js';
-import { isOneTimeConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
+import { isSavedConnectionTarget, workbenchTargetKey } from '../../targetIdentity.js';
 import { databaseEngineName, databaseFacts } from './engines.js';
 
 /** Where its owner shares or removes a database connected by hand, last and quiet; the Action's review confirms it. */
@@ -80,7 +80,7 @@ function ConnectionSection({ target, onForgot }: Readonly<{ target: DatabaseTarg
   const viewer = useSurfaceContext().accountScope?.accountId;
   // A one-time connection has nothing saved to share or remove; closing the page forgets it.
   // A teammate it was shared with can do neither.
-  if (target.kind !== 'connection' || isOneTimeConnectionTarget(target)
+  if (!isSavedConnectionTarget(target)
     || (viewer !== undefined && viewer !== target.ownerAccountId)) return null;
   return (
     <ItemGroup surface="none" title={t('plugins.database.connect.section', 'Connection')}

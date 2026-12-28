@@ -960,6 +960,11 @@ describe('saved queries in the Console', () => {
     await page.press(await page.getByRole('button', { name: 'Save query' }));
     await settle();
     expect(await page.getByText('Save this query')).toBeTruthy();
+    await page.press(await page.getByRole('button', { name: 'Cancel' }));
+    expect(await page.queryByText('Save this query')).toBeUndefined();
+    expect(control.presentation('Run')?.disabled).toBe(false);
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
     await act(async () => typeInto('Name', 'Answer'));
     await settle();
     await act(async () => control.press('Save query'));

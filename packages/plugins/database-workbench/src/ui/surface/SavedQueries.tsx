@@ -58,7 +58,7 @@ import {
   type SavedQueryBadge,
   type SavedQueryTeam,
 } from '../savedQueries.js';
-import { isOneTimeConnectionTarget } from '../../targetIdentity.js';
+import { isSavedConnectionTarget } from '../../targetIdentity.js';
 import { createResource } from '../resource.js';
 import { useResource } from '../resourceHooks.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
@@ -234,7 +234,7 @@ export function SaveQueryFlow(
   const [sharing, setSharing] = React.useState<SavedQuery | null>(null);
   const teams = useSavedQueryTeams(true);
   // A saved query names a saved connection; a one-time connection has none to name.
-  if (descriptor.target.kind !== 'connection' || isOneTimeConnectionTarget(descriptor.target)) return null;
+  if (!isSavedConnectionTarget(descriptor.target)) return null;
   const connectionRef = {
     ownerAccountId: descriptor.target.ownerAccountId,
     connectionId: descriptor.target.connectionId,
@@ -801,7 +801,7 @@ export function SavedQueriesRailGroup(
   const descriptor = instance.target(props.targetKey);
   const { target } = descriptor;
   const { query: saved, listRevision } = useDatabaseSavedQueryRecord(props.targetKey);
-  const savable = target.kind === 'connection' && !isOneTimeConnectionTarget(target);
+  const savable = isSavedConnectionTarget(target);
   const list = useSavedQueryList(undefined, savable, listRevision, savable ? target : undefined);
   const { open, failure } = useOpenSavedQuery(props.targetKey, props.onOpened);
   if (!savable || list.status === 'loading') return null;

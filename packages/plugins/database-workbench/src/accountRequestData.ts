@@ -33,7 +33,7 @@ import {
     resolveSavedDatabaseQueryStatementForRequester, savedDatabaseQueries, saveSavedDatabaseQueryAction, shareSavedDatabaseQueryAction,
 } from './savedQueries.js';
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
-import { isOneTimeConnectionTarget } from './targetIdentity.js';
+import { isSavedConnectionTarget } from './targetIdentity.js';
 
 /** Work that reads or changes only what the person saved: the App does it itself. */
 const answeredInApp = {
@@ -90,7 +90,7 @@ const runsOn = (placement: Partial<Computer> | undefined, computer: Computer) =>
     placement?.machineId === computer.machineId && placement.installationId === computer.installationId);
 
 async function nameConnection(target: DatabaseTargetV1, accountId: string, context: RequestContext, login: DatabaseOperationClassV1 | undefined) {
-    if (target.kind !== 'connection' || isOneTimeConnectionTarget(target)) return undefined;
+    if (!isSavedConnectionTarget(target)) return undefined;
     const connection = connectionActionContext(context);
     // What the connection's rules refuse ends here, so its login never leaves the App.
     const { value, savedSecretRef } = await admitConnection(target, login ?? 'read', connection);

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isSavedConnectionTarget } from '../../targetIdentity.js';
 import type { DatabaseOperationResultV1, DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
 import { formatUsageCost } from '@happier-dev/plugin-sdk/usage';
 import {
@@ -612,8 +613,7 @@ function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: Re
                   ? translate('plugins.database.console.historyNone', 'No history yet')
                   : translate('plugins.database.console.history', 'History')} />
             ) : history}
-            {/* A query is saved against a saved connection; a Dev servers database has none to name. */}
-            {descriptor.target.kind === 'connection' && (!savedQuery.saved || savedQuery.badge === 'edited') ? (
+            {isSavedConnectionTarget(descriptor.target) && (!savedQuery.saved || savedQuery.badge === 'edited') ? (
               <Button variant="secondary" title={translate('plugins.database.savedQuery.save', 'Save query')}
                 onPress={() => props.onFlow('save')} />
             ) : null}

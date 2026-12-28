@@ -2,7 +2,8 @@
 
 import { act, cloneElement, type ReactElement, type ReactNode } from 'react';
 import { expect, it, vi } from 'vitest';
-import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protocol';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { computeSha256HexDigest, isPluginError, PluginError, type DatabaseEnginesServiceV1, type PluginEphemeralSharedScope, type PluginReference, type PluginServices } from '@happier-dev/plugin-sdk';
 import { DatabaseDescribeInputV1Schema, DatabaseOperationInputV1Schema, DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -10,14 +11,15 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import type { PluginDynamicResourceInvocationOptionsV1, PluginDynamicResourceRuntime, ResourcesService } from '@happier-dev/plugin-sdk/resources';
 import { createPluginTestkit, createPluginUiActionControlTestHost, createPluginUiTestkit, createSurfaceContextFixture,
   createTestResourceInvocationContext, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { Button, defineUiSurface } from '@happier-dev/plugin-ui';
+import { Button } from '@happier-dev/plugin-ui';
 import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
 import { plugin } from '../../manifest.js';
 import { builtinDatabaseCapabilities } from '../../capabilities.js';
-import { ConnectDatabaseSheet } from './DatabaseConnection.js';
+import { renderSurface as databasesPanel } from './DatabasesPanel.js';
+import { renderSurface as databaseRail } from './DatabaseRailTab.js';
 import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { renderSurface as workbenchPage } from './WorkbenchPage.js';
 
@@ -106,8 +108,12 @@ function sharedScope(): PluginEphemeralSharedScope {
   };
 }
 
-it.each(['already enabled', 'enabled from Insights', 'enabled externally'] as const)(
-  'keeps Connect once for two Refreshes and a Console SELECT with statistics %s', async mode => {
+it.each([
+  { mode: 'already enabled', container: 'servicesPanel' },
+  { mode: 'enabled from Insights', container: 'rightSidebarTab' },
+  { mode: 'enabled externally', container: 'servicesPanel' },
+] as const)(
+  'keeps Connect once from $container for two Refreshes and a Console SELECT with statistics $mode', async ({ mode, container }) => {
     const extension = { installed: mode === 'already enabled' };
     const databaseEngines = postgresFixture(extension);
     type Producer = Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
@@ -159,14 +165,22 @@ it.each(['already enabled', 'enabled from Insights', 'enabled externally'] as co
       }
     });
     let route: string | undefined;
-    let formOpened = false;
     const form = await createPluginUiTestkit({
-      identity: { instanceId: 'connect-form', mountNonce: 'connect-form' }, authorPlugin, surfaceContext, adapter: adapter(),
-      surface: defineUiSurface(() => <ConnectDatabaseSheet open scope={scope} onConnected={() => {}}
-        onFileOpened={() => { formOpened = true; }} onCancel={() => {}} />),
-      handlers: { openSurface: ({ subPath }) => {
-        route = subPath?.replace(/^~run-on\/[^/]+\/[^/]+\/[^/]+\//u, '');
-      } },
+      identity: { instanceId: 'connect-form', mountNonce: 'connect-form' }, authorPlugin, adapter: adapter(),
+      surface: container === 'servicesPanel' ? databasesPanel : databaseRail,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: authorPlugin.id, localId: container === 'servicesPanel' ? 'databases-panel' : 'database-session-rail',
+      }, container },
+      target: container === 'servicesPanel' ? { kind: 'services' } : { kind: 'session', sessionId: 'session' } }),
+      handlers: {
+        executeAction: ({ action, input, signal }) => action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1)
+          ? { targets: [], completeness: { complete: true } }
+          : execute(action, input, signal),
+        openSurface: ({ subPath }) => {
+          route = subPath?.replace(/^~run-on\/[^/]+\/[^/]+\/[^/]+\//u, '');
+        },
+      },
     });
     const mountPage = async (subPath: string, mountNonce: string) => {
       let pending: { producer: Producer; invocation: PluginDynamicResourceInvocationOptionsV1 } | undefined;
@@ -234,6 +248,7 @@ it.each(['already enabled', 'enabled from Insights', 'enabled externally'] as co
     };
     let page: PluginUiTestkit | undefined;
     try {
+      await form.press(await form.findByRole('button', { name: 'Connect a database' }));
       await form.press(await form.getByRole('radio', { name: 'A database server, once, Its address, forgotten when you close it' }));
       const field = document.querySelector<HTMLInputElement>('input[aria-label="Connection string"]')!;
       await act(async () => {
@@ -243,7 +258,7 @@ it.each(['already enabled', 'enabled from Insights', 'enabled externally'] as co
       await form.press(await form.getByRole('button', { name: 'Connect once' }));
       await vi.waitFor(() => expect(route).toBeDefined());
       page = await mountPage(route!, 'initial');
-      await vi.waitFor(() => expect(formOpened, actionFailure).toBe(true));
+      await vi.waitFor(async () => expect(await form.queryByRole('button', { name: 'Connect once' }), actionFailure).toBeUndefined());
       await form.dispose();
       await page.updatePageLocation(`${route}/insights`);
       const hasStatistics = () => results.filter(result => result.ok && result.operation === 'stats.read'
@@ -285,6 +300,7 @@ it.each(['already enabled', 'enabled from Insights', 'enabled externally'] as co
         });
         expect(selected, actionFailure).toBe(true);
       });
+      expect(await page.queryByRole('button', { name: 'Save query' })).toBeUndefined();
       await page.dispose();
       await Promise.all(retired);
       expect(subscriptions.size).toBe(0);

@@ -17,3 +17,7 @@ export function mintOneTimeConnectionId(): string {
 export function isOneTimeConnectionTarget(target: DatabaseTargetV1): boolean {
     return target.kind === 'connection' && target.connectionId.startsWith(ONE_TIME_CONNECTION_ID_PREFIX);
 }
+
+export function isSavedConnectionTarget(target: DatabaseTargetV1): target is Extract<DatabaseTargetV1, { kind: 'connection' }> {
+    return target.kind === 'connection' && !isOneTimeConnectionTarget(target);
+}
