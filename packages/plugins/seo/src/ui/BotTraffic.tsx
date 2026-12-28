@@ -174,7 +174,7 @@ function BotVisits(props: Readonly<{
             size="full"
             viewportHeight={CHART_HEIGHT}
             showScaleValues
-            scaleGutter={40}
+            scaleGutter={48}
             showLegend={false}
             showGrid
             axisTicks={[0, 1, 2, 3].map(step => {
