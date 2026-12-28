@@ -1384,7 +1384,13 @@ describe('All machines (the Settings door index)', () => {
     expect(tree.findAllByType('SelectionTiles' as never)).toHaveLength(0);
   });
 
-  it('restores the collection search after opening a row and returning on a phone', async () => {
+  it('restores phone fleet search after navigation and keeps Archive accessible when cleared', async () => {
+    const archived: ManagedMachineV1 = {
+      id: 'archived-creation', homeId: 'srv_a', custodianAccountId: 'owner',
+      launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Retired laptop', choices: {} },
+      allocation: 'confirmed-absent', creationState: 'active', desired: 'delete', desiredWhen: 'now',
+      intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, archivedAt: 1,
+    };
     await setMachines([
       {
         serverId: 'srv_a',
@@ -1398,7 +1404,7 @@ describe('All machines (the Settings door index)', () => {
           ),
         ),
       },
-    ]);
+    ], { managedByServerId: { srv_a: [archived] } });
     const tree = await renderPage();
     // The main-screen head keeps the search behind its magnifier (owner 11-11).
     await act(async () => tree.findAll((node) => node.props?.testID === 'machines.index.search:toggle' && typeof node.props?.onPress === 'function')[0]!.props.onPress());
@@ -1426,6 +1432,14 @@ describe('All machines (the Settings door index)', () => {
           node.props?.testID === 'machines.index.row.machine:srv_a:machine-1',
       ),
     ).toHaveLength(0);
+    const returnedSearch = returned.findAll(node => node.props?.testID === 'machines.index.search')[0]!;
+    await act(async () => returnedSearch.props.onChangeText(''));
+    expect(returned.findAll(node => node.props?.testID === 'machines.index.row.machine:srv_a:machine-1').length).toBeGreaterThan(0);
+    const archive = returned.findAll(node => node.props?.testID === 'settings.machines.archived.srv_a'
+      && typeof node.props.onPress === 'function')[0];
+    expect(archive).toBeDefined();
+    await pressTestInstanceAsync(archive!);
+    expect(returned.findAll(node => node.props?.testID === 'settings.machines.managed.srv_a.archived-creation').length).toBeGreaterThan(0);
   });
 
   it("keeps a long fleet's offline machines out of the table until asked for, and finds them by search", async () => {

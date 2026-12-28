@@ -354,7 +354,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     const presetCount = useActiveMachinePresetCount(viewModel.visibleServerIds);
     const selectedKey = rail ? resolveSelectedMachineCollectionKey(pathname, { serverId: readParam(params.serverId) }) : null;
 
-    const [query, setQuery] = React.useState(() => readLastVisitedMachine()?.query ?? '');
+    const [query, setQuery] = React.useState(() => rail ? readLastVisitedMachine()?.query ?? '' : '');
     const ownCollection = useMachineCollection(props.collection ? {
         groups: EMPTY_COLLECTION_GROUPS,
         groupedByHome: false,
@@ -367,7 +367,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     });
     const unfiltered = props.collection ?? ownCollection;
     const total = unfiltered.count;
-    const searchable = total > SEARCH_THRESHOLD;
+    const searchable = rail && total > SEARCH_THRESHOLD;
     const activeQuery = searchable ? query : '';
     const collection = React.useMemo(() => filterMachineCollection(unfiltered, activeQuery), [unfiltered, activeQuery]);
 
@@ -522,7 +522,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
                 {/* Retired created machines stay recoverable here; All machines lists only the active fleet. */}
                 {collection.sections.filter(section => section.archived).map(section => (
                     <ArchivedMachineSection key={section.key} section={section} rail={false}
-                        selectedKey={selectedKey} query={searchable ? query : ''} renderRow={renderMachineRow} />
+                        selectedKey={selectedKey} query={activeQuery} renderRow={renderMachineRow} />
                 ))}
                 <MachinePoolsSection groups={viewModel.visibleMachineGroups} projections={props.poolProjections} />
             </>
