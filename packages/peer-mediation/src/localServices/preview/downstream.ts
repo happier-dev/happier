@@ -31,6 +31,22 @@ function removeDownstreamListener(
     downstream.removeListener?.(event, listener);
 }
 
+export function onLocalServicePreviewDownstreamClose(
+    downstream: LocalServicePreviewWritableDownstream,
+    onClose: () => void,
+): () => void {
+    if (downstream.destroyed || downstream.writableEnded) {
+        onClose();
+        return () => {};
+    }
+    addDownstreamListener(downstream, "close", onClose);
+    addDownstreamListener(downstream, "error", onClose);
+    return () => {
+        removeDownstreamListener(downstream, "close", onClose);
+        removeDownstreamListener(downstream, "error", onClose);
+    };
+}
+
 export function waitForLocalServicePreviewDownstreamDrain(
     downstream: LocalServicePreviewWritableDownstream,
 ): Promise<void> {

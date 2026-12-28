@@ -24,6 +24,7 @@ let nextSocketSequence = 0;
 
 export type LocalServicePreviewWebSocketClient = Readonly<{
     read(): AsyncIterable<Uint8Array>;
+    onClose?(listener: () => void): () => void;
     write(chunk: Uint8Array): void | Promise<void>;
     end(): void | Promise<void>;
     destroy(error?: unknown): void;
@@ -98,7 +99,11 @@ function isWebSocketUpgrade(request: LocalServicePreviewWebSocketUpgradeRequest)
         && (readHeader(request.headers, "connection") ?? "").split(",").some((token) => token.trim().toLowerCase() === "upgrade");
 }
 
-async function openUpstreamUpgrade(input: ProxyLocalServicePreviewWebSocketUpgradeInput, tunnel: LocalServicePreviewTunnelStream): Promise<Readonly<{ socket: Duplex; head: Uint8Array }>> {
+async function openUpstreamUpgrade(
+    input: ProxyLocalServicePreviewWebSocketUpgradeInput,
+    tunnel: LocalServicePreviewTunnelStream,
+    signal: AbortSignal | undefined,
+): Promise<Readonly<{ socket: Duplex; head: Uint8Array }>> {
     const socket = createPreviewUpstreamSocket(input.preview, tunnel);
     socket.on("error", () => undefined);
     const request = httpRequest({
@@ -107,7 +112,7 @@ async function openUpstreamUpgrade(input: ProxyLocalServicePreviewWebSocketUpgra
         headers: buildPreviewRequestHeaders({ preview: input.preview, headers: headersForObservability(input.request),
             externalProtocol: input.request.externalProtocol, upgrade: true }),
         maxHeaderSize: DEFAULT_PREVIEW_MAX_RESPONSE_HEADER_BYTES, createConnection: () => socket,
-        signal: input.request.signal,
+        signal,
     });
     const upgraded = new Promise<Readonly<{ socket: Duplex; head: Uint8Array }>>((resolve, reject) => {
         request.once("error", reject);
@@ -231,7 +236,12 @@ export async function proxyLocalServicePreviewWebSocketUpgrade(
     emitWebSocketLifecycle({ kind: "websocket.opened" });
     let upgraded = false;
     try {
-        const upstream = await openUpstreamUpgrade(input, tunnel);
+        const clientClosed = new AbortController();
+        const detachClientClose = input.request.client.onClose?.(() => clientClosed.abort());
+        const handshakeSignal = input.request.signal
+            ? AbortSignal.any([input.request.signal, clientClosed.signal])
+            : clientClosed.signal;
+        const upstream = await openUpstreamUpgrade(input, tunnel, handshakeSignal).finally(detachClientClose);
         upgraded = true;
         const abortUpstream = () => upstream.socket.destroy(new Error("client_aborted"));
         input.request.signal?.addEventListener("abort", abortUpstream, { once: true });
