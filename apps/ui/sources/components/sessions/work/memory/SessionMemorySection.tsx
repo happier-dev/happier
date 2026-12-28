@@ -9,6 +9,7 @@ import { MemoryDocumentBody } from '@/components/memory/MemoryDocumentBody';
 import { MemorySearchPanel } from '@/components/memory/MemorySearchPanel';
 import { useMemoryDocument } from '@/components/memory/useMemoryDocument';
 import { useMemoryCreationReceipt } from '@/components/memory/useMemoryCreationReceipt';
+import { isPromptStackEntryUnavailable } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
 import { PromptStackEntryRow } from '@/components/settings/prompts/stacks/PromptStackEntryRow';
 import { SessionIntentConflictLine } from '@/components/sessions/work/SessionIntentConflictLine';
 import { WorkSection, WorkSectionEmptyLine } from '@/components/sessions/work/WorkSection';
@@ -67,7 +68,7 @@ export function selectSessionMemory(layers: SessionContextLayers, serverId: stri
         account: { status: accountStatus, ref: refOf(layers.account) },
     });
     const status = layers.isBot && own?.presentationStatus === 'loading' ? 'loading'
-        : layers.isBot && own?.presentationStatus === 'unavailable' ? 'unavailable'
+        : layers.isBot && own && isPromptStackEntryUnavailable(own.presentationStatus) ? 'unavailable'
             : selection.resolving && selection.scope === 'project' ? projectStatus === 'unavailable' ? 'unavailable' : 'loading'
                 : selection.resolving && selection.scope === 'account' ? accountStatus === 'unavailable' ? 'unavailable' : 'loading'
                     : 'ready';
@@ -254,7 +255,7 @@ const SessionMemoryBody = React.memo(function SessionMemoryBody(props: Readonly<
                     lead="budget"
                     on={botMemory.on}
                     loading={botMemory.presentationStatus === 'loading' || attachment.saving}
-                    unavailable={botMemory.presentationStatus === 'unavailable'}
+                    unavailable={isPromptStackEntryUnavailable(botMemory.presentationStatus)}
                     disabled={attachment.saving}
                     showDivider={false}
                     onRemove={detachMemory}

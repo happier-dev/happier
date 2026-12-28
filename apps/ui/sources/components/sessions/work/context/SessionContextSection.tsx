@@ -6,7 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { PromptStackDocumentMenu } from '@/components/settings/prompts/stacks/PromptStackDocumentMenu';
 import { PromptStackEntryRow } from '@/components/settings/prompts/stacks/PromptStackEntryRow';
-import { promptStackEntryHref, promptStackPlacementLabel } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
+import { promptStackEntryHref, isPromptStackEntryUnavailable, promptStackPlacementLabel } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
 import { SessionIntentConflictLine } from '@/components/sessions/work/SessionIntentConflictLine';
 import { WorkSection, WorkSectionDescription, WorkSectionEmptyLine } from '@/components/sessions/work/WorkSection';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -179,7 +179,8 @@ const SessionContextBody = React.memo(function SessionContextBody(props: Readonl
                             ? (row.layer === 'account' ? t('memoryContext.session.yourMemory')
                                 : row.layer === 'project' ? t('memoryContext.session.projectMemory') : title)
                             : title;
-                        const subtitle = row.presentationStatus === 'unavailable' ? t('common.unavailable') : row.off === 'session' ? t('memoryContext.session.offForSession')
+                        const unavailable = isPromptStackEntryUnavailable(row.presentationStatus);
+                        const subtitle = unavailable ? t('common.unavailable') : row.off === 'session' ? t('memoryContext.session.offForSession')
                             : row.off === 'source' ? t('memoryContext.session.offAtSource')
                                 : row.off === 'memory' ? t('memoryContext.session.memoryOff')
                                     : row.kind === 'memory' ? t('memoryContext.memory.title')
@@ -197,7 +198,7 @@ const SessionContextBody = React.memo(function SessionContextBody(props: Readonl
                                 note={subtitle}
                                 on={row.on}
                                 loading={row.presentationStatus === 'loading'}
-                                unavailable={row.presentationStatus === 'unavailable'}
+                                unavailable={unavailable}
                                 disabled={saving}
                                 showDivider={false}
                                 onOpen={row.presentationStatus === 'ready' ? () => open(row) : undefined}
@@ -219,7 +220,7 @@ const SessionContextBody = React.memo(function SessionContextBody(props: Readonl
                                         onChange: (marked: boolean) => update({ kind: 'set_plan', entryId: marked ? row.entry.id : null }),
                                     } } : {}),
                                 })}
-                                switchDisabled={row.presentationStatus === 'unavailable' || row.off === 'source' || row.off === 'memory'
+                                switchDisabled={unavailable || row.off === 'source' || row.off === 'memory'
                                     || row.layer === 'project' && layers.project.refreshing}
                                 onEnabledChange={(enabled) => update(inherited
                                     ? { kind: 'inherited_enable', entryId: row.entry.id, enabled }

@@ -15,7 +15,11 @@ import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/us
 
 import { promptStackArtifactPresentation, UNKNOWN_PROMPT_STACK_PRESENTATION as UNKNOWN, type PromptStackEntryPresentation } from './promptStackDocumentChoices';
 export { promptStackArtifactPresentation, type PromptStackEntryPresentation } from './promptStackDocumentChoices';
-export type PromptStackEntryPresentationStatus = 'loading' | 'ready' | 'unavailable';
+export type PromptStackEntryPresentationStatus = 'loading' | 'ready' | 'missing' | 'unavailable';
+
+export function isPromptStackEntryUnavailable(status: PromptStackEntryPresentationStatus): boolean {
+    return status === 'missing' || status === 'unavailable';
+}
 export type PromptStackEntryPresentations = ((entry: PromptStackEntryV1) => PromptStackEntryPresentation) & Readonly<{
     status: (entry: PromptStackEntryV1) => PromptStackEntryPresentationStatus;
     /** An entry whose key is still on its way: its kind as the Home serves it, and the words for it. */
@@ -63,6 +67,8 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
         locked: PromptStackLockedEntry | null;
         isCurrent: () => boolean;
     }>;
+    const hasConfirmedFact = (fact: Fact | undefined) => fact !== undefined
+        && (fact.status === 'missing' || fact.value.kind !== 'unknown');
     type Read = Readonly<{ key: string; facts: ReadonlyMap<string, Fact> }>;
     const [read, setRead] = React.useState<Read | null>(null);
     React.useEffect(() => {
@@ -125,7 +131,8 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
                                 const header = headers[index];
                                 if (header.status === 'rejected') throw header.reason;
                                 const artifact = header.value;
-                                value = promptStackArtifactPresentation(artifact?.header, artifact?.access);
+                                if (artifact === null) status = 'missing';
+                                else value = promptStackArtifactPresentation(artifact.header, artifact.access);
                             } catch (error) {
                                 // A retryable transport failure establishes no
                                 // revocation. Keep an admitted retained fact, but
@@ -135,7 +142,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
                                 const artifact = readLockedArtifact(error);
                                 if (artifact) locked = lockedEntry(artifact);
                             }
-                            if (value.kind === 'unknown') status = 'unavailable';
+                            if (status === 'ready' && value.kind === 'unknown') status = 'unavailable';
                             return [JSON.stringify([target, ref.artifactId]), { value, status, retainExisting, locked,
                                 isCurrent: binding.isCurrent }] as const;
                         });
@@ -148,7 +155,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
                                     if (!fact) continue;
                                     const [key, incoming] = fact;
                                     const old = baseline.get(key);
-                                    if (incoming.retainExisting && old && old.value.kind !== 'unknown') continue;
+                                    if (incoming.retainExisting && hasConfirmedFact(old)) continue;
                                     if (old?.isCurrent === incoming.isCurrent && old.value.kind === incoming.value.kind
                                         && old.value.title === incoming.value.title && old.value.headerKind === incoming.value.headerKind
                                         && old.value.access === incoming.value.access && old.status === incoming.status
@@ -169,7 +176,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
                                 for (const ref of group) {
                                     const key = JSON.stringify([target, ref.artifactId]);
                                     const old = baseline.get(key);
-                                    if (old && old.value.kind !== 'unknown') continue;
+                                    if (hasConfirmedFact(old)) continue;
                                     if (old?.status === 'unavailable' && old.isCurrent === binding.isCurrent) continue;
                                     if (!next) next = new Map(baseline);
                                     next.set(key, { value: UNKNOWN, status: 'unavailable', retainExisting: true, locked: null,
@@ -210,6 +217,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
         if (!requested.has(key)) return 'ready';
         const remote = read?.key === scopeKey ? read.facts.get(key) : undefined;
         if (!remote?.isCurrent()) return 'loading';
+        if (remote.status === 'missing') return 'missing';
         return remote.status === 'ready' && presentationIsAvailable(entry, remote.value) ? 'ready' : 'unavailable';
     }, [activeHeaders, activeScope, lifetime, read, scopeKey, serverId, requestKey]);
     const locked = React.useCallback((entry: PromptStackEntryV1): PromptStackLockedEntry | null => {

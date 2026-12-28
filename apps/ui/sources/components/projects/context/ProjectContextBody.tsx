@@ -11,7 +11,7 @@ import { PromptStackEntryRow } from '@/components/settings/prompts/stacks/Prompt
 import {
   promptStackEntryHref,
   promptStackEntryTitle,
-  usePromptStackEntryPresentations,
+  isPromptStackEntryUnavailable, usePromptStackEntryPresentations,
 } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
 import { usePrivateAttachedDocumentShareOffer } from '@/components/sharing/documents/usePrivateAttachedDocumentShareOffer';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
@@ -249,7 +249,7 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
       const presentationStatus = presentations.status(entry);
       const rowTestID = `${testID}.${layer}.${entry.id}`;
       // A document this viewer was not granted: one honest row, without its title or contents.
-      if (presentationStatus === 'unavailable') {
+      if (isPromptStackEntryUnavailable(presentationStatus)) {
         const locked = presentations.locked(entry);
         const hiddenTitle = locked?.title ?? t('contextPages.project.privateDocument');
         return (

@@ -15,7 +15,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
-import { usePromptStackEntryPresentations, type PromptStackEntryPresentation, type PromptStackEntryPresentationStatus } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
+import { isPromptStackEntryUnavailable, usePromptStackEntryPresentations, type PromptStackEntryPresentation, type PromptStackEntryPresentationStatus } from '@/components/settings/prompts/stacks/promptStackEntryPresentation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { readCurrentProjectAccountRows, readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
@@ -148,7 +148,7 @@ export function useSessionContextLayers(params: Readonly<{
                     : layer !== 'session' && disabled.has(entry.id) ? 'session'
                         : kind === 'memory' && !memoryEnabled ? 'memory' : null;
                 return { layer, entry, kind, presentationStatus, off,
-                    on: presentationStatus !== 'unavailable' && off === null, title,
+                    on: !isPromptStackEntryUnavailable(presentationStatus) && off === null, title,
                     currentPresentation: () => presentations(entry) };
             });
         return {

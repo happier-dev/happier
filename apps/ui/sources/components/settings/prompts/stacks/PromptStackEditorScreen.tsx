@@ -29,7 +29,7 @@ import {
   isMemoryStackEntry,
   promptStackEntryHref,
   promptStackEntryTitle,
-  usePromptStackEntryPresentations,
+  isPromptStackEntryUnavailable, usePromptStackEntryPresentations,
 } from './promptStackEntryPresentation';
 import { usePromptStackEntries } from './usePromptStackEntries';
 
@@ -223,7 +223,7 @@ export const PromptStackEditorScreen = React.memo(
               title={locked?.title ?? promptStackEntryTitle(entry, presentations)}
               note={locked?.hint}
               loading={presentationStatus === 'loading'}
-              unavailable={presentationStatus === 'unavailable'}
+              unavailable={isPromptStackEntryUnavailable(presentationStatus)}
               disabled={!stack.canUpdate}
               onOpen={presentationStatus !== 'ready' ? undefined : () => {
                 const href = promptStackEntryHref(entry, presentations(entry).kind, scope?.serverId ?? '');
