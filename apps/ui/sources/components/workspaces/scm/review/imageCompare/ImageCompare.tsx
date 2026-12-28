@@ -2,6 +2,7 @@ import * as React from 'react';
 import {
   Animated,
   PanResponder,
+  Platform,
   View,
   type LayoutChangeEvent,
 } from 'react-native';
@@ -17,6 +18,7 @@ import type { UseFilePreviewSourceInput } from '@/components/ui/media/useFilePre
 import { previewUnavailableCard } from '@/components/ui/media/previewUnavailable';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Slider } from '@/components/ui/forms/Slider';
+import { webSliderInput } from '@/components/ui/forms/webSliderInput';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -304,6 +306,14 @@ function LayeredCompare(
   React.useEffect(() => {
     if (box) x.setValue(box.width * position.current);
   }, [box?.width]);
+  const moveDivider = React.useCallback((next: number) => {
+    if (width <= 0) return;
+    position.current = Math.min(1, Math.max(0, next));
+    x.setValue(position.current * width);
+  }, [width, x]);
+  const webValue = React.useMemo(() => Platform.OS === 'web' && width > 0
+    ? x.interpolate({ inputRange: [0, width], outputRange: [0, 100] })
+    : undefined, [width, x]);
   const pan = React.useMemo(
     () =>
       PanResponder.create({
@@ -313,21 +323,11 @@ function LayeredCompare(
           start.current = position.current;
         },
         onPanResponderMove: (_event, gesture) => {
-          if (!box) return;
-          position.current = Math.min(
-            1,
-            Math.max(0, start.current + gesture.dx / box.width),
-          );
-          x.setValue(position.current * box.width);
+          if (width > 0) moveDivider(start.current + gesture.dx / width);
         },
       }),
-    [box?.width],
+    [moveDivider, width],
   );
-  const nudge = (delta: number) => {
-    if (!box) return;
-    position.current = Math.min(1, Math.max(0, position.current + delta));
-    x.setValue(position.current * box.width);
-  };
   const picture = (uri: string, onSize: (size: MediaPictureSize) => void) => (
     <MediaPicture
       kind={props.kind}
@@ -371,6 +371,8 @@ function LayeredCompare(
                 </Animated.View>
                 <Animated.View
                   {...pan.panHandlers}
+                  {...webSliderInput({ min: 0, max: 100, step: 5, getValue: () => position.current * 100, onChange: (value) => moveDivider(value / 100) })}
+                  aria-valuenow={webValue}
                   accessible
                   accessibilityRole="adjustable"
                   accessibilityLabel={t('hunkReview.imageSwipe')}
@@ -379,10 +381,10 @@ function LayeredCompare(
                     { name: 'decrement' },
                   ]}
                   onAccessibilityAction={(event) =>
-                    nudge(
-                      event.nativeEvent.actionName === 'increment'
+                    moveDivider(
+                      position.current + (event.nativeEvent.actionName === 'increment'
                         ? 0.05
-                        : -0.05,
+                        : -0.05),
                     )
                   }
                   style={dividerAnimatedStyle}

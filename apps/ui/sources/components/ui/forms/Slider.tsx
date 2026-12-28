@@ -8,6 +8,7 @@ import {
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { webSliderInput } from './webSliderInput';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { useItemRowAccessibleName } from '@/components/ui/lists/ItemRowAccessibleName';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -43,8 +44,6 @@ const { trackHeightPx, thumbSizePx, thumbRingWidthPx, trackHitHeightPx, disabled
 const TRACK_FRAME_STYLE = { height: trackHitHeightPx } as const;
 /** The track scrubs along its own width; the hit area extends above and below only. */
 const TRACK_HIT_REACH = { left: 0, right: 0 } as const;
-/** Page Up/Down move a tenth of the range, at least one step. */
-const PAGE_FRACTION = 0.1;
 
 function stepDecimals(step: number): number {
     const text = String(step);
@@ -158,23 +157,6 @@ export function Slider(props: SliderProps) {
         hitAreaOnLayout?.(event);
     }, [hitAreaOnLayout]);
 
-    const pageStep = Math.max(step, Math.round(((max - min) * PAGE_FRACTION) / step) * step);
-    const handleKeyDown = React.useCallback((event: { key?: string; nativeEvent?: { key?: string }; preventDefault?: () => void }) => {
-        if (disabled) return;
-        const key = event?.nativeEvent?.key ?? event?.key;
-        const current = valueRef.current;
-        const next = key === 'ArrowRight' || key === 'ArrowUp' ? current + step
-            : key === 'ArrowLeft' || key === 'ArrowDown' ? current - step
-            : key === 'PageUp' ? current + pageStep
-            : key === 'PageDown' ? current - pageStep
-            : key === 'Home' ? min
-            : key === 'End' ? max
-            : null;
-        if (next === null) return;
-        event?.preventDefault?.();
-        commit(next);
-    }, [commit, disabled, max, min, pageStep, step]);
-
     const handleAccessibilityAction = React.useCallback((event: AccessibilityActionEvent) => {
         if (disabled) return;
         if (event.nativeEvent.actionName === 'increment') commit(valueRef.current + step);
@@ -187,10 +169,8 @@ export function Slider(props: SliderProps) {
     const motion = reducedMotion || dragging ? null : TRANSITION_STYLE;
     const webKeyboardProps = Platform.OS === 'web'
         ? {
-            onKeyDown: handleKeyDown,
+            ...webSliderInput({ min, max, step, disabled, getValue: () => valueRef.current, onChange: commit }),
             // React Native Web projects the individual ARIA value props, not native accessibilityValue.
-            'aria-valuemin': min,
-            'aria-valuemax': max,
             'aria-valuenow': value,
             'aria-valuetext': valueText,
         }
@@ -199,7 +179,6 @@ export function Slider(props: SliderProps) {
     return (
         <View
             testID={props.testID}
-            focusable={Platform.OS === 'web' && !disabled}
             accessible
             accessibilityRole="adjustable"
             accessibilityLabel={accessibleName}
