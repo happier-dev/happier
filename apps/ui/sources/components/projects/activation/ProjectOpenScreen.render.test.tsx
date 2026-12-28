@@ -1031,7 +1031,10 @@ describe('Project Open rendered choices', () => {
         ]);
     });
 
-    it('submits the shown clone destination and renders missing clone support through the real projects.open Action path', async () => {
+    it.each([
+        ['FEATURE_UNSUPPORTED', () => t('projects.open.cloneUnsupported')],
+        ['invalid_materialization', () => 'Review the source and checkout options, then try opening the project again.'],
+    ] as const)('presents %s after submitting the shown clone destination through projects.open', async (code, expectedTitle) => {
         const draftId = '00000000-0000-4000-8000-000000000081';
         const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } =
             await import('@/dev/testkit/harness/homeGovernanceHarness');
@@ -1058,6 +1061,7 @@ describe('Project Open rendered choices', () => {
             .toBe(t('projects.open.cloneDetail', { path: '~/src/Hello-World' }));
         expect(screen.findByTestId('projects.open.submit')!.props.disabled).toBe(false);
 
+        projectOpenAccountActionBoundary.opened = { kind: 'refused', code };
         projectOpenAccountActionBoundary.capture = true;
         await screen.pressByTestIdAsync('projects.open.submit');
         await vi.waitFor(() => expect(projectOpenAccountActionBoundary.calls).toHaveLength(1));
@@ -1070,11 +1074,9 @@ describe('Project Open rendered choices', () => {
             },
         });
         const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
-        await vi.waitFor(() => {
-            const banner = screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.refused');
-            expect(banner?.props.title).toBe(t('projects.open.cloneUnsupported'));
-            expect(banner?.props.details).toEqual(['FEATURE_UNSUPPORTED']);
-        });
+        const refusal = () => screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.refused');
+        await vi.waitFor(() => expect(refusal()?.props.details).toEqual([code]));
+        expect(refusal()?.props.title).toBe(expectedTitle());
     });
 
     it('starts a clone with no repository chosen at a repository address field that asks the Machine to read it', async () => {

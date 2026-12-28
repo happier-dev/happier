@@ -1,6 +1,6 @@
 import { t } from '@/text';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
+import { readProjectOpenRefusalGuidanceV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -32,6 +32,10 @@ export function projectOpenRefusalPresentation(code: string, gitRef: string | nu
     const shown = (title: string, description?: string): ProjectOpenRefusalPresentation =>
         ({ title, ...(description ? { description } : {}), details });
     if (message) return shown(message);
+    if (code === 'invalid_materialization') {
+        const guidance = readProjectOpenRefusalGuidanceV1(code);
+        if (guidance) return shown(guidance);
+    }
     if (code === PAIRING_CONTENT_RELINK_REQUIRED) return shown(t('errors.ownMachineKeysOutdated'));
     if (isInstallationKeyRefusalV1(code)) return shown(t('deploymentRecovery.remedy.installation_key_unbound'));
     if (code === 'REMOTE_AUTH_REQUIRED') return shown(
