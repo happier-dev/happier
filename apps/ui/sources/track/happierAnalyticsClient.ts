@@ -24,6 +24,13 @@ export function createHappierAnalyticsClient(options: Readonly<{
     respectDoNotTrack?: boolean;
     metadata?: Readonly<{ platform?: string; os?: string; appVersion?: string }>;
 }>) {
+    let postUrl = options.url;
+    if (typeof document !== 'undefined' && options.key.startsWith('pub_')) {
+        // A browser's preflight names the authorization header without its value, so the public key travels in the URL.
+        const keyed = new URL(options.url, document.baseURI);
+        keyed.searchParams.set('key', options.key);
+        postUrl = keyed.href;
+    }
     const queue: AnalyticsEvent[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
     let inFlight: Promise<void> | undefined;
@@ -51,7 +58,7 @@ export function createHappierAnalyticsClient(options: Readonly<{
                 signal = controller.signal;
             }
             // Delivery is best effort. A failed HTTP status consumes the batch just like a rejection.
-            await fetch(options.url, {
+            await fetch(postUrl, {
                 method: 'POST',
                 headers: { authorization: `Bearer ${options.key}`, 'content-type': 'application/json' },
                 body: JSON.stringify({ events }),

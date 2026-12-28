@@ -62,6 +62,32 @@ it('sends scalar screen and identity events in order, and drops queued events an
     expect(vi.getTimerCount()).toBe(0);
 });
 
+it('lets a cross-origin browser request pass preflight and deliver the event', async () => {
+    const origin = 'https://app.example';
+    vi.stubGlobal('document', { location: new URL(origin) });
+    const admitted: Request[] = [];
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+        const preflight = new Request(input, { method: 'OPTIONS', headers: {
+            origin, 'access-control-request-method': 'POST',
+            'access-control-request-headers': 'authorization,content-type',
+        } });
+        // The browser's preflight has no Authorization value. Model the collector at the fetch boundary.
+        if (new URL(preflight.url).searchParams.get('key') !== config.key) throw new TypeError('Preflight refused');
+        admitted.push(preflight, new Request(input, init));
+        return new Response(null, { status: 200 });
+    });
+
+    const client = createHappierAnalyticsClient({ ...config, url: `${config.url}?region=eu` });
+    client.capture('message_sent');
+    await client.flush();
+
+    expect(admitted.map(request => request.method)).toEqual(['OPTIONS', 'POST']);
+    expect(admitted[0]!.headers.has('authorization')).toBe(false);
+    expect(new URL(admitted[1]!.url).searchParams.get('region')).toBe('eu');
+    expect(admitted[1]!.headers.get('authorization') === `Bearer ${config.key}`).toBe(true);
+    expect(await admitted[1]!.json()).toMatchObject({ events: [{ name: 'message_sent' }] });
+});
+
 it('batches a synchronous 1,000-event burst, contains failures, and leaves no timers', async () => {
     vi.useFakeTimers();
     // Exercise the fallback used on native runtimes without AbortSignal.timeout.
