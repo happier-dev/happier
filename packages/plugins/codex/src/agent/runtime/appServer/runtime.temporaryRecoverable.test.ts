@@ -5566,6 +5566,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
 
     const turnStartParams = clientState.requests.find((request) => request.method === 'turn/start')?.params as
       Readonly<{ clientUserMessageId?: string }>;
+    expect(turnStartParams.clientUserMessageId).toBe(inputIds[0]);
     emitNotification('item/started', {
       threadId: 'thread-1',
       turnId: 'turn-1',
@@ -5598,6 +5599,8 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     await waitForRequestCount('turn/steer', 1);
     const turnSteerParams = clientState.requests.find((request) => request.method === 'turn/steer')?.params as
       Readonly<{ clientUserMessageId?: string }>;
+    expect(turnSteerParams.clientUserMessageId).toBe(`${inputIds[0]}-steer`);
+    if (inputIds.length > 1) await expect(steering).resolves.toEqual({ status: 'admitted' });
     emitNotification('item/started', {
       threadId: 'thread-1', turnId: 'turn-1',
       item: { id: 'provider-happier-steer-1', type: 'userMessage',

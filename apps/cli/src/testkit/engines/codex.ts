@@ -30,6 +30,7 @@ const readText = (input: unknown) => (Array.isArray(input) ? input : [])
 type CodexEngine = SimulatedEngine & {
   vendor: {
     holdInterruptResponse(release: Promise<void>): void;
+    deferNextSteerEcho(response?: Promise<void>): Promise<void>;
     askForTool(
       request: Parameters<SimulatedEngine['vendor']['askForTool']>[0] & { turnId?: string },
       runAllowedTool?: Parameters<SimulatedEngine['vendor']['askForTool']>[1],
@@ -63,6 +64,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   let recordedStop: (() => void) | undefined;
   let completedBeforeInterrupt = false;
   let interruptResponse: Promise<void> | undefined;
+  let deferredSteer: { response?: Promise<void>; sent(): void } | undefined;
   const recordedThreads = new Set<string>();
   const childModelRequests = new Map<string, { turnId: string; abort: AbortController; interruptible: boolean }>();
   await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
@@ -155,6 +157,11 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         get steers() { return sent('turn/steer').map(params => readText(params.input)); },
         get stops() { return sent('turn/interrupt').length; }, get running() { return running; },
         holdInterruptResponse(release) { interruptResponse = release; },
+        deferNextSteerEcho(response) {
+          const sent = Promise.withResolvers<void>();
+          deferredSteer = { ...(response ? { response } : {}), sent: sent.resolve };
+          return sent.promise;
+        },
         finishWithoutTerminal() { completedBeforeInterrupt = true; },
         openChildModelRequest(threadId, turnId, interruptible) {
           const abort = new AbortController();
@@ -291,9 +298,17 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       return undefined;
     },
     // The app server confirms a steer with the message it added to the turn.
-    beforeTurnSteerResponse: ({ socket, params }) => { socket.send(JSON.stringify({ method: 'item/completed', params: {
-      threadId: params.threadId, turnId: params.expectedTurnId, item: { id: `steer-${++calls}`, type: 'userMessage',
-        clientId: params.clientUserMessageId, content: params.input } } })); },
+    async beforeTurnSteerResponse({ socket, params }) {
+      if (deferredSteer) { await deferredSteer.response; return; }
+      socket.send(JSON.stringify({ method: 'item/completed', params: {
+        threadId: params.threadId, turnId: params.expectedTurnId, item: { id: `steer-${++calls}`, type: 'userMessage',
+          clientId: params.clientUserMessageId, content: params.input },
+      } }));
+    },
+    onTurnSteerResponse() {
+      deferredSteer?.sent();
+      deferredSteer = undefined;
+    },
     onTurnStart: ({ socket, params, turnId }) => { native = { socket, threadId: String(params.threadId), turnId }; },
     turnCompletedBeforeInterrupt: () => {
       const completed = completedBeforeInterrupt;

@@ -352,7 +352,6 @@ type PendingProviderAcceptance = {
 };
 
 type PendingProviderPrompt = Readonly<{
-  text: string;
   localInputIds: readonly string[];
   hostTurnId: string | null;
   userMessageSeq: number | null;
@@ -1362,14 +1361,13 @@ export function createCodexAppServerRuntime(
   };
 
   const trackPendingProviderPrompt = (
-    text: string,
     options: CodexAppServerSendOptions | undefined,
-    waitForProviderAcceptance = false,
+    steerTurn?: PendingTurn,
   ): PendingProviderPrompt => {
     const userMessageSeq = readRuntimeUserMessageSeq(options);
     const localInputIds = readRuntimeLocalInputIds(options);
     let providerAcceptance: PendingProviderAcceptance | null = null;
-    if (waitForProviderAcceptance && localInputIds.length === 1) {
+    if (steerTurn && localInputIds.length === 1) {
       let resolve!: () => void;
       let reject!: (error: Error) => void;
       const promise = new Promise<void>((resolvePromise, rejectPromise) => {
@@ -1380,9 +1378,8 @@ export function createCodexAppServerRuntime(
       providerAcceptance = { promise, settled: false, resolve, reject };
     }
     const pending = {
-      text,
       localInputIds,
-      hostTurnId: readRuntimeTurnId(options),
+      hostTurnId: steerTurn?.sessionTurnId ?? readRuntimeTurnId(options),
       userMessageSeq,
       userMessageSeqs: readRuntimeUserMessageSeqs(options),
       providerAcceptance,
@@ -1391,17 +1388,16 @@ export function createCodexAppServerRuntime(
     return pending;
   };
 
-  const clearPendingProviderPrompt = (
-    pending: PendingProviderPrompt | null | undefined,
-    error?: Error,
-  ): void => {
+  const rejectProviderAcceptance = (acceptance: PendingProviderAcceptance | null, error: Error): void => {
+    if (!acceptance || acceptance.settled) return;
+    acceptance.settled = true;
+    acceptance.reject(error);
+  };
+
+  const clearPendingProviderPrompt = (pending: PendingProviderPrompt | null, error?: Error): void => {
     if (!pending) return;
     pendingProviderPrompts.delete(pending);
-    const acceptance = pending.providerAcceptance;
-    if (error && acceptance && !acceptance.settled) {
-      acceptance.settled = true;
-      acceptance.reject(error);
-    }
+    if (error) rejectProviderAcceptance(pending.providerAcceptance, error);
   };
 
   const clearAllPendingProviderPrompts = (error?: Error): void => {
@@ -1788,29 +1784,33 @@ export function createCodexAppServerRuntime(
     return role ? role.toLowerCase() : null;
   };
 
-  const markCorrelatedProviderUserMessageAccepted = (notificationParams: unknown): void => {
-    const clientUserMessageId = readProviderUserMessageClientId(notificationParams);
-    if (!clientUserMessageId) return;
-    const pending = Array.from(pendingProviderPrompts).find((candidate) => (
-      candidate.localInputIds.length === 1
-      && candidate.localInputIds[0] === clientUserMessageId
-    ));
-    const acceptance = pending?.providerAcceptance;
-    if (!acceptance || acceptance.settled) return;
-    acceptance.settled = true;
-    acceptance.resolve();
+  const correlateProviderUserMessage = (clientId: string, activeTurn: PendingTurn): boolean => {
+    if (activeTurn.providerPrompt?.localInputIds[0] === clientId) return true;
+    for (const prompt of pendingProviderPrompts) {
+      if (prompt.hostTurnId !== activeTurn.sessionTurnId || prompt.localInputIds[0] !== clientId) continue;
+      const acceptance = prompt.providerAcceptance;
+      if (acceptance && !acceptance.settled) {
+        acceptance.settled = true;
+        acceptance.resolve();
+      }
+      return true;
+    }
+    return false;
   };
 
-  const publishProviderNativeUserMessage = (notificationParams: unknown): void => {
-    if (readNormalizedProviderEventItemType(notificationParams) !== 'usermessage') return;
-    if (readProviderUserMessageClientId(notificationParams)) return;
-    const activeTurn = pendingTurn;
+  const publishProviderNativeUserMessage = (
+    notificationParams: unknown,
+    activeTurn: PendingTurn,
+    clientId: string | null,
+  ): void => {
     const itemId = readProviderEventItemId(notificationParams);
-    const content = readProviderUserMessageContent(notificationParams);
-    if (!activeTurn || !itemId) return;
-    const localId = `codex-app-server-user:${activeTurn.sessionTurnId}:${itemId}`;
+    if (!itemId) return;
+    // Match historical import's identity. After reconnect, the original App
+    // input may already be in the transcript even though this runtime never sent it.
+    const localId = clientId ?? `codex-app-server-user:${activeTurn.sessionTurnId}:${itemId}`;
     if (publishedProviderUserMessageIds.has(localId)) return;
     publishedProviderUserMessageIds.add(localId);
+    const content = readProviderUserMessageContent(notificationParams);
     if (!content) params.host.logger.warn('Codex native user content could not be projected', {
       code: 'codex_native_user_content_unsupported',
     });
@@ -2881,10 +2881,13 @@ export function createCodexAppServerRuntime(
               ...(pendingTurn?.sessionTurnId ? { turnId: pendingTurn.sessionTurnId } : {}),
             });
           }
-          markCorrelatedProviderUserMessageAccepted(notificationParams);
-        }
-        if (method === 'item/started') {
-          publishProviderNativeUserMessage(notificationParams);
+          if (readNormalizedProviderEventItemType(notificationParams) === 'usermessage') {
+            const clientId = readProviderUserMessageClientId(notificationParams);
+            const isHappierInput = clientId !== null && correlateProviderUserMessage(clientId, activeTurn);
+            if (method === 'item/started' && !isHappierInput) {
+              publishProviderNativeUserMessage(notificationParams, activeTurn, clientId);
+            }
+          }
         }
         publishGeneratedMediaFromNotification(method, notificationParams, activeTurn);
         publishToolEventsFromNotification(method, notificationParams);
@@ -3498,7 +3501,7 @@ export function createCodexAppServerRuntime(
       }
       throw failure;
     }
-    const pendingProviderPrompt = trackPendingProviderPrompt(prompt, options);
+    const pendingProviderPrompt = trackPendingProviderPrompt(options);
     turnSeq += 1;
     const activeTurn = createPendingTurn(
       activeThreadId,
@@ -3746,34 +3749,37 @@ export function createCodexAppServerRuntime(
     const appServerClient = await ensureClient();
     assertActiveTurnSteerable();
     const userMessageSeq = readRuntimeUserMessageSeq(options);
-    const pendingProviderPrompt = trackPendingProviderPrompt(message, options, true);
-    const clientUserMessageId = pendingProviderPrompt.localInputIds[0] ?? null;
     const steerInput = buildCodexAppServerTurnInput({
       text: message,
       ...(input.structuredInput === undefined ? {} : { structuredInput: input.structuredInput }),
     });
+    const pendingProviderPrompt = trackPendingProviderPrompt(options, activeTurn);
+    const clientUserMessageId = pendingProviderPrompt.localInputIds[0] ?? null;
     const acceptance = pendingProviderPrompt.providerAcceptance;
     const responseWait = acceptance ? new AbortController() : null;
     try {
-      assertActiveTurnSteerable();
-      // The exact turn can end while the lifecycle-owned RPC still awaits a reply.
-      await Promise.all([
-        appServerClient.request('turn/steer', {
-          threadId: activeTurn.threadId,
-          input: steerInput,
-          expectedTurnId: agentTurnId,
-          ...(clientUserMessageId ? { clientUserMessageId } : {}),
-        }, responseWait ? { signal: responseWait.signal } : undefined),
-        acceptance?.promise,
-      ]);
+      const response = appServerClient.request('turn/steer', {
+        threadId: activeTurn.threadId,
+        input: steerInput,
+        expectedTurnId: agentTurnId,
+        ...(clientUserMessageId ? { clientUserMessageId } : {}),
+      }, responseWait ? { signal: responseWait.signal } : undefined);
+      if (acceptance) {
+        // The matching item proves delivery even if the RPC reply is lost.
+        // A successful RPC alone still waits for the item or the turn's end.
+        await Promise.race([acceptance.promise, response.then(() => acceptance.promise)]);
+      } else {
+        await response;
+      }
     } catch (error) {
-      responseWait?.abort();
-      const steerError = error instanceof Error ? error : new Error(String(error));
-      clearPendingProviderPrompt(pendingProviderPrompt, steerError);
+      rejectProviderAcceptance(acceptance, error instanceof Error ? error : new Error(String(error)));
       throw error;
+    } finally {
+      responseWait?.abort();
+      // Codex can emit the item after answering. Keep the dispatched id until this turn settles.
+      if (!clientUserMessageId) clearPendingProviderPrompt(pendingProviderPrompt);
     }
     publishSkillMentions(activeTurn, steerInput);
-    clearPendingProviderPrompt(pendingProviderPrompt);
     for (const seq of pendingProviderPrompt.userMessageSeqs) {
       appendRollbackUserMessageSeq(activeTurn, seq);
     }

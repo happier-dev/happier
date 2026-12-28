@@ -1,3 +1,7 @@
+import {
+  getSessionCommittedTranscriptLocalIds,
+  loadCommittedTranscriptLocalIdBaseline,
+} from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, ingestPluginManifestV2, sealSavedSecretResourceStoredContentV1, type ExecutionRunSendRequest, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { StructuredQuestionAnswerDetailsV1, StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
@@ -280,8 +284,14 @@ const options = ({ effort, effortOption, configOptions }: SimulatedEngine) => ({
 });
 
 // The transcript consumer replaces live snapshots by durable rows with the same local id.
+class EngineAppInputRow {
+  constructor(readonly text: string, readonly localId: string) {}
+}
+
 const readEngineRowLocalId = (row: unknown): string | null =>
-  Array.isArray(row) && typeof row[2]?.localId === 'string' ? row[2].localId : null;
+  row instanceof EngineAppInputRow ? row.localId
+    : Array.isArray(row) && typeof row[0] === 'string' && typeof (row[2] ?? row[1])?.localId === 'string'
+      ? (row[2] ?? row[1]).localId : null;
 
 function readEngineTranscriptRows(written: readonly unknown[], drafts: ReadonlyMap<string, unknown> = new Map()): NormalizedMessage[] {
   // Updating an existing key replaces the row at its first position.
@@ -294,13 +304,22 @@ function readEngineTranscriptRows(written: readonly unknown[], drafts: ReadonlyM
 }
 
 function normalizeEngineTranscriptRow(row: unknown, index: number): NormalizedMessage[] {
+  const seq = index + 1;
+  const localId = readEngineRowLocalId(row);
+  const id = localId ?? `row-${index}`;
+  // Home already stored the App input, and native input arrives through the user's commit port.
+  if (row instanceof EngineAppInputRow || (Array.isArray(row) && typeof row[0] === 'string' && row.length === 2)) {
+    const text = row instanceof EngineAppInputRow ? row.text : row[0];
+    const meta = Array.isArray(row) ? row[1]?.meta : undefined;
+    const normalized = normalizeRawMessage(id, localId, seq, { role: 'user', content: { type: 'text', text }, meta }, { seq });
+    return normalized ? [normalized] : [];
+  }
   if (!Array.isArray(row) || typeof row[0] !== 'string' || !row[1] || typeof row[1] !== 'object') return [];
   const body: Record<string, unknown> = row[1];
   const sidechainId = typeof body.sidechainId === 'string' ? body.sidechainId : undefined;
-  const localId = readEngineRowLocalId(row);
-  const normalized = normalizeRawMessage(localId ?? `row-${index}`, localId, index + 1,
+  const normalized = normalizeRawMessage(id, localId, seq,
     { role: 'agent', content: { type: 'acp', agentId: row[0], data: body }, meta: row[2]?.meta },
-    { seq: index + 1, sidechainId });
+    { seq, sidechainId });
   return normalized ? [normalized] : [];
 }
 
@@ -367,18 +386,7 @@ const MCP_TOOLS: McpToolPolicyContext = {
   mcpServerIdentities: { workspace: { serverId: 'workspace-id', serverTitle: 'Workspace' } },
 };
 
-/** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. Without a text it only opens, as for a turn that goes on. */
-export async function openSession(
-  engine: SimulatedEngine,
-  text: string | null,
-  stored?: Metadata,
-  authorizeNewTurn?: Parameters<typeof createNativeAgentRuntimeSessionPlanFixture>[0]['authorizeNewTurn'],
-  homeSession?: CloudHomeSession & Pick<SessionLoopLifecycleParams, 'readConnectedServiceReplacement'>,
-  permissionMode: PermissionMode = 'default',
-  closedTranscript: readonly unknown[] = [],
-  storedAgentState?: AgentState,
-  providerHandoff?: ProviderBindingLaunchHandoffV1,
-): Promise<EngineConversation & {
+type EngineSessionConversation = EngineConversation & {
   readMetadata(): Metadata | null;
   readMetadataWrites(): readonly (Metadata | null)[];
   endRuntime(): Promise<void>;
@@ -392,7 +400,21 @@ export async function openSession(
   answerNativeChoice(choiceId: string): Promise<void>;
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
   openTerminal(): Promise<void>;
-}> {
+  reopen(text: string | null): Promise<EngineSessionConversation>;
+};
+
+/** The ordinary Session path: authored declaration, real plugin runtime, the host's Session owner, message queue and turn loop. Without a text it only opens, as for a turn that goes on. */
+export async function openSession(
+  engine: SimulatedEngine,
+  text: string | null,
+  stored?: Metadata,
+  authorizeNewTurn?: Parameters<typeof createNativeAgentRuntimeSessionPlanFixture>[0]['authorizeNewTurn'],
+  homeSession?: CloudHomeSession & Pick<SessionLoopLifecycleParams, 'readConnectedServiceReplacement'>,
+  permissionMode: PermissionMode = 'default',
+  closedTranscript: readonly unknown[] = [],
+  storedAgentState?: AgentState,
+  providerHandoff?: ProviderBindingLaunchHandoffV1,
+): Promise<EngineSessionConversation> {
   const { agent, pluginId, backend, contributions } = readAgent(engine);
   const resume = stored ? readProviderSessionIdSessionState(stored).value : null;
   // After a change of Agent there is no conversation with the new vendor yet; the hand-over is stored instead.
@@ -450,14 +472,19 @@ export async function openSession(
       settleExplicitStopTurn: ApiSessionClient.prototype.settleExplicitStopTurn,
       // The offline Home fixture has no archived pending input.
       hasArchivedPendingProviderInput: () => false,
-      ...(engine.sessionPlan?.externalSessionHostOperations ? {
-        // Home reports the committed rows from both the previous and current host.
-        fetchCommittedTranscriptLocalIdBaseline: async () => ({ complete: true,
-          localIds: new Set([...closedTranscript, ...written].flatMap(row => {
-            const localId = Array.isArray(row) ? row[2]?.localId : undefined;
-            return typeof localId === 'string' ? [localId] : [];
-          })) }),
-      } : {}),
+      // On resume, Home supplies the existing committed identities before native notifications arrive.
+      fetchCommittedTranscriptLocalIdBaseline: async opts => loadCommittedTranscriptLocalIdBaseline({
+        signal: opts?.signal,
+        localIds: getSessionCommittedTranscriptLocalIds(session),
+        fetchPage: async () => ({
+          messages: [...closedTranscript, ...written].flatMap(row => {
+            const localId = readEngineRowLocalId(row);
+            return localId ? [{ localId }] : [];
+          }),
+          hasMore: false,
+          nextBeforeSeq: null,
+        }),
+      }),
       enqueueAgentMessageCommitted: writeAgentRow, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
       sendAgentSessionMediaCommitted: (provider, request) => commitSessionMediaForTranscript({
         sessionId: fixtureSessionId, workingDirectory: engine.cwd, provider, request,
@@ -564,12 +591,13 @@ export async function openSession(
       termination = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller', sessionExitReport: null, exit: () => undefined }) },
   });
   void running.catch(() => undefined);
-  let inputs = 0;
+  let inputs = closedTranscript.filter(row => row instanceof EngineAppInputRow).length;
   let read = 0;
   const deliver = (message: string, pending: object = {}) => {
     const seq = ++inputs;
     const localId = `input-${seq}`;
     const admittedPermission = session.getMetadataSnapshot()?.permissionMode ?? permissionMode;
+    if (!homeSession) written.push(new EngineAppInputRow(message, localId));
     receive!({ role: 'user', content: { type: 'text', text: message }, localId, seq, ...pending, meta: {
       happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: executionRunPermissionIntentV1(admittedPermission) } } } } as UserMessage);
     return localId;
@@ -620,7 +648,7 @@ export async function openSession(
       const metadata = session.getMetadataSnapshot() as Metadata;
       return await openSession(engine, message, metadata, undefined, undefined, permissionMode, [...closedTranscript, ...written], structuredClone(readState()));
     },
-    shown: () => JSON.stringify(written),
+    shown: () => JSON.stringify(written.filter(row => !(row instanceof EngineAppInputRow))),
     readOutcomes: () => outcomes.slice(),
     readMetadata: () => session.getMetadataSnapshot(),
     readMetadataWrites: () => metadataWrites.slice(),

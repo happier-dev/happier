@@ -25,6 +25,7 @@ import childApprovalRecording from './recordings/codex-child-approval.json';
 import stopRecording from './recordings/codex-stop.conversation.json';
 import commandRelayRecording from './recordings/codex-command-relay.json';
 import scriptRefusalRecording from './recordings/codex-script-refusal.json';
+import terminalTurnRecording from './recordings/codex-terminal-turn.json';
 import recording from './recordings/codex.json';
 import { describeEngine } from './engineContract';
 import { createRunParentSession, openSession, startRun, withLostSecondSendResponse, withRuntimeObserver } from './host';
@@ -1468,3 +1469,181 @@ it('continues the same Session after Stop releases an uncertain delivery', async
     }
   });
 });
+
+it('shows a Codex terminal prompt and its reply once, from idle through reopening', () => withCodexEngine(async engine => {
+  const session = await openSession(engine, 'CDXTERM APP control');
+  let reopened: Awaited<ReturnType<typeof session.reopen>> | undefined;
+  const transcript = (conversation: typeof session) => conversation.readAppTranscriptSources().rows.flatMap(row =>
+    row.role === 'user' ? [{ role: 'user', text: row.content.text }]
+      : row.role === 'agent' ? row.content.flatMap(item => item.type === 'text' ? [{ role: 'assistant', text: item.text }] : [])
+        : []);
+  const appTurn = [
+    { role: 'user', text: 'CDXTERM APP control' },
+    { role: 'assistant', text: 'CDXTERM APP answer' },
+  ];
+  try {
+    const appClientId = await vi.waitFor(() => {
+      const id = engine.vendor.permissionRequests('turn/start')[0]?.clientUserMessageId;
+      expect(typeof id).toBe('string');
+      return String(id);
+    });
+    // Codex 0.177.3 sends the same structured user-item lifecycle to both sockets.
+    // A Happier submission uses the local id from this Session's actual request.
+    await engine.vendor.replay!(terminalTurnRecording.app.map(frame => {
+      if (frame.params.item?.type !== 'userMessage') return frame;
+      return { ...frame, params: { ...frame.params, item: { ...frame.params.item, clientId: appClientId } } };
+    }));
+    expect(await session.outcome()).toEqual({ status: 'completed', reason: '' });
+    expect(transcript(session)).toEqual(appTurn);
+
+    await session.openTerminal();
+    expect(session.working).toBe(false);
+    await engine.vendor.replay!(terminalTurnRecording.terminal);
+    expect(await session.outcome()).toEqual({ status: 'completed', reason: '' });
+    const expected = [...appTurn, { role: 'user', text: 'CDXTERM terminal prompt' },
+      { role: 'assistant', text: 'CDXTERM terminal answer' }];
+    expect.soft(transcript(session)).toEqual(expected);
+
+    reopened = await session.reopen(null);
+    expect(transcript(reopened)).toEqual(expected);
+  } finally {
+    await (reopened ?? session).dispose();
+  }
+}));
+
+function userRows(conversation: Awaited<ReturnType<typeof openSession>>) {
+  return conversation.readAppTranscriptSources().rows.flatMap(row => row.role === 'user' ? [row.content.text] : []);
+}
+
+function nativeUserEcho(request: Record<string, unknown>, itemId: string) {
+  const params = {
+    threadId: '$conversation', turnId: request.expectedTurnId ?? '$turn',
+    item: { id: itemId, type: 'userMessage', clientId: request.clientUserMessageId, content: request.input },
+  };
+  return [{ method: 'item/started', params }, { method: 'item/completed', params }];
+}
+
+it('keeps App steers single when the native item follows the reply or the turn end', () => withCodexEngine(async engine => {
+  const { vendor } = engine;
+  const events: AgentSessionRuntimeEvent[] = [];
+  const session = await openSession(withRuntimeObserver(engine, event => events.push(event)), 'First App input');
+  const delayedReply = Promise.withResolvers<void>();
+  const lateReply = Promise.withResolvers<void>();
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const replySent = vendor.deferNextSteerEcho();
+    await session.sendWhileBusy('Add from the App', 'add to turn');
+    await replySent;
+    const firstSteer = vendor.permissionRequests('turn/steer')[0]!;
+    expect(firstSteer.clientUserMessageId).toBe('input-2');
+    await vendor.replay!(nativeUserEcho(firstSteer, 'accepted-steer'));
+    await vendor.say('Saw the App input');
+
+    const withheldReplySent = vendor.deferNextSteerEcho(delayedReply.promise);
+    await session.sendWhileBusy('Steer with a delayed reply', 'steer now');
+    const deliveredSteer = await vi.waitFor(() => {
+      const steers = vendor.permissionRequests('turn/steer');
+      expect(steers).toHaveLength(2);
+      return steers[1]!;
+    });
+    expect(deliveredSteer.clientUserMessageId).toBe('input-3');
+    await vendor.replay!(nativeUserEcho(deliveredSteer, 'steer-before-reply'));
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      kind: 'input-accepted', inputIds: ['input-3'], delivery: expect.objectContaining({ kind: 'steer' }),
+    })));
+    delayedReply.resolve();
+    await withheldReplySent;
+
+    const lateReplySent = vendor.deferNextSteerEcho(lateReply.promise);
+    await session.sendWhileBusy('Steer from the App', 'steer now');
+    const secondSteer = await vi.waitFor(() => {
+      const steers = vendor.permissionRequests('turn/steer');
+      expect(steers).toHaveLength(3);
+      return steers[2]!;
+    });
+    expect(secondSteer.clientUserMessageId).toBe('input-4');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    await vi.waitFor(() => expect(session.readRefusals()).toEqual(['delivery_outcome_uncertain']));
+
+    lateReply.resolve();
+    await lateReplySent;
+    await vendor.replay!(nativeUserEcho(secondSteer, 'late-steer'));
+    // A reply on the new turn drains the earlier items through the same stream.
+    await session.send('Continue after the late item');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    await vendor.say('Done');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    expect(userRows(session)).toEqual([
+      'First App input', 'Add from the App', 'Steer with a delayed reply', 'Steer from the App',
+      'Continue after the late item',
+    ]);
+  } finally {
+    delayedReply.resolve();
+    lateReply.resolve();
+    await session.dispose();
+  }
+}));
+
+it('keeps the first App input single after a fresh Session runtime resumes Codex', () => withCodexEngine(async engine => {
+  const { vendor } = engine;
+  const session = await openSession(engine, 'Before reopening');
+  let reopened: Awaited<ReturnType<typeof session.reopen>> | undefined;
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const replySent = vendor.deferNextSteerEcho();
+    await session.sendWhileBusy('Steer before reconnecting', 'add to turn');
+    await replySent;
+    const oldSteer = vendor.permissionRequests('turn/steer')[0]!;
+    expect(oldSteer.clientUserMessageId).toBe('input-2');
+
+    reopened = await session.reopen(null);
+    await reopened.openTerminal();
+    expect(vendor.permissionRequests('thread/resume').at(-1)?.threadId).toBe(vendor.prompts[0]?.conversation);
+    // Recorded on a new socket: Codex resumes an in-progress turn, then
+    // publishes the old socket's already-acknowledged input as a live item.
+    await vendor.replay!(nativeUserEcho(oldSteer, 'steer-from-previous-runtime'));
+    await vendor.say('Answered the earlier steer');
+    await vendor.finishTurn();
+    expect(await reopened.outcome()).toMatchObject({ status: 'completed' });
+
+    await reopened.send('First from the App after reopening');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    expect(vendor.prompts[1]?.resumed).toBe(vendor.prompts[0]?.conversation);
+    const firstAfterResume = vendor.permissionRequests('turn/start')[1]!;
+    expect(firstAfterResume.clientUserMessageId).toBe('input-3');
+    await vendor.replay!(nativeUserEcho(firstAfterResume, 'first-app-input-after-resume'));
+    await vendor.say('Answered after reopening');
+    await vendor.finishTurn();
+    expect(await reopened.outcome()).toMatchObject({ status: 'completed' });
+    expect(userRows(reopened)).toEqual([
+      'Before reopening', 'Steer before reconnecting', 'First from the App after reopening',
+    ]);
+  } finally {
+    await (reopened ?? session).dispose();
+  }
+}));
+
+it.each([
+  ['background Run', {}],
+  ['review Run', { bounded: true, review: true }],
+] as const)('does not publish the originating App input again in a %s', (_surface, options) => withCodexEngine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const input = 'Check this project';
+  const run = await startRun(withRuntimeObserver(engine, event => events.push(event)), input, options);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const request = engine.vendor.permissionRequests('turn/start')[0]!;
+    expect(request.clientUserMessageId).toBe('input-1');
+    await engine.vendor.replay!(nativeUserEcho(request, 'run-app-input'));
+    await engine.vendor.say('The review is complete.');
+    await engine.vendor.finishTurn();
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      kind: 'message-delta', channel: 'assistant', text: 'The review is complete.',
+    })));
+    expect(events.filter(event => event.kind === 'transcript-message-committed' && event.role === 'user')).toEqual([]);
+  } finally {
+    await run.dispose();
+  }
+}));

@@ -120,6 +120,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   maxInputUnicodeCharacters?: number;
   turnSteerFailure?: Readonly<{ code: number; message: string }>;
   beforeTurnSteerResponse?: (input: Readonly<{ socket: WebSocket; params: Record<string, unknown> }>) => void | Promise<void>;
+  onTurnSteerResponse?: () => void;
   disconnectBeforeTurnStartResponse?: boolean;
   dropSuccessfulTurnStartResponse?: boolean;
   beforeThreadResumeResponse?: (input: Readonly<{ socket: WebSocket; params: Record<string, unknown> }>) => void | Promise<void>;
@@ -375,6 +376,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       }
       if (message.method !== 'turn/start' || error || !options.dropSuccessfulTurnStartResponse) {
         socket.send(JSON.stringify({ id: message.id, ...(error ? { error } : { result }) }));
+        if (message.method === 'turn/steer') options.onTurnSteerResponse?.();
       }
       if (message.method === 'turn/start' && !error) await options.onTurnStart?.({ socket, params, turnId });
       if (message.method === 'turn/interrupt' && !error && !options.onTurnInterrupt?.(params)) {
