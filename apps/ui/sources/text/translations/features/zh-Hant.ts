@@ -26144,6 +26144,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         conversation_workspace_mismatch: '這個對話和工作區無法一起繼續。',
         target_unavailable: '執行之前，請先為這個工作流程選擇一個代理。',
         chooseWorkflowAgent: '選擇代理程式',
+        fieldGone: ({ field, step }: { field: string; step: string }) => `使用「${step}」的「${field}」，但該步驟已不再傳回它。`,
         resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `使用位於「${repeat}」中的「${step}」的結果。`,
         emptyPrompt: '寫下這一步要做什麼。',
         emptyWaitPrompt: '寫下你需要在這裡檢查或決定什麼。',

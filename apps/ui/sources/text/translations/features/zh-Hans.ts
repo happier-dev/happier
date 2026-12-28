@@ -26123,6 +26123,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         conversation_workspace_mismatch: '此对话和工作区无法一起继续。',
         target_unavailable: '运行之前，请先为这个工作流选择一个代理。',
         chooseWorkflowAgent: '选择代理',
+        fieldGone: ({ field, step }: { field: string; step: string }) => `使用「${step}」的「${field}」，但该步骤已不再返回它。`,
         resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `使用位于「${repeat}」中的「${step}」的结果。`,
         emptyPrompt: '写下这一步要做什么。',
         emptyWaitPrompt: '写下你需要在这里检查或决定什么。',

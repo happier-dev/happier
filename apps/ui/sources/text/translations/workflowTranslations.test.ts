@@ -36,6 +36,7 @@ const NON_UNION_RUN_STATE_KEYS = ['pending', 'cancel_requested', 'completed', 'c
 /** Labels for the editor's repair action and specific issue presentations. */
 const ISSUE_PRESENTATION_KEYS = [
     'chooseWorkflowAgent',
+    'fieldGone',
     'resultInsideRepeat',
     'emptyPrompt',
     'emptyWaitPrompt',

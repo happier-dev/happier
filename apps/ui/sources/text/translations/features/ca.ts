@@ -26264,6 +26264,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         conversation_workspace_mismatch: 'Aquesta conversa i aquest espai de treball no es poden continuar junts.',
         target_unavailable: 'Tria un Agent per a aquest flux de treball abans d’executar-lo.',
         chooseWorkflowAgent: 'Tria un Agent',
+        fieldGone: ({ field, step }: { field: string; step: string }) => `Utilitza ${field} de ${step}, que aquest pas ja no retorna.`,
         resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `Utilitza el resultat de ${step}, que és dins de ${repeat}.`,
         emptyPrompt: 'Escriu què ha de fer aquest pas.',
         emptyWaitPrompt: 'Escriu què has de comprovar o decidir aquí.',

@@ -26183,6 +26183,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         conversation_workspace_mismatch: 'この会話とワークスペースを一緒に続けることはできません。',
         target_unavailable: '実行する前に、このワークフローのエージェントを選んでください。',
         chooseWorkflowAgent: 'エージェントを選ぶ',
+        fieldGone: ({ field, step }: { field: string; step: string }) => `${step} の ${field} を使用していますが、このステップはもう返しません。`,
         resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `${repeat} 内の ${step} の結果を使用しています。`,
         emptyPrompt: 'このステップで行うことを書いてください。',
         emptyWaitPrompt: 'ここで確認または判断することを書いてください。',

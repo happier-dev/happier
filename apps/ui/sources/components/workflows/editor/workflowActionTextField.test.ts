@@ -14,6 +14,7 @@ import {
   writeWorkflowActionFieldText,
 } from './workflowActionTextField';
 import { collectWorkflowFieldIssueTexts, formatWorkflowIssueText } from './workflowIssueText';
+import { t } from '@/text';
 import { createWorkflowPromptSuggestions } from './workflowPromptSuggestions';
 
 vi.mock('@/text', async () =>
@@ -190,6 +191,20 @@ describe('Action text field seam', () => {
     expect(urlIssueFor([analysis, action])).toBeUndefined();
     expect(urlIssueFor([action, analysis])).toEqual(expect.any(String));
     expect(urlIssueFor([action])).toEqual(expect.any(String));
+  });
+
+  it('names the field and the step when an answer no longer has the field a value reads', () => {
+    const read = { ...result, path: ['score'] };
+    const action: WorkflowActionLeafV1 = {
+      kind: 'action',
+      id: 'notify',
+      actionId: 'notifications.notify_me',
+      input: { message: read },
+    };
+    const draft = createWorkflowEditorDraft({ draftId: 'gone-field', blocks: [analysis, action] });
+    const issues = workflowIssuesForBlock(validateWorkflowEditorDraft(draft), action.id, draft);
+    expect(collectWorkflowFieldIssueTexts(issues, draft).message)
+      .toBe(t('workflows.issue.fieldGone', { field: 'Score', step: 'Analysis' }));
   });
 
   it("says a value is missing without naming the condition's place as a field", () => {

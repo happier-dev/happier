@@ -26286,6 +26286,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         conversation_workspace_mismatch: 'Эту беседу и эту рабочую область нельзя продолжить вместе.',
         target_unavailable: 'Выберите Агента для этого рабочего процесса перед запуском.',
         chooseWorkflowAgent: 'Выберите Агента',
+        fieldGone: ({ field, step }: { field: string; step: string }) => `Используется поле «${field}» шага «${step}», которое он больше не возвращает.`,
         resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `Используется результат шага «${step}», который находится внутри «${repeat}».`,
         emptyPrompt: 'Напишите, что должен сделать этот шаг.',
         emptyWaitPrompt: 'Напишите, что здесь нужно проверить или решить.',

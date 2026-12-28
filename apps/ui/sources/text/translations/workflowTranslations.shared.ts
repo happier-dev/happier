@@ -1289,6 +1289,7 @@ export const en = {
         conversation_workspace_mismatch: 'This conversation and workspace cannot be continued together.',
         target_unavailable: 'Choose an Agent for this workflow before running it.',
         chooseWorkflowAgent: 'Choose an Agent',
+        fieldGone: ({ field, step }: { field: string; step: string }) => `Uses ${field} from ${step}, which that step no longer returns.`,
         resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `Uses the result of ${step}, which is inside ${repeat}.`,
         emptyPrompt: 'Write what this step should do.',
         emptyWaitPrompt: 'Write what you should check or decide here.',

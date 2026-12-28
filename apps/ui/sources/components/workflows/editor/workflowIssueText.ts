@@ -1,5 +1,6 @@
 import type { WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { findWorkflowBlock, findWorkflowBlockListRef, workflowListOwnerId } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { resolveWorkflowIssueBlockId, workflowDefaultsChooseAgent } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -50,6 +51,8 @@ export function formatWorkflowIssueText(
                 : t('workflows.issue.fieldInvalid', { field: label });
         }
     }
+    const gone = draft !== undefined && issue.code === 'missing_reference' ? readGoneResultField(draft, issue.path) : null;
+    if (gone !== null) return t('workflows.issue.fieldGone', gone);
     if (draft !== undefined && (issue.code === 'invalid_reference_scope' || issue.code === 'missing_reference')) {
         const inputSlot = /\/input\/(0|[1-9]\d*)\/producer\/(?:blockId|scope)$/u.exec(issue.path)?.[1];
         const consumerId = inputSlot === undefined ? null : resolveWorkflowIssueBlockId(draft, issue);
@@ -72,6 +75,22 @@ export function formatWorkflowIssueText(
         }
     }
     return t(`workflows.issue.${issue.code}`);
+}
+
+/** The field a value reads from a step that still exists but no longer returns it: the issue's path ends at that field. */
+function readGoneResultField(draft: WorkflowEditorDraft, path: string): Readonly<{ field: string; step: string }> | null {
+    const [, at, index] = /^(.*)\/path\/(\d+)$/u.exec(path) ?? [];
+    if (at === undefined || index === undefined) return null;
+    let value: unknown = draft;
+    for (const segment of at.split('/').slice(1)) {
+        value = Object(value)[segment.replace(/~1/gu, '/').replace(/~0/gu, '~')];
+    }
+    const reference = WorkflowValueReferenceSchema.safeParse(value);
+    if (!reference.success || reference.data.kind !== 'result') return null;
+    const source = findWorkflowBlock(draft, reference.data.producer.blockId);
+    const field = reference.data.path[Number(index)];
+    return source === null || field === undefined ? null
+        : { field: formatWorkflowFieldLabel(String(field)), step: workflowBlockCardName(source) };
 }
 
 /** Path segments that place a field rather than name it. */

@@ -26275,6 +26275,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         conversation_workspace_mismatch: 'Tej rozmowy i tego obszaru roboczego nie można kontynuować razem.',
         target_unavailable: 'Wybierz Agenta dla tego przepływu pracy, zanim go uruchomisz.',
         chooseWorkflowAgent: 'Wybierz Agenta',
+        fieldGone: ({ field, step }: { field: string; step: string }) => `Używa pola ${field} z kroku ${step}, który już go nie zwraca.`,
         resultInsideRepeat: ({ step, repeat }: { step: string; repeat: string }) => `Używa wyniku kroku ${step}, który znajduje się w ${repeat}.`,
         emptyPrompt: 'Napisz, co ma zrobić ten krok.',
         emptyWaitPrompt: 'Napisz, co masz tu sprawdzić lub zdecydować.',
