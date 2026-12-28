@@ -143,8 +143,10 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         scope: 'workspace',
     });
     // The launcher can supply Session previews even when the Machine inventory is unavailable.
-    const inventoryRefused = feeds.inventoryState.refreshState === 'unavailable'
-        && feeds.inventoryState.generatedAt === null;
+    const { refreshState, generatedAt } = feeds.inventoryState;
+    const inventoryRefused = refreshState === 'unavailable' && generatedAt === null;
+    const inventoryStatus = refreshState === 'error' || refreshState === 'unavailable'
+        ? 'error' : generatedAt === null ? 'loading' : 'ready';
     const refreshRequested = React.useRef(false);
     const refresh = feeds.refresh;
     React.useEffect(() => {
@@ -304,6 +306,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             <SessionRunningProgramsPill
                 programs={programs}
                 summary={!open || programs.length === 0 ? props.summary : null}
+                inventoryStatus={inventoryStatus}
                 hasUnlistedPrograms={hasUnlistedPrograms}
                 open={open}
                 onOpenChange={props.onOpenChange}

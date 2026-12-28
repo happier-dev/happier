@@ -1838,7 +1838,7 @@ describe('SessionView header action menu visibility', () => {
     expect(attachedTerminalState.open).toHaveBeenCalledTimes(1);
   });
 
-  it('opens the empty Programs panel from Session overflow while leaving the header quiet', async () => {
+  it('opens the Programs panel from Session overflow while leaving the header quiet before inventory loads', async () => {
     localServicesFeatureState.enabled = true;
     const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
     expect(await getServerFeaturesSnapshot({ serverId: account.home.id, force: true })).toMatchObject({
@@ -1851,7 +1851,8 @@ describe('SessionView header action menu visibility', () => {
     const props = headerActionMenuSpy.mock.calls.at(-1)?.[0];
     expect((props?.extraItems ?? []).map((item: { id: string }) => item.id)).toContain('header.openRunningPrograms');
     await act(async () => { expect(props.onSelectExtraItem('header.openRunningPrograms')).toBe(true); });
-    expect(screen.findByTestId('session-running-programs-empty')).not.toBeNull();
+    expect(screen.findByTestId('session-running-programs-heading')).not.toBeNull();
+    expect(screen.findByTestId('session-running-programs-empty')).toBeNull();
     expect(screen.findByTestId('session-running-programs-pill')).toBeNull();
   });
 

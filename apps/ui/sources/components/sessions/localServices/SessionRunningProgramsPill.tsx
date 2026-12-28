@@ -54,6 +54,8 @@ export type SessionRunningProgramItem = Readonly<{
 export type SessionRunningProgramsPillProps = Readonly<{
     programs: readonly SessionRunningProgramItem[];
     summary?: LocalServiceSessionProgramSummaryV1 | null;
+    /** Static lists are ready by default. Live lists use the inventory feed's read status. */
+    inventoryStatus?: 'loading' | 'error' | 'ready';
     hasUnlistedPrograms?: boolean;
     /** The Machine these programs run on, as a person names it; null while its details are unknown here. */
     machineName?: string | null;
@@ -304,6 +306,8 @@ type PopoverBodyProps = Readonly<{
     machineName?: string | null;
     /** What the pill counts; the panel says it while there is no list to show. */
     runningCount: number;
+    exitedCount: number;
+    inventoryStatus?: SessionRunningProgramsPillProps['inventoryStatus'];
     hasUnlistedPrograms?: boolean;
     /** The room the anchored popover or phone sheet leaves; only the rows scroll inside it. */
     maxHeight: number;
@@ -524,52 +528,55 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
         </Text>
         : null;
 
-    if (props.programs.length === 0) {
-        return (
-            <FloatingOverlay maxHeight={props.maxHeight} header={(
-                <View testID="session-running-programs-heading" style={styles.popoverHeader}>
-                    <Text style={styles.popoverTitle}>{t('localServices.runningPrograms.title')}</Text>
-                    <Text style={styles.popoverSubtitle}>{subtitle}</Text>
-                </View>
-            )}>
-                {unlistedPrograms ? (
-                    <View style={styles.emptyContainer}>{unlistedPrograms}</View>
-                ) : props.runningCount > 0 ? (
-                    <View style={styles.emptyContainer}>
-                        <Text style={styles.emptyTitle}>{t('localServices.pane.running', { count: props.runningCount })}</Text>
-                    </View>
-                ) : (
-                    <View testID="session-running-programs-empty" style={styles.emptyContainer}>
-                        <Text style={styles.emptyTitle}>{t('localServices.runningPrograms.emptyTitle')}</Text>
-                        <Text style={styles.emptyDescription}>
-                            {t('localServices.runningPrograms.emptyDescription')}
-                        </Text>
-                    </View>
-                )}
-            </FloatingOverlay>
-        );
-    }
-
     // Scene 3: the heading and the footer stay put while six or more rows scroll between them, in the anchored
     // popover and the phone sheet alike (FloatingOverlay's fixed slots).
     const heading = (
         <View testID="session-running-programs-heading">
             <View style={styles.popoverHeader}>
-                <Text style={styles.popoverTitle}>{t('localServices.runningPrograms.populatedTitle')}</Text>
+                <Text style={styles.popoverTitle}>{props.programs.length > 0
+                    ? t('localServices.runningPrograms.populatedTitle') : t('localServices.runningPrograms.title')}</Text>
                 <Text style={styles.popoverSubtitle}>{subtitle}</Text>
             </View>
             {props.disconnected ? (
                 <View testID="session-running-programs-disconnected" style={styles.disconnectedBanner}>
-                    {props.machineName ? (
-                        <Text style={styles.disconnectedTitle}>
-                            {t('localServices.runningPrograms.offlineTitle', { machine: props.machineName })}
-                        </Text>
-                    ) : null}
+                    <Text style={styles.disconnectedTitle}>{props.machineName
+                        ? t('localServices.runningPrograms.offlineTitle', { machine: props.machineName })
+                        : t('session.machineOfflineNoticeTitle')}</Text>
                     <Text style={styles.disconnectedText}>{formatOfflineDetail(props.lastSeenAt)}</Text>
                 </View>
             ) : null}
         </View>
     );
+
+    if (props.programs.length === 0) {
+        const status = props.disconnected || unlistedPrograms ? null
+            : props.inventoryStatus === 'error' ? t('localServices.inventory.errorTitle')
+                : props.inventoryStatus === 'loading' ? t('localServices.inventory.loadingTitle') : null;
+        const hasCounts = props.runningCount > 0 || props.exitedCount > 0;
+        const showEmpty = !props.disconnected && !status && !unlistedPrograms && !hasCounts;
+        return (
+            <FloatingOverlay maxHeight={props.maxHeight} header={heading}>
+                {showEmpty ? (
+                    <View testID="session-running-programs-empty" style={styles.emptyContainer}>
+                        <Text style={styles.emptyTitle}>{t('localServices.runningPrograms.emptyTitle')}</Text>
+                        <Text style={styles.emptyDescription}>{t('localServices.runningPrograms.emptyDescription')}</Text>
+                    </View>
+                ) : status || unlistedPrograms || hasCounts ? (
+                    <View style={styles.emptyContainer}>
+                        {status ? <Text style={styles.emptyTitle}>{status}</Text> : null}
+                        {unlistedPrograms}
+                        {!unlistedPrograms && props.runningCount > 0 ? (
+                            <Text style={styles.emptyDescription}>{t('localServices.pane.running', { count: props.runningCount })}</Text>
+                        ) : null}
+                        {props.exitedCount > 0 ? (
+                            <Text style={styles.emptyDescription}>{`${props.exitedCount} ${t('localServices.runningPrograms.exited', { count: props.exitedCount })}`}</Text>
+                        ) : null}
+                    </View>
+                ) : null}
+            </FloatingOverlay>
+        );
+    }
+
     const footer = (
         <View style={styles.footer}>
             {unlistedPrograms ?? (props.onStop
@@ -757,6 +764,8 @@ export function SessionRunningProgramsPill(
                         maxHeight={maxHeight}
                         programs={props.programs}
                         runningCount={runningCount}
+                        exitedCount={exitedCount}
+                        inventoryStatus={props.inventoryStatus}
                         machineName={props.machineName}
                         hasUnlistedPrograms={props.hasUnlistedPrograms}
                         disconnected={disconnected}

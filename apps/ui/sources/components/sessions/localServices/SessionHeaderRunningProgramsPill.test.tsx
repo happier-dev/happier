@@ -299,23 +299,61 @@ describe('SessionHeaderRunningProgramsPill', () => {
         expect(screen.findByTestId('session-program-show-output-failed')).not.toBeNull();
     });
 
-    it.each([
-        ['refreshing', 'reachable', 1],
-        ['error', 'reachable', 1],
-        ['idle', 'unreachable', 1],
-        ['error', 'reachable', 0],
-    ] as const)('agrees with the pill while the list is missing (%s, %s, count %i)', async (refreshState, reachability, runningCount) => {
+    it('waits for the first successful read before showing an empty list from overflow', async () => {
+        const panel = () => <SessionHeaderRunningProgramsPill sessionId="sess-1" paneScopeId="session:sess-1"
+            serverId="server-1" machineId="machine-1" available open fromOverflow onOpenChange={() => {}} />;
         inventoryGeneration = null;
-        inventoryRefreshState = refreshState;
-        machinePresence = { ...onlinePresence, reachability };
-        sessionSummaryMock.mockReturnValue({ runningCount, exitedCount: 1, ports: [] });
+        const screen = await renderScreen(panel());
+        expect.soft(screen.getTextContent()).toContain(t('localServices.inventory.loadingTitle'));
+        expect.soft(screen.findByTestId('session-running-programs-empty')).toBeNull();
+        inventoryRefreshState = 'refreshing';
+        await screen.update(panel());
+        expect.soft(screen.findByTestId('session-running-programs-empty')).toBeNull();
+        inventoryGeneration = 1;
+        inventoryRefreshState = 'idle';
+        await screen.update(panel());
+        expect(screen.findHostByTestId('session-running-programs-empty')).not.toBeNull();
+    });
+
+    it('keeps the known exit visible when the first inventory read fails', async () => {
+        inventoryGeneration = null;
+        inventoryRefreshState = 'error';
+        sessionSummaryMock.mockReturnValue({ runningCount: 0, exitedCount: 1, ports: [] });
         const screen = await renderScreen(
-            <ProgramsHeader sessionId="sess-1" paneScopeId="session:sess-1" serverId="server-1" machineId="machine-1" />,
+            <SessionHeaderRunningProgramsPill sessionId="sess-1" paneScopeId="session:sess-1"
+                serverId="server-1" machineId="machine-1" available open fromOverflow onOpenChange={() => {}} />,
         );
-        await screen.pressByTestIdAsync('session-running-programs-pill');
-        expect(screen.findByTestId('session-running-programs-empty') === null).toBe(runningCount > 0);
-        expect(screen.getTextContent().includes(t('localServices.pane.running', { count: 1 }))).toBe(runningCount > 0);
+        const bodyText = screen.getTextContent();
+        expect.soft(bodyText).toContain(t('localServices.inventory.errorTitle'));
+        expect.soft(bodyText).toContain(`1 ${t('localServices.runningPrograms.exited', { count: 1 })}`);
+        expect(screen.findByTestId('session-running-programs-empty')).toBeNull();
         expect(screen.findByTestId('session-running-programs-unlisted')).toBeNull();
+    });
+
+    it('explains an offline first open and makes the failed program output available after reconnect', async () => {
+        const panel = () => <SessionHeaderRunningProgramsPill sessionId="sess-1" paneScopeId="session:sess-1"
+            serverId="server-1" machineId="machine-1" available open fromOverflow onOpenChange={() => {}} />;
+        inventoryGeneration = null;
+        machinePresence = { ...onlinePresence, reachability: 'unreachable' };
+        const screen = await renderScreen(panel());
+        expect.soft(screen.getTextContent()).toContain(t('localServices.runningPrograms.offlineTitle', { machine: 'devbox' }));
+        expect.soft(screen.findByTestId('session-running-programs-empty')).toBeNull();
+        expect(useLiveFeedsMock).toHaveBeenLastCalledWith(expect.objectContaining({ observe: false }));
+
+        machinePresence = onlinePresence;
+        inventoryRefreshState = 'refreshing';
+        await screen.update(panel());
+        expect.soft(screen.getTextContent()).toContain(t('localServices.inventory.loadingTitle'));
+        expect(useLiveFeedsMock).toHaveBeenLastCalledWith(expect.objectContaining({ observe: true }));
+
+        inventoryGeneration = 1;
+        inventoryRefreshState = 'idle';
+        recordedProgramFailures = [{ terminalId: 'failed-terminal', terminalKey: 'recorded-command',
+            sessionId: 'sess-1', cwd: '/repo', ended: true, exit: { exitCode: 17, signal: null } }];
+        await screen.update(panel());
+        expect(screen.findByTestId('session-running-programs-disconnected')).toBeNull();
+        await screen.pressByTestIdAsync('session-program-show-output-terminal:failed-terminal');
+        expect(onShowServiceTerminalMock).toHaveBeenCalledWith({ terminalView: expect.objectContaining({ terminalId: 'failed-terminal' }) });
     });
 
     it('keeps last-known Session workers visible when the machine is unreachable and disables Stop', async () => {
