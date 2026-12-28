@@ -30,21 +30,16 @@ export function buildGitPushArgs(request: Readonly<Pick<ScmRemoteRequest, 'remot
     return args;
 }
 
-export function buildGitPullArgs(request: Readonly<Pick<ScmRemoteRequest, 'remote' | 'branch' | 'reconcile'>>): string[] {
+export function buildGitPullCommand(request: Readonly<Pick<ScmRemoteRequest, 'remote' | 'branch' | 'reconcile'>>) {
     const args = request.reconcile === 'rebase'
         ? ['pull', '--rebase', '--ff', '--no-autostash']
         : request.reconcile === 'merge'
             ? ['pull', '--no-rebase', '--ff', '--no-edit', '--no-autostash']
             : ['pull', '--ff-only', '--no-rebase', '--no-autostash'];
-    if (request.remote) {
-        args.push(request.remote);
-        if (request.branch) args.push(request.branch);
-        return args;
-    }
-    if (request.branch) {
-        args.push('origin', request.branch);
-    }
-    return args;
+    const remote = request.remote ?? (request.branch ? 'origin' : undefined);
+    if (remote) args.push(remote);
+    if (request.branch) args.push(request.branch);
+    return { remote, args };
 }
 export { normalizeScmRemoteRequest };
 
