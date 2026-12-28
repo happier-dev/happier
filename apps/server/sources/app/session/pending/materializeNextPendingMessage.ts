@@ -928,7 +928,6 @@ async function materializePendingTargetInTx(
                         row: nextPending,
                         targetExecutionRunId: params.targetExecutionRunId,
                         reason: conflict,
-                        sessionBefore,
                         deliveryState: null,
                         noopDeliveryState,
                     });

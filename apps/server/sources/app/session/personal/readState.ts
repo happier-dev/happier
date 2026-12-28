@@ -9,6 +9,7 @@ import { readAccountFollowRuleProjectionRowsInTx, type AccountFollowRuleProjecti
 import { readSessionMessageSeqBeforeCutoffsInTx } from '@/app/session/messages/readSessionMessageSeqBeforeInTx';
 
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
+import { db } from "@/storage/db";
 import { inReadSnapshot, inTx, transactionResult, type TransactionResult, type Tx } from "@/storage/inTx";
 import { markAccountProjectionChanges, type AccountChangePublication } from "@/app/changes/markAccountChanged";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
