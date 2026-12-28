@@ -59,6 +59,7 @@ import {
   createOpenCodeServerRuntimeState,
   claimOpenCodeActiveTurnForTerminalEvent,
   readEventSessionId,
+  readOpenCodeNativeChildSessionId,
   readOpenCodeToolCallKey,
   readOpenCodeToolPart,
   readProviderEvent,
@@ -107,11 +108,6 @@ function isPromptRejectedBeforeProviderEffect(error: unknown): boolean {
 /** Somebody answered first, or OpenCode withdrew the request: 404, and 409 for a settled OpenCode 2 form. */
 function isOpenCodeRequestAlreadySettled(error: unknown): boolean {
   return error instanceof OpenCodeServerHttpError && (error.status === 404 || error.status === 409);
-}
-
-function readOpenCodeNativeChildSessionId(part: OpenCodeToolPart): string | undefined {
-  const metadata = asRecord(part.state.metadata);
-  return readNonBlankOpaqueIdentifier(metadata?.sessionId) ?? readNonBlankOpaqueIdentifier(metadata?.sessionID) ?? undefined;
 }
 
 function projectOpenCodeNativeChildStatus(
@@ -1355,7 +1351,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
                 const key = readOpenCodeToolCallKey(part);
                 const known = nativeToolParts.get(key);
                 if (!known?.nativeChildLaunch || known.messageID !== messageId || known.tool !== part.tool
-                  || !state.currentTurnPublishedToolCallKeys.has(key) || state.currentTurnPublishedToolResultKeys.has(key)) continue;
+                  || state.currentTurnPublishedToolResultKeys.has(key)) continue;
                 const knownChild = readOpenCodeNativeChildSessionId(known);
                 const recoveredChild = readOpenCodeNativeChildSessionId(part);
                 if (knownChild && recoveredChild && knownChild !== recoveredChild) continue;
@@ -2110,6 +2106,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       const part = asRecord(properties.part);
       const tool = readOpenCodeToolPart(part);
       if (tool) {
+        // Pending tool parts precede the input and title of the permanent transcript call.
+        if (tool.state.status === 'pending') return;
+        const input = asRecord(tool.state.input);
+        const toolInput = tool.state.title && !normalizeString(input?.description)
+          ? { ...input, description: tool.state.title }
+          : tool.state.input ?? {};
         for (const phase of ['call', ...(isTerminalOpenCodeToolPartStatus(tool.state.status) ? ['result'] : [])]) {
           const key = JSON.stringify([childSessionId, tool.callID, phase]);
           if (childToolEventKeys.has(key)) continue;
@@ -2118,7 +2120,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           publishRuntimeEvent({ kind: 'transcript-agent-message-committed', ...projectOpenCodeRuntimeScope(params.scope),
             emittedAtMs: Date.now(), agentId: 'opencode', localId: `opencode:child-tool:${key}`,
             body: phase === 'call'
-              ? { type: 'tool-call', callId: tool.callID, name: tool.tool, input: tool.state.input ?? {}, sidechainId: childSessionId }
+              ? { type: 'tool-call', callId: tool.callID, name: tool.tool, input: toolInput, sidechainId: childSessionId }
               : { type: 'tool-result', callId: tool.callID, output: tool.state.output ?? {}, sidechainId: childSessionId,
                 ...(tool.state.status === 'completed' ? {} : { isError: true }) },
             meta: { importedFrom: 'acp-sidechain', remoteSessionId: childSessionId, sidechainId: childSessionId },

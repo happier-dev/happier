@@ -1,6 +1,6 @@
 import { inspect } from 'node:util';
 import { openFiniteConversationFixture } from '../../../../../../plugin-sdk/src/testing/finiteConversationFixture.js';
-import { commitRuntimeTurnCancellationMarker } from '../../../../../../agent-session-host/src/projectRuntimeTranscriptEvent.js';
+import { commitRuntimeTurnCancellationMarker, projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from '../../../../../../agent-session-host/src/projectRuntimeTranscriptEvent.js';
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import {
@@ -45,7 +45,10 @@ import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/erro
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { readAssistantTurnFailure, resultFromAssistantTurnOutcome } from '@happier-dev/session-core/transcript';
+import { deriveSubAgentSidechainSubagents, readAssistantTurnFailure, resultFromAssistantTurnOutcome } from '@happier-dev/session-core/transcript';
+import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { prepareAcpTranscriptDispatch, type TranscriptDispatchToolMaps } from '@/api/session/outbound/transcriptDispatch';
 import { formatPermissionRequestSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { InteractionTransientApprovalAuthorRequestV1 } from '@happier-dev/plugin-sdk/interactions';
 
@@ -1726,6 +1729,72 @@ describe('createOpenCodeServerRuntime', () => {
     ]);
   });
 
+  it('shows the running native child tool through the roster and its parent transcript', async () => {
+    const { ctx, harness } = createContextFixture({ onSubagentObservation: async observation => observation });
+    const runtime = await createStartedRuntime({ ctx, harness, dialect: 'v1' });
+    const events: AgentSessionRuntimeEvent[] = [];
+    createNativeSessionRuntimeForTest(runtime).watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    runtime.beginTurnLifecycle('parent-turn');
+    const childId = 'ses_d446e130bffeLi1RP8sm2H6465';
+    const parentCallId = 'call_guestbed_1417251-2';
+    const childCallId = 'call_guestbed_1417251-3';
+    const description = 'Wait for the local fixture';
+    const updateTool = (sessionID: string, callID: string, tool: string, state: object) => runtime.handleProviderEvent({
+      type: 'message.part.updated',
+      properties: { part: { type: 'tool', sessionID, messageID: `msg-${sessionID}`, callID, tool, state } },
+    });
+
+    // Recorded OpenCode 1.x order: the IDs arrive on the parent task after child creation.
+    // The child's pending Bash then gains its input, with no tool result yet.
+    await updateTool('ses-1', parentCallId, 'task', { status: 'pending', input: {} });
+    await runtime.handleProviderEvent({ type: 'session.created', properties: {
+      sessionID: childId, info: { id: childId, parentID: 'ses-1', title: 'Fixture helper' },
+    } });
+    await updateTool('ses-1', parentCallId, 'task', {
+      status: 'running', input: { description: 'Fixture helper', subagent_type: 'general' },
+      title: 'Fixture helper', metadata: { sessionId: childId },
+    });
+    await updateTool(childId, childCallId, 'bash', { status: 'pending', input: {} });
+    await updateTool(childId, childCallId, 'bash', {
+      status: 'running', input: { command: 'sleep 60', description },
+    });
+
+    const committed: NormalizedMessage[] = [];
+    const toolMaps: TranscriptDispatchToolMaps = {
+      toolCallCanonicalNameByProviderAndId: new Map(),
+      permissionToolCallRawInputByProviderAndId: new Map(),
+      toolCallInputByProviderAndId: new Map(),
+    };
+    const session: RuntimeTranscriptProjectionSession = {
+      sessionId: 'happy-session-1',
+      async enqueueAgentMessageCommitted(provider, body, options) {
+        const { content, sidechainId } = prepareAcpTranscriptDispatch({
+          ...toolMaps, provider, body, ...options, source: options.toolNormalizationSource,
+        });
+        const seq = committed.length + 1;
+        const row = normalizeRawMessage(`message-${seq}`, options.localId, seq, content, { seq, sidechainId });
+        if (!row) throw new Error('Expected a visible live tool record');
+        committed.push(row);
+        return { persisted: true, delivered: true, committedSequence: seq };
+      },
+    };
+    for (const event of events) {
+      if (event.kind !== 'tool-call' && event.kind !== 'tool-result') continue;
+      await projectRuntimeTranscriptEvent({ session, provider: 'opencode', event, toolNormalizationSource: {
+        protocol: 'native', agent: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+      } });
+    }
+
+    const state = createReducer();
+    const { messages } = reducer(state, committed);
+    const rows = deriveSubAgentSidechainSubagents({ messages });
+    const step = { kind: 'tool-call', tool: { name: 'Bash', description, state: 'running' } };
+    expect.soft(projectSidechainMessages(state, childId)).toMatchObject([step]);
+    expect.soft(rows).toMatchObject([{ status: 'running', transcript: { sidechainId: childId, toolId: parentCallId } }]);
+    expect.soft(state.sidechains.get(rows[0]?.transcript.sidechainId ?? '')).toMatchObject([{ tool: { description } }]);
+    expect.soft(messages).toMatchObject([{ kind: 'tool-call', children: [step] }]);
+  });
+
   it('reconciles a provider-native child from task metadata without parsing task prose', async () => {
     const observations: unknown[] = [];
     const { ctx } = createContextFixture({
@@ -1921,7 +1990,8 @@ describe('createOpenCodeServerRuntime', () => {
       const normalized = normalizeOpenCodeV2Event(type, data);
       await runtime.handleProviderEvent({ payload: { type: normalized.type, properties: normalized.properties } });
     }
-    expect(nativeEvents).toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: 'native-launch', toolName: 'subagent', input: { agent: 'explore', prompt: 'Work', background: true } }));
+    expect(nativeEvents).toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: 'native-launch', toolName: 'subagent',
+      input: { agent: 'explore', prompt: 'Work', background: true, sidechainId: 'late-child' } }));
     expect(nativeEvents.find((event) => event.kind === 'tool-call' && event.toolCallId === 'native-launch')).not.toHaveProperty('turnId');
     await runtime.cancelTurn();
     const parentTurnEvents = runtimeEvents.filter((value) => value.kind.startsWith('turn-'));

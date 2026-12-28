@@ -131,3 +131,8 @@ export function readOpenCodeToolPart(value: unknown): OpenCodeToolPart | null {
 export function readOpenCodeToolCallKey(part: Pick<OpenCodeToolPart, 'sessionID' | 'callID'>): string {
   return `${part.sessionID}:${part.callID}`;
 }
+
+export function readOpenCodeNativeChildSessionId(part: OpenCodeToolPart): string | undefined {
+  const metadata = asRecord(part.state.metadata);
+  return readNonBlankOpaqueIdentifier(metadata?.sessionId) ?? readNonBlankOpaqueIdentifier(metadata?.sessionID) ?? undefined;
+}

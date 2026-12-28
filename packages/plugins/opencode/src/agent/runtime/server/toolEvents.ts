@@ -3,7 +3,7 @@ import { formatMcpToolWireNameV1, type AgentSessionOpenRequest } from '@happier-
 import { isOpenCodeBackgroundLaunchAcknowledgement, isTerminalOpenCodeToolPartStatus } from './foregroundToolTracker.js';
 import { asRecord, normalizeString } from './openCodeParsing.js';
 import { projectOpenCodeQuestionTool } from './openCodeQuestions.js';
-import { readOpenCodeToolCallKey, type OpenCodeServerRuntimeState } from './state.js';
+import { readOpenCodeNativeChildSessionId, readOpenCodeToolCallKey, type OpenCodeServerRuntimeState } from './state.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import type { OpenCodeRuntimeScope } from './runtimeEvents.js';
 import { projectOpenCodeRuntimeScope } from './openCodeRuntimeEvents.js';
@@ -99,8 +99,15 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
   const isTerminal = isTerminalOpenCodeToolPartStatus(status);
   const callPublished = params.state.currentTurnPublishedToolCallKeys.has(callKey);
   if (callPublished && (!isTerminal || params.state.currentTurnPublishedToolResultKeys.has(callKey))) return;
+  const childSessionId = params.scope.kind === 'session' && params.part.nativeChildLaunch
+    ? readOpenCodeNativeChildSessionId(params.part)
+    : undefined;
+  // The permanent launch call must point at the same sidechain that receives the child events.
+  if (params.scope.kind === 'session' && params.part.nativeChildLaunch && !isTerminal && !childSessionId) return;
   const emittedAtMs = params.nowMs?.() ?? Date.now();
-  const toolInput = params.part.state.input ?? {};
+  const toolInput = childSessionId
+    ? { ...asRecord(params.part.state.input), sidechainId: childSessionId }
+    : params.part.state.input ?? {};
 
   const question = projectOpenCodeQuestionTool(params.part);
 
