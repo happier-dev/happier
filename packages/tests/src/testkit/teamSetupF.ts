@@ -15,6 +15,9 @@ import { readDecryptedSessionMetadataV2 } from './sessionHandoffMetadata';
 import { waitFor } from './timing';
 import { waitForAssistantMessageContaining } from './providers/scenarios/sessionRuntime';
 
+/** Detail readers may opt in to the hosted Workflow Site, which adds a query string to the same read-only route. */
+export const isAutomationDefinitionQuery = (path: string) => path.split('?', 1)[0] === '/v3/automations/query';
+
 /** Team setup extends the canonical project journey startup with fake-Agent
  * defaults and scenario observations. Home pairing, auth and daemon lifecycle
  * remain owned by startProjectDaemonFixture and enrollProjectDaemonHome. */
@@ -55,7 +58,7 @@ export async function startTeamSetupFFixture(params: Readonly<{
         ...(params.requestBodyMaxBytes === undefined ? {} : { requestBodyMaxBytes: params.requestBodyMaxBytes }),
         captureUpgradedMessages: params.captureUpgradedMessages,
         captureRequestBody: (request: RecordedHttpProxyRequest) => request.path === AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1
-          || (params.observeSavedHealthSourceSelections === true && request.path === '/v3/automations/query')
+          || (params.observeSavedHealthSourceSelections === true && isAutomationDefinitionQuery(request.path))
           || params.captureRequestBody?.(request) === true,
         captureResponseBody: params.observeSavedHealthSourceSelections === true || params.observeAutomationWriteFailures === true
           ? true : params.captureResponseBody,
@@ -198,7 +201,7 @@ export async function startTeamSetupFFixture(params: Readonly<{
         // Credentials remain at the transport boundary; this projection has no headers.
         const observations = requestProxy.entries().map(request => {
           const { method, path, statusCode } = request;
-          if (!params.observeSavedHealthSourceSelections || path !== '/v3/automations/query' || !request.body?.complete || request.body.truncated) return { method, path, statusCode };
+          if (!params.observeSavedHealthSourceSelections || !isAutomationDefinitionQuery(path) || !request.body?.complete || request.body.truncated) return { method, path, statusCode };
           const query = AutomationDefinitionDetailsRequestSchema.safeParse(JSON.parse(request.body.text));
           if (!query.success || !('healthCheckSources' in query.data)) return { method, path, statusCode };
           const selection = query.data.healthCheckSources;
