@@ -676,7 +676,8 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
                 { metadata: jsonPathEquals(['accountingSubject', 'sourceRootKey'], request.sourceRootKey) },
             ],
         };
-        const pageSize = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 });
+        // The deletion repeats the whole condition, which binds nine values besides the ids.
+        const pageSize = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 9 });
         const resourceIds = new Set<string>();
         const sessionIds = new Set<string>();
         let earliestObservedAt: Date | undefined;
@@ -705,8 +706,8 @@ export async function deleteNativeUsageHistory(accountId: string, request: Usage
                 if (latestObservedAt === undefined || row.observedAt > latestObservedAt) latestObservedAt = row.observedAt;
             }
             if (ids.length > 0) {
-                const result = await tx.usageEvent.deleteMany({ where: { accountId, id: { in: ids } } });
-                // A competing delete invalidated this page. Replay the entire transaction
+                const result = await tx.usageEvent.deleteMany({ where: { ...where, id: { in: ids } } });
+                // A competing delete or a row that moved out of the dates invalidated this page. Replay the entire transaction
                 // so the refresh scope contains only rows this attempt deleted.
                 if (result.count !== ids.length) throw new TransactionReplayRequiredError('usage-native-delete-overlap');
                 deletedEventCount += result.count;
