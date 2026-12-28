@@ -212,6 +212,7 @@ const { mkdirSync, readFileSync, symlinkSync, writeFileSync } = require('node:fs
 const { join } = require('node:path');
 const assert = require('node:assert/strict');
 const args = process.argv.slice(2);
+if (args[0] === 'config') process.exit(0);
 assert.ok(args.includes('--frozen-lockfile'));
 assert.ok(args.includes('--ignore-scripts'));
 const isolated = args[args.indexOf('--cwd') + 1];

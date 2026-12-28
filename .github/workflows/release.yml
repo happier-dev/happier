@@ -413,7 +413,7 @@ jobs:
         if: steps.admit.outputs.needs_yarn == 'true'
         uses: ./.github/actions/enable-corepack-yarn
       - &restore_node_yarn
-        if: steps.admit.outputs.needs_yarn == 'true'
+        if: steps.admit.outputs.restore_yarn == 'true'
         name: Restore Yarn dependency downloads
         uses: ./.github/actions/install-yarn-dependencies
         with:
