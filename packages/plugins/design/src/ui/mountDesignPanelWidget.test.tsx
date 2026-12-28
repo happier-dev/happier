@@ -1889,6 +1889,30 @@ describe('Design Panel journeys from the mounted card', () => {
         }
     });
 
+    it('keeps the chosen variant visible when a dismissed Mix finishes applying', async () => {
+        const finishApply = Promise.withResolvers<void>();
+        const { native, applied, hostApi } = await mixedDesigns(() => finishApply.promise);
+        const card = await mountJourney(runId, hostApi);
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await act(async () => findVariantTab(card.element, 2)!.click());
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Mix');
+        await card.click('Apply to Pricing');
+        expect(applied).toEqual([]);
+
+        const chosen = () => findVariantTab(card.element, 2)?.getAttribute('aria-selected');
+        await act(async () => findVariantTab(card.element, 2)!.click());
+        expect(chosen()).toBe('true');
+        await act(async () => finishApply.resolve());
+
+        expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
+        expect(chosen()).toBe('true');
+        expect(card.element.textContent).not.toContain('Back to parts');
+        await act(async () => findVariantTab(card.element, 1)!.click());
+        expect(card.element.textContent).toContain('You refined Pricing · version 2');
+    });
+
     it('keeps new picks made in Details while the card applies an earlier Mix', async () => {
         const finishApply = Promise.withResolvers<void>();
         const { native, applied, hostApi, openSurface } = await mixedDesigns(() => finishApply.promise);
@@ -2968,7 +2992,11 @@ describe('Design Panel journeys from the mounted card', () => {
             expect(native.rows.get('destination')).toEqual(original);
         }
     });
-    it.each(['accept', 'decline'] as const)('waits for a teammate to %s a shared Mix before offering its saved revision', async decision => {
+    it.each([
+        ['accept', 'in view'], ['decline', 'in view'], ['decline', 'left before it was sent'],
+    ] as const)('waits for a teammate to %s a shared Mix (%s) before offering its saved revision', async (decision, preview) => {
+        const publish = Promise.withResolvers<void>();
+        if (preview === 'in view') publish.resolve();
         const native = await createDesignMixFixture({ team: true, targetSession });
         onTestFinished(native.dispose);
         native.titles.set('destination', 'Pricing');
@@ -3002,6 +3030,7 @@ describe('Design Panel journeys from the mounted card', () => {
                 if (id === 'discussion.list') return { v: 1, serverId: targetSession.serverId, nextCursor: null, incomplete: false, discussions: [] };
                 if (id === 'discussion.read') return readDiscussion();
                 if (id === DESIGN_ACTION_IDS.mixApply) {
+                    await publish.promise;
                     const result = await native.invoke(id, input as Parameters<typeof native.invoke>[1]);
                     if (!result || typeof result !== 'object' || !('result' in result)) throw new Error('Shared Mix did not publish a proposal');
                     receipt = DiscussionCreateResultV1Schema.parse(result.result);
@@ -3019,11 +3048,18 @@ describe('Design Panel journeys from the mounted card', () => {
         await page.pick(['ArrowDown', ' ']);
         await page.click('Mix');
         await page.click('Propose');
+        if (preview !== 'in view') {
+            await act(async () => findVariantTab(page.element, 2)!.click());
+            expect(page.element.textContent).not.toContain('Back to parts');
+            await page.click('Mix');
+            await act(async () => publish.resolve());
+            expect(page.element.textContent).toContain('1 change proposed for Pricing');
+        }
         expect(native.sends).toEqual([]);
         expect(native.rows.get('destination')).toEqual(original);
         expect(receipt).toBeDefined();
         if (!receipt) return;
-        expect([...page.element.querySelectorAll('button')].map(button => button.textContent?.trim())).not.toContain('Apply to Pricing');
+        if (preview === 'in view') expect([...page.element.querySelectorAll('button')].map(button => button.textContent?.trim())).not.toContain('Apply to Pricing');
         await page.click('Review');
         expect(watch).toBeUndefined();
         const received = await designProposalActions[DESIGN_ACTION_IDS.proposalsDecide].run({
@@ -3055,7 +3091,9 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(native.sends).toEqual([]);
         if (decision === 'decline') {
             expect(native.rows.get('destination')).toEqual(original);
-            await page.click('Mix');
+            // Declining a Mix that was left keeps the one opened since.
+            if (preview === 'in view') await page.click('Mix');
+            else expect(page.element.textContent).toContain('Back to parts');
             expect(native.proposals).toHaveLength(1);
         } else {
             expect(displayed).toMatchObject({ revision: native.revisions.get('destination') });

@@ -1081,6 +1081,7 @@ export async function mountDesignPage(context: RenderContext) {
                 let appliedRevision: ArtifactRevisionV1 | undefined;
                 let proposal: { receipt: unknown } | undefined;
                 let busy = false;
+                let dismissed = false;
                 function run(operation: () => Promise<void>) {
                     if (busy) return;
                     busy = true;
@@ -1118,7 +1119,7 @@ export async function mountDesignPage(context: RenderContext) {
                                 showStatus('');
                                 if (disposition.kind === 'accepted') run(() => adoptRevision(disposition.revision));
                                 else {
-                                    controls.preview(undefined);
+                                    if (!dismissed) controls.preview(undefined);
                                     controls.notice({ tone: 'done', text: say('plugins.design.ui.theMixWasDeclinedYour', 'The Mix was declined. Your parts are still selected.') });
                                 }
                             },
@@ -1129,6 +1130,7 @@ export async function mountDesignPage(context: RenderContext) {
                     }
                 }
                 function publishPreview() {
+                    if (dismissed) return;
                     controls.preview({ ...preview, busy, ...(appliedRevision ? { outcome: 'applied', onApply: undefined, onPropose: undefined }
                         : proposal ? { outcome: 'proposed', onApply: undefined, onPropose: undefined, onImplement: reviewMix } : {}) });
                 }
@@ -1140,6 +1142,10 @@ export async function mountDesignPage(context: RenderContext) {
                         if (signal.aborted || isPluginActionApprovalRequestCreated(result)) return;
                         if (isRecord(result) && result.kind === 'proposed') {
                             proposal = { receipt: result.result };
+                            // The preview was left meanwhile, so the card says that the Mix is waiting for a decision.
+                            if (dismissed) controls.notice({ tone: 'waiting',
+                                text: say('plugins.design.ui.1ChangeProposedFor', '1 change proposed for {frame}', { frame: title }),
+                                action: { label: say('plugins.design.ui.review', 'Review'), onPress: reviewMix } });
                             return;
                         }
                         if (!isRecord(result) || result.kind !== 'applied') throw new Error(say('plugins.design.ui.theDesignMixOutcomeIs', 'The Design Mix outcome is unavailable.'));
@@ -1153,6 +1159,7 @@ export async function mountDesignPage(context: RenderContext) {
                     work: designWorkWithEffectiveViewports(composed.work, destination.opened.breakpointProjection), frameId: composed.frame.frameId,
                     ...(destination.opened.media ? designBrowserMedia(destination.opened.media) : {}),
                     onBack() {
+                        dismissed = true;
                         controls.preview(undefined);
                     },
                     ...(destination.opened.canEdit !== false ? { onApply() { saveMix(); } } : {}),
