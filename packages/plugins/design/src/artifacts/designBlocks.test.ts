@@ -279,3 +279,25 @@ it('always shows a field whose switch was not saved with the component', () => {
     // The receiving Work can have an unrelated switch called "show".
     expect(placeDesignBlock(block, 'system', id => `placed-${id}`).parameters[0]).not.toHaveProperty('showWhen');
 });
+
+it('moves the local title with its binding and keeps the new static heading and badge', () => {
+    const layerTree = importDesignHtml('<section><h1 data-design-param="title">Default</h1><p>Footer</p></section>');
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`).layerTree;
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+    const textId = Object.keys(placed.nodes).find(id => {
+        const node = placed.nodes[id];
+        return node?.kind === 'text' && node.text === 'Default';
+    })!;
+    const edited = editLayers(frame, [{ op: 'set_text', nodeId: textId, text: 'Local' }], 2).frame;
+    const latest = importDesignHtml('<section><h1>New heading</h1><p data-design-param="title">Default <em>New badge</em></p></section>');
+    const refreshed = refreshDesignBlockInstance(edited.layerTree, placed.roots[0]!, { ...block, revision: 2, layerTree: latest }, 'system');
+    const result = editLayers(edited, refreshed.operations, 3).frame.layerTree;
+    const texts = (id: string): string => {
+        const node = result.nodes[id]!;
+        return node.kind === 'text' ? node.text : node.children.map(texts).join('');
+    };
+    const heading = Object.entries(result.nodes).find(([, node]) => node.kind === 'element' && node.tag === 'h1')!;
+    const paragraph = Object.entries(result.nodes).find(([, node]) => node.kind === 'element' && node.tag === 'p')!;
+    expect([texts(heading[0]), texts(paragraph[0])]).toEqual(['New heading', 'Local New badge']);
+});

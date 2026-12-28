@@ -123,7 +123,7 @@ export function designBlockInstanceTree(tree: DesignLayerTreeV1, viewport?: Elem
 }
 
 type Element = Extract<DesignLayerV1, { kind: 'element' }>;
-type SlotValue = { kind: 'text'; text: string }
+type SlotValue = { kind: 'text'; texts: string[] }
     | { kind: 'image'; assetId?: string; alt?: string; objectPosition?: string }
     | { kind: 'boolean'; visible: boolean };
 type EditedVisibility = ReadonlyMap<string, { label: string; visible: boolean }>;
@@ -132,7 +132,7 @@ function sameSlotValue(left: SlotValue | undefined, right: SlotValue | undefined
     if (left === right) return true;
     if (!left || !right || left.kind !== right.kind) return false;
     if (left.kind === 'boolean' && right.kind === 'boolean') return left.visible === right.visible;
-    if (left.kind === 'text' && right.kind === 'text') return left.text === right.text;
+    if (left.kind === 'text' && right.kind === 'text') return left.texts.length === right.texts.length && left.texts.every((text, index) => text === right.texts[index]);
     if (left.kind === 'image' && right.kind === 'image') {
         return left.assetId === right.assetId && left.alt === right.alt && left.objectPosition === right.objectPosition;
     }
@@ -345,10 +345,10 @@ function readSlots(tree: DesignLayerTreeV1, visibility: ReadonlySet<string> = ne
         const value: SlotValue = visibility.has(name) ? { kind: 'boolean', visible: layer.styles.display !== 'none' }
             : layer.tag === 'img'
                 ? { kind: 'image', assetId: layer.assetId, alt: layer.attributes.alt, objectPosition: layer.styles['object-position'] }
-                : { kind: 'text', text: slotTextNodes(tree, layer).map(id => {
+                : { kind: 'text', texts: slotTextNodes(tree, layer).map(id => {
                     const child = tree.nodes[id]!;
                     return child.kind === 'text' ? child.text : '';
-                }).join('') };
+                }) };
         slots.set(name, value);
     }
     return slots;
@@ -360,7 +360,7 @@ function setOptionalValue(object: Record<string, string>, key: string, value: st
 }
 
 function applySlots(tree: DesignLayerTreeV1, slots: ReadonlyMap<string, SlotValue>, visibility: ReadonlySet<string>,
-    allocateId: () => string): Set<string> {
+    allocateId: () => string, baseValues?: ReadonlyMap<string, SlotValue>): Set<string> {
     const preserved = new Set<string>();
     for (const layer of Object.values(tree.nodes)) {
         if (layer.kind !== 'element') continue;
@@ -379,14 +379,29 @@ function applySlots(tree: DesignLayerTreeV1, slots: ReadonlyMap<string, SlotValu
             setOptionalValue(layer.styles, 'object-position', value.objectPosition);
         } else {
             const ids = slotTextNodes(tree, layer);
-            if (ids.length === 0) {
+            if (ids.length === 0 && baseValues?.get(name)?.kind !== 'text') {
                 const id = allocateId();
                 layer.children.push(id);
                 ids.push(id);
             }
-            ids.forEach((id, index) => {
-                tree.nodes[id] = { kind: 'text', text: index === 0 ? value.text : '' };
-            });
+            const initial = baseValues?.get(name);
+            if (initial?.kind === 'text') {
+                value.texts.forEach((text, index) => {
+                    const before = initial.texts[index];
+                    if (text === before) return;
+                    const id = ids[index] ?? allocateId();
+                    if (ids[index] === undefined) layer.children.push(id);
+                    const next = tree.nodes[id];
+                    const suffix = before && next?.kind === 'text' && next.text.startsWith(before)
+                        ? next.text.slice(before.length) : '';
+                    tree.nodes[id] = { kind: 'text', text: text + suffix };
+                });
+            } else {
+                // Older placements have no baseline to identify which text was edited.
+                ids.forEach((id, index) => {
+                    tree.nodes[id] = { kind: 'text', text: index === 0 ? value.texts.join('') : '' };
+                });
+            }
         }
         preserved.add(name);
     }
@@ -418,8 +433,14 @@ export function refreshDesignBlockInstance(
     const { layerTree: replacement, sourceIds, parameters } = placeDesignBlock(latestBlock, systemId, (_, isRoot) => isRoot ? oldRootId : allocateId());
     const newRoot = replacement.nodes[oldRootId]!;
     const base = readDesignBlockBaseline(oldRoot);
+    const visibility = new Set(parameters.filter(parameter => parameter.kind === 'boolean').map(parameter => parameter.key));
     let localChangesKept = 0;
     if (base && preserveParameters) {
+        const boundText = new Set(Object.values(base.tree.nodes).flatMap(layer => {
+            const key = designBlockParameterKey(layer);
+            return layer.kind === 'element' && layer.tag !== 'img' && key !== undefined && !visibility.has(key)
+                ? slotTextNodes(base.tree, layer) : [];
+        }));
         const basePaths = nodePaths(base.tree);
         const localPaths = nodePaths(oldTree);
         const nextBySource = new Map(Object.entries(sourceIds).map(([id, sourceId]) => [sourceId, id]));
@@ -453,7 +474,7 @@ export function refreshDesignBlockInstance(
             }
             const own = base.tree.nodes[baseId]!;
             const next = replacement.nodes[nextId];
-            if (!local || !next || (path !== '0' && own.kind === 'element' && next.kind === 'element'
+            if (boundText.has(baseId) || !local || !next || (path !== '0' && own.kind === 'element' && next.kind === 'element'
                 && own.tag !== next.tag && own.attributes[parameterAttribute] !== next.attributes[parameterAttribute])) continue;
             localChangesKept += keepLocalProperties(own, local, next, editedVisibility);
         }
@@ -469,7 +490,6 @@ export function refreshDesignBlockInstance(
         return !initial || !sameSlotValue(initial, value);
     })) : new Map<string, SlotValue>();
     for (const [key, { visible }] of editedVisibility) slots.set(key, { kind: 'boolean', visible });
-    const visibility = new Set(parameters.filter(parameter => parameter.kind === 'boolean').map(parameter => parameter.key));
     const alreadyMerged = base ? readSlots(replacement, visibility) : undefined;
     const merged = new Set<string>();
     for (const [key, value] of slots) {
@@ -486,7 +506,7 @@ export function refreshDesignBlockInstance(
         }
         if (value.kind !== 'boolean' && sameSlotValue(next, slots.get(key))) merged.add(key);
     }
-    const preserved = applySlots(replacement, new Map([...slots].filter(([key]) => !merged.has(key))), visibility, allocateId);
+    const preserved = applySlots(replacement, new Map([...slots].filter(([key]) => !merged.has(key))), visibility, allocateId, baseValues);
     for (const key of merged) preserved.add(key);
     let replacementTree = replacement;
     let nextParameters = parameters;
