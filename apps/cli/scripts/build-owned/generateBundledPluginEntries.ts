@@ -176,7 +176,6 @@ import {
   isJsonObject,
   isRecord,
   manifestDeclaresDaemonEntrypoint,
-  readJsonArrayProperty,
   readJsonObjectProperty,
   readManifestContributionArray,
   readOptionalJsonStringProperty,
@@ -246,7 +245,6 @@ type AgentsDefinitionsWorkspaceModule = typeof import('@happier-dev/agents/defin
 type AgentsCliRuntimeWorkspaceModule = typeof import('@happier-dev/agents/cli/runtime');
 type CliCommonWorkspacesModule = typeof import('@happier-dev/cli-common/workspaces');
 type ProtocolWorkspaceModule = typeof import('@happier-dev/protocol');
-type ProtocolBackendSurfaceWorkspaceModule = typeof import('@happier-dev/protocol/plugins/backend-surface-declaration');
 type ProtocolConnectedServiceWorkspaceModule = typeof import('@happier-dev/protocol/connect/connected-service-bindings');
 type ProtocolContributionIdentityWorkspaceModule = typeof import('@happier-dev/protocol/plugins/contribution-identity');
 type ProtocolManifestWorkspaceModule = typeof import('@happier-dev/protocol/plugins/manifest');
@@ -280,7 +278,6 @@ type GeneratorWorkspaceDependencies = Readonly<{
   >>;
   protocol: Readonly<Pick<
     ProtocolWorkspaceModule,
-    | 'BackendSurfaceOperationCatalogV1'
     | 'ConnectedServiceIdSchema'
     | 'buildQualifiedPluginContributionKey'
     | 'derivePluginDaemonContributionRegistrationRights'
@@ -345,7 +342,6 @@ async function loadGeneratorWorkspaceDependencies(): Promise<GeneratorWorkspaceD
     agentsDefinitions,
     agentsCliRuntime,
     cliCommonWorkspaces,
-    protocolBackendSurface,
     protocolConnectedService,
     protocolContributionIdentity,
     protocolManifest,
@@ -356,7 +352,6 @@ async function loadGeneratorWorkspaceDependencies(): Promise<GeneratorWorkspaceD
     importCanonicalWorkspaceModule('@happier-dev/agents', 'definitions'),
     importCanonicalWorkspaceModule('@happier-dev/agents', 'cli/runtime'),
     importCanonicalWorkspaceModule('@happier-dev/cli-common', 'workspaces'),
-    importCanonicalWorkspaceModule('@happier-dev/protocol', 'plugins/backend-surface-declaration'),
     importCanonicalWorkspaceModule('@happier-dev/protocol', 'connect/connected-service-bindings'),
     importCanonicalWorkspaceModule('@happier-dev/protocol', 'plugins/contribution-identity'),
     importCanonicalWorkspaceModule('@happier-dev/protocol', 'plugins/manifest'),
@@ -367,7 +362,6 @@ async function loadGeneratorWorkspaceDependencies(): Promise<GeneratorWorkspaceD
     AgentsDefinitionsWorkspaceModule,
     AgentsCliRuntimeWorkspaceModule,
     CliCommonWorkspacesModule,
-    ProtocolBackendSurfaceWorkspaceModule,
     ProtocolConnectedServiceWorkspaceModule,
     ProtocolContributionIdentityWorkspaceModule,
     ProtocolManifestWorkspaceModule,
@@ -389,7 +383,6 @@ async function loadGeneratorWorkspaceDependencies(): Promise<GeneratorWorkspaceD
       resolveWorkspaceBundlesFromPackageJson: cliCommonWorkspaces.resolveWorkspaceBundlesFromPackageJson,
     }),
     protocol: Object.freeze({
-      BackendSurfaceOperationCatalogV1: protocolBackendSurface.BackendSurfaceOperationCatalogV1,
       ConnectedServiceIdSchema: protocolConnectedService.ConnectedServiceIdSchema,
       PluginBackendExternalSessionSourceDeclarationV1Schema: protocolManifest.PluginBackendExternalSessionSourceDeclarationV1Schema,
       PluginBackendExternalSessionSourceInstanceV1Schema: protocolManifest.PluginBackendExternalSessionSourceInstanceV1Schema,
@@ -743,31 +736,6 @@ function assertUniqueBundledContributionIds(
     }
     seen.set(contribution.id, contribution);
   }
-}
-
-function hasTerminalRuntimeLaunchSurfaceContribution(
-  definition: JsonValue,
-  dependencies: GeneratorWorkspaceDependencies,
-): boolean {
-  return readJsonArrayProperty(definition, 'surfaceHandlers').some((surfaceHandler) => (
-    isJsonObject(surfaceHandler)
-    && surfaceHandler.kind === 'terminalRuntime'
-    && surfaceHandler.operation === dependencies.protocol.BackendSurfaceOperationCatalogV1.terminalRuntime.launch
-  ));
-}
-
-function isProviderlessReviewExecutionRunBackendContribution(
-  definition: JsonValue,
-  dependencies: GeneratorWorkspaceDependencies,
-): boolean {
-  const capabilities = readJsonObjectProperty(definition, 'capabilities');
-  const session = capabilities ? readJsonObjectProperty(capabilities, 'session') : null;
-  const executionRun = capabilities ? readJsonObjectProperty(capabilities, 'executionRun') : null;
-  return session?.supported === false
-    && executionRun !== null
-    && executionRun.supported !== false
-    && isJsonObject(executionRun.review)
-    && !hasTerminalRuntimeLaunchSurfaceContribution(definition, dependencies);
 }
 
 function readOptionalString(record: Record<string, unknown>, key: string, path: string): string | undefined {
@@ -1943,22 +1911,6 @@ export async function prepareBundledPluginUiManifestForWorkspaceBuild(params: Re
   });
 }
 
-function manifestDeclaresAgentRuntime(
-  manifest: JsonValue,
-  dependencies: GeneratorWorkspaceDependencies,
-): boolean {
-  if (!isRecord(manifest)) return false;
-
-  const contributes = manifest.contributes;
-  if (!isRecord(contributes)) return false;
-  return Array.isArray(contributes.agents) && contributes.agents.some(
-    (definition) => !isProviderlessReviewExecutionRunBackendContribution(
-      definition as JsonValue,
-      dependencies,
-    ),
-  );
-}
-
 function manifestRequiresSessionRunnerFactory(
   manifest: PluginManifestJson,
   dependencies: BundledPluginManifestDependencies,
@@ -2620,7 +2572,6 @@ async function readSourceProjectionFacts(params: Readonly<{
   pluginPackageId: string;
   packageName: string;
   manifest: PluginManifestJson;
-  dependencies: GeneratorWorkspaceDependencies;
 }>): Promise<BundledPluginSourceProjectionFacts> {
   const definitionPath = resolve(
     params.repoRoot,
@@ -2628,8 +2579,8 @@ async function readSourceProjectionFacts(params: Readonly<{
     params.pluginPackageId,
     'src/agent/definition.ts',
   );
-  const loadedAgentFacts = readManifestContributionArray(params.manifest, 'agents').length > 0
-    && existsSync(definitionPath)
+  const declaresAgentRuntime = readManifestContributionArray(params.manifest, 'agents').length > 0;
+  const loadedAgentFacts = declaresAgentRuntime && existsSync(definitionPath)
     ? await loadPluginAgentDefinitionFacts(params.repoRoot, params.pluginPackageId)
     : undefined;
   const agentDefinition = loadedAgentFacts
@@ -2663,7 +2614,7 @@ async function readSourceProjectionFacts(params: Readonly<{
       params.repoRoot,
       params.pluginPackageId,
     );
-  if (!agentDefinition && manifestDeclaresAgentRuntime(params.manifest, params.dependencies)) {
+  if (!agentDefinition && declaresAgentRuntime) {
     throw new Error(
       `Missing required agent definition for agent-capable plugin package ${params.pluginPackageId}: ${definitionPath}`,
     );
@@ -3007,7 +2958,6 @@ async function collectBundledPluginSourcePackages(
         pluginPackageId,
         packageName,
         manifest,
-        dependencies: await params.dependencies,
       });
 
       return Object.freeze({ sourcePluginPackage: Object.freeze({
