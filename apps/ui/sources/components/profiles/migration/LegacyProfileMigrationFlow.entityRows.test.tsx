@@ -107,6 +107,7 @@ const machineLoginTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backend
 const profile = AIBackendProfileSchema.parse({ id: 'legacy-a', name: 'Legacy A', createdAt: 1, updatedAt: 1,
     environmentVariables: [
         { name: 'ANTHROPIC_BASE_URL', value: 'https://gateway.example.test' },
+        { name: 'ANTHROPIC_MODEL', value: 'reviewed-model' },
         { name: 'ANTHROPIC_AUTH_TOKEN', value: 'source-literal-needs-promotion', isSecret: true },
     ], envVarRequirements: [{ name: 'ANTHROPIC_AUTH_TOKEN', kind: 'secret', required: true }] });
 
@@ -291,11 +292,14 @@ describe('Legacy Profile guided source preparation', () => {
         // preparation ACK. Private-copy and guided-confirmation callers consume it.
         const builtin = input.builtin ? (await import('@/sync/domains/profiles/profileUtils')).getBuiltInProfile('azure-openai') : null;
         if (input.builtin && !builtin) throw new Error('Expected canonical Azure builtin');
-        const legacy = AIBackendProfileSchema.parse(builtin ?? (input.machineLogin ? { id: profile.id, name: profile.name,
+        const legacy = AIBackendProfileSchema.parse(builtin ? {
+            ...builtin,
+            environmentVariables: [...builtin.environmentVariables, { name: 'OPENAI_MODEL', value: 'reviewed-model' }],
+        } : input.machineLogin ? { id: profile.id, name: profile.name,
             authMode: 'machineLogin', requiresMachineLoginTargetKey: machineLoginTargetKey,
             compatibilityByTargetKey: { [machineLoginTargetKey]: true }, createdAt: 1, updatedAt: 1,
             environmentVariables: [{ name: 'DEPLOY_REGION', value: 'west' }], envVarRequirements: [],
-        } : { ...profile, environmentVariables: profile.environmentVariables.filter(entry => entry.isSecret !== true) }));
+        } : { ...profile, environmentVariables: profile.environmentVariables.filter(entry => entry.isSecret !== true) });
         const record = ProfileRecordV1Schema.parse({ v: 1, id: legacy.id,
             definition: { kind: 'legacy', profile: legacy }, enabled: false,
             promptStack: [],
@@ -357,7 +361,8 @@ describe('Legacy Profile guided source preparation', () => {
         const { LegacyProfileMigrationFlow } = await import('./LegacyProfileMigrationFlow');
         const { Item } = await import('@/components/ui/lists/Item');
         const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
-        const screen = await renderScreen(<LegacyProfileMigrationFlow profile={profile} secretBindings={{}} onClose={vi.fn()} />);
+        const screen = await renderScreen(<LegacyProfileMigrationFlow profile={profile}
+            secretBindings={{ ANTHROPIC_AUTH_TOKEN: formatSharedSavedSecretRefV1('auth-private') }} onClose={vi.fn()} />);
         expect(rpc).not.toHaveBeenCalled();
         catalogReads.mockClear();
         const findMachinePicker = () => screen.findAllByType(SessionMachineField).find(row =>
@@ -375,7 +380,9 @@ describe('Legacy Profile guided source preparation', () => {
         expect(call.method).toBe(`${selectedMachineId}:${RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_PREVIEW}`);
         expect(new URL(call.serverUrl ?? '').origin).toBe(serverUrl);
         expect(DaemonProviderProfileMigrationPreviewRequestV1Schema.parse(call.payload)).toMatchObject({
-            machineId: selectedMachineId, sourceProfileId: profile.id });
+            machineId: selectedMachineId, sourceProfileId: profile.id,
+            reviewedMapping: { selectedModel: { modelId: 'reviewed-model' } },
+        });
         expect(JSON.stringify(call.payload)).not.toContain('source-literal-needs-promotion');
         expect(transferWrites).not.toHaveBeenCalled();
         expect(profileRecordWrites).not.toHaveBeenCalled();
@@ -477,7 +484,7 @@ describe('Legacy Profile guided source preparation', () => {
         expect(rawSettings).toEqual(migrationPreferences);
     });
 
-    it.each(['settings-copy', 'settings-builtin', 'picker-copy', 'picker-builtin'] as const)('opens %s only after guided confirmation publishes the canonical migrated row', async entry => {
+    it.each(['settings-copy', 'settings-builtin', 'picker-copy', 'picker-builtin'] as const)('opens a copy only after publication or retains the unsupported source from %s', async entry => {
         const builtin = entry === 'settings-builtin' || entry === 'picker-builtin';
         const record = await seedDestinationLegacy({ holdPublication: true, builtin });
         const [{ LegacyProfileMigrationFlow }, { Item }, { SessionMachineField }] = await Promise.all([
@@ -499,6 +506,17 @@ describe('Legacy Profile guided source preparation', () => {
         await act(async () => { picker!.props.onSelectMachine(picker!.props.machines!.find((machine: Readonly<{ id: string }>) => machine.id === selectedMachineId)!); });
         if (builtin) {
             await act(async () => { screen.changeTextByTestId('profile-migration-base-url', 'https://gateway.example.test'); });
+            const titles = screen.findAllByType(Item).map(row => row.props.title);
+            expect(titles).toContain(t('settingsProviders.migration.retainedTitle'));
+            expect(titles).not.toContain(t('settingsProviders.migration.preview'));
+            expect(screen.findAllByType(LaunchProfileEditForm)).toHaveLength(0);
+            expect(getProfileCatalogSnapshot(homeScope)?.data).toEqual([{ record, revision: 7 }]);
+            expect(rpc).not.toHaveBeenCalled();
+            expect(profileRecordWrites).not.toHaveBeenCalled();
+            expect(transferWrites).not.toHaveBeenCalled();
+            expect(resourceWrites).toEqual([]);
+            await screen.unmount();
+            return;
         }
         await pressTestInstanceAsync(screen.findAllByType(Item).find(row => row.props.title === t('settingsProviders.migration.preview')));
         await vi.waitFor(() => expect(screen.findAllByType(Item).some(row => row.props.title === t('settingsProviders.migration.confirm'))).toBe(true));
@@ -511,6 +529,7 @@ describe('Legacy Profile guided source preparation', () => {
         expect(DaemonProviderProfileMigrationConfirmRequestV1Schema.parse(confirmation?.payload)).toMatchObject({
             machineId: selectedMachineId, sourceProfileId: record.id,
             expectedSourceFingerprint: `legacy-profile-migration-source:v1:${'a'.repeat(43)}`,
+            reviewedMapping: { selectedModel: { modelId: 'reviewed-model' } },
         });
         catalogReads.mockClear();
         await act(async () => { acknowledgeConfirmation?.(); });
@@ -530,18 +549,18 @@ describe('Legacy Profile guided source preparation', () => {
         expect(profileRecordWrites).not.toHaveBeenCalled();
         expect(transferWrites).not.toHaveBeenCalled();
         expect(resourceWrites).toEqual([]);
-        if (entry === 'picker-builtin') {
+        if (entry === 'picker-copy') {
             const posted: ProfileRowMutationV1[] = [];
             profileRecordWrites.mockImplementation(async (_url, init) => {
                 posted.push(ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body))));
                 return Response.json({ status: 'updated', revision: 0, cursor: 27, referenceGuardRevision: 5 });
             });
-            await act(async () => { screen.changeTextByTestId('profile-slim-name', 'My Azure copy'); });
+            await act(async () => { screen.changeTextByTestId('profile-slim-name', 'My migrated copy'); });
             await screen.pressByTestIdAsync('profile-edit-save');
             await vi.waitFor(() => expect(posted).toHaveLength(1));
             expect(posted[0]).toMatchObject({ id: copy.props.profile.id, operation: 'create', expectedRevision: 'absent',
                 content: { t: 'plain', v: { id: copy.props.profile.id, definition: { kind: 'inline', profile: {
-                    v: SESSION_PRESET_BODY_VERSION, name: 'My Azure copy', preferredModelSelection: copy.props.profile.preferredModelSelection,
+                    v: SESSION_PRESET_BODY_VERSION, name: 'My migrated copy', preferredModelSelection: copy.props.profile.preferredModelSelection,
                 } }, promptStack: record.promptStack, enabled: record.enabled,
                 secretBindings: { TOKEN: record.secretBindings.TOKEN, MASKED: null } } } });
             expect(getProfileCatalogSnapshot(homeScope)?.data?.find(row => row.record.id === record.id)?.record.definition.kind).toBe('inline');

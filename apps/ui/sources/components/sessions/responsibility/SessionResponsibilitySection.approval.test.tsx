@@ -341,9 +341,9 @@ describe('responsibility assignment awaiting its required confirmation', () => {
     });
 
     it.each([
-        [404, 'session_access_session_not_found', 'not-found', 'read_only'],
-        [403, 'session_access_authentication_required', 'session_access_authentication_required', 'editable'],
-    ] as const)('honors a typed detail denial after an unknown confirmed mutation: %s %s', async (status, code, failure, availability) => {
+        [404, { error: 'Session not found' }, 'not-found', 'read_only'],
+        [403, { error: 'team_authentication_required', signInTeamId: 'team-reviewers' }, 'session_access_authentication_required', 'editable'],
+    ] as const)('honors a typed detail denial after an unknown confirmed mutation: %s %s', async (status, detailRefusal, failure, availability) => {
         const serverId = await addResponsibilityHome();
         const { screen, controller } = await renderAssignment(serverId);
         await act(async () => { await controller().loadCandidates(); });
@@ -351,7 +351,7 @@ describe('responsibility assignment awaiting its required confirmation', () => {
         const confirmation = holdNativeConfirmation();
         confirmation.settle(true);
         harness.answer(serverId, RESPONSIBILITY_SET_PATH, { dispatchThenFail: true });
-        harness.answer(serverId, `/v2/sessions/${SESSION_ID}?accessProjectionVersion=1`, { status, body: { error: code } });
+        harness.answer(serverId, `/v2/sessions/${SESSION_ID}?accessProjectionVersion=1`, { status, body: detailRefusal });
         await act(async () => { expect(await controller().setResponsibleAccount('account-bob')).toBe(false); });
         expect(confirmation.presented).toHaveLength(1);
         await waitForHomeGovernance(() => {
@@ -367,7 +367,7 @@ describe('responsibility assignment awaiting its required confirmation', () => {
         } else {
             // Authentication loss is recoverable, unlike final access loss:
             // reopening shows its typed explanation and no private candidates.
-            harness.answer(serverId, '/v2/sessions/responsibility/candidates', { status, body: { error: code } });
+            harness.answer(serverId, '/v2/sessions/responsibility/candidates', { status, body: { error: failure } });
             await screen.pressByTestIdAsync('session-responsibility-row');
             await waitForHomeGovernance(() => expect(controller().candidates.failed).toBe(true));
             expect(screen.findByTestId('session-responsibility-picker-error')!.props.accessibilityRole).toBe('alert');
