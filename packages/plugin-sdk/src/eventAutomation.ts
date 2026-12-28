@@ -159,7 +159,7 @@ async function readCurrentSourceDefinitionsInternal(
     knownCatalog: CurrentSourceCatalog | undefined,
     onObservedRevision: ((revision: string, definitions: readonly SourceDefinition[]) => Promise<void>) | undefined,
     catalogRefresh: PluginActionInputById['automation.event.sources.list']['catalogRefresh'] | undefined,
-    rethrowNonRetryable: boolean,
+    preservePluginErrors?: 'all' | 'nonRetryable',
 ): Promise<CurrentSourceCatalog | UnreadSourceCatalog> {
     const definitions: SourceDefinition[] = [];
     const seenCursors = new Set<string>();
@@ -181,7 +181,8 @@ async function readCurrentSourceDefinitionsInternal(
                 { signal: context.signal },
             );
         } catch (error) {
-            if (context.signal.aborted || (rethrowNonRetryable && isPluginError(error) && error.data.retryable === false)) throw error;
+            if (context.signal.aborted || (isPluginError(error)
+                && (preservePluginErrors === 'all' || preservePluginErrors === 'nonRetryable' && error.data.retryable === false))) throw error;
             return { failure: readPluginEventFailureV1(error) };
         }
         context.signal.throwIfAborted();
@@ -223,8 +224,10 @@ export async function readCurrentSourceDefinitions(
     knownCatalog?: CurrentSourceCatalog,
     onObservedRevision?: (revision: string, definitions: readonly SourceDefinition[]) => Promise<void>,
     catalogRefresh?: PluginActionInputById['automation.event.sources.list']['catalogRefresh'],
+    options?: Readonly<{ preservePluginErrors?: boolean }>,
 ): Promise<CurrentSourceCatalog | null> {
-    const read = await readCurrentSourceDefinitionsInternal(context, scope, knownCatalog, onObservedRevision, catalogRefresh, false);
+    const read = await readCurrentSourceDefinitionsInternal(context, scope, knownCatalog, onObservedRevision, catalogRefresh,
+        options?.preservePluginErrors ? 'all' : undefined);
     return 'definitions' in read ? read : null;
 }
 
@@ -239,7 +242,7 @@ export async function readCurrentSourceDefinitionsForObserver(
     onObservedRevision?: (revision: string, definitions: readonly SourceDefinition[]) => Promise<void>,
     catalogRefresh?: PluginActionInputById['automation.event.sources.list']['catalogRefresh'],
 ): Promise<CurrentSourceCatalog | null> {
-    const read = await readCurrentSourceDefinitionsInternal(context, scope, knownCatalog, onObservedRevision, catalogRefresh, true);
+    const read = await readCurrentSourceDefinitionsInternal(context, scope, knownCatalog, onObservedRevision, catalogRefresh, 'nonRetryable');
     return 'definitions' in read ? read : null;
 }
 
@@ -464,7 +467,7 @@ export async function admitDurablePushPluginEventObservationForSourcesV1(
     if (typeof observation !== 'function') {
         return admitPluginEventObservationForSourcesUnderScopeV1(observation, context, scope);
     }
-    const catalog = await readCurrentSourceDefinitionsInternal(context, scope, undefined, undefined, undefined, false);
+    const catalog = await readCurrentSourceDefinitionsInternal(context, scope, undefined, undefined, undefined);
     if (!('definitions' in catalog)) return { kind: 'unsettled', ...catalog };
     const definitions = catalog.definitions.filter(({ observationTransport: transport }) => (
         transport.kind === 'durablePush' && transport.webhookEndpointId === webhookEndpointId
@@ -504,7 +507,7 @@ async function admitPluginEventObservationForSourcesUnderScopeV1(
         const catalog = await readCurrentSourceDefinitionsInternal(context, {
             kind: scope.kind,
             source,
-        }, undefined, undefined, undefined, false);
+        }, undefined, undefined, undefined);
         if (!('definitions' in catalog)) return { kind: 'unsettled', ...catalog };
         // A one-shot pull only observes its exact source(s). A retained watcher
         // publishes its own catalog reconciliation across the whole scope.

@@ -940,11 +940,13 @@ the retained `checkId` and its captured Account Home to address attached
 Automations. Older checkpoints remain readable without `source`; the next
 ordinary observation supplies it without an extra probe or inventory read.
 Plugin saved-check controls and core controls share `runSavedHealthCheck`.
-**Check now** asks the active Machine Services observer to run the selected saved
-check with the admitted requester. The observer uses the Kind's read-only Action
-for the measurement, retains it in the same checkpoint as scheduled observations,
-and applies the existing alert and scheduling policy. Both observations are
-available after reopening the check. Core dispatch uses `action.invoke` through
+**Check now** runs the selected saved check with the admitted requester's access.
+When that Account is the known installed Account, the active Machine Services
+observer runs it. Otherwise one requester pass runs that source through the
+requester's catalog, checkpoint and Event admission. Presses and scheduled
+requester passes share the same adapter and settle in order. The measurement
+uses the Kind's read-only Action, and the committed result is available after
+reopening the check. Core dispatch uses `action.invoke` through
 the ordinary UI Action front door, including approval and Machine targeting.
 The request uses the existing saved selector and result schemas. Matching 0.3
 development clients and daemon supply this Action; existing checkpoints retain

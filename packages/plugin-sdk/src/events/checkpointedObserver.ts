@@ -15,11 +15,12 @@ export type PluginCheckpointedEventSourceDefinitionV1 = Extract<
 
 export type PluginCheckpointedEventSourceCatalogV1 = CurrentSourceCatalog;
 
-/** The same strict pager used by observer adoption and admission, for finite recovery Actions. */
+/** The strict observer catalog pager. A person-facing Action can preserve typed host refusals. */
 export async function readCheckpointedPluginEventSourcesV1(
     context: PluginInvocationContext,
+    options?: Readonly<{ preservePluginErrors?: boolean }>,
 ): Promise<PluginCheckpointedEventSourceCatalogV1 | null> {
-    return readCurrentSourceDefinitions(context, { kind: 'checkpointedPull' });
+    return readCurrentSourceDefinitions(context, { kind: 'checkpointedPull' }, undefined, undefined, undefined, options);
 }
 
 export type PluginCheckpointedEventAttemptContextV1<TSource> = Readonly<{

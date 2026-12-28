@@ -807,6 +807,7 @@ export async function activatePluginRuntimeRegistry(params: Readonly<{
                 const context: BackgroundServiceContext = Object.freeze({
                         plugin: seed.plugin,
                         contribution: seed.contribution,
+                        ...(requesterWorkAttributionV1 ? { requesterAccount: { accountId: requesterWorkAttributionV1.accountId } } : {}),
                         ...(materialization ? { materialization } : {}),
                         surface: 'background' as const,
                         invokedAtMs: lifetime.invokedAtMs,
