@@ -342,7 +342,7 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
     const includePreviews = params.view !== 'awareness' && params.includeLastMessagePreview === true;
     const displayedRowById = new Map<string, Readonly<{
       rawRow: (typeof initialPage.sessions)[number];
-      views: ReturnType<typeof readSessionMetadataViews>;
+      views: Pick<ReturnType<typeof readSessionMetadataViews>, 'presentation' | 'ownerMetadata'>;
       previewCrypto?: SessionStoredContentCryptoContext;
     }>>();
     const activityAtBySessionId = new Map<string, number>();

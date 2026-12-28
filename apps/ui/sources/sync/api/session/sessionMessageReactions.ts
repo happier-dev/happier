@@ -23,7 +23,7 @@ import {
     openReactionWithContentContext,
     sealReactionWithContentContext,
 } from '@/sync/encryption/messageReactionContent';
-import { isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { admitExactSessionMode } from '@/sync/domains/session/admitExactSessionMode';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
@@ -392,6 +392,6 @@ export async function reactToSessionMessageOnHome(input: Readonly<{
         // Capture and the Session read fail before any write; only their typed Session cause passes through.
         return { kind: 'failed', errorCode: signal?.aborted ? 'canceled'
             : error instanceof SessionSnapshotReadError ? error.errorCode
-                : isAccountModeDowngradeUnverifiedError(error) ? error.code : 'session_content_unavailable' };
+                : isAccountModeDowngradeUnverifiedError(error) ? ACCOUNT_MODE_DOWNGRADE_UNVERIFIED : 'session_content_unavailable' };
     }
 }
