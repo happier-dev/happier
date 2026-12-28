@@ -342,13 +342,23 @@ export const RelayAccessControlSection = React.memo(function RelayAccessControlS
         || !selectedDefinition.isPrimaryDisabled({ needsSave: true, normalizedDraft, credentialRefs })
     );
 
+    const selectedProviderReady = resolvedConfigured && resolvedProviderId === selectedProviderId && (
+        selectedDescriptor?.homeSetupTaskKind !== 'secureAccess.tailscale.v1'
+        || (resolvedState === 'enabled' && resolvedShareUrl !== null)
+    );
+
     const handleWizardPrimaryPress = React.useCallback(async () => {
         if (presentation === 'wizard' && allowWizardDetailsRedirect && relayAccessProviderUsesPrerequisitesStep(selectedProviderId)) {
             props.onWizardRequestProviderDetails?.(selectedProviderId);
             return;
         }
         if (!selectedProviderNeedsDraftConfig) {
-            onRequestAdvance?.();
+            if (selectedProviderReady) {
+                onRequestAdvance?.();
+            } else {
+                setAdvanceAfterSaveRequested(true);
+                await refreshStatus();
+            }
             return;
         }
 
@@ -368,10 +378,12 @@ export const RelayAccessControlSection = React.memo(function RelayAccessControlS
         allowWizardDetailsRedirect,
         presentation,
         props.onWizardRequestProviderDetails,
+        refreshStatus,
         save,
         selectedProviderDraftValid,
         selectedProviderId,
         selectedProviderNeedsDraftConfig,
+        selectedProviderReady,
     ]);
 
     React.useEffect(() => {
@@ -381,15 +393,11 @@ export const RelayAccessControlSection = React.memo(function RelayAccessControlS
             setAdvanceAfterSaveRequested(false);
             return;
         }
-        if (!snapshot) {
-            return;
-        }
-        if (snapshot.configured === true && snapshot.providerId === selectedProviderId) {
+        if (selectedProviderReady) {
             setAdvanceAfterSaveRequested(false);
             onRequestAdvance?.();
-            return;
         }
-    }, [advanceAfterSaveRequested, isBusy, lastErrorMessage, onRequestAdvance, selectedProviderId, snapshot]);
+    }, [advanceAfterSaveRequested, isBusy, lastErrorMessage, onRequestAdvance, selectedProviderReady]);
 
     React.useEffect(() => {
         if (presentation !== 'wizard') return;

@@ -115,7 +115,7 @@ function createRunnerHarness() {
         });
 
         return {
-            async deliverResult(taskId: string, payload: unknown) {
+            async deliverResult(taskId: string, payload: unknown, event?: unknown) {
                 const listener = await waitForTestEvent(
                     notify => {
                         subscriptions.add(notify);
@@ -126,6 +126,7 @@ function createRunnerHarness() {
                 );
                 if (!listener) throw new Error(`Missing system task listener for ${taskId}`);
                 await renderer.act(async () => {
+                    if (event) listener.onEvent(event);
                     listener.onResult(payload);
                 });
             },
@@ -266,6 +267,52 @@ describe('relay access wizard detail steps', () => {
         });
         expect(getActiveServerId()).toBe(activeProfileId);
         expect(getServerProfileById(activeProfileId)?.shareableServerUrl ?? null).toBeNull();
+    });
+
+    it('keeps the Tailscale approval prompt until a refresh supplies an enabled address', async () => {
+        const { SYSTEM_TASK_PROTOCOL_VERSION: protocolVersion } = await import('@happier-dev/protocol/system/tasks/spec');
+        const { RelayAccessControlSection } = await import('@/components/settings/server/relayAccess/RelayAccessControlSection');
+        const harness = await createRunnerHarness();
+        let primary: WizardPrimaryState = null;
+        const onRequestAdvance = vi.fn();
+        const screen = await renderScreen(<RelayAccessControlSection
+            presentation="wizard" allowWizardDetailsRedirect={false} forcedProviderId="tailscaleServe"
+            runner={harness.runner} upstreamUrl="http://127.0.0.1:3005" serverProfileId={candidateProfileId}
+            onWizardPrimaryChange={state => { primary = state; }} onRequestAdvance={onRequestAdvance}
+        />);
+        const initial = 'task_1:relay.access.status.v1';
+        await harness.deliverResult(initial, { protocolVersion, taskId: initial, ok: true, data: {
+            configured: false, providerId: null, selection: null,
+            status: { state: 'disabled', shareUrl: null, details: null },
+        } });
+        await renderer.act(async () => { await primary?.onPress(); });
+
+        const configure = 'task_2:secureAccess.tailscale.v1';
+        const approvalUrl = 'https://login.tailscale.com/admin/approve';
+        await harness.deliverResult(configure, { protocolVersion, taskId: configure, ok: true, data: {
+            tailscaleInstalled: true, tailscaleLoggedIn: true, serveEnabled: false,
+            shareableHttpsUrl: null, requiresApproval: { url: approvalUrl },
+        } }, {
+            protocolVersion, taskId: configure, tsMs: 1, type: 'prompt', stepId: 'tailscale.serveEnable',
+            message: 'Approve Tailscale Serve', data: { kind: 'tailscaleServeApproval', url: approvalUrl },
+        });
+        expect(screen.findByTestId('settings.server.relayAccess.promptCard')).not.toBeNull();
+        expect(onRequestAdvance).not.toHaveBeenCalled();
+
+        const selection = createBuiltinRelayAccessSelection('tailscaleServe', {});
+        const pending = 'task_3:relay.access.status.v1';
+        await harness.deliverResult(pending, { protocolVersion, taskId: pending, ok: true, data: {
+            configured: true, providerId: 'tailscaleServe', selection,
+            status: { state: 'needs_auth', shareUrl: null, details: null },
+        } });
+        expect(onRequestAdvance).not.toHaveBeenCalled();
+        await renderer.act(async () => { await primary?.onPress(); });
+        const enabled = 'task_4:relay.access.status.v1';
+        await harness.deliverResult(enabled, { protocolVersion, taskId: enabled, ok: true, data: {
+            configured: true, providerId: 'tailscaleServe', selection,
+            status: { state: 'enabled', shareUrl: 'https://home.example.ts.net', details: null },
+        } });
+        expect(onRequestAdvance).toHaveBeenCalledTimes(1);
     });
 
     it('advances after saving the LAN relay access URL', async () => {
