@@ -3,7 +3,7 @@ import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { projectGithubRepositoryCapabilities } from '../capabilities.js';
 import { GITHUB_ROUTE_BODY_MISMATCH_FAILURE } from '../errors.js';
 import type { GithubGetDependenciesV1 } from '../get.js';
-import { buildGithubCollisionScope } from '../identity.js';
+import { buildGithubCollisionScope, readGithubRepositoryIdFromCollisionScope } from '../identity.js';
 import type { GithubRepositoryRouteV1 } from '../locator.js';
 import { toTriageFailure } from '../mapping/protocol.js';
 import { createGithubRepositoryReader } from '../repositories.js';
@@ -38,10 +38,15 @@ export async function preflightGithubPublicationCapability(
   // A fresh reader is intentional. The entity reread may have resolved identity
   // from its response body; it cannot stand in for the required current archive
   // and capability facts immediately before the durable Reviews claim.
+  // Issue routes can move in the concurrent entity read. Read the capability
+  // from that issue's repository by ID so the old name cannot block publication.
+  const repositoryId = input.operation === 'issueComment'
+    ? readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope)
+    : null;
   const repository = await createGithubRepositoryReader({
     client: dependencies.client,
     now: dependencies.now,
-  }).read(input.route);
+  }).read(repositoryId === null ? input.route : { repositoryId });
   if (repository.kind !== 'readable') {
     return Object.freeze({ ok: false as const, failure: toTriageFailure(repository.failure) });
   }

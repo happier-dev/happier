@@ -389,7 +389,7 @@ export async function publishGithubIssueComment(
     const comments = responseComment !== undefined
       ? Object.freeze({ comments: [responseComment], failure: null, incomplete: false })
       : await readGithubIssueCommentPublicationRecords({
-        route: input.route,
+        route: current.route,
         number: input.localRef.entryId,
         repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
       }, dependencies);
@@ -425,7 +425,7 @@ export async function publishGithubIssueComment(
         claim,
         publication,
       ),
-      confirm(input.localRef, input.route, repositories, dependencies),
+      confirm(input.localRef, current.route, repositories, dependencies),
     ]);
     return Object.freeze({
       kind: 'settled' as const,
@@ -461,7 +461,7 @@ export async function publishGithubIssueComment(
     // A definite provider rejection is the reported failure even when the internal
     // settlement also fails: nothing was published, so the rejection is the outcome.
     await recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication);
-    const confirmed = await confirm(input.localRef, input.route, repositories, dependencies);
+    const confirmed = await confirm(input.localRef, current.route, repositories, dependencies);
     return Object.freeze({
       kind: 'settled' as const,
       publication,
@@ -471,7 +471,7 @@ export async function publishGithubIssueComment(
   };
   if (claim.disposition === 'reconcile') return await reconcile();
   const written = await send(dependencies, {
-    url: issueUrl(input.route, input.localRef.entryId, 'comments'),
+    url: issueUrl(current.route, input.localRef.entryId, 'comments'),
     method: 'POST',
     body: { body: `${entry.body}\n\n${marker}` },
   });

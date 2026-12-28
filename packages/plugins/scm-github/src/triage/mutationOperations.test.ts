@@ -749,6 +749,19 @@ describe('registered GitHub entry metadata parity', () => {
       expect(pluginActionRequiresPresentUserIntent({ ...declaration, approvalRequiredByActionSettings: false }, 'agent', issueInput(change.fields))).toBe(false);
     });
   }
+  it.each(['renamed', 'transferred'] as const)('uses the verified metadata route for a %s issue', async (location) => {
+    const { stub, targetPath, targetRoute } = relocatedIssueTransport(location);
+    const result = await invokeRegisteredGithubMutation('github/entry/milestone-set', issueInput({ milestone: 8 }), stub);
+    if (location === 'transferred') {
+      expect(result).toMatchObject({ kind: 'failed', failure: { code: 'github_entry_not_observed' } });
+      expect(writes(stub)).toHaveLength(0);
+      return;
+    }
+    expect(result).toMatchObject({ kind: 'applied', observation: { locator: { routingToken: targetRoute } } });
+    expect(writes(stub).map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([`PATCH ${targetPath}`]);
+    expect(stub.requests.filter(request => new URL(request.url).pathname === ISSUE_PATH)).toHaveLength(1);
+  });
+
   it('does not treat GitHub silently ignoring an issue-type write as success', async () => {
     const stub = metadataTransport('issue', { type: null }, { type: null });
     expect(await invokeRegisteredGithubMutation('github/issue/type-set', issueInput({ issueType: 'Bug' }), stub)).toMatchObject({ kind: 'uncertain' });
@@ -4397,6 +4410,7 @@ function issueTransportFor(input: Readonly<{
   commentReads?: readonly unknown[][];
   claimError?: Error;
   settlementError?: Error;
+  respond?: (request: RecordedGithubRequest) => StubHttpResponse | undefined;
 }>) {
   let read = 0;
   let commentRead = 0;
@@ -4429,13 +4443,15 @@ function issueTransportFor(input: Readonly<{
       };
     },
     respond: (request: RecordedGithubRequest): StubHttpResponse | undefined => {
+      const response = input.respond?.(request);
+      if (response !== undefined) return response;
       const path = new URL(request.url).pathname;
       if (request.method === 'GET' && path === ISSUE_PATH) {
         const body = input.reads[Math.min(read, input.reads.length - 1)];
         read += 1;
         return json(body);
       }
-      if (request.method === 'GET' && path === REPOSITORY_PATH) {
+      if (request.method === 'GET' && (path === REPOSITORY_PATH || path === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`)) {
         return json(input.repository ?? GITHUB_REPOSITORY_RESPONSE);
       }
       if (request.method === 'GET' && path === `${ISSUE_PATH}/comments`) {
@@ -4452,6 +4468,47 @@ function issueTransportFor(input: Readonly<{
     },
   });
   return Object.freeze({ ...stub, claimedPlans });
+}
+
+function relocatedIssueTransport(location: 'renamed' | 'transferred', comment?: { id: number; body: string }) {
+  const targetRoute = `${GITHUB_FIXTURE_OWNER}/updated-app`;
+  const targetRepositoryPath = `/repos/${targetRoute}`;
+  const targetNumber = location === 'renamed' ? 7 : 42;
+  const targetPath = `${targetRepositoryPath}/issues/${targetNumber}`;
+  let milestone: { number: number; title: string } | null = null;
+  let posted = false;
+  const repository = { ...GITHUB_REPOSITORY_RESPONSE, name: 'updated-app', full_name: targetRoute };
+  const stub = issueTransportFor({ reads: [issueBody()], respond: (request) => {
+    const path = new URL(request.url).pathname;
+    if (request.method === 'GET' && path === ISSUE_PATH) {
+      return { status: 301, headers: { Location: `https://api.github.com${targetPath}` } };
+    }
+    if (request.method === 'GET' && path === targetPath) {
+      return json({ ...issueBody(), number: targetNumber, milestone,
+        repository_url: `https://api.github.com${targetRepositoryPath}`,
+        url: `https://api.github.com${targetPath}`,
+        html_url: `https://github.com/${targetRoute}/issues/${targetNumber}` });
+    }
+    if (request.method === 'GET' && path === REPOSITORY_PATH) {
+      return { status: 301, headers: { Location: `https://api.github.com${targetRepositoryPath}` } };
+    }
+    if (request.method === 'GET' && (path === targetRepositoryPath || path === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`)) {
+      return json(repository);
+    }
+    if (request.method === 'PATCH' && path === targetPath) {
+      expect(readRecordedJsonBody(request)).toEqual({ milestone: 8 });
+      milestone = { number: 8, title: 'Release' };
+      return json({});
+    }
+    if (request.method === 'POST' && path === `${targetPath}/comments`) {
+      posted = true;
+      return json({}, 201);
+    }
+    if (request.method === 'GET' && path === `${targetPath}/comments`) return json(posted ? [comment] : []);
+    if (path.startsWith(ISSUE_PATH)) return json({}, 404);
+    return undefined;
+  } });
+  return { stub, targetPath, targetRoute };
 }
 
 function issuePublicationInput(planOverrides: Readonly<Record<string, unknown>> = {}) {
@@ -4489,6 +4546,29 @@ function issuePublicationInput(planOverrides: Readonly<Record<string, unknown>> 
 }
 
 describe('GitHub issue comment publication', () => {
+  it.each(['renamed', 'transferred'] as const)('uses the verified comment route for a %s issue', async (location) => {
+    const { stub, targetPath, targetRoute } = relocatedIssueTransport(location, {
+      id: 701,
+      body: `Landed\n\n<!-- happier-review-comment:v1:${COMMENT_CORRELATION_ID} -->`,
+    });
+    const result = await createGithubIssueCommentAction(issuePublicationInput(), stub.context);
+    if (location === 'transferred') {
+      expect(result).toMatchObject({ kind: 'rejected', failure: { code: 'github_entry_not_observed' } });
+      expect(stub.claimedPlans).toHaveLength(0);
+      expect(writes(stub)).toHaveLength(0);
+      return;
+    }
+    expect(result).toMatchObject({
+      kind: 'settled',
+      publication: { entries: [{ outcome: { kind: 'published', externalRef: '701' } }] },
+      observation: { locator: { routingToken: targetRoute } },
+    });
+    expect(stub.requests.filter(request => new URL(request.url).pathname.endsWith('/comments')).map(request =>
+      `${request.method} ${new URL(request.url).pathname}`,
+    )).toEqual([`POST ${targetPath}/comments`, `GET ${targetPath}/comments`]);
+    expect(stub.requests.filter(request => new URL(request.url).pathname === ISSUE_PATH)).toHaveLength(1);
+  });
+
   it('publishes one canonical proposal and confirms its exact issue marker', async () => {
     const stub = issueTransportFor({
       reads: [issueBody(), issueBody()],
