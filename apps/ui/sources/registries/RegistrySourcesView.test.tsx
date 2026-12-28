@@ -446,7 +446,8 @@ describe('RegistrySourcesView through real registry Actions', () => {
     });
     it('asks for a token when a registry needs one, names where it goes, and offers Add only once one is chosen', async () => {
         const { home } = await createRegistrySourcesUiHome('needs-token', { savedSecretResourceIds: ['acme-token'],
-            external: async url => url === 'https://registry.acme.test/.claude-plugin/marketplace.json'
+            external: async url => ['https://registry.acme.test/.claude-plugin/marketplace.json',
+                'https://other.example.test/.claude-plugin/marketplace.json'].includes(url)
                 ? new Response(null, { status: 401 }) : null });
         const screen = await renderScreen(<RegistrySourcesView kind="skill" initialIntent="add" testID="registries" />);
         vi.useFakeTimers();
@@ -463,6 +464,14 @@ describe('RegistrySourcesView through real registry Actions', () => {
         await React.act(async () => { props.onResult({ kind: 'connected', secretRef: 'happier:shared-secret:v1:acme-token' }); });
         await waitForHomeGovernance(() => expect(screen.findByTestId('registries:add:submit')!.props.disabled).toBe(false));
         expect(home.read().record.value).toMatchObject({ sources: [expect.objectContaining({ title: 'Review skills' })] });
+        vi.useFakeTimers();
+        try {
+            await React.act(async () => { screen.changeTextByTestId('registries:add:link', 'https://other.example.test/.claude-plugin/marketplace.json'); });
+            await React.act(async () => { await vi.runOnlyPendingTimersAsync(); });
+        } finally { vi.useRealTimers(); }
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('host=other.example.test'));
+        expect(screen.findByTestId('registries:add:token')).not.toBeNull();
+        expect(screen.findByTestId('registries:add:submit')!.props.disabled).toBe(true);
     });
     it('replaces and removes a private Happier catalog token while built-in picks stay read-only', async () => {
         const url = 'https://registry.acme.test/catalog.json';

@@ -881,7 +881,11 @@ function RegistryAddForm(
               <FieldTextInput
                 testID={`${props.testID}:link`}
                 value={link}
-                onChangeText={setLink}
+                onChangeText={(next) => {
+                  setLink(next);
+                  // The token was chosen for the address shown then.
+                  setToken(null);
+                }}
                 placeholder={t('capabilities.registries.add.linkPlaceholder')}
                 accessibilityLabel={t('capabilities.registries.add.link')}
                 autoCapitalize="none"
