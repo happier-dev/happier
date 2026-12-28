@@ -21,6 +21,8 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 installDisconnectedServerSocketBoundary();
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+const { Modal } = await import('@/modal');
 const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const resourceRpc = vi.hoisted(() => vi.fn());
@@ -1076,6 +1078,33 @@ describe('SidebarMachinesPopoverContent', () => {
             await screen.pressByTestIdAsync('sidebar-machines-search-close');
             expect(screen.findByTestId(`sidebar-machines-guard.${HOME}.guard-398.undo`)).not.toBeNull();
         } finally { instrument.mockRestore(); }
+    });
+
+    it('explains a refused Guard Undo and leaves the receipt available', async () => {
+        const lastAutomaticAction = { at: Date.now(), kind: 'stopped_session' as const,
+            entryId: 'already-undone', undoable: true, facts: { rule: 'idle_sessions' as const } };
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle',
+            machines: [machine('mine', { storageMode: 'plain', daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+                host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] }, lastAutomaticAction } } })] }];
+        state.source = source([]);
+        resourceRpc.mockImplementation(async ({ method }) => {
+            if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO) {
+                return { ok: false, errorCode: 'activity_entry_unavailable', error: 'activity_entry_unavailable' };
+            }
+            throw new Error(`Unexpected ${method}`);
+        });
+        vi.mocked(Modal.alert).mockClear();
+        const screen = await renderPopover();
+        const undo = `sidebar-machines-guard.${HOME}.mine.undo`;
+        await screen.pressByTestIdAsync(undo);
+        await vi.waitFor(() => expect(resourceRpc).toHaveBeenCalledWith(expect.objectContaining({
+            method: RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO,
+            payload: expect.objectContaining({ machineId: 'mine', entryId: 'already-undone' }),
+        })));
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('machineGuard.activity.title', 'errors.actionTargetUnavailable'));
+        const button = screen.findByTestId(undo);
+        expect(button).not.toBeNull();
+        expect(button?.props.disabled).toBeFalsy();
     });
 
     it('names the popover by what needs a look and lists that machine first under Needs you, not again below', async () => {

@@ -10,6 +10,11 @@ import { t } from '@/text';
 
 import { isGuardRestoration } from './guardActivityPresentation';
 
+export function reportGuardWayBackFailure(outcome: unknown): void {
+    Modal.alert(t('machineGuard.activity.title'),
+        resolveActionExecutionErrorMessage(outcome, t('machineGuard.activity.wayBackFailed')));
+}
+
 /**
  * A receipt's way back. Start again, Reopen and Undo go through the receipt's own Undo on the machine
  * (it re-runs the captured original Action under that Action's approval). Resume opens the person's
@@ -38,8 +43,7 @@ export function useGuardWayBack(input: Readonly<{ serverId: string; machineId: s
                 machineGuardStore.refreshMachine(key);
             });
             if (!outcome.ok && accountBinding?.isCurrent()) {
-                Modal.alert(t('machineGuard.activity.title'),
-                    resolveActionExecutionErrorMessage(outcome, t('machineGuard.activity.wayBackFailed')));
+                reportGuardWayBackFailure(outcome);
             }
         })();
     }, [accountBinding, key]);

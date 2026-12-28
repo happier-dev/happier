@@ -684,6 +684,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (teardownPreviewCopy) return teardownPreviewCopy;
     if (code === 'workspace_unavailable' || targetDetails?.reason === 'workspace_unavailable') return t('errors.workspaceUnavailableOnMachine');
     if (code === 'target_unavailable') return options?.targetUnavailableMessage ?? t('errors.actionTargetUnavailable');
+    if (code === 'activity_entry_unavailable') return t('errors.actionTargetUnavailable');
     // The chosen window closed before the choice was saved: the picker's own sentence asks for another one.
     if (code === 'computer_target_not_available') return t('computerUse.picker.closed');
     if (code === 'machine_not_found') return t('machine.notFoundReason');
