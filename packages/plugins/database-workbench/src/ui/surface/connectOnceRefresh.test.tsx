@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { once } from 'node:events';
-import { createServer } from 'node:net';
+import { createServer, Socket } from 'node:net';
 import { act, cloneElement, type ReactElement, type ReactNode } from 'react';
 import { expect, it, vi } from 'vitest';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
@@ -114,15 +114,61 @@ function sharedScope(): PluginEphemeralSharedScope {
 }
 
 const refusalCanary = 'private-connect-once-fixture';
+const unreachableDatabaseCopy = {
+  code: 'database_target_unavailable',
+  title: 'The database isn’t answering',
+  reason: 'Check that it’s running and reachable, then try again.',
+};
 const databaseRefusals = {
   'wrong login': { code: 'database_connection_refused', nativeCode: '28P01',
     title: 'Connect this database again',
     reason: 'The database refused the connection, so check the connection’s login and database name before trying again.' },
-  'stopped server': { code: 'database_target_unavailable', nativeCode: 'ECONNREFUSED',
-    title: 'The database isn’t answering', reason: 'Check that it’s running and reachable, then try again.' },
+  'stopped server': { ...unreachableDatabaseCopy, nativeCode: 'ECONNREFUSED' },
+  'unknown host': { ...unreachableDatabaseCopy, nativeCode: 'ENOTFOUND' },
+  'timed out': { ...unreachableDatabaseCopy, nativeCode: 'ETIMEDOUT' },
+  'host unreachable': { ...unreachableDatabaseCopy, nativeCode: 'EHOSTUNREACH' },
+  'network unreachable': { ...unreachableDatabaseCopy, nativeCode: 'ENETUNREACH' },
 } as const;
 
-async function startRefusingPostgres(refusal: keyof typeof databaseRefusals) {
+async function startRefusingDatabase(refusal: keyof typeof databaseRefusals) {
+  if (refusal === 'host unreachable' || refusal === 'network unreachable') {
+    // At the OS socket boundary, report errors that depend on the machine's network routes.
+    const host = `${refusalCanary}.invalid`;
+    const nativeCode = databaseRefusals[refusal].nativeCode;
+    const connect = Socket.prototype.connect;
+    const socket = vi.spyOn(Socket.prototype, 'connect').mockImplementation(function (this: Socket, ...args: unknown[]) {
+      if (args[1] !== host) return Reflect.apply(connect, this, args);
+      process.nextTick(() => this.destroy(Object.assign(new Error(`connect ${nativeCode} ${host}:5432`), {
+        code: nativeCode, syscall: 'connect', address: host, port: 5432,
+      })));
+      return this;
+    });
+    return { address: `postgresql://fixture:${refusalCanary}@${host}/postgres`, dispose: async () => { socket.mockRestore(); } };
+  }
+  if (refusal === 'unknown host') {
+    // The reserved .invalid hostname fails in the actual driver's DNS lookup.
+    return { address: `postgresql://fixture:${refusalCanary}@${refusalCanary}.invalid/postgres` };
+  }
+  if (refusal === 'timed out') {
+    // mysql2 owns the connect deadline. A TCP peer that never sends its greeting exercises its native timeout.
+    const sockets = new Set<import('node:net').Socket>();
+    const server = createServer(socket => {
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const bound = server.address();
+    if (!bound || typeof bound === 'string') throw new Error('Expected a TCP listener');
+    return {
+      address: `mysql://fixture:${refusalCanary}@127.0.0.1:${bound.port}/fixture?connectTimeout=50`,
+      async dispose() {
+        for (const socket of sockets) socket.destroy();
+        server.close();
+        await once(server, 'close');
+      },
+    };
+  }
   // A real pg.Client reads the PostgreSQL ErrorResponse. Include a private
   // value in the server's text to catch leaks through the Action or logger.
   const body = Buffer.from(`SFATAL\0C28P01\0Mrejected ${refusalCanary}\0\0`);
@@ -156,18 +202,25 @@ it.each([
   { mode: 'enabled externally', container: 'servicesPanel', initialMachine: 'ready' },
   { mode: 'wrong login', container: 'servicesPanel', initialMachine: 'ready' },
   { mode: 'stopped server', container: 'servicesPanel', initialMachine: 'ready' },
+  { mode: 'unknown host', container: 'servicesPanel', initialMachine: 'ready' },
+  { mode: 'timed out', container: 'servicesPanel', initialMachine: 'ready' },
+  { mode: 'host unreachable', container: 'servicesPanel', initialMachine: 'ready' },
+  { mode: 'network unreachable', container: 'servicesPanel', initialMachine: 'ready' },
 ] as const)(
   'keeps Connect once from $container with Machine initially $initialMachine and statistics $mode', async ({ mode, container, initialMachine }) => {
     const extension = { installed: mode === 'already enabled' };
-    const nativeRefusal = mode === 'wrong login' || mode === 'stopped server' ? mode : null;
-    const databaseEngines = nativeRefusal ? computerOwnerEngines : postgresFixture(extension);
+    const refusal = mode === 'already enabled' || mode === 'enabled from Insights' || mode === 'enabled externally'
+      ? undefined : mode;
+    const databaseEngines = refusal ? computerOwnerEngines : postgresFixture(extension);
     type Producer = Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
     const subscriptions = new Map<string, Producer>();
     const retired: Promise<void>[] = [];
     let disclosed = false;
+    let endpoint: Awaited<ReturnType<typeof startRefusingDatabase>> | undefined;
     const inspectOutput = (...values: unknown[]) => {
       const serialized = JSON.stringify(values);
-      disclosed ||= serialized.includes(address) || serialized.includes(refusalCanary);
+      disclosed ||= serialized.includes(address) || serialized.includes(refusalCanary)
+        || (endpoint !== undefined && serialized.includes(new URL(endpoint.address).host));
     };
     const logger: PluginServices['logger'] = { debug: inspectOutput, info: inspectOutput, warn: inspectOutput,
       error: inspectOutput, diagnostic: inspectOutput };
@@ -321,9 +374,8 @@ it.each([
       return page;
     };
     let page: PluginUiTestkit | undefined;
-    let endpoint: Awaited<ReturnType<typeof startRefusingPostgres>> | undefined;
     try {
-      if (nativeRefusal) endpoint = await startRefusingPostgres(nativeRefusal);
+      if (refusal) endpoint = await startRefusingDatabase(refusal);
       await form.press(await form.findByRole('button', { name: 'Connect a database' }));
       await form.press(await form.getByRole('radio', { name: 'A database server, once, Its address, forgotten when you close it' }));
       const field = document.querySelector<HTMLInputElement>('input[aria-label="Connection string"]')!;
@@ -335,8 +387,8 @@ it.each([
       await vi.waitFor(() => expect(route).toBeDefined());
       page = await mountPage(route!, 'initial');
       const retryButton = { name: 'Try again' };
-      if (nativeRefusal) {
-        const { code, nativeCode, title, reason } = databaseRefusals[nativeRefusal];
+      if (refusal) {
+        const { code, nativeCode, title, reason } = databaseRefusals[refusal];
         await vi.waitFor(() => {
           expect(actionFailure).toBe(code);
           expect(actionNativeFailure).toBe(nativeCode);
@@ -427,7 +479,7 @@ it.each([
       await form.dispose();
       await Promise.all(retired);
       await daemon.dispose();
-      await endpoint?.dispose();
+      await endpoint?.dispose?.();
     }
   },
 );

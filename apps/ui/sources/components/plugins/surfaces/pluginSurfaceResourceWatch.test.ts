@@ -1,17 +1,35 @@
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
+import type { PluginDynamicResourceRuntime } from '@happier-dev/plugin-sdk/resources';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import { readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
+import { contributedActionFailureResult } from '../../../../../cli/src/plugins/runtime/invocation/actions/contributedActionFailure';
+import { plugin as databasePlugin } from '../../../../../../packages/plugins/database-workbench/src/manifest';
+import { createMemoryDaemonStorageFixture } from '../../../../../../packages/plugins/database-workbench/src/daemonStorage.testkit';
+import { createHostWorkbenchClient } from '../../../../../../packages/plugins/database-workbench/src/ui/surface/hostClient';
 import type { PluginResourceContextV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import {
-    type
-    PluginUiResourceSubscriptionEventV1,
-    PluginUiSurfaceContextV1,
+    type PluginUiResourceSubscriptionEventV1,
+    type PluginUiSurfaceContextV1,
 } from '@happier-dev/protocol/plugins/ui';
 import type { ResourceContent, ResourceSubscriptionEvent } from '@happier-dev/plugin-sdk/ui';
 import { createDeferred } from '@/dev/testkit';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import {
+    clearPluginAccountAvailabilityProjection,
+    readPluginAccountAvailability,
+    replacePluginAccountAvailabilityProjection,
+} from '@/sync/domains/plugins/availability/projection';
+import { storage } from '@/sync/domains/state/storageStore';
 import { createElement } from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { useLivePluginResource, type PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
 import { PluginHostApiProviderInternal } from '../../../../../../packages/plugin-ui/src/hostApi/context';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createCanonicalPluginReactNativeHostApiAdapter } from '@/components/plugins/reactNative/hostApi';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
@@ -30,7 +48,7 @@ import type { UsageQueryBatchResult } from '@happier-dev/protocol/usage/resolveU
 import { createUsageQueryResourceContent } from '@/sync/api/account/usageQueryResourceEncoding';
 import { createPluginSurfaceResourceReadHandler } from './pluginSurfaceResourceRead';
 import { createBoundPluginSurfaceController } from './boundPluginSurfaceController';
-import { DATABASE_PLUGIN_ID_V1, TELEMETRY_EVENTS_TREND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, TELEMETRY_EVENTS_TREND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -181,6 +199,183 @@ it('admits the signed Connect once watch when the mounted surface lacks aggregat
                 code: 'plugin_resource_transport_unavailable',
             })]) });
     } finally { adapter.dispose(); mounted.dispose(); }
+});
+
+it.each([
+    { scenario: 'stopped database', admission: 'ready', nativeCode: 'ECONNREFUSED', errorCode: 'database_target_unavailable' },
+    { scenario: 'stopped database while the Machine placement is settling', admission: 'settling', nativeCode: 'ECONNREFUSED', errorCode: 'database_target_unavailable' },
+    { scenario: 'wrong database password', admission: 'ready', nativeCode: '28P01', errorCode: 'database_connection_refused' },
+    { scenario: 'unreachable Machine', admission: 'offline', nativeCode: null, errorCode: 'plugin_resource_transport_unavailable' },
+] as const)('carries the Connect once refusal for $scenario', async ({ admission, nativeCode, errorCode }) => {
+    const canary = 'private-connect-once';
+    // The real pg driver either reads an ErrorResponse or connects to a closed port.
+    const body = Buffer.from(`SFATAL\0C28P01\0Mrejected ${canary}\0\0`);
+    const packet = Buffer.alloc(body.length + 5);
+    packet[0] = 0x45;
+    packet.writeInt32BE(body.length + 4, 1);
+    body.copy(packet, 5);
+    const server = createServer(socket => socket.once('data', () => socket.end(packet)));
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP listener');
+    if (nativeCode !== '28P01') {
+        server.close();
+        await once(server, 'close');
+    }
+    const { scope } = CURRENT_ACCOUNT_LIFETIME;
+    const chosenMachine = { machineId: 'machine-1', installationId: 'installation-1' };
+    const placement = { ...scope, ...chosenMachine };
+    const { id, version, displayName } = databasePlugin.manifest;
+    onTestFinished(installBundledPluginUiDeclarationsForTests([{
+        pluginId: id, pluginVersion: version, displayName, packageName: '@happier-dev/plugins-database-workbench',
+        entriesById: {}, normalizedManifest: PluginPortableReleaseManifestV1Schema.parse({
+            schemaVersion: 2, id, version, displayName, runtime: { apiVersion: 1 }, contributes: {},
+        }),
+    }]));
+    onTestFinished(clearPluginAccountAvailabilityProjection);
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: {
+        availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [],
+    } });
+    const custody = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(DATABASE_PLUGIN_ID_V1);
+    if (custody.kind !== 'available') throw new Error(`Database Account fixture unavailable: ${custody.code}`);
+    const previousStorage = storage.getState();
+    const machine = createHydratedPlainMachineFixture({ id: chosenMachine.machineId, accountId: scope.accountId });
+    storage.setState({ machineListByServerId: { [scope.serverId]: [machine] },
+        machineListStatusByServerId: { [scope.serverId]: 'idle' } });
+    const person = { requesterAccount: { accountId: scope.accountId }, chosenMachine,
+        authority: 'present_user', agentCaller: false } as const;
+    const target = { kind: 'connection', ownerAccountId: scope.accountId, connectionId: 'once:fixture' } as const;
+    const context: PluginResourceContextV1 = { kind: 'surface', mountInstanceKey: 'workbench', launchInput: {} };
+    const inspect = (...values: unknown[]) => {
+        const output = JSON.stringify(values);
+        expect(output).not.toContain(canary);
+        expect(output).not.toContain(`127.0.0.1:${address.port}`);
+    };
+    const refuseSecret = async (): Promise<never> => { throw new Error('Connect once does not use Saved Secrets'); };
+    const secrets: PluginServices['secrets'] = { readSavedSecret: refuseSecret, saveShared: refuseSecret,
+        status: refuseSecret, get: refuseSecret, set: refuseSecret, delete: refuseSecret };
+    const logger: PluginServices['logger'] = { debug: inspect, info: inspect, warn: inspect, error: inspect, diagnostic: inspect };
+    type Producer = Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
+    const subscriptions = new Map<string, Producer>();
+    const daemon = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin, services: {
+        logger, secrets, storage: createMemoryDaemonStorageFixture().storage,
+        resources: { ...createTestResourceInvocationContext().resources, async invokeDemand({ subscriptionId, input }, options) {
+            const producer = subscriptions.get(subscriptionId);
+            if (!producer?.invoke || !options?.signal) throw new Error('Action did not receive its admitted Resource');
+            return producer.invoke(input, { signal: options.signal });
+        } },
+    } });
+    const describe = parseQualifiedPluginActionId(DATABASE_DESCRIBE_ACTION_ID_V1)!;
+    const declaration = databasePlugin.manifest.contributes.actions!.find(action => action.id === describe.localId)!;
+    const surface = createPluginSurfaceContextFixture({ mount: { kind: 'destination', container: 'appPage',
+        destination: { pluginId: DATABASE_PLUGIN_ID_V1, localId: 'database-workbench' } }, target: { kind: 'app' } });
+    let ready = admission === 'ready';
+    let pending = admission === 'settling';
+    const firstWatch = createDeferred<void>();
+    let reachedDaemon = 0;
+    let executedActions = 0;
+    const mounted = createBoundPluginSurfaceController({
+        facts: { ...surfaceContext, pluginId: DATABASE_PLUGIN_ID_V1, contributionId: 'database-workbench', sessionId: undefined, placement: 'appSurface',
+            machineId: chosenMachine.machineId, machineDisplayName: 'Fixture computer',
+            occurrenceId: custody.custodyId, serverId: scope.serverId,
+            accountExecutionOrigin: { ...scope, custodyId: custody.custodyId, sourceCustody: custody.sourceCustody },
+            accountLifetime: CURRENT_ACCOUNT_LIFETIME, interactionEnabled: true, daemonInteractionEnabled: ready,
+            isDaemonInteractionEnabled: () => ready, isDaemonConnectionPending: () => pending,
+            readActionInputFacts: () => ({ daemonOccurrenceId: ready ? 'database-occurrence' : undefined, daemonReachable: ready }),
+            resourceContext: context, resourceCapability: { readable: false, dynamic: false },
+            resolveContributedAction: identity => identity.localId === describe.localId
+                ? { ...declaration, pluginId: identity.pluginId, occurrenceId: 'database-occurrence', available: true } : undefined },
+        binding: {
+            watchResource: { async follow(_machine, request) {
+                reachedDaemon++;
+                inspect(request.resource);
+                const reference = request.resource;
+                if (reference.hostRead !== 'database.connection') throw new Error('Expected the signed database Resource');
+                const registration = daemon.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1)!;
+                const invocation = createTestResourceInvocationContext({ ...person, secrets, signal: request.signal,
+                    context: { ...context, launchInput: reference.input.input } });
+                const producer = await registration.createProducer!(invocation);
+                subscriptions.set(request.subscriptionId, producer);
+                try {
+                    const bytes = new TextEncoder().encode(String(await producer.read(invocation)));
+                    const digest = `sha256:${computeSha256HexDigest(bytes)}` as const;
+                    const baseline = { contentType: 'application/json', digest, bytesBase64: encodeBase64(bytes) };
+                    request.onEvent({ version: 1, subscriptionId: request.subscriptionId, kind: 'pages', pages: [baseline] });
+                    request.onOpen(digest);
+                    return await new Promise(resolve => {
+                        request.signal.addEventListener('abort', () => resolve({ supported: false, reason: 'aborted' }), { once: true });
+                    });
+                } finally {
+                    subscriptions.delete(request.subscriptionId);
+                    await producer.dispose();
+                }
+            } },
+            async executeContributedAction(_machine, request) {
+                executedActions++;
+                const signal = request.signal ?? new AbortController().signal;
+                try {
+                    const result = await daemon.invokeAction(describe.localId, request.input ?? null, { ...person, signal });
+                    return { supported: true, result: { ok: true, result } };
+                } catch (error) {
+                    const failure = readPluginActionError(error);
+                    const result = contributedActionFailureResult.project(failure
+                        ? { errorCode: failure.code, error: failure.message, retryable: failure.retryable, data: failure.data }
+                        : { errorCode: 'plugin_action_execution_failed', error: 'The Action failed.' });
+                    inspect(result);
+                    return { supported: true, result };
+                }
+            },
+        },
+    });
+    const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface: mounted.surfaceContext,
+        handleRequest(request, options) {
+            const result = mounted.hostApi.handleRequest(request, options);
+            if (request.method === 'watchResource') firstWatch.resolve();
+            return result;
+        },
+        installedMethods: mounted.hostApi.installedMethods,
+    });
+    const client = createHostWorkbenchClient(adapter.api, { pageLocation: true, pageTarget: target });
+    const takeCredential = vi.fn(() => ({
+        connectionString: `postgresql://fixture:${canary}@127.0.0.1:${address.port}/postgres`, placement,
+    }));
+    try {
+        expect(mounted.canInteractWithDaemon()).toBe(ready);
+        const result = client.connectOnce(target, takeCredential, new AbortController().signal).catch((error: unknown) => error);
+        await firstWatch.promise;
+        if (admission === 'settling') {
+            expect(reachedDaemon).toBe(0);
+            expect(takeCredential).not.toHaveBeenCalled();
+            ready = true;
+            pending = false;
+            mounted.updateMountedBindings?.({});
+            mounted.hostApi.notifyConnectionSettled?.();
+        }
+        const refusal = await result;
+        inspect(refusal);
+        if (nativeCode === null) {
+            expect(refusal).toMatchObject({ code: errorCode, message: expect.stringContaining('Fixture computer') });
+            expect(reachedDaemon).toBe(0);
+            expect(executedActions).toBe(0);
+            expect(takeCredential).not.toHaveBeenCalled();
+        } else {
+            expect(refusal).toMatchObject({ code: errorCode, retryable: false, data: { failureCause: { nativeErrorCode: nativeCode } } });
+            expect(reachedDaemon).toBe(1);
+            expect(executedActions).toBe(1);
+            expect(takeCredential).toHaveBeenCalledOnce();
+        }
+    } finally {
+        client.dispose();
+        adapter.dispose();
+        mounted.dispose();
+        await daemon.dispose();
+        storage.setState(previousStorage);
+        if (server.listening) {
+            server.close();
+            await once(server, 'close');
+        }
+    }
 });
 
 it('replays the admitted Telemetry trend page after a Resource stream reconnect', async () => {

@@ -13,6 +13,8 @@ import { databaseConsoleStatementsV1, DatabaseStatementError } from '@happier-de
 import { builtinDatabaseCapabilities } from './capabilities.js';
 import { nativeStatementParameters } from './statementParameters.js';
 
+const databaseUnreachableCodes = new Set(['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH']);
+
 export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1 & Readonly<{ databaseName?: string; engineVersion?: string }>;
 
 /** Private demand input. Saved definitions count actual parameters, which can skip SQLite bind indices. */
@@ -164,7 +166,8 @@ export async function openDatabaseConnection(input: Readonly<{
     } catch (error) {
         if (isPluginError(error)) throw error;
         input.signal?.throwIfAborted();
-        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ECONNREFUSED') {
+        if (typeof error === 'object' && error !== null && 'code' in error
+            && typeof error.code === 'string' && databaseUnreachableCodes.has(error.code)) {
             const code = 'database_target_unavailable';
             throw new PluginError({
                 code,
