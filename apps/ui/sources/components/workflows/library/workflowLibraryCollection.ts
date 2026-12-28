@@ -12,6 +12,7 @@ import { describeLegacyTriggerSet, describeTriggerTarget, isWorkflowTriggerSourc
 import type { WorkflowLibraryDefinition } from './workflowLibraryReads';
 import type { WorkflowAutomationRunSummary, WorkflowLibraryRunSummary } from './useWorkflowLibrarySummaries';
 import { t } from '@/text';
+import { readWorkflowLibraryActiveRunState } from './workflowRunStrip';
 
 export type AccountWorkflowOpenTarget = Readonly<{
     kind: 'accountTrigger';
@@ -32,6 +33,7 @@ export type WorkflowLibraryRecordRow = LibraryRecordFacts & (Readonly<{
     openTarget: Extract<WorkflowLibraryOpenTarget, { kind: 'definition' }>;
     /** Undefined means unread; a present summary with lastRun:null means no run. */
     lastRunSummary: WorkflowLibraryRunSummary | undefined;
+    state: ReturnType<typeof readWorkflowLibraryDefinitionState>;
 }> | Readonly<{
     group: 'library'; accountTrigger: WorkflowTriggerSetV1;
     openTarget: AccountWorkflowOpenTarget;
@@ -44,6 +46,13 @@ export type WorkflowLibraryRecordRow = LibraryRecordFacts & (Readonly<{
 export function isWorkflowLibraryTriggerSetOff(set: WorkflowTriggerSetV1): boolean {
     if (set.turnOffPending) return false;
     return !set.enabled || (set.triggers.length > 0 && set.triggers.every(trigger => !trigger.enabled));
+}
+
+function readWorkflowLibraryDefinitionState(definition: WorkflowLibraryDefinition, summary: WorkflowLibraryRunSummary | undefined) {
+    if (definition.contentStatus !== 'available') return 'unavailable';
+    if (summary?.needsYouRunId) return 'needsYou';
+    return readWorkflowLibraryActiveRunState(summary)
+        ?? (definition.triggers.length > 0 && definition.triggers.every(trigger => trigger.enabled === false) ? 'off' : null);
 }
 
 function readStoredHostedViewTitle(name: string | undefined) {
@@ -113,27 +122,32 @@ export function projectWorkflowLibraryRecords(input: Readonly<{
             }
         }
     }
-    const summarizeDefinitionTriggers = (definition: WorkflowLibraryDefinition) => {
+    const summarizeDefinitionTriggers = (definition: WorkflowLibraryDefinition, offSaidElsewhere: boolean) => {
         if (definition.triggerSummaryErrorCode !== undefined) return t('common.unavailable');
         const first = definition.triggers[0];
         if (first?.kind === 'schedule' && first.schedule.kind === 'once' && first.triggerId !== undefined) {
             const occurrence = occurrenceByTrigger.get(first.triggerId);
             if (occurrence && occurrence.automationId === first.automationId && occurrence.scheduledAt === first.schedule.scheduledAt) {
-                return formatTriggerSetSummary([occurrence.trigger, ...definition.triggers.slice(1)], { offSaidElsewhere: true });
+                return formatTriggerSetSummary([occurrence.trigger, ...definition.triggers.slice(1)], { offSaidElsewhere });
             }
         }
-        return formatTriggerSetSummary(definition.triggers, { offSaidElsewhere: true });
+        return formatTriggerSetSummary(definition.triggers, { offSaidElsewhere });
     };
-    const projectDefinition = (definition: WorkflowLibraryDefinition, group: 'library' | 'sharedWithYou'): WorkflowLibraryRecordRow => ({
-        key: definition.definitionId,
-        group,
-        definition,
-        name: formatWorkflowDefinitionLibraryTitle(definition),
-        triggerSummary: summarizeDefinitionTriggers(definition),
-        updatedAt: definition.updatedAt ?? 0,
-        lastRunSummary: input.summaries?.get(definition.definitionId),
-        openTarget: { kind: 'definition', definitionId: definition.definitionId, href: createWorkflowDefinitionRoute(definition.definitionId, input.serverId) },
-    });
+    const projectDefinition = (definition: WorkflowLibraryDefinition, group: 'library' | 'sharedWithYou'): WorkflowLibraryRecordRow => {
+        const lastRunSummary = input.summaries?.get(definition.definitionId);
+        const state = readWorkflowLibraryDefinitionState(definition, lastRunSummary);
+        return {
+            key: definition.definitionId,
+            group,
+            definition,
+            name: formatWorkflowDefinitionLibraryTitle(definition),
+            triggerSummary: summarizeDefinitionTriggers(definition, state === 'off'),
+            updatedAt: definition.updatedAt ?? 0,
+            lastRunSummary,
+            state,
+            openTarget: { kind: 'definition', definitionId: definition.definitionId, href: createWorkflowDefinitionRoute(definition.definitionId, input.serverId) },
+        };
+    };
     const definitions = [
         ...input.definitions.library.map(definition => projectDefinition(definition, 'library')),
         ...input.definitions.sharedWithYou.map(definition => projectDefinition(definition, 'sharedWithYou')),

@@ -171,12 +171,7 @@ export function readWorkflowLibraryRowFacts(
     steps: available ? (definition.previewSteps ?? EMPTY_STEPS) : EMPTY_STEPS,
     lastRunAt: readStartedAt(summary?.lastRun?.startedAt),
     strip: summary === undefined ? null : projectWorkflowRunStrip(summary),
-    state: !available
-      ? 'unavailable'
-      : summary?.needsYouRunId
-        ? 'needsYou'
-        : readWorkflowLibraryActiveRunState(summary)
-          ?? (definition.triggers.length > 0 && definition.triggers.every((trigger) => trigger.enabled === false) ? 'off' : null),
+    state: row.state,
     needsYouRunId: summary?.needsYouRunId ?? null,
     queuedRunId: summary?.recent.find(run => run.state === 'queued')?.runId ?? null,
   };

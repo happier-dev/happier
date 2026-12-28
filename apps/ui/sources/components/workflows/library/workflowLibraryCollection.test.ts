@@ -62,6 +62,30 @@ describe('spent one-time trigger in the Library row', () => {
     });
 });
 
+it.each(['library', 'sharedWithYou'] as const)('shows that the first trigger is Off in %s even when the second can run', group => {
+    const summarize = (secondEnabled: boolean, needsYouRunId: string | null = null) => {
+        const { definitions } = WorkflowDefinitionListResultV1Schema.parse({ definitions: [{
+            kind: 'workflow-definition.v1', definitionId: '10000000-0000-4000-8000-000000000089',
+            revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Two schedules' },
+            contentStatus: 'available', stepCount: 1, nextRunAt: null,
+            triggers: [false, secondEnabled].map((enabled, index) => ({
+                automationId: 'pair', triggerId: 'schedule-' + index, kind: 'schedule', enabled,
+                schedule: schedule('schedule-' + index, 9 + index).schedule, nextRunAt: null,
+            })),
+        }] });
+        return projectWorkflowLibraryRecords({
+            definitions: { library: [], sharedWithYou: [], [group]: definitions },
+            accountTriggers: [], automationSummaries: null,
+            summaries: needsYouRunId === null ? null : new Map(definitions.map(({ definitionId }) => [definitionId, {
+                sourceArtifactId: definitionId, lastRun: null, recent: [], needsYouCount: 1, needsYouRunId,
+            }])),
+        })[0]?.triggerSummary;
+    };
+    expect(summarize(true)).toContain('workflows.triggers.row.off');
+    expect(summarize(false)).not.toContain('workflows.triggers.row.off');
+    expect(summarize(false, 'needs-you-run')).toContain('workflows.triggers.row.off');
+});
+
 describe('retained triggers whose Workflow is gone', () => {
     it('presents deployment observer identity names as Events while retaining each distinct enrollment', () => {
         // Account C/#164: each Environment has separate failed/succeeded observation-only definitions.
