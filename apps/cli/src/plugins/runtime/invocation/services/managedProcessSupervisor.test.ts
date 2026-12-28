@@ -1346,6 +1346,40 @@ describe('createManagedServiceProcessSupervisorHost', () => {
         expect(stops).toBe(1);
     });
 
+    it.each(['stopped', 'refused'] as const)('settles native Stop as %s when observation cannot close', async (outcome) => {
+        const terminal = deferred<PluginProcessResult>();
+        terminal.resolve(CLEAN_EXIT);
+        const { servers } = createHarness([createProcess(42, terminal)]);
+        const stop = vi.fn(async (): Promise<{ status: 'stopped' } | { kind: 'unsupported'; code: string }> =>
+            ({ status: 'stopped' }));
+        if (outcome === 'refused') stop.mockImplementationOnce(async () => ({
+            kind: 'unsupported' as const, code: 'fixture_stop_unsupported',
+        }));
+        const dispose = vi.fn(async () => { throw new Error('Native observation close failed'); });
+        const inspect = async () => ({ phase: 'running' as const, readiness: 'not_reported' as const, endpoint: null });
+        const handle = await servers.supervise(managedSpec('native-observation-stop', {
+            mode: { kind: 'native', builtinLifecycle: {
+                inspect, stop,
+                async observe(listener) {
+                    listener(await inspect());
+                    return { dispose };
+                },
+            } },
+        }));
+
+        try {
+            if (outcome === 'stopped') await expect(handle.stop()).resolves.toEqual({ status: 'stopped' });
+            else await expect(handle.stop()).rejects.toMatchObject({ code: 'fixture_stop_unsupported' });
+            expect(stop).toHaveBeenCalledOnce();
+            expect(dispose).toHaveBeenCalledOnce();
+            expect(handle.snapshot().diagnostics).toContainEqual(expect.objectContaining({
+                code: 'plugin_managed_service_observer_failed', severity: 'warning',
+            }));
+        } finally {
+            await handle.dispose().catch(() => undefined);
+        }
+    });
+
     it.each(['accepted', 'unsupported', 'termination_incomplete'] as const)(
         'keeps native custody when %s stop has no stopped observation', async (status) => {
             const { servers } = createHarness([createProcess()]);

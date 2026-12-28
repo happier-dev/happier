@@ -2072,9 +2072,13 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     try { await nativeLogs.dispose(); }
                     catch (cause) { nativeLogFailures.push({ phase: 'outputSubscription', cause }); }
                     const failures: ManagedServiceCleanupFailure[] = [];
-                    if (nativeObservationSubscription) {
-                        await nativeObservationSubscription.dispose();
-                        nativeObservationSubscription = null;
+                    const observation = nativeObservationSubscription;
+                    nativeObservationSubscription = null;
+                    try {
+                        await observation?.dispose();
+                    } catch {
+                        retainObserverFailure();
+                        notifySnapshotListeners(false);
                     }
                     if (spec.mode.kind === 'native' && !spec.mode.observationOnly && !nativeStopped) {
                         if (snapshot.state === 'stopped') {
