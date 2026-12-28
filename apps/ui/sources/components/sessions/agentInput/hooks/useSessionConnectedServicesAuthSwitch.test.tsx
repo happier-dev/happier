@@ -2370,12 +2370,29 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         await hook.unmount();
     });
 
-    it('routes passive Provider daemon/runtime failures into the incumbent recovery owner', async () => {
+    it('retries the selected account from the Provider switch warning', async () => {
         seedCodexProfile();
-
+        setSessionConnectedServiceAuthBindingMock.mockResolvedValueOnce({
+            ok: false,
+            errorCode: 'provider_session_state_unavailable_for_resume',
+            serviceId: CODEX_SERVICE_KEY,
+            diagnostics: {
+                uxDiagnostic: {
+                    code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.providerSessionStateUnavailableForResume,
+                    failurePhase: 'continuity',
+                    source: 'manual_auth_switch',
+                    serviceId: CODEX_SERVICE_KEY,
+                    agentId: 'codex',
+                    profileId: 'happier',
+                    retryable: true,
+                    suggestedActions: ['retry', 'dismiss'],
+                    diagnostics: { reason: 'no_resumable_session_file' },
+                },
+            },
+        });
         const hook = await renderHook(() => useSessionConnectedServicesAuthSwitch({
-                applyBinding: setSessionConnectedServiceAuthBindingMock,
-            sessionId: 'session-passive-provider',
+            applyBinding: setSessionConnectedServiceAuthBindingMock,
+            sessionId: 'session-1',
             agentId: 'codex',
             machineId: 'machine-1',
             serverId: 'server-1',
@@ -2383,13 +2400,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
             sessionMetadata: {
                 connectedServices: {
                     v: 1,
-                    bindingsByServiceId: {
-                        [CODEX_SERVICE_KEY]: {
-                            source: 'connected',
-                            selection: 'profile',
-                            profileId: 'happier',
-                        },
-                    },
+                    bindingsByServiceId: { [CODEX_SERVICE_KEY]: { source: 'native' } },
                 },
             },
             settings: {
@@ -2402,38 +2413,26 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 },
             },
             switchingDisabledReason: null,
-            passiveProviderRecoveryServiceId: CODEX_SERVICE_KEY,
         }));
+        const selectedBinding = { source: 'connected', selection: 'profile', profileId: 'happier' } as const;
+        const props = renderChipPopover(hook);
+        await act(async () => { await props.setBindingForService(CODEX_SERVICE_KEY, selectedBinding); });
 
-        await act(async () => { await Promise.resolve(); });
-        expect(hook.getCurrent().actionableState).toEqual(expect.objectContaining({
-            kind: 'provider_session_state_unavailable_for_resume',
-            recovery: 'retry_required',
-            diagnostic: expect.objectContaining({
-                code: CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.providerSessionStateUnavailableForResume,
-                source: 'runtime_auth_recovery',
-                serviceId: CODEX_SERVICE_KEY,
-            }),
-        }));
-        const recoveryBadge = hook.getCurrent().statusBadges.find(
-            (badge) => badge.testID === 'session-connected-services-auth-switch-retry-required',
+        const warning = hook.getCurrent().statusBadges.find(
+            badge => badge.testID === 'session-connected-services-auth-switch-retry-required',
         );
-        expect(recoveryBadge?.onPress).toEqual(expect.any(Function));
-        await act(async () => {
-            recoveryBadge?.onPress?.();
-            await Promise.resolve();
+        if (!warning?.onPress) throw new Error('Expected Provider switch warning');
+        modalAlertMock.mockClear();
+        await act(async () => { warning.onPress?.(); });
+        const buttons = modalAlertMock.mock.calls[0]?.[2] as Array<{ text: string; onPress?: () => void }>;
+        expect(buttons.map(button => button.text)).toEqual(['common.retry', 'common.cancel']);
+        const retry = buttons.find(button => button.text === 'common.retry');
+        await act(async () => { retry?.onPress?.(); });
+        expect(setSessionConnectedServiceAuthBindingMock).toHaveBeenCalledTimes(2);
+        expect(setSessionConnectedServiceAuthBindingMock.mock.calls[1]?.[0]).toMatchObject({
+            bindings: { bindingsByServiceId: { [CODEX_SERVICE_KEY]: selectedBinding } },
         });
-        const alertButtons = modalAlertMock.mock.calls.at(-1)?.[2] as Array<{
-            text: string;
-            onPress?: () => void;
-        }>;
-        expect(alertButtons.some(button => button.text === 'newSession.connectedServiceSwitchUnavailable.startFreshAction')).toBe(false);
-        await act(async () => {
-            alertButtons.find((button) => button.text === 'newSession.connectedServiceSwitchUnavailable.startFreshAction')?.onPress?.();
-            await Promise.resolve();
-        });
-        expect(setSessionConnectedServiceAuthBindingMock).not.toHaveBeenCalled();
-        expect(modalConfirmMock).not.toHaveBeenCalled();
+        await hook.unmount();
     });
 
     it.each([

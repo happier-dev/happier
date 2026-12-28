@@ -63,6 +63,7 @@ import { buildCodexAgentRuntimeDescriptorV1 } from '@happier-dev/plugins-codex/p
 import { TeamCredentialResourceCatalogEntryV1Schema, type TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS, type DaemonProviderBindingStatusResponseV1 } from '@happier-dev/protocol/rpc';
 import { ExecutionRunListResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { RestartStaleSessionRunnerResult } from '@/sync/ops/sessionRunnerRestart';
@@ -130,7 +131,7 @@ let modelProbeReply: ((params: Record<string, unknown> | undefined) => Promise<u
 let modelTransitionReply: ((request: Extract<SessionModelTransitionRequestV1, { selection: unknown }>) =>
   SessionModelTransitionResultV1 | Promise<SessionModelTransitionResultV1>) | undefined;
 let modelUnarmReply: SessionModelTransitionResultV1 | undefined;
-let providerBindingStatusReply: DaemonProviderBindingStatusResponseV1 | undefined;
+let providerBindingStatusReply: DaemonProviderBindingStatusResponseV1 | 'unreachable' | undefined;
 
 // These scenarios start from the runtime's published restart-required receipt.
 function requireModelRestartAtSocketBoundary() {
@@ -854,6 +855,9 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
           protocolVersion: 1, projection: readyAgentInventory.projection,
         });
       } else if (method === 'daemon.providers.binding.status') {
+        if (providerBindingStatusReply === 'unreachable') {
+          return { ok: false, error: 'Machine unavailable', errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE };
+        }
         result = providerBindingStatusReply ?? { status: 'current' };
       } else if (method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) {
         const request = rpc.params as Readonly<{ agentTargetKey: string }>;
@@ -7476,6 +7480,46 @@ describe('SessionView (direct sessions)', () => {
     // The restart answers the refusal, so the message it held goes out; one held for another cause stays.
     expect(actionExecuteSpy.mock.calls.filter(([id]) => id === 'session.pending.sendNow').map(([, input]) => input))
       .toEqual([expect.objectContaining({ sessionId: 's1', localId: 'blocked-input' })]);
+  });
+
+  it('clears the Provider warning when Retry reads the current binding', async () => {
+    installBlockedProviderBindingFixture('failed');
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const serviceKey = 'happier.agent.codex/openai-codex';
+    const accountId = 'work';
+    const session = storageState.sessions.s1;
+    storageState.sessions.s1 = { ...session, active: true, latestTurnStatus: 'completed', lastRuntimeIssue: null,
+      pendingCount: 0, pendingBlockedCount: 0, viewer: createSessionViewerFixture(),
+      metadata: { ...session.metadata,
+        connectedServices: { v: 2, bindingsByServiceId: {
+          [serviceKey]: { source: 'connected', selection: 'profile', profileId: accountId },
+        } },
+        providerBindingV1: { ...session.metadata.providerBindingV1, managedPurposeBindings: { v: 1, bindings: [{
+          purpose: { consumer: { pluginId: service.pluginId, localId: 'codex' }, purpose: 'codex-native' },
+          target: { kind: 'account', account: { service, accountId } },
+        }] } },
+      },
+    };
+    storageState.sessionPending.s1 = { messages: [], discarded: [] };
+    providerBindingStatusReply = 'unreachable';
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    const composer = () => findAgentInput(screen).props;
+    const warning = () => composer().statusBadges?.find((badge: { testID?: string }) =>
+      badge.testID === 'session-connected-services-auth-switch-retry-required');
+    await waitForHomeGovernance(() => expect(composer().connectionStatus?.action?.label)
+      .toBe('settingsProviders.errors.actions.retry'));
+    expect.soft(warning()).toBeUndefined();
+    const reads = () => externalRpcRequests.filter(({ method }) => method === RPC_METHODS.DAEMON_PROVIDERS_BINDING_STATUS);
+    const before = reads().length;
+
+    providerBindingStatusReply = { status: 'current' };
+    await act(async () => { await composer().connectionStatus.action.onPress(); });
+    await waitForHomeGovernance(() => expect(composer().connectionStatus?.action?.label)
+      .not.toBe('settingsProviders.errors.actions.retry'));
+    expect(reads()).toHaveLength(before + 1);
+    expect(externalRpcRequests.some(({ method }) => method === RPC_METHODS.DAEMON_SESSION_CONNECTED_SERVICE_AUTH_OPTIONS)).toBe(false);
+    expect(actionExecuteSpy.mock.calls.some(([id]) => id === SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1)).toBe(false);
+    expect(warning()).toBeUndefined();
   });
 
   it.each(['changed', 'current'] as const)('says a running Session needs a restart only when its provider really changed (%s)', async status => {

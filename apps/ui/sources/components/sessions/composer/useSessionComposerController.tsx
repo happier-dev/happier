@@ -1058,21 +1058,6 @@ export function useSessionComposerController({
             (group) => group.connectionId === providerModelSelection.ref.providerConnectionId,
         ) ?? null
         : null;
-    const passiveProviderRecoveryServiceId = React.useMemo<ConnectedAccountServiceKey | null>(() => {
-        const errorCode = providerBindingStatus.error?.code;
-        if (
-            errorCode !== 'provider_machine_unavailable'
-            && errorCode !== 'provider_managed_requires_daemon'
-            && errorCode !== 'provider_materialization_failed'
-        ) {
-            return null;
-        }
-        const target = providerLaunchBinding?.managedPurposeBindings?.bindings[0]?.target;
-        if (!target) return null;
-        return buildQualifiedPluginContributionKey(
-            target.kind === 'account' ? target.account.service : target.service,
-        );
-    }, [providerBindingStatus.error?.code, providerLaunchBinding?.managedPurposeBindings]);
     const providerBindingPresentation = React.useMemo(() => providerLaunchBinding
         ? presentSessionProviderBinding({
             binding: providerLaunchBinding,
@@ -6192,7 +6177,6 @@ export function useSessionComposerController({
             sessionActive: session.active === true,
             intentionalRestartSignals,
             intentionalRestartRecoveryEvidenceAtMs,
-            passiveProviderRecoveryServiceId,
             applyBinding: applySessionConnectedServicesAuthBinding,
         });
         const connectedServicesRestartState = sessionConnectedServicesAuthSwitch.restartState;
