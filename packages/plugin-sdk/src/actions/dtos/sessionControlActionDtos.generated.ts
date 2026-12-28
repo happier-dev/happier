@@ -292,6 +292,7 @@ export type SessionControlActionInputById = {
         connectedAccountModel?: undefined | {
             modelRef: ActionDtoShape_0bb05bd5352e18b4;
             binding: ActionDtoShape_f51c191c8d709c53;
+            reasoningEffort?: string | undefined;
         };
     };
     readonly "session.stop": {
