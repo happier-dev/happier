@@ -644,6 +644,24 @@ describe('mounted plugin publisher', () => {
         await act(async () => { await hook.getCurrent().retryGithub(); });
         expect(homes.requestsFor('/v1/actions/plugins.dev.publish')).toHaveLength(4);
     });
+    it('refuses to publish while a repository to create has no owner', async () => {
+        const hook = await mount();
+        await act(async () => { await hook.getCurrent().selectProfile('npm'); });
+        await act(async () => { await hook.getCurrent().prepare(); });
+        const target = ScmHostingRepositoryPublishTargetSchema.parse({
+            provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+            owner: 'acme', ownerKind: 'org', label: 'Acme', supportedVisibilities: ['public'], supportedRemoteUrlKinds: ['https'],
+        });
+        answer('plugins.dev.publication.inspect', { status: 'ready', projectRoot: '/project', publication, profiles: [profile],
+            github: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/existing' }, branch: 'main', remote: 'origin',
+                publishTargets: { success: true, auth: { state: 'authenticated', profileKind: 'provider_cli' }, defaultRepositoryName: 'triage', targets: [target] } } });
+        await act(async () => { await hook.getCurrent().inspect(undefined, true);
+            hook.getCurrent().draft.getState().patch({ github: true, createRepository: true, release: true }); });
+        answer('plugins.dev.publish', { status: 'published', packageName: publication.packageName, version: publication.version, integrity: 'sha512-reviewed' });
+        await act(async () => { await hook.getCurrent().publishSelected(); });
+        expect(homes.requestsFor('/v1/actions/plugins.dev.publish')).toHaveLength(0);
+        expect(hook.getCurrent().error).toBe('publication_github_selection_required');
+    });
     it('asks for a GitHub choice before npm work, and offers no retry when nothing is left to do', async () => {
         const hook = await mount();
         await act(async () => { await hook.getCurrent().selectProfile('npm'); });

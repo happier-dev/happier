@@ -248,6 +248,8 @@ export function usePluginPublish(options: Readonly<{ projectRoot: string; initia
         const github = inspection?.github;
         const targets = github?.publishTargets;
         const selected = targets?.success ? targets.targets.find(candidate => githubPublicationTargetId(candidate) === fields.githubOwner) : undefined;
+        // Creating a repository without a chosen owner is incomplete; it never means the existing repository.
+        if (fields.createRepository && !selected) return;
         const repository = fields.createRepository && selected ? normalizeScmHostingRepositoryIdentity({
             kind: selected.provider.kind, deployment: selected.provider.baseUrl, repository: `${selected.owner}/${fields.repositoryName.trim()}`,
         }) : github?.repository ?? normalizeScmHostingRepositoryIdentity({
