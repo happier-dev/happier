@@ -61,7 +61,7 @@ installMessageViewCommonModuleMocks({
                     if (key === 'sessionThinkingDisplayMode') return 'inline';
                     if (key === 'sessionThinkingInlinePresentation') return 'summary';
                     if (key === 'sessionThinkingInlineChrome') return 'plain';
-                    if (key === 'sessionReplayEnabled') return false;
+                    if (key === 'sessionReplayEnabled' || key === 'transcriptMessageForkActionEnabled') return false;
                     // Every other setting reads its real default, as useSetting does (Read Aloud reads 'voice').
                     return settingsDefaults[key];
                 } }),
@@ -159,17 +159,6 @@ vi.mock('@/components/sessions/attachments/messages/AttachmentsInlineImages', ()
 
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: () => false,
-}));
-
-vi.mock('@/sync/domains/sessionFork/forkUiSupport', () => ({
-    canForkFromMessage: () => false,
-}));
-
-vi.mock('@/sync/domains/sessionFork/forkFromMessageSemantics', () => ({
-    resolveForkFromMessageSemantics: () => null,
-}));
-
-vi.mock('@/sync/domains/sessionFork/forkInitialPromptV1', () => ({
 }));
 
 vi.mock('@/sync/ops', () => ({

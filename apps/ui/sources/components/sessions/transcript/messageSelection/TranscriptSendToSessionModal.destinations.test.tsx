@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createSessionFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { projectSessionSelectionRows } from '@/components/sessions/selection/projectSessionSelectionRows';
+import type { SessionSelectionPageReader } from '@/components/sessions/selection/readSessionSelectionPage';
 import { TranscriptSendToSessionModal } from './TranscriptSendToSessionModal';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -20,7 +21,10 @@ it.each(['snapshot', 'paged'] as const)('offers New Session in the %s chooser on
     const serverId = await homes.addHome({ name: 'Review destination', serverUrl: 'https://review-destination.test', accountId: 'alice', currentAccount: true });
     const onResolve = vi.fn();
     const existing = createSessionFixture({ id: 'existing-destination' });
-    const readPage = async () => ({ rows: projectSessionSelectionRows([{ ...existing, serverId }]), nextCursor: null });
+    const readPage: SessionSelectionPageReader = {
+        serverId,
+        read: async () => ({ rows: projectSessionSelectionRows([{ ...existing, serverId }]), nextCursor: null }),
+    };
     const props = { sourceServerId: serverId, sessionCandidates: [], onResolve, onClose: vi.fn(),
         ...(mode === 'paged' ? { readPage } : {}),
     };
