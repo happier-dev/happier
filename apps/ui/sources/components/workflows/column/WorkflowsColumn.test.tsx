@@ -1449,6 +1449,51 @@ describe('WorkflowsColumn', () => {
         }
     });
 
+    it('narrows Runs to the known unsaved Workflow group', async () => {
+        const unsaved = createWorkflowRunSummaryFixture({ id: 'run-unsaved', state: 'succeeded',
+            ownerAccountId: 'account-a', origin: { kind: 'direct' } });
+        const saved = createWorkflowRunSummaryFixture({ id: 'run-saved', state: 'succeeded',
+            ownerAccountId: 'account-a', sourceArtifactId: '933cef3e-bdb1-45a4-9db4-95b7872d12fb',
+            sourceSavedBy: { kind: 'person', accountId: 'account-a' } });
+        const answer = executeMock.getMockImplementation()!;
+        executeMock.mockImplementation((id, input) => id === 'workflow.run.list'
+            ? Promise.resolve({ ok: true, result: { runs: [saved, unsaved], metadataByRunId: {
+                [saved.id]: { kind: 'available', value: { title: 'Saved check' } },
+                [unsaved.id]: { kind: 'available', value: { title: 'Ad hoc check' } },
+            } } })
+            : answer(id, input));
+        routeState.pathname = '/workflows/runs';
+        const { HostCollection } = await import('@happier-dev/plugin-ui');
+        const { t } = await import('@/text');
+        const { workflowRunListWindowStoreKey } = await import('@/sync/store/domains/workflowRuns');
+        const screen = await renderScreen(<AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+            <WorkflowsColumn /><WorkflowsRunsRoute />
+        </AppShellColumnContext.Provider>, { wrapper: TestAuth });
+        const keys = () => (screen.findAllByType(HostCollection)
+            .find(node => node.props.testID === 'workflow-runs:collection')
+            ?.props as CollectionProps<WorkflowRunCollectionRow> | undefined)?.model.sections.flatMap(section => section.items.map(row => row.key));
+        await vi.waitFor(() => expect(keys()).toEqual(expect.arrayContaining([saved.id, unsaved.id])));
+        const scope = storage.getState().profileScope!;
+        const windowId = workflowRunListWindowStoreKey('all', scope);
+        const unreadId = 'run-unread';
+        await act(async () => {
+            const state = storage.getState();
+            state.applyWorkflowRunListMembershipPatch({
+                scope, windowId, runIds: [unreadId, ...state.workflowRunListWindows[windowId]!.runIds],
+                entered: [{ id: unreadId, revision: 1, updatedAt: 1, summary: null, metadata: null, automation: null }],
+                sourceArtifactIdsByRunId: {},
+            });
+        });
+        await vi.waitFor(() => expect(keys()).toEqual(expect.arrayContaining([saved.id, unsaved.id, unreadId])));
+        const testID = 'workflows-column:runs-nav:workflow:noWorkflow';
+        const entry = () => screen.findAllByTestId(testID).find(node => typeof node.props.onPress === 'function' && 'count' in node.props);
+        await screen.pressByTestIdAsync(testID);
+        await vi.waitFor(() => expect(keys()).toEqual([unsaved.id]));
+        expect(entry()?.props).toMatchObject({ count: 1, selected: true });
+        const token = screen.findHostByTestId('workflow-runs-space-filter-token:workflows');
+        expect(token?.findAll(node => node.props.children === t('workflows.destination.display.noWorkflow')).length).toBeGreaterThan(0);
+    });
+
     it('shares the open Runs search and conditions between the page and agent Actions', async () => {
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const { WORKFLOW_RUN_VIEW_ACTION_IDS: { get, set, reset } } = await import('@happier-dev/protocol/actions/scopeActionIdsV1');

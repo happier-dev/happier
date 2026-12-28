@@ -299,7 +299,8 @@ export const WorkflowRunsColumnNavigation = React.memo(function WorkflowRunsColu
   const { selectNavigation } = model;
   const selected = readSelectedNavigation(model.binding.filters);
   const { workflows, machines } = React.useMemo(() => ({
-    workflows: groupRunsBy(model.rows, (row) => ({ key: row.workflow.key, title: row.workflow.title })),
+    workflows: groupRunsBy(model.rows, (row) => typeof row.facts.workflows === 'string'
+      ? { key: row.facts.workflows, title: row.workflow.title } : null),
     machines: groupRunsBy(model.rows, (row) => row.facts.machineId ? { key: row.facts.machineId, title: null } : null),
   }), [model.rows]);
   if (model.rows.length === 0 && model.runs.status === 'loading') return <CollectionSkeletonRows count={3} />;

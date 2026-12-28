@@ -173,6 +173,7 @@ export function useWorkflowRunCollection(focused: boolean) {
         const next = runs.rows.map((run): WorkflowRunCollectionRow => {
             const { summary } = run;
             const workflowId = readWorkflowRunSourceId(run);
+            const workflowKey = workflowId ?? 'noWorkflow';
             const sourceTitle = readWorkflowTitle(run);
             // A Run not yet named by its own content (a queued trigger Run) reads as its Workflow (scene 8 Runs).
             const displayName = resolveWorkflowRunDisplayName(run.metadata, undefined, sourceTitle);
@@ -213,7 +214,7 @@ export function useWorkflowRunCollection(focused: boolean) {
             return {
                 key: run.id, title, route: createWorkflowRunListRowRoute(run, runs.serverId, viewerAccountId), run, date,
                 project: { key: projectKey ?? 'noProject', title: projectTitle ?? t('workflows.destination.sections.noProject') },
-                workflow: { key: workflowId ?? 'noWorkflow', title: workflowTitle ?? (workflowId
+                workflow: { key: workflowKey, title: workflowTitle ?? (workflowId
                     ? `${t('workflows.destination.display.workflow')} · ${workflowId.slice(-8)}`
                     : t('workflows.destination.display.noWorkflow')) },
                 result: result === undefined ? null : readWorkflowRunWorkStatusFacts({ state: result }).word,
@@ -225,7 +226,7 @@ export function useWorkflowRunCollection(focused: boolean) {
                 subject: discussions.get(run.id) ?? subjects.get(run.id) ?? null,
                 createdAt,
                 facts: {
-                    workflows: workflowId,
+                    workflows: summary || workflowId ? workflowKey : undefined,
                     results: result,
                     startedBy: startedBy ?? undefined,
                     projects: projectKey ?? (project?.kind === 'none' ? null : undefined),
