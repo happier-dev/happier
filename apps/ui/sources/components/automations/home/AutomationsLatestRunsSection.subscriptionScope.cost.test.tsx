@@ -88,9 +88,7 @@ vi.mock('@/sync/sync', async () => {
         sync: {
             ensureAutomationsRead: async () => {
                 store.getState().applyAutomations(server.automations, null);
-            },
-            refreshAutomations: async () => {
-                store.getState().applyAutomations(server.automations, null);
+                store.getState().setAutomationDefinitionRead({ lifetime, result: { kind: 'available' } });
             },
             readLatestAutomationRuns: async (_lifetime: ServerAccountScopeLifetime, limit: number) =>
                 ({ runs: server.runs.slice(0, limit), nextCursor: server.runs.length > limit ? 'next' : null }),

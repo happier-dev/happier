@@ -6,6 +6,7 @@ import {
 import {
     AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import {
+    AutomationDefinitionDetailSchema,
     AutomationDefinitionListItemSchema,
     AutomationDefinitionListResponseSchema,
     type AutomationDefinitionListItem} from '@happier-dev/protocol/automations/automationApiV3';
@@ -29,6 +30,7 @@ import {
     PluginMachineMaterializationV1Schema} from '@happier-dev/protocol/plugins/availability/v1';
 import {
     type AutomationEventSourceStatusV1} from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -44,7 +46,7 @@ import { applyPluginAccountAvailabilityProjectionRefresh, clearPluginAccountAvai
 import { createActivePluginAccountAvailabilityProjectionHydrator } from '@/sync/api/plugins/availability/pluginAvailabilityProjection';
 import { clearDaemonMergedProjectionCacheForTests, loadDaemonMergedProjectionInputs, readCachedDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { resetMachineProjectionReadsForTests } from '@/sync/ops/machineContributionRegistryProjection';
-import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -96,6 +98,7 @@ let automationAfterAction: AutomationDefinitionListItem | undefined;
 const actionRequests: ActionInvokeInput[] = [];
 let restoreActionLoader: (() => void) | null = null;
 const AUTOMATIONS_PATH = '/v3/automations?limit=100';
+const DEFINITION_PATH = `/v3/automations/${AUTOMATION_ID}`;
 const WORKFLOW_HISTORY_PATH = '/v3/automations/runs/workflow-storage';
 
 installAutomationScreensCommonModuleMocks({
@@ -355,6 +358,28 @@ async function rereadAutomationStatus() {
     await sync.refreshAutomations();
 }
 
+function answerDefinition(definition: AutomationDefinitionListItem) {
+    const trigger = readEventTrigger(definition);
+    const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, automationId: definition.id, triggerId: trigger.id, triggerRevision: trigger.revision,
+            triggerKind: trigger.kind, eventRef: trigger.eventRef, sourceSelectorId: trigger.sourceSelectorId },
+        definition: { v: 1, sourceInstanceId: 'repository:42', sourceConfig: { repositoryId: '42' },
+            displayLabel: 'acme/widgets', filter: null, maximumObservationAgeMs: null },
+    }));
+    home.answer(SERVER_ID, DEFINITION_PATH, { body: AutomationDefinitionDetailSchema.parse({
+        ...definition,
+        executionRecipe: { v: 1, templateVersion: definition.templateVersion,
+            template: { t: 'plain', v: { v: 1, prompt: 'Review repository activity' } },
+            target: { kind: 'newSession', spawn: {
+                executionTarget: { serverId: SERVER_ID, machineId: MACHINE_ID },
+                directory: { kind: 'path', path: '/workspace' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            } }, triggerEvidence: null },
+        triggers: [{ ...trigger, triggerDefinitionEnvelope }],
+    }) });
+}
+
 async function renderTriggerHistory() {
     const { WorkflowTriggerRunHistory } = await import('@/components/workflows/triggers/WorkflowTriggerRunHistory');
     home.answer(SERVER_ID, `POST ${WORKFLOW_HISTORY_PATH}`, {
@@ -413,6 +438,7 @@ beforeEach(async () => {
                 : response;
         } });
     SERVER_ID = connection.serverId;
+    answerDefinition(automation());
     const { storage } = await import('@/sync/domains/state/storage');
     await waitForHomeGovernance(() => expect(storage.getState().profileScope).toEqual({ serverId: SERVER_ID, accountId: ACCOUNT_ID }));
     const lifetime = captureActiveServerAccountScopeLifetime();
@@ -423,9 +449,7 @@ beforeEach(async () => {
         execute: input => {
             actionRequests.push(ActionInvokeInputSchema.parse(input));
             if (automationAfterAction) {
-                home.answer(SERVER_ID, '/v3/automations', {
-                    body: AutomationDefinitionListResponseSchema.parse({ automations: [automationAfterAction], nextCursor: null }),
-                });
+                answerDefinition(automationAfterAction);
             }
             return actionResult.ok ? actionResult.result : actionResult;
         },
@@ -823,13 +847,13 @@ describe('AutomationHistoryGapRecoveryAction', () => {
                 expect(button, 'the current Watcher enables recovery').toBeDefined();
                 return button!;
             });
-            const readsBeforeRecovery = home.requestsFor(AUTOMATIONS_PATH).length;
+            const readsBeforeRecovery = home.requestsFor(DEFINITION_PATH).length;
             await pressTestInstanceAsync(recovery, 'history-gap recovery');
             await waitForHomeGovernance(() => expect(actionRequests).toMatchObject([{
                 action: { pluginId: PLUGIN_ID, localId: ACTION_LOCAL_ID },
                 input: { automationId: AUTOMATION_ID, triggerId: TRIGGER_ID, triggerRevision: TRIGGER_REVISION, sourceSelectorId: SOURCE_SELECTOR_ID },
             }]));
-            await waitForHomeGovernance(() => expect(home.requestsFor(AUTOMATIONS_PATH).length).toBeGreaterThan(readsBeforeRecovery));
+            await waitForHomeGovernance(() => expect(home.requestsFor(DEFINITION_PATH)).toHaveLength(readsBeforeRecovery + 1));
 
             if (kind === 'stale') {
                 const { storage } = await import('@/sync/domains/state/storage');
@@ -873,6 +897,41 @@ describe('AutomationHistoryGapRecoveryAction', () => {
                 expect(screen.findByTestId('automation-history-gap-recovery-failure')).toBeNull();
             }
         } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('settles the post-Action read after its first failure while an earlier catalog read is pending', async () => {
+        const screen = await renderTriggerHistory();
+        const releaseCatalog = createDeferred<void>();
+        try {
+            const recovery = () => screen.findAll(row => row.props.testID === 'automation-history-gap-recovery-run'
+                && typeof row.props.onPress === 'function')[0];
+            await waitForHomeGovernance(() => expect(recovery()).toBeDefined());
+            home.answer(SERVER_ID, '/v3/automations', { body: { automations: [automation()], nextCursor: null },
+                respondAfter: releaseCatalog.promise });
+            const readsBefore = home.requestsFor(AUTOMATIONS_PATH).length;
+            const catalog = sync.refreshAutomations();
+            void catalog.catch(() => {});
+            await waitForHomeGovernance(() => expect(home.requestsFor(AUTOMATIONS_PATH)).toHaveLength(readsBefore + 1));
+            home.answer(SERVER_ID, DEFINITION_PATH, { status: 503, body: { error: 'temporarily_unavailable' } });
+
+            await pressTestInstanceAsync(recovery()!, 'history-gap recovery');
+            await waitForHomeGovernance(() => expect(actionRequests).toHaveLength(1));
+            expect(screen.findByTestId('automation-history-gap-recovery')).not.toBeNull();
+            await waitForHomeGovernance(() => expect(home.requestsFor(DEFINITION_PATH)).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(recovery()).toBeDefined());
+
+            releaseCatalog.resolve();
+            await catalog;
+            expect(screen.findByTestId('automation-history-gap-recovery')).not.toBeNull();
+            home.answer(SERVER_ID, '/v3/automations', { body: { automations: [automation({ updatedAt: 2, triggers: [eventTrigger({
+                sourceStatus: eventSourceStatus({ state: 'baselined', code: null, revision: 5 }),
+            })] })], nextCursor: null } });
+            await sync.refreshAutomations();
+            await waitForHomeGovernance(() => expect(screen.findByTestId('automation-history-gap-recovery')).toBeNull());
+        } finally {
+            releaseCatalog.resolve();
             await screen.unmount();
         }
     });

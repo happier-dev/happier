@@ -560,6 +560,9 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
             formatAutomationSourceStatusCode(MCP_EVENT_SOURCE_UNAVAILABLE)].join(' · ')
         : formatAutomationTriggerObservationWarning(savedTrigger, automation?.enabled, renewalMachineId ? machineNames[renewalMachineId] : undefined);
     const isCurrentRoute = useEventCallback(() => read.accountLifetime?.isCurrent() === true);
+    const rereadAutomationStatus = React.useCallback(async () => {
+        await sync.refreshAutomationDefinitionDetail(props.automationId, { afterTriggerMutation: true });
+    }, [props.automationId]);
     const serverId = read.serverId;
     const nextRunAt = props.nextRunAt ?? null;
     const readNextRefresh = React.useCallback((nowMs: number) => readNextScheduledRunRefreshAtMs(nextRunAt, nowMs), [nextRunAt]);
@@ -599,7 +602,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     return <View testID={`session-work-trigger-history:${props.automationId}`}
         onLayout={event => { if (event.nativeEvent.layout.width > 0) setOwnWidth(event.nativeEvent.layout.width); }}>
         {automation ? <AutomationHistoryGapRecoveryAction automation={automation} triggerId={props.triggerId}
-            isCurrentRoute={isCurrentRoute} rereadAutomationStatus={sync.refreshAutomations} /> : null}
+            isCurrentRoute={isCurrentRoute} rereadAutomationStatus={rereadAutomationStatus} /> : null}
         {observationWarning ? <SurfaceFreshnessLine testID={`session-work-trigger-history:${props.automationId}-observation`}
             tone="warning" reason={observationWarning} action={mcpSource !== undefined ? {
                 label: t('capabilities.notice.openMcp'),

@@ -97,19 +97,19 @@ vi.mock('@/sync/domains/state/storage', async () => {
 });
 vi.mock('@/sync/sync', async () => {
     const { storage: store } = await import('@/sync/domains/state/storageStore');
-    const ensureAutomationsRead = async () => {
+    const ensureAutomationsRead = async (options?: { forceRefresh?: boolean }) => {
+        if (options?.forceRefresh) server.forcedRefreshes += 1;
         server.refreshes += 1;
         if (server.pending) await server.pending;
-        if (server.fail) throw new Error('offline');
+        if (server.fail) {
+            store.getState().setAutomationDefinitionRead({ lifetime, result: { kind: 'unavailable', reason: { code: 'offline' } } });
+            throw new Error('offline');
+        }
         store.getState().applyAutomations(server.automations as AutomationDefinition[], null);
-    };
-    const refreshAutomations = async () => {
-        server.forcedRefreshes += 1;
-        return ensureAutomationsRead();
+        store.getState().setAutomationDefinitionRead({ lifetime, result: { kind: 'available' } });
     };
     return {
         sync: {
-            refreshAutomations,
             // The orchestrator's not-yet-read path; its read-once reuse is covered by the Sync composed test.
             ensureAutomationsRead,
             readLatestAutomationRuns: async (_lifetime: ServerAccountScopeLifetime, limit: number) => {
@@ -517,6 +517,21 @@ describe('Automations · Latest runs on Home', () => {
         const threeRuns = reservedHeight(await renderSection(), 'home-automations.run.t2');
         expect(oneRun).not.toBeNull();
         expect(threeRuns).toBe(oneRun! * 3);
+    });
+
+    it('shows a settled definition failure and recovery while its background retry is still pending', async () => {
+        server.pending = new Promise<void>(() => {});
+        const screen = await renderSection();
+        expect(screen.findByTestId('home-automations.error-action')).toBeNull();
+
+        await act(async () => storage.getState().setAutomationDefinitionRead({
+            lifetime, result: { kind: 'unavailable', reason: { code: 'offline' } },
+        }));
+        expect(screen.findByTestId('home-automations.error-action')).not.toBeNull();
+
+        await act(async () => storage.getState().setAutomationDefinitionRead({ lifetime, result: { kind: 'available' } }));
+        expect(screen.findByTestId('home-automations.error-action')).toBeNull();
+        expect(screen.findByTestId('home-automations.empty')).not.toBeNull();
     });
 
     it('offers Try again when the first read fails, and recovers in place', async () => {
