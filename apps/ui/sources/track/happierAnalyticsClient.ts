@@ -96,7 +96,8 @@ export function createHappierAnalyticsClient(options: Readonly<{
         const fits = ([key, value]: [string, unknown]): boolean => key.length <= limits.propertyKeyLength
             && (typeof value === 'string' ? value.length <= limits.propertyStringLength
                 : typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)));
-        const scalars = Object.entries({ ...properties, ...metadata }).filter((entry): entry is [string, Scalar] => fits(entry));
+        const facts: Properties = { ...properties, ...metadata };
+        const scalars = Object.entries(facts).filter((entry): entry is [string, Scalar] => fits(entry));
         const shared = scalars.filter(([key]) => Object.hasOwn(metadata, key));
         const own = scalars.filter(([key]) => !Object.hasOwn(metadata, key));
         const perEvent = limits.propertyCount - shared.length;

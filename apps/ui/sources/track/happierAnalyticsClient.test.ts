@@ -189,7 +189,7 @@ it('delivers the full settings identify alongside an ordinary event', async () =
     const collector = await startOtlpReceiver({
         port: 0,
         context: undefined,
-        normalizeStatement: () => ({ shape: null, fingerprint: null, statementKind: null, maskedSql: null }),
+        normalizeStatement: () => ({ shape: null, fingerprint: null, statementKind: 'unknown', maskedSql: null }),
         onBatch: () => ({ accepted: true }),
         analytics: {
             admit: () => ({ accepted: true, context: { partition: 'test', browser: false, isAssigned: () => true } }),
