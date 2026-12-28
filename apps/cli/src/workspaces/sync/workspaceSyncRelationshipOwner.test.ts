@@ -479,7 +479,7 @@ describe('WorkspaceSyncRelationshipOwner', () => {
   it('returns the acknowledged link when a subsequent settings read would fail', async () => {
     const harness = createHarness();
     const prepared = await harness.owner.prepareCreate(createInput);
-    harness.waitForProjectReconciliation.mockImplementationOnce(async () => harness.failNextSettingsRead());
+    harness.waitForProjectReconciliation.mockImplementationOnce(async () => { harness.failNextSettingsRead(); return undefined; });
 
     const committed = await prepared.commit();
     expect(committed).toEqual(parseProjectAccountSnapshotV1(harness.read()).relationships[0]);
@@ -493,7 +493,7 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     const setAside = Object.assign(new Error('Some files are in /target-before'), { code: 'workspace_previous_files_set_aside' });
     harness.commitRelationshipTarget.mockRejectedValueOnce(setAside);
     const prepared = await harness.owner.prepareCreate(createInput);
-    harness.waitForProjectReconciliation.mockImplementationOnce(async () => harness.failNextSettingsRead());
+    harness.waitForProjectReconciliation.mockImplementationOnce(async () => { harness.failNextSettingsRead(); return undefined; });
 
     await expect(prepared.commit()).rejects.toMatchObject({ code: 'workspace_previous_files_set_aside',
       message: 'The folders are linked. Some files are in /target-before' });

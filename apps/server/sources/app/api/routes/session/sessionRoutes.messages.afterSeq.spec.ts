@@ -67,7 +67,8 @@ describe("sessionRoutes v1 messages pagination", () => {
         }));
         sessionMessageFindMany.mockImplementation(async ({ where, take, orderBy }: Prisma.SessionMessageFindManyArgs) => {
             const seq = typeof where?.seq === "object" ? where.seq : undefined;
-            const eligible = rows.filter(row => (!seq?.in || seq.in.includes(row.seq))
+            const wanted = Array.isArray(seq?.in) ? seq.in : null;
+            const eligible = rows.filter(row => (!wanted || wanted.includes(row.seq))
                 && (typeof seq?.gt !== "number" || row.seq > seq.gt)
                 && (typeof seq?.lt !== "number" || row.seq < seq.lt));
             if (!Array.isArray(orderBy) && orderBy?.seq === "desc") eligible.reverse();

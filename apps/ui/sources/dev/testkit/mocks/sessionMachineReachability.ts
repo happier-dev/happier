@@ -20,6 +20,7 @@ export function createReachableSessionMachineReachability(): SessionMachineReach
         machineReachability: 'reachable',
         machineLastSeenAt: null,
         machinePower: null,
+        sleepingComputer: null,
     };
 }
 

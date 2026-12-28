@@ -1425,7 +1425,7 @@ describe('ordinary managed creation continuation', () => {
             .toMatchObject({ kind: 'enrolled', machine: { enrolledMachineId: 'guest' } });
         expect(created.actions.find(action => action.actionId === 'machines.managed.acquire')?.input)
             .toMatchObject({ creationScopeRetention: { effect: 'delete' } });
-        const boundary = bindingTransport({ custodianAccountId: 'alice', retainedEffect: 'delete' });
+        const boundary = bindingTransport({ custodianAccountId: 'alice', retainedRule: { effect: 'delete' } });
         expect(await bindNewManagedMachineCreationScope({ draft: { ...draft, archiveEffect: 'delete' },
             machine: boundary.machine,
             source: { kind: 'session', sessionId: 'created-session' }, scope: { serverId: 'server', accountId: 'account' },
