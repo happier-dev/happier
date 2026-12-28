@@ -1498,7 +1498,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const binding = await feature.reviewComputerShare({ source, access: 'see', processingDestination: 'Happier Voice' },
         { sourceId: 'shared-window', accountLifetime, signal: mount.signal }).share();
       if (!('marks' in binding)) throw new Error('Expected the shared window');
-      await vi.waitFor(() => expect(told().at(-1)).toMatch(/Computer window is shared.*computer\.recording\.start/));
+      await vi.waitFor(() => expect(told().at(-1)).toMatch(/Computer window is shared.*computer\.recording\.start/s));
 
       feature.presentComputerCapture(binding, { ok: true, result: { status: 'captured', sourceId: 'shared-window', target: source.target,
         provider: 'cua', captureId: 'window-now', geometry: { captureWidth: 3, captureHeight: 3, nativeWidth: 3, nativeHeight: 3,
@@ -2040,7 +2040,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       }, mount.signal)?.disclose({ key: 'form', access })?.share();
       expect(shareTab('see')).toBe(true);
       await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/Browser tab.*see mode.*semanticSnapshot/i));
-      expect(computerUpdates().at(-1)).toContain('share it again with See and use');
+      expect(computerUpdates().at(-1)).toContain('sharing again with See and use');
       expect(computerUpdates().at(-1)).not.toContain('setValue');
       expect(shareTab('use')).toBe(true);
       await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/Browser tab.*use mode.*setValue.*reviewedClick/i));
