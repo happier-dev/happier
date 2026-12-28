@@ -66,7 +66,7 @@ export function resolveRemoteSshBootstrapPrompt(snapshot: SystemTaskRunState | n
     const kind = prompt.kind;
     // A desktop task that can't wait for an answer ends at the question (`prompt_required`); trust and
     // provisioning continue by a restart with the answer. Any other failure is over, whatever was asked before.
-    if (snapshot?.result && !(snapshot.result.error.code === 'prompt_required'
+    if (snapshot?.result && !snapshot.result.ok && !(snapshot.result.error.code === 'prompt_required'
         && (kind === 'ssh.trustHost' || kind === 'ssh.replaceHostKey' || kind === 'auth.approveRemoteProvisioning'))) return null;
     if (kind === 'administrator.establish') {
         const parsed = ManagedMachineBootstrapEstablishPromptV1Schema.safeParse({ kind, message: prompt.message,
