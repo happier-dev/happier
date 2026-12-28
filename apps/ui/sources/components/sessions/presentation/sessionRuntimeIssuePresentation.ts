@@ -866,6 +866,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const transcriptCopy = directTranscriptCopy
         ?? (carriedProviderCode?.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[carriedProviderCode.data] : undefined)
         ?? (credentialRefused ? 'session.providerEndpointFailure.unauthorized' : undefined);
+    const turnProviderUnavailable = (issue?.failureCause?.phase === 'turn' || issue?.failureCause?.phase === 'turn_start')
+        && transcriptCopy === 'session.providerEndpointFailure.unavailable' ? t(transcriptCopy) : null;
     const credentialRecovery = credentialRefused && transcriptCopy ? t(transcriptCopy) : null;
     const nestedProviderCode = ProviderErrorCodeV1Schema.safeParse(`provider_${issue?.failureCause?.providerErrorCode}`);
     const providerRecovery = providerCode.success ? createProviderErrorV1(providerCode.data).action
@@ -909,7 +911,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         })
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? credentialRecovery
-            ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined) ?? presentProviderRefusal(issue));
+            ?? turnProviderUnavailable ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined) ?? presentProviderRefusal(issue));
     // The way on names what the Session lost; why the switch was refused stands before it.
     const teamAccountNotRestored = modelTransition === 'team_account_not_restored';
     const refusedBecause = teamAccountNotRestored && !withoutRestart
