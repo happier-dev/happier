@@ -37,6 +37,8 @@ export type EntityFlatReorderBinding = Readonly<{
     items: readonly Readonly<{ id: string; title: string }>[];
     getItem(id: string): EntityDragItemV1 | null;
     getSourceId(item: EntityDragItemV1): string | null;
+    /** The rendered sequence this source can move within, when it belongs to a group. */
+    moveIdsOf?(sourceId: string): readonly string[];
     /** Domains with layout policy project placement through their saved-layout owner. */
     projectMove?(sourceId: string, position: AnchoredListPositionV1): readonly string[] | null;
     resolve(sourceId: string, position: AnchoredListPositionV1): EntityDropAdmissionV1;
@@ -602,11 +604,17 @@ function FlatSemanticItem(props: Readonly<{ id: string; context: FlatContext; sc
                 return !viewport || (pointer.x >= viewport.x && pointer.x <= viewport.x + viewport.width
                     && pointer.y >= viewport.y && pointer.y <= viewport.y + viewport.height);
             },
-            listDestinations: () => (latest.current.binding.items.at(-1)?.id === id ? ['before', 'after'] as const : ['before'] as const).map(placement => {
-                const position = { anchorId: id, placement };
-                const targetTitle = latest.current.itemsById.get(id)?.title;
-                return { destination: position, label: entityReorderPreviewForTitle(position, targetTitle, latest.current.axis).verb };
-            }),
+            listDestinations: item => {
+                const { binding, itemsById, axis } = latest.current;
+                const source = binding.getSourceId(item);
+                const moveIds = source === null ? undefined : binding.moveIdsOf?.(source);
+                const lastId = moveIds ? moveIds.at(-1) : binding.items.at(-1)?.id;
+                const placements = lastId === id ? ['before', 'after'] as const : ['before'] as const;
+                return placements.map(placement => {
+                    const position = { anchorId: id, placement };
+                    return { destination: position, label: entityReorderPreviewForTitle(position, itemsById.get(id)?.title, axis).verb };
+                });
+            },
             resolve: ({ item, pointer, destination, hitBounds }) => {
                 const source = latest.current.binding.getSourceId(item);
                 if (!source || !entityDragScopesEqualV1(item.scope, stableScope)) return entityReorderRefused('reorder_scope_mismatch');
@@ -737,8 +745,12 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
         } else if (intent === 'drop') {
             void keyboardCarry.current?.release(); keyboardCarry.current = null;
         } else if (intent === 'previous' || intent === 'next') {
-            const ids = latest.current.binding.items.map(item => item.id);
-            const projected = staged.current ? projectMove(latest.current.binding, id, staged.current) : ids;
+            const { binding } = latest.current;
+            const moveIds = binding.moveIdsOf?.(id);
+            const ids = moveIds ?? binding.items.map(item => item.id);
+            const projected = staged.current && (moveIds
+                ? resolveAnchoredListMoveV1(moveIds, id, staged.current)
+                : projectMove(binding, id, staged.current));
             const position = entityFlatPositionAtIndex(ids, id, (projected ?? ids).indexOf(id) + (intent === 'previous' ? -1 : 1));
             if (!position) return true;
             staged.current = position;
@@ -776,7 +788,8 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
             active={active.phase === 'carrying' || waiting} density={context.pointerInteraction ? 'pointer' : 'touch'} /></GestureDetector>} />;
     const moveBy = (delta: number) => {
         if (!reorderable) return Promise.resolve(null);
-        const ids = latest.current.binding.items.map(item => item.id);
+        const { binding } = latest.current;
+        const ids = binding.moveIdsOf?.(id) ?? binding.items.map(item => item.id);
         const position = entityFlatPositionAtIndex(ids, id, ids.indexOf(id) + delta);
         return position ? runtime.perform(sourceId, rowTargetId(context, position.anchorId ?? id), position, 'chooser') : Promise.resolve(null);
     };
