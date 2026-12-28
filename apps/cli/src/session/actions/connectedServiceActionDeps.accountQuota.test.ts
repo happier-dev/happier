@@ -46,7 +46,7 @@ it.each([
   const { surface, mode, consent, want } = scenario;
   const codex = 'service' in scenario;
   const manifest = codex ? codexManifest : devinManifest;
-  const account = { service: codex ? scenario.service : { pluginId: devinManifest.id, localId: 'devin-account' }, accountId: 'work' };
+  const account = { service: 'service' in scenario ? scenario.service : { pluginId: devinManifest.id, localId: 'devin-account' }, accountId: 'work' };
   const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins', codex ? 'codex' : 'devin');
   const source = { ref: account, bindingKind: 'account' as const };
   const home = 'https://account-quota.test';

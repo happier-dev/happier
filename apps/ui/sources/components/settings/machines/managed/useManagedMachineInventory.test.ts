@@ -458,7 +458,7 @@ describe('managed Machine inventory', () => {
                     expect(detail.getCurrent().entries[serverId]?.status).toBe('ready');
                     expect(counts.getCurrent()).toEqual({ online: 1, offline: 1, unknown: 0 });
                 });
-                expect(lists.toSorted()).toEqual(['active', 'managed']);
+                expect([...lists].sort()).toEqual(['active', 'managed']);
                 commits.reset();
                 for (const name of ['Alpha', 'Beta', 'Gamma']) {
                     current = ManagedMachineV1Schema.parse({ ...current, launch: { ...current.launch!, name } });
