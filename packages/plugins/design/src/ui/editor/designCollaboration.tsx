@@ -673,6 +673,9 @@ export function DesignCommentPopover(props: {
     }
     function updateDraft(next: DesignCommentDraft) {
         retrySettlement.current = undefined;
+        const previous = latestDraft.current;
+        if (previous.text !== next.text || previous.linkReplyTo !== next.linkReplyTo
+            || !pluginJsonValuesEqual(previous.expressions ?? [], next.expressions ?? [])) props.onDraftChange?.();
         showDraft(next);
         void writeDraft(next)?.then(
             result => { if (latestDraft.current === next) setDraftSaveFailed(result.status !== 'ready'); },
@@ -748,7 +751,6 @@ export function DesignCommentPopover(props: {
         nextCaret.current = null;
         composer.current?.setSelectionRange(caret, caret);
     }, [draft]);
-    useEffect(() => { props.onDraftChange?.(); }, [value, props.onDraftChange]);
     // Expressions belong to the discussion; the Session's input has no place for them, so they wait there.
     const hasContent = Boolean(draft.trim() || (!telling && pendingExpressions.length > 0));
     // An open thread can go to the agent as it is, without another word.

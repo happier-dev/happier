@@ -2381,6 +2381,14 @@ describe('hosted Design editor mounted observation', () => {
         let acknowledgeReply: (() => void) | undefined;
         const presentFailure = vi.fn(async () => 'Please try posting again.');
         const openSideChat = vi.fn(async () => { throw refused; });
+        const savedDrafts = new Map<string, JsonValue>();
+        const deviceState = async (request: PluginUiDeviceStateRequestV1) => {
+            const value = structuredClone(savedDrafts.get(request.key) ?? null);
+            if (request.operation === 'read') return { status: 'ready' as const, value };
+            if (request.operation !== 'update') throw new Error(request.operation);
+            savedDrafts.set(request.key, { ...(value ?? request.initial) as Record<string, JsonValue>, ...request.set });
+            return { status: 'ready' as const, value: null };
+        };
         let pushReviewChange: ((messageSeqs?: readonly number[]) => void) | undefined;
         const reviewReads = new Map<number, Promise<unknown>>();
         const mutateDiscussionReaction = vi.fn(async () => ({ ok: true as const, reactions: [] }));
@@ -2434,7 +2442,7 @@ describe('hosted Design editor mounted observation', () => {
             element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
             opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work }, canEdit: true,
             selfAccountId: 'mika', expressionHost: { mutateDiscussionReaction, openExpressionPicker: async () => sticker },
-            presentFailure, hostApi: { openSideChat, publishCurrentUiContext() {} },
+            presentFailure, hostApi: { openSideChat, deviceState, publishCurrentUiContext() {} },
             watchDiscussions: async (_artifactId, listener) => { listChanged = listener; return { dispose() {} }; },
             watchDiscussion: async (discussionId, listener) => {
                 expect(discussionId).toBe('review');
@@ -2543,7 +2551,6 @@ describe('hosted Design editor mounted observation', () => {
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'Adding a toggle.');
             composer.dispatchEvent(new Event('input', { bubbles: true }));
         });
-        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Add expression"]')!.click());
         const assertDraft = () => {
             expect(composer.value).toBe('Adding a toggle.');
             expect(host.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('Ship it');
@@ -2573,12 +2580,23 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
         assertDraft();
         expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[2]![1]).toEqual(firstReply);
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Close"]')!.click());
+        expect(host.querySelector('.dce-thread')).toBeNull();
+        const threadRow = [...host.querySelectorAll<HTMLButtonElement>('.dce-cms .dce-cm')]
+            .find(button => button.textContent?.includes('Jules Roche'));
+        expect(threadRow).toBeDefined();
+        await act(async () => threadRow!.click());
+        await chooseAudience(host, 'comment');
+        const reopened = host.querySelector<HTMLTextAreaElement>('.dce-thread textarea')!;
+        expect(reopened).not.toBe(composer);
+        expect(reopened.value).toBe('Adding a toggle.');
+        expect(host.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('Ship it');
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
-        assertDraft();
+        expect(reopened.value).toBe('Adding a toggle.');
         expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.comments.reply')[3]![1]).toEqual(firstReply);
         await act(async () => {
-            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'Adding a toggle. ');
-            composer.dispatchEvent(new Event('input', { bubbles: true }));
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reopened, 'Adding a toggle. ');
+            reopened.dispatchEvent(new Event('input', { bubbles: true }));
         });
         replyOutcome = 'posted';
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Send"]')!.click());
@@ -2586,16 +2604,16 @@ describe('hosted Design editor mounted observation', () => {
         // Hosted Action operands are unknown at this transport boundary.
         const originalReply = firstReply as { comment: { localId: string } };
         expect(changedReply).not.toMatchObject({ comment: { localId: originalReply.comment.localId } });
-        expect(composer.value).toBe('Adding a toggle. ');
+        expect(reopened.value).toBe('Adding a toggle. ');
         expect(host.querySelector('[aria-label="Attached expressions"]')?.textContent).toContain('Ship it');
-        expect(composer.readOnly).toBe(true);
+        expect(reopened.readOnly).toBe(true);
         const callsBeforeReplySettled = executeAction.mock.calls.length;
         await act(async () => acknowledgeReply!());
         expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.reply', {
             artifactId: 'preview-1', shareId: 'share-1', comment: { localId: expect.any(String), replyTo: 'c1',
                 content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Adding a toggle. ' }, expect.objectContaining({ t: 'expression', attachment: expect.objectContaining({ value: sticker }) })], publicReview: { name: 'Mika Tanaka' } } } },
         }, expect.anything());
-        expect(composer.value).toBe('');
+        expect(reopened.value).toBe('');
         expect(host.querySelector('[aria-label="Attached expressions"]')).toBeNull();
         expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.commentsReply)).toBe(false);
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Adding a toggle.');
