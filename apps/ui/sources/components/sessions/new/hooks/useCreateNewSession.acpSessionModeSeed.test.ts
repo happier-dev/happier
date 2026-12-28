@@ -1657,7 +1657,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     });
     const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
       draftScope: scope, draftId, promptStore: createNewSessionPromptStore(text),
-    })));
+    }) as never));
     const send = async () => { await act(async () => { await hook.getCurrent().handleCreateSession(); }); };
     expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
     await send();
