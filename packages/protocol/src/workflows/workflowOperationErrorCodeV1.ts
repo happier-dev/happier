@@ -66,7 +66,7 @@ export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
   'recipient_changed',
   ...WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1,
   ...AGENT_START_REFUSAL_CODES_V1,
-  'invalid_input', 'currentness_conflict', 'workflow_http_error',
+  'invalid_input', 'currentness_conflict', 'workflow_http_error', 'feature_disabled',
   'workflow_conversation_unavailable', 'workflow_wait_self_dependency',
   'content_unavailable', 'legacy_conversion_unsupported', 'placement_requires_session_machine',
   'placement_cannot_read_private_session_preset', 'placement_cannot_use_provider',

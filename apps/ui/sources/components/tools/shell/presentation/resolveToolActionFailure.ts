@@ -1,4 +1,5 @@
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { readHappierActionToolFailure } from '@happier-dev/protocol/actions/happierActionToolResult';
 import type { ActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -25,7 +26,7 @@ export type ToolActionFailurePresentation = Readonly<{
 
 /** The Action vocabulary's policy, permission and authority denials: the call was not allowed, it did not break. */
 const REFUSAL_CODES: ReadonlySet<string> = new Set([
-    'unsupported_action', 'permission_denied', 'credential_scope_denied', 'action_disabled', 'present_user_required',
+    'unsupported_action', 'permission_denied', 'credential_scope_denied', 'action_disabled', 'feature_disabled', 'present_user_required',
     'subtree_denied', 'policy_denied_field', 'target_declined', 'denied', 'workspace_write_denied',
     'run_access_denied', 'review_comment_permission_denied', 'review_comment_account_custody_denied',
     'codex_tool_restriction_unsupported_auth',
@@ -76,13 +77,15 @@ export function resolveToolActionFailure(tool: ToolCall): ToolActionFailurePrese
     const failure = readHappierActionToolFailure(tool.name, tool.input, tool.result);
     if (!failure) return null;
     const refused = failure.outcome === 'refused' || isActionApprovalDeclinedErrorCode(failure.code) || REFUSAL_CODES.has(failure.code) || (failure.cause !== null && REFUSAL_CAUSES.has(failure.cause));
+    const featureSummary = failure.code === 'feature_disabled' && failure.featureId === 'workflows'
+        ? t(WORKFLOW_OPERATION_PROBLEM_COPY_V1.feature_disabled.key) : null;
     return {
         outcome: refused ? 'refused' : 'failed',
         code: failure.code,
         cause: failure.cause,
         message: failure.message,
         ...(failure.messageTrust ? { messageTrust: failure.messageTrust } : {}),
-        summary: formatApprovalDecisionFailureLabel(failure.code) ?? (failure.code === 'codex_tool_restriction_unsupported_auth'
+        summary: featureSummary ?? formatApprovalDecisionFailureLabel(failure.code) ?? (failure.code === 'codex_tool_restriction_unsupported_auth'
             ? t('toolView.actionOutcome.cause.toolPolicyUnsupportedAuth') : resolveCauseSummary(failure.cause))
             ?? resolveTypedFailureSummary(failure.code) ?? resolveTypedFailureSummary(failure.cause),
     };

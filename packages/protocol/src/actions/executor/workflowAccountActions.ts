@@ -7,7 +7,7 @@ import { resolveWorkflowRunStartInputsV1, WorkflowInputErrorV1 } from '../../wor
 import type { ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
 import type { WorkflowActionIdV1, WorkflowIngressContextV1 } from '../../workflows/index.js';
 import type { WorkflowTriggerActions } from './workflowTriggerActions.js';
-import { AUTOMATION_ASSIGNMENT_REQUIRED, readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
+import { AUTOMATION_ASSIGNMENT_REQUIRED, WORKFLOW_HOME_DISABLED_DETAILS_V1, readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { AutomationSessionLifecycleRegistrationErrorCodeSchema } from '../../automations/automationTriggerDefinition.js';
@@ -107,7 +107,8 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   const actionInputIssues = rawCode === 'invalid_parameters'
     ? z.object({ issues: z.array(ActionInputIssueSchema) }).safeParse(thrown && 'details' in thrown ? thrown.details : undefined)
     : undefined;
-  const details = assignmentRequired ? { code: AUTOMATION_ASSIGNMENT_REQUIRED }
+  const details = rawCode === 'feature_disabled' ? WORKFLOW_HOME_DISABLED_DETAILS_V1
+    : assignmentRequired ? { code: AUTOMATION_ASSIGNMENT_REQUIRED }
     : rawCode === 'invalid_parameters'
     ? actionInputIssues?.success ? { issues: workflowInputIssues(actionInputIssues.data.issues) } : undefined
     : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE'

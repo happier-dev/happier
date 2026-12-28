@@ -50,7 +50,7 @@ import { withInstalledAccountRecoverySigningSeed } from './actionAccountAutomati
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { selectAdmittedMachinePresetReadProjectionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
-import { WorkflowActionFailureV1Schema, type WorkflowActionFailureV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { projectWorkflowHomeDisabledActionFailureV1, WorkflowActionFailureV1Schema, type WorkflowActionFailureV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -1081,7 +1081,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             }
         },
     });
-    const isWorkflowFeatureEnabled = async () => {
+    const readWorkflowFeatureAvailability = async () => {
         const [snapshot, settings] = await Promise.all([
             getServerFeaturesSnapshot({ serverId: account.serverId }),
             params.readAdmittedSettings ? params.readAdmittedSettings() : account.readSettings(),
@@ -1091,9 +1091,16 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         if (decision?.state === 'unknown' && isServerFeaturesProbeRetryable(snapshot)) {
             throw Object.assign(new Error('storage_unavailable'), { code: 'storage_unavailable' });
         }
-        return decision?.state === 'enabled';
+        return projectWorkflowHomeDisabledActionFailureV1(decision) ?? (decision?.state === 'enabled');
     };
-    const executeAccount = createWorkflowActionExecutor({ definitions, runs, triggers, isWorkflowFeatureEnabled });
+    const executeAccount = createWorkflowActionExecutor({
+        definitions, runs, triggers,
+        isWorkflowFeatureEnabled: async () => {
+            const availability = await readWorkflowFeatureAvailability();
+            if (typeof availability !== 'boolean') throw createActionExecuteFailureError(availability);
+            return availability;
+        },
+    });
     const unavailable = { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' } as const;
     const normalizeAccountCallerContext = (context: WorkflowActionExecuteArgs['context']) => {
         try { account.assertCurrent(); } catch { return null; }
@@ -1144,7 +1151,10 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const { accountOperation, recoveryRunId, directMachineInvocationGet } = resolveExecutionPlacement(args);
             // Account reads are admitted by the Workflow executor; ordinary Machine operations
             // consume the same UI policy before relaying. Scoped credentials keep host admission.
-            if (ordinaryAccountCredential && !accountOperation && !await isWorkflowFeatureEnabled()) return unavailable;
+            if (ordinaryAccountCredential && !accountOperation) {
+                const availability = await readWorkflowFeatureAvailability();
+                if (availability !== true) return availability || unavailable;
+            }
             let relayArgs = args;
             if (startingRun) {
                 let startContext = await resolveStartContext(args);

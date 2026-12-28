@@ -29,6 +29,7 @@ import { AgentStartRefusalV1Schema } from '../account/settings/admitAgentStartV1
 import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
 import { WorkflowDecimalV1Schema, type WorkflowDecimalV1 } from './workflowDecimalV1.js';
+import type { FeatureDecision } from '../features/decision.js';
 import { PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1, WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1 } from './workflowOperationErrorCodeV1.js';
 import { LegacyAutomationWorkflowConversionReasonV1Schema } from '../automations/automationLegacyWorkflowConversionReasonV1.js';
 
@@ -1282,6 +1283,7 @@ const workflowProblemCopy = {
 } as const;
 
 export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
+  feature_disabled: { key: 'automationPages.gate.serverTitle', text: 'Workflows are off on this Home' },
   approval_required: workflowProblemCopy.approvalWantedBody,
   approval_stale: workflowProblemCopy.approvalWantedBody,
   workflow_requester_confirmation_required: workflowProblemCopy.approvalWantedBody,
@@ -1468,12 +1470,25 @@ export const WorkflowRecipientKeyUnavailableDetailsV1Schema = lazyZodSchema(() =
   reason: z.union([AccountRecipientEnvelopeUnavailableReasonSchema, z.literal('update_required')]),
 }));
 
+const WorkflowHomeDisabledDetailsV1Schema = lazyZodSchema(() => z.strictObject({ featureId: z.literal('workflows') }));
+export const WORKFLOW_HOME_DISABLED_DETAILS_V1 = { featureId: 'workflows' } as const;
+
+export function projectWorkflowHomeDisabledActionFailureV1(decision: FeatureDecision | null | undefined) {
+  if (decision?.featureId !== 'workflows' || decision.blockedBy !== 'server' || decision.blockerCode !== 'feature_disabled') return undefined;
+  return { ok: false, errorCode: decision.blockerCode, error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.feature_disabled.text,
+    details: WORKFLOW_HOME_DISABLED_DETAILS_V1, effectAttempted: false } as const;
+}
+
 /** Closed semantic failure returned by the Workflow Action family dependency. */
 export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   // Public Action metadata survives every Workflow consumer; semantic details
   // remain closed by the owning variant below.
   const envelope = z.omit(ActionExecuteFailureSchema, { errorCode: true, details: true });
   return z.discriminatedUnion('errorCode', [
+  z.extend(envelope, {
+    errorCode: z.literal('feature_disabled'),
+    details: WorkflowHomeDisabledDetailsV1Schema,
+  }),
   z.extend(envelope, {
     errorCode: z.enum(INSTALLATION_KEY_REFUSAL_CODES_V1),
     details: z.object({ machineId: z.string(), recovery: z.literal('restart_daemon') }),

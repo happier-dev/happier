@@ -1,3 +1,4 @@
+import { projectWorkflowHomeDisabledActionFailureV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import {
   type ActionId,
   type ActionExecuteResult,
@@ -492,7 +493,8 @@ export function createActionToolExecutorBridge(params: Readonly<{
               actionDefinition: definition,
             });
             if (!availability.available) {
-              return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
+              return projectWorkflowHomeDisabledActionFailureV1(availability.featureDecision)
+            ?? { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
             }
             return { ok: true, input: bindContextualActionToolInput({
               actionId, input: authoredInput, contextualDefaults: definition.contextualDefaults,
@@ -516,7 +518,8 @@ export function createActionToolExecutorBridge(params: Readonly<{
         }
         const availability = resolveAvailability(actionId, undefined, executorContext.actionsSettings);
         if (!availability.available) {
-          return { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
+          return projectWorkflowHomeDisabledActionFailureV1(availability.featureDecision)
+            ?? { ok: false, errorCode: 'action_disabled', error: 'Action is disabled', details: availability };
         }
         const actionInput = bindContextualActionToolInput({
           actionId,

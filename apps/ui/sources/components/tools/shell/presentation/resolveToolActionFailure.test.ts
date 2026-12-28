@@ -21,6 +21,13 @@ function actionCall(actionId: string, outcome: unknown): ToolCall {
 }
 
 describe('resolveToolActionFailure', () => {
+    it('explains a Home Workflow switch refusal in the Agent’s tool row', () => {
+        const tool = actionCall('workflow.run.start', { ok: false, errorCode: 'feature_disabled',
+            error: 'Workflows are off on this Home', details: { featureId: 'workflows' } });
+        expect(resolveToolActionFailure(tool)).toMatchObject({ outcome: 'refused', code: 'feature_disabled',
+            summary: t('automationPages.gate.serverTitle') });
+    });
+
     it.each([{ message: ' Check requires review. ', stderr: 'PRIVATE' }, { message: false, stderr: 'PRIVATE' }, null])('presents intercepted Actions as refused using only their safe reason (%j)', details => {
         const tool = actionCall('session.stop', { ok: false, errorCode: 'action_interception_rejected', error: 'PRIVATE', details });
         const failure = resolveToolActionFailure(tool);

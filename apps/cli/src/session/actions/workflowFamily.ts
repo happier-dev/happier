@@ -30,7 +30,7 @@ import { writePersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends
 import { WorkflowStepExecutionSelectionSchema, WorkflowIngressContextV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { resolveExplicitSessionSpawnMachineTarget } from '@happier-dev/protocol/actions/sessionSpawnMachineTarget';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { projectWorkflowHomeDisabledActionFailureV1, WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createWorkflowHostActionContractReader, type ReadLocalWorkflowActionSpec } from './workflowHostActionContract';
 import type { requestDaemonSignedRootActionExecution } from '@/daemon/controlClient';
@@ -676,6 +676,8 @@ export function createCliWorkflowFamily(
                 nativeErrorReason: snapshot?.status === 'error' ? snapshot.reason : 'missing',
               }) });
           }
+          const refusal = projectWorkflowHomeDisabledActionFailureV1(decision);
+          if (refusal) throw createActionExecuteFailureError(refusal);
           return decision.state === 'enabled';
         },
         resolveIngressContext: async (args) => {

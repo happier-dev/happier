@@ -572,7 +572,7 @@ describe('workflowProblemPresentation', () => {
 
             expect(presentation.code).toBe(code);
             // A closed code may present through another owner's localized copy (a plugin's own text namespace).
-            expect(presentation.message).toMatch(/^(workflows|errors|session|settingsActions|plugins|managedMachines|deploymentRecovery|startFailure)\./);
+            expect(presentation.message).toMatch(/^(workflows|automationPages|errors|session|settingsActions|plugins|managedMachines|deploymentRecovery|startFailure)\./);
             // The text boundary returns keys; reused localized keys may contain
             // their cause identifier, but a raw code is never the presentation.
             expect(presentation.message).not.toBe(code);

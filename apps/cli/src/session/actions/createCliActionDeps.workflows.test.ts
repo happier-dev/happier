@@ -140,6 +140,7 @@ vi.mock('@/daemon/externalActions/signedRootActionClient', async (importOriginal
 }));
 
 import { createCliActionDeps } from './createCliActionDeps';
+import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createAccountEncryptionCurrentnessFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -177,6 +178,35 @@ afterAll(async () => {
 });
 
 describe('createCliActionDeps workflow boundary', () => {
+  it('carries the Home Workflow switch refusal through CLI start and history', async () => {
+    const serverUrl = 'https://workflows-off.test';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async url => {
+      expect(String(url)).toBe(`${serverUrl}/v1/features/authenticated`);
+      return Response.json(FeaturesResponseSchema.parse({
+        features: { automations: { enabled: true }, workflows: { enabled: false } },
+        capabilities: {},
+      }));
+    });
+    const executor = createActionExecutor(createCliActionDeps({
+      token, credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+      sessionId: 'cli-global', mode: 'plain', ctx: null,
+      resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl, token, fetchImpl }),
+    }));
+    const context = { surface: 'cli', authority: 'present_user',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-1',
+        project: { machineId: 'machine-1', directory: tmpdir() } },
+    } as const;
+    const refusal = { ok: false, errorCode: 'feature_disabled', error: 'Workflows are off on this Home' };
+    const start = await executor.execute('workflow.run.start', {
+      runId: '77777777-7777-4777-8777-777777777778',
+      source: { kind: 'catalog', workflow: 'builtin:fresh-opinions' }, inputs: {},
+    }, context);
+    expect(fetchImpl).toHaveBeenCalled();
+    expect.soft(start).toMatchObject(refusal);
+    await expect(executor.execute('workflow.run.list', {}, context)).resolves.toMatchObject(refusal);
+  });
+
   it('refuses a missing daemon runtime before Workflow materialization or storage', async () => {
     expect(pluginReloadController.getState().activeRegistry).toBeNull();
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
@@ -3726,7 +3756,7 @@ describe('createCliActionDeps workflow boundary', () => {
       actionId: 'workflow.run.start',
       input: { runId: '33333333-3333-4333-8333-333333333333', source: { kind: 'inline', definition: { blocks: ['work'] } } },
       context: { surface: 'agent', defaultSessionId: 'session-1' },
-    })).resolves.toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+    })).resolves.toMatchObject({ ok: false, errorCode: 'feature_disabled', details: { featureId: 'workflows' } });
     expect(http.get).not.toHaveBeenCalled();
     expect(http.post).not.toHaveBeenCalled();
   });

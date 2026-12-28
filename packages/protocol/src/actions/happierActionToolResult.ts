@@ -150,6 +150,7 @@ export type HappierActionToolFailure = Readonly<{
     messageTrust?: ActionFailurePresentationV1['messageTrust'];
     /** The typed failure code: the Action's `errorCode`, or a spawn error's launch code. */
     code: string;
+    featureId?: string;
     /** The typed cause or reason the failure's `details` name, when it names one. */
     cause: string | null;
     /** The executor's own words for it (`error`, or the run's `error.message`), when it gave any. */
@@ -199,7 +200,10 @@ export function readHappierActionToolFailure(toolName: string, input: unknown, r
             if (presentation) return { code: candidate.errorCode.trim(), cause: null,
                 outcome: presentation.outcome, message: presentation.message, messageTrust: presentation.messageTrust };
             const failureCause = readActionFailureCauseV1(candidate.failureCause);
-            return { code: candidate.errorCode.trim(),
+            const details = candidate.details;
+            const featureId = candidate.errorCode === 'feature_disabled' && isRecord(details) && typeof details.featureId === 'string'
+                ? details.featureId : undefined;
+            return { code: candidate.errorCode.trim(), ...(featureId === undefined ? {} : { featureId }),
                 cause: readFailureCause(candidate.details, candidate.errorCode.trim()) ?? ('kind' in failureCause ? null : failureCause.errorCode),
                 message: readFailureMessage(candidate.error) };
         }

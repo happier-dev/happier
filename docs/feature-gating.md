@@ -374,6 +374,8 @@ A transient failed or missing live observation refuses execution with `storage_u
 In 0.3 development, the CLI's Workflow Action cause identifies `workflow.feature.availability`
 and carries the observation reason and HTTP status, when available. Permanent probe refusals and
 settled disabled/unsupported decisions still fail closed without a storage-retry claim.
+An explicit Home switch refusal reaches Workflow Actions and Agent tools as `feature_disabled`.
+Automatic occurrences retain that reason when the Home refuses a new Run.
 
 `workflows.hostedEscrow` (depends on `workflows`) says whether this Home can hold an encrypted
 Workflow for an Account while its computers are offline. `resolveWorkflowsFeature` publishes it on

@@ -212,6 +212,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     bot_paused: { repair: 'none', accessibilitySemantics: 'alert' },
     pull_request_link_required: { repair: 'none', accessibilitySemantics: 'alert' },
     present_user_required: { repair: 'none', accessibilitySemantics: 'alert' },
+    feature_disabled: { repair: 'none', accessibilitySemantics: 'status' },
 } as const satisfies Readonly<Record<WorkflowOperationErrorCodeV1, Omit<WorkflowProblemShape, 'messageKey'>>>;
 
 function workflowProblemShape(code: WorkflowOperationErrorCodeV1): WorkflowProblemShape {
