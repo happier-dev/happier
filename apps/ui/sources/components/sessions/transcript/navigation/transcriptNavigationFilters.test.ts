@@ -45,6 +45,7 @@ describe('transcript navigation filters', () => {
     it('counts turns (not pinned answers), pins, approvals, errors and what waits for you', () => {
         expect(summarizeTranscriptNavigationEntries(ENTRIES)).toEqual({
             counts: { all: 4, pinned: 2, approvals: 2, questions: 0, errors: 1 },
+            newestTurnId: 'waiting',
             waitingCount: 1,
             approvalWaitingCount: 1,
             questionWaitingCount: 0,

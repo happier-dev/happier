@@ -76,6 +76,7 @@ async function renderList(params: Readonly<{
         <TranscriptNavigationEntryList
             entries={params.entries}
             activeEntryId={null}
+            newestEntryId={null}
             onEntryPress={params.onEntryPress}
             testIDPrefix="nav"
         />,

@@ -102,6 +102,7 @@ describe('W26-Q right-rail & PTY UI cost contracts', () => {
             <TranscriptNavigationEntryList
                 entries={entries}
                 activeEntryId={null}
+                newestEntryId={'entry-11'}
                 newestTurn={props.newestTurn}
                 onEntryPress={onEntryPress}
                 testIDPrefix="outline"

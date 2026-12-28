@@ -228,6 +228,7 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
                     entries={entries}
                     activeEntryId={props.activeEntryId}
                     visibleEntryIds={props.visibleEntryIds}
+                    newestEntryId={summary.newestTurnId}
                     newestTurn={props.newestTurn ?? null}
                     showApprovals={filter === 'approvals'}
                     sessionStart={filter === 'all' && historyComplete ? props.sessionStart ?? null : null}

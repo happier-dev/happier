@@ -71,6 +71,7 @@ export type TranscriptNavigationEntryListProps = Readonly<{
     /** The turns on screen in the transcript right now (the "you are here" band). */
     visibleEntryIds?: readonly string[];
     /** What the session is doing with its newest turn, from the canonical awareness owner. */
+    newestEntryId: string | null;
     newestTurn?: TranscriptNavigationNewestTurnState;
     /** Show each turn's approval outcomes inline (the Approvals filter). */
     showApprovals?: boolean;
@@ -752,7 +753,7 @@ export const TranscriptNavigationEntryList = React.memo((props: TranscriptNaviga
         () => rows.flatMap((row) => (row.kind === 'entry' ? [row.entry] : [])),
         [rows],
     );
-    const newestEntryId = entries[entries.length - 1]?.id ?? null;
+    const newestEntryId = props.newestEntryId;
     const visibleSet = React.useMemo(() => new Set(visibleEntryIds), [visibleEntryIds]);
 
     React.useEffect(() => {

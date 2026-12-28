@@ -99,6 +99,7 @@ async function renderTimeline(params: Readonly<{
             entries={params.entries}
             activeEntryId={params.activeEntryId ?? null}
             visibleEntryIds={params.visibleEntryIds}
+            newestEntryId={params.entries[params.entries.length - 1]?.id ?? null}
             newestTurn={params.newestTurn ?? null}
             onEntryPress={() => {}}
             testIDPrefix="nav"

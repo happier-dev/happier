@@ -111,6 +111,28 @@ function inPaneHeaderHost(panel: React.ReactElement): React.ReactElement {
 }
 
 describe('TranscriptNavigationPanel', () => {
+    it('keeps the active work indicator on the newest turn when filtering pinned turns', async () => {
+        standardCleanup();
+        const { TranscriptNavigationPanel } = await import('./TranscriptNavigationPanel');
+        const entries = [
+            entry({ id: 'earlier', kind: 'user-turn', seq: 1, promptPreview: 'Earlier', pinned: true }),
+            entry({ id: 'working', kind: 'user-turn', seq: 2, promptPreview: 'Working' }),
+            entry({ id: 'tool', kind: 'pinned-tool', seq: 3, promptPreview: 'Tool' }),
+        ];
+        const screen = await renderScreen(<TranscriptNavigationPanel sessionId="s1" entries={entries}
+            activeEntryId={null} newestTurn="working" onEntryPress={() => {}} testIDPrefix="nav" />);
+        expect(screen.findByTestId('nav-node-live:working')).toBeTruthy();
+
+        await screen.pressByTestIdAsync('nav-filter:pinned');
+        expect(screen.findByTestId('nav-entry:earlier')).toBeTruthy();
+        expect(screen.findByTestId('nav-entry:tool')).toBeTruthy();
+        expect(screen.findByTestId('nav-node-live:earlier')).toBeNull();
+        expect(screen.findByTestId('nav-node-live:tool')).toBeNull();
+
+        await screen.pressByTestIdAsync('nav-filter:all');
+        expect(screen.findByTestId('nav-node-live:working')).toBeTruthy();
+    });
+
     it('uses the enclosing pane chrome without a second title or close control', async () => {
         standardCleanup();
         const { TranscriptNavigationPanel } = await import('./TranscriptNavigationPanel');
