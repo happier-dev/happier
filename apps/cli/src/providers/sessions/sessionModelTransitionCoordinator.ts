@@ -2649,8 +2649,11 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     if (intent.ref.source !== 'team_resource') return null;
     const selection = { agentTargetKey: intent.ref.agentTargetKey,
       providerConnectionId: null, modelId: intent.ref.modelId };
-    return sameSelection(activeTarget.selection, selection)
-      && sameTeamResourceBinding(intent.ref, readTeamRoute(activeTarget)) ? null : selection;
+    const activeTeam = readTeamRoute(activeTarget);
+    if (sameSelection(activeTarget.selection, selection) && sameTeamResourceBinding(intent.ref, activeTeam)) return null;
+    // Another shared account opens by its own name. The model alone is enough only for the brokered account that is already open.
+    return intent.ref.deliveryMode === 'direct'
+      || (intent.ref.deliveryMode === 'brokered' && intent.ref.resourceId !== activeTeam?.resourceId) ? intent.ref : selection;
   };
 
   return Object.freeze({

@@ -484,6 +484,31 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     expect(client.getMetadataSnapshot()?.path).toBe('/after-conflict');
   });
 
+  it('names the Direct model on a publisher change and omits the sidecar on a restatement', async () => {
+    const owner = createOwnerSession('tuple-writer-direct-publisher');
+    row = owner.row;
+    row.acceptedTeamCredentialBinding = null;
+    serve();
+    const client = createClient(owner.session);
+    const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 10, ref: {
+      source: 'team_resource', resourceId: 'resource-1', teamId: 'team-1',
+      expectedResourceRevision: 4, deliveryMode: 'direct', agentTargetKey: 'backend:codex', modelId: 'working-model',
+    } });
+    await client.updateMetadataAsCurrentPublisher(metadata => ({ ...metadata, modelSelectionIntentV2: selection }));
+    expect(axios.patch).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      teamCredentialBindings: [expect.objectContaining({ providerModelSelection: {
+        agentTargetKey: selection.ref.agentTargetKey, modelId: selection.ref.modelId,
+      } })],
+    }), expect.anything());
+
+    await client.updateMetadataAsCurrentPublisher(metadata => ({
+      ...metadata, path: '/fresh-runtime', modelSelectionIntentV2: { ...selection, updatedAt: 20 },
+    }));
+    expect(axios.patch).toHaveBeenLastCalledWith(expect.anything(), expect.not.objectContaining({
+      teamCredentialBindings: expect.anything(),
+    }), expect.anything());
+  });
+
   it('exposes only the Team binding admitted with the committed metadata tuple without rereading Home', async () => {
     const owner = createOwnerSession('tuple-writer-team-binding');
     row = owner.row;

@@ -6,6 +6,11 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
+import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
+import type { UserMessage } from '@/api/types';
+import { buildTrustedHostSessionInputAdmissionV1, SessionInputAdmissionReceiptV1Schema, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { createAgentRuntimeDaemonServiceAuthorityFixture } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthority.testkit';
 import { publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -1497,6 +1502,102 @@ describe('createSessionModelTransitionCoordinator', () => {
       expect(dispatch).toHaveBeenCalledOnce();
       expect(harness.publishIntent).not.toHaveBeenCalled();
     } finally { await harness.coordinator.dispose(); }
+  });
+
+  it.each([['another shared account', 'resource-2', 'model'], ['another model of the same account', 'resource-1', 'other-model']] as const)(
+    'sends a message that names no model on %s chosen while the Direct Team model runs', async (_name, resourceId, modelId) => {
+    const selection = native('model');
+    let appliedTeam: TeamCredentialProviderModelSelectionV1 = { kind: 'team_credential_provider_model', resourceId: 'resource-1',
+      teamId: 'team-1', expectedResourceRevision: 0, deliveryMode: 'direct', ...{ agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } };
+    const chosen = { source: 'team_resource' as const, resourceId, teamId: 'team-1', expectedResourceRevision: 0,
+      deliveryMode: 'direct' as const, agentTargetKey: selection.agentTargetKey, modelId };
+    const initialTarget = { ...authorized(selection), readAppliedTeamCredentialModel: () => appliedTeam };
+    const authorize = createSessionModelTransitionAuthorizer({ sessionId: 'session-1', machineId: 'machine-1',
+      agentId: 'claude', agentTargetKey: selection.agentTargetKey, nativeModelApplyPolicy: 'live',
+      readActiveTarget: () => harness.coordinator.readActiveTarget() });
+    const harness = createHarness({ initialTarget, authorize,
+      readModelSelectionIntent: () => SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 42, ref: chosen }) });
+    let answeredBy: unknown = null;
+    try {
+      const requested = harness.coordinator.readArmedSelection();
+      if (!requested) throw new Error('Expected the chosen Team model to wait for the next message');
+      const result = await harness.coordinator.submit(requested, { source: 'prompt',
+        restartRuntime: { required: false, run: async () => { appliedTeam = { ...appliedTeam, resourceId, modelId }; } },
+        runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal,
+          dispatch: async () => { answeredBy = harness.coordinator.readActiveTarget().readAppliedTeamCredentialModel?.(); } }); },
+      });
+      expect(result).toMatchObject({ ok: true });
+      expect(answeredBy).toMatchObject({ resourceId, modelId });
+      expect(harness.coordinator.readArmedSelection()).toBeNull();
+    } finally { await harness.coordinator.dispose(); }
+  });
+
+  const sharedOff = { source: 'team_resource' as const, resourceId: 'off', teamId: 'team-1', expectedResourceRevision: 0,
+    deliveryMode: 'direct' as const, agentTargetKey: native('off-model').agentTargetKey, modelId: 'off-model' };
+  const sharedOn = { ...sharedOff, resourceId: 'on', modelId: 'on-model' };
+  const brokered = { deliveryMode: 'brokered' as const };
+  it.each<readonly [string, SessionModelRef, SessionModelRef]>([
+    ['a Direct Team account to another', sharedOff, sharedOn],
+    ['a brokered Team account to another', { ...sharedOff, ...brokered }, { ...sharedOn, ...brokered }],
+    ['a Team account to an own one', sharedOff, provider('pc_on', 'on-model')],
+    ['an own account to a Direct Team one', provider('pc_off', 'off-model'), sharedOn],
+    ['an own account to a brokered Team one', provider('pc_off', 'off-model'), { ...sharedOn, ...brokered }],
+  ])('delivers a refused message once and first after a change from %s', async (_name, refused, chosen) => {
+    const project = (ref: SessionModelRef): ProviderBoundModelRef => ({ agentTargetKey: ref.agentTargetKey, modelId: ref.modelId,
+      providerConnectionId: 'providerConnectionId' in ref ? ref.providerConnectionId : null });
+    let opened = refused;
+    let saved: SessionModelRef = refused;
+    const readTeam = (): TeamCredentialProviderModelSelectionV1 | null => {
+      if (!('source' in opened) || opened.source !== 'team_resource') return null;
+      const { source: _source, ...route } = opened;
+      return { kind: 'team_credential_provider_model', ...route };
+    };
+    const harness = createHarness({
+      initialTarget: { ...authorized(project(refused), 'restart_session'), readAppliedTeamCredentialModel: readTeam },
+      authorize: async next => authorized(next, 'restart_session'),
+      readModelSelectionIntent: () => 'source' in saved ? { v: 2, updatedAt: 42, ref: saved } : { v: 1, updatedAt: 42, ref: saved },
+      publishIntent: async selection => { saved = selection; return { accepted: true, updatedAt: 43 }; },
+    });
+    const { coordinator } = harness;
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
+    let receive: (message: UserMessage) => boolean | void = () => { throw new Error('The queue is not bound'); };
+    registerPermissionModeMessageQueueBinding({ agentTargetKey: refused.agentTargetKey, queue,
+      session: { sessionId: 'session-1', onUserMessage: handler => { receive = handler; }, updateMetadata: () => undefined },
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
+      inFlightSteer: { readActiveModelSelection: coordinator.readEffectiveModelSelection, readArmedModelSelection: coordinator.readArmedSelection,
+        isTurnInFlight: () => false, supportsInFlightSteer: () => false, steerText: async () => undefined, registerProviderAcceptedEffect: () => undefined } });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner' });
+    const authority = settleSessionInputRequestV1({ request: buildTrustedHostSessionInputAdmissionV1('ui').request,
+      currentSessionPermissionCeiling: 'default', inputAdmissionReceipt });
+    const arrive = (localId: string, model: SessionModelRef | null, again: boolean) => receive({ role: 'user', content: { type: 'text', text: localId },
+      localId, inputAdmissionReceipt, ...(again ? { sentAgainAfterRefusal: true } : {}),
+      meta: withSessionInputAuthorityV1(model ? withSessionMessageModelSelectionV1({}, SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 42,
+        ref: 'source' in model ? model : { ...model, source: 'account_provider_connection' } })) : {}, authority) });
+    const delivered: Array<readonly [string[] | undefined, string]> = [];
+    const run = async () => {
+      const next = await queue.waitForMessagesAndGetAsString();
+      const dispatch = async () => {
+        if (opened.modelId === 'off-model') throw new Error('The model source refused the message');
+        delivered.push([next?.message.localIds, opened.modelId]);
+      };
+      const requested = next?.mode.modelSelection ?? coordinator.readArmedSelection();
+      if (!requested) return await dispatch();
+      const result = await coordinator.submit(requested, { source: 'prompt', restartRuntime: { required: false, run: async () => { opened = requested; } },
+        runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch }); } });
+      if (!result.ok) throw new Error(`Refused: ${result.status}`);
+    };
+    try {
+      arrive('first', refused, false);
+      await expect(run()).rejects.toThrow('The model source refused the message');
+      if ('source' in chosen) saved = chosen;
+      else expect(await coordinator.submit(chosen, { source: 'command' })).toMatchObject({ ok: true, status: 'armed' });
+      arrive('first', refused, true);
+      arrive('second', null, false);
+      await run();
+      await run();
+      expect(delivered).toEqual([[['first'], 'on-model'], [['second'], 'on-model']]);
+      expect(queue.size()).toBe(0);
+    } finally { await coordinator.dispose(); }
   });
 
   it.each([false, true])('compares the startup Team metadata echo with its opened source (changed: %s)', async changed => {

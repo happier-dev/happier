@@ -774,8 +774,10 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     { name: 'the model the owner took the choice back to', resend: true, owner: true, sameRoute: true, expected: 'working' },
     { name: 'its carried model when the message only waited', resend: false, owner: true, sameRoute: true, expected: 'refused' },
     { name: 'its carried model when a collaborator wrote it', resend: true, owner: false, sameRoute: true, expected: 'refused' },
-    { name: 'its carried model when the active gateway differs', resend: true, owner: true, sameRoute: false, expected: 'refused' },
-  ])('queues a held Connected Account message on $name', ({ resend, owner, sameRoute, expected }) => {
+    { name: 'the model chosen on another gateway', resend: true, owner: true, sameRoute: false, expected: 'working' },
+    { name: "its carried model when the owner's limited token sent it", resend: true, owner: true, sameRoute: false, writer: 'limitedToken', expected: 'refused' },
+    { name: 'its carried model when an Agent wrote it', resend: true, owner: true, sameRoute: false, writer: 'agent', expected: 'refused' },
+  ])('queues a held Connected Account message on $name', ({ resend, owner, sameRoute, writer, expected }) => {
     const ref = {
       source: 'connected_account',
       purpose: { consumer: { pluginId: 'example.gateway', localId: 'gateway' }, purpose: 'inference' },
@@ -784,19 +786,24 @@ describe('registerPermissionModeMessageQueueBinding', () => {
       modelId: 'refused',
     } as const;
     const harness = createHarness({ ...ref, endpointTemplateId: sameRoute ? ref.endpointTemplateId : 'other', modelId: 'working' });
-    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+    const callerInputConstraints = writer === 'limitedToken'
+      ? { models: null, permissionModes: [...NON_BYPASSING_SESSION_PERMISSION_MODES] } : undefined;
+    const { request } = buildTrustedHostSessionInputAdmissionV1('ui');
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse(writer === 'agent' ? { v: 1, issuer: 'authenticatedMachine' } : {
       v: 1, issuer: 'authenticatedAccount', actorAccountId: owner ? 'owner' : 'editor',
       sessionRelationship: owner ? 'owner' : 'sharedEditor',
+      ...(callerInputConstraints ? { callerInputConstraints } : {}),
     });
     const meta = withSessionInputAuthorityV1(withSessionMessageModelSelectionV1({}, { v: 2, updatedAt: 42, ref }), settleSessionInputRequestV1({
-      request: buildTrustedHostSessionInputAdmissionV1('ui').request,
+      request: writer === 'agent' ? { ...request, producer: 'sessionAction',
+        sourceSession: { sourceSessionId: 'helper', sourceTurnId: 'helper-turn', via: 'action' } } : request,
       currentSessionPermissionCeiling: 'default',
       inputAdmissionReceipt,
     }));
     harness.emit({ role: 'user', content: { type: 'text', text: 'held input' }, localId: 'held',
-      meta, inputAdmissionReceipt, ...(resend ? { sentAgainAfterRefusal: true } : {}) });
+      meta, inputAdmissionReceipt, ...(callerInputConstraints ? { callerInputConstraints } : {}), ...(resend ? { sentAgainAfterRefusal: true } : {}) });
     expect(harness.queueCalls).toMatchObject([
-      { message: { localId: 'held', text: 'held input' }, mode: { modelSelection: { ...ref, modelId: expected } } },
+      { message: { localId: 'held', text: 'held input' }, mode: { modelSelection: { ...ref, modelId: expected, ...(expected === 'working' && !sameRoute ? { endpointTemplateId: 'other' } : {}) } } },
     ]);
   });
 

@@ -563,6 +563,15 @@ describe('closed startup-failure recovery copy', () => {
             expect(presentSessionStartupFailureCause(causeCode), language).toBe(cause);
         }
     });
+    it('shows the Home binding refusal on a blocked model switch', () => {
+        const reason = 'resource_changed';
+        const refused = issue({ code: formatSessionModelTransitionFailureCode('apply_failed'), source: 'agent_session_error',
+            failureCause: { phase: 'turn_start', failureReason: 'permission_denied',
+                code: 'session_team_credential_binding_rejected', providerErrorCode: reason } });
+        const presented = presentSessionRuntimeIssue(refused);
+        expect(presented.message).toContain(t('session.startFailure.teamCredentialBinding.resource_changed'));
+    });
+
     it('names an unavailable model on the failed turn and offers model selection for queued input', () => {
         const refused = issue({
             code: formatSessionModelTransitionFailureCode('apply_failed'),

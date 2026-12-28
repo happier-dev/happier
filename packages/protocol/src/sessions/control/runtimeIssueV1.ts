@@ -20,6 +20,7 @@ import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { ProviderBrokerAdmissionFailureCodeV1Schema, type ProviderBrokerAdmissionFailureCodeV1 } from '../../providers/brokerAdmissionFailureCodeV1.js';
 import { TeamCredentialBrokerApplicationFailureCodeV1Schema } from '../../providers/brokerApplicationFailureCodeV1.js';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import { TeamCredentialUsageLimitDenialV1Schema } from '../../teams/credentials/usageV1.js';
 import { ConnectedServicesDefaultUnavailableDetailsV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
 import { LocalServiceEstablishmentFailureV1Schema } from '../../local/services/launcher/establishmentFailureV1.js';
@@ -637,6 +638,14 @@ export function readSessionRuntimeFailureCause(
     }
   }
   if (parsed.success) return parsed.data;
+  if (phase && rawCode === 'session_team_credential_binding_rejected') {
+    const refusal = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
+      code: rawCode, reason: readDataField(error, 'reason'),
+    });
+    if (refusal.success) return {
+      code: refusal.data.code, phase, failureReason: 'permission_denied', providerErrorCode: refusal.data.reason, retryable: false,
+    };
+  }
   const privacyFailure = phase && readDataField(error, 'code') === 'metadata_privacy_upgrade_required'
     ? { code: 'metadata_privacy_upgrade_required', phase, failureReason: 'session_configuration_invalid', retryable: false } as const
     : undefined;

@@ -21,6 +21,41 @@ describe('outgoing user message projection', () => {
         expect(raw.meta).not.toHaveProperty('model');
     });
 
+    it('lets a waiting own-computer message inherit a new Direct Team model unless it picked its own', async () => {
+        const { buildOutgoingUserTextRecord } = await import('./outgoingUserMessage');
+        const oldModel = { v: 2, updatedAt: 12, ref: { source: 'team_resource', teamId: 'team',
+            resourceId: 'first', expectedResourceRevision: 2, deliveryMode: 'direct',
+            agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'first-model' } };
+        const send = (metaOverrides?: Record<string, unknown>) => buildOutgoingUserTextRecord({
+            text: 'waiting message', agentId: 'codex', permissionMode: 'default', settings: {},
+            session: { metadataLayoutVersion: 1, metadata: { v: 1, agentPresentation: { agentId: 'codex' } },
+                accessLevel: null, ownerMetadataView: null, composerOptionsInput: { modelSelectionIntentV2: oldModel } },
+            metaOverrides,
+        }).meta;
+        expect(send()).not.toHaveProperty('modelSelectionV1');
+        expect(send()).not.toHaveProperty('model');
+        expect(send({ modelSelectionV1: oldModel })).toMatchObject({ modelSelectionV1: oldModel });
+    });
+
+    it('names a newly chosen Direct Team model while the running Agent still has another one', async () => {
+        const { buildOutgoingUserTextRecord } = await import('./outgoingUserMessage');
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const team = (resourceId: string) => ({ teamId: 'team', resourceId, expectedResourceRevision: 0,
+            deliveryMode: 'direct', agentTargetKey, modelId: 'shared-model' });
+        const send = (chosen: string, active: boolean) => {
+            const modelSelectionIntentV2 = { v: 2, updatedAt: 12, ref: { source: 'team_resource', ...team(chosen) } };
+            const ownerMetadataView = { path: '/workspace', host: 'test', modelSelectionIntentV2, sessionModelsV1: { v: 1, agentId: 'codex',
+                updatedAt: 11, currentModelId: 'shared-model', availableModels: [], activeSelectionV1: { v: 2, source: 'runtime_readback',
+                    selection: { agentTargetKey, providerConnectionId: null, modelId: 'shared-model' }, runner: { pid: 42, processStartTimeMs: 10 },
+                    teamCredentialModel: { kind: 'team_credential_provider_model', ...team('running') } } } };
+            return buildOutgoingUserTextRecord({ text: 'hello', agentId: 'codex', permissionMode: 'default', settings: {},
+                session: { active, accessLevel: null, metadataLayoutVersion: 1, metadata: { v: 1, agentPresentation: { agentId: 'codex' } }, ownerMetadataView } }).meta;
+        };
+        expect(send('chosen', true)).toMatchObject({ modelSelectionV1: { ref: { resourceId: 'chosen' } } });
+        expect(send('running', true)).not.toHaveProperty('modelSelectionV1');
+        expect(send('chosen', false)).not.toHaveProperty('modelSelectionV1');
+    });
+
     it.each(['codex', 'claude', 'opencode'])('sends Use CLI settings without a per-message override for %s', async agentId => {
         const { buildOutgoingUserTextRecord } = await import('./outgoingUserMessage');
         const selection = { agentTargetKey: `agent:happier.agent.${agentId}/${agentId}`, providerConnectionId: null, modelId: 'default' };

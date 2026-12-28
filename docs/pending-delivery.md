@@ -1351,7 +1351,8 @@ Resuming the Session alone does none of these things.
 A person who sends a refused message again wants it in the mode the Session has now, also when the message
 named its own. Home notes that beside the row's requested action (`wasRefusedInputSentAgain`) and hands the
 computer `sentAgainAfterRefusal` with the claimed message; the sealed text and files don't change. The computer
-reads the mode in `readModeForRefusedInputSentAgain`. The message stays its writer's: a guest's runs in no more
+reads the mode in `readModeForRefusedInputSentAgain`. The owner's own message also takes the model the Session has now, whichever
+account that model comes from (`bindModeQueue.ts`). The message stays its writer's: a guest's runs in no more
 than the guest may use, whoever presses. Re-queue under "Not sent" does the same when a refusal put the message
 there (`isRefusedPendingInput`). A message that only waited, or was put away for another reason, keeps its mode,
 and so does one an Agent, a Workflow or a plugin wrote, or one that an Agent, a limited token or a computer
