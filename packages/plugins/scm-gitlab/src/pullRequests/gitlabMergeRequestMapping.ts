@@ -28,9 +28,13 @@ function sameNameWithOwner(left: string, right: string): boolean {
   return left.trim().toLowerCase() === right.trim().toLowerCase();
 }
 
-function mapGitlabMergeRequestState(value: unknown): ScmPullRequestState {
-  const state = readString(value)?.toLowerCase();
-  if (state === 'opened' || state === 'open') return 'open';
+export function readGitlabMergeRequestDraft(raw: Readonly<Record<string, unknown>>): boolean {
+  return typeof raw.draft === 'boolean' ? raw.draft : raw.work_in_progress === true;
+}
+
+function mapGitlabMergeRequestState(raw: Readonly<Record<string, unknown>>): ScmPullRequestState {
+  const state = readString(raw.state)?.toLowerCase();
+  if (state === 'opened' || state === 'open') return readGitlabMergeRequestDraft(raw) ? 'draft' : 'open';
   if (state === 'closed') return 'closed';
   if (state === 'merged') return 'merged';
   return 'unknown';
@@ -59,7 +63,7 @@ export function mapGitlabMergeRequest(
   const diffRefs = isRecord(raw.diff_refs) ? raw.diff_refs : null;
   const baseSha = diffRefs ? readString(diffRefs.base_sha) : null;
   const headSha = diffRefs ? readString(diffRefs.head_sha) : null;
-  const state = mapGitlabMergeRequestState(raw.state);
+  const state = mapGitlabMergeRequestState(raw);
   const mergeCommitSha = state === 'merged'
     ? readString(raw.merge_commit_sha) ?? readString(raw.squash_commit_sha)
     : null;

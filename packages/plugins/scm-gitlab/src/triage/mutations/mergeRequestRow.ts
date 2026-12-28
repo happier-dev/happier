@@ -13,6 +13,7 @@
  * from one confirming read.
  */
 
+import { readGitlabMergeRequestDraft } from '../../pullRequests/gitlabMergeRequestMapping.js';
 import { readGitlabMergeRequestHeadSha } from '../mapping/mergeRequestHead.js';
 import type { GitlabMergeRequestStateRowV1 } from './contracts.js';
 import type { GitlabMutationSubjectV1 } from './preflight.js';
@@ -59,7 +60,7 @@ export function decodeGitlabMergeRequestStateRow(body: unknown): GitlabMergeRequ
       projectId,
       iid: String(iid),
       state,
-      draft: record.draft === true,
+      draft: readGitlabMergeRequestDraft(record),
       ...(headSha === null ? {} : { headSha }),
       ...(revision === null ? {} : { revision }),
       ...(mergedAtMs === null ? {} : { mergedAtMs }),

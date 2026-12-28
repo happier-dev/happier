@@ -43,7 +43,7 @@ export function createGitlabRestAdapter(): HostingProviderPullRequestsCapability
         for (const value of response.body) {
           const row = mapGitlabMergeRequest(input.provider, value);
           if (!row) throw new GitlabPullRequestError('GitLab returned an unreadable merge request row.', SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, true);
-          rows.push(row);
+          if (input.state !== 'draft' || row.state === 'draft') rows.push(row);
         }
         const next = selectGitlabNextPageUrl(response.headers, auth.origin.origin);
         if (next.kind === 'end') return rows;

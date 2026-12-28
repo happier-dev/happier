@@ -11,6 +11,7 @@
  * large.
  */
 
+import { readGitlabMergeRequestDraft } from '../../pullRequests/gitlabMergeRequestMapping.js';
 import type { TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
 
 import { buildGitlabEntryIdentity } from '../identity.js';
@@ -94,7 +95,7 @@ export function projectGitlabMergeRequestState(
   row: Readonly<Record<string, unknown>>,
 ): GitlabStateProjection {
   const state = readString(row.state);
-  const draft = row.draft === true;
+  const draft = readGitlabMergeRequestDraft(row);
   if (state === 'opened') {
     return { presentation: 'active', nativeLabel: draft ? 'Draft' : 'Open' };
   }
@@ -303,7 +304,7 @@ export function decodeGitlabRow(input: GitlabRowDecodeInput): GitlabRowDecodeRes
         branches: isMergeRequest
           ? { source: readString(row.source_branch), target: readString(row.target_branch) }
           : null,
-        draft: isMergeRequest ? row.draft === true : null,
+        draft: isMergeRequest ? readGitlabMergeRequestDraft(row) : null,
         commentCount,
       },
       viewer: { involvement },
