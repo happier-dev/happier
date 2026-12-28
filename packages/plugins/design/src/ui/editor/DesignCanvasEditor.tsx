@@ -67,6 +67,7 @@ import { DESIGN_FILL_GRADIENT_PROPERTIES, DESIGN_GRADIENT_PROPERTIES, designMask
   DESIGN_GRADIENT_VECTOR_ATTRIBUTE, parseDesignGradient, placeAuthoredDesignGradient, type DesignGradientTarget } from '../../render/designGradients.js';
 import {
   bindWorldTransform,
+  clampDesignZoom,
   createDesignCanvasStore,
   designZoomText,
   DESIGN_ZOOM_STEP,
@@ -611,6 +612,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const pageId = work.nodes[chosenPageId] ? chosenPageId : (work.roots[0] ?? '');
   const pageForFrame = useCallback((frameId: string) => work.roots.find(page => frameIdsUnder(work, page).includes(frameId)), [work]);
   const canvasCommands = useRef<CanvasCommands>(NO_COMMANDS);
+  const fittedCanvas = useRef<FittedCanvasView | null>(null);
   // Frame and Text presses: assigned once `select` exists below, read when a press arrives.
   const createFrame = useRef<() => void>(() => undefined);
   const addText = useRef<(hit: CanvasPress['hit']) => void>(() => undefined);
@@ -1959,6 +1961,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           stylesOf={stylesOf}
           paintRequestRef={canvasPaintRef}
           commandsRef={canvasCommands}
+          fitted={fittedCanvas}
           frameMenu={false}
           onFrameMenu={setFrameMenu}
           onSelect={select}
@@ -2291,6 +2294,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           stylesOf={stylesOf}
           paintRequestRef={canvasPaintRef}
           commandsRef={canvasCommands}
+          fitted={fittedCanvas}
           frameMenu={frameMenu}
           onFrameMenu={setFrameMenu}
           onSelect={select}
@@ -2735,6 +2739,15 @@ function ModeSwitch({
 const placementUnder = (placements: readonly DesignFramePlacement[], x: number, y: number) => placements.find(placement =>
   x >= placement.x && x <= placement.x + placement.viewport.width && y >= placement.y && y <= placement.y + placement.viewport.height);
 
+type CanvasFit = 'page' | 'phone' | 'play' | 'strip';
+type FittedCanvasView = Readonly<{
+  pageKey: string;
+  fit: CanvasFit;
+  width: number;
+  height: number;
+  camera: ReturnType<DesignCanvasStore['camera']>;
+}>;
+
 type CanvasProps = {
   store: DesignCanvasStore;
   work: DesignWorkV1;
@@ -2760,6 +2773,7 @@ type CanvasProps = {
   onDropFiles?: ((files: readonly File[], hit: CanvasPress['hit']) => void) | undefined;
   /** Set to the canvas's own commands while it runs (keyboard zoom, Fit, a Text press's inline edit). */
   commandsRef: React.MutableRefObject<CanvasCommands>;
+  fitted: React.MutableRefObject<FittedCanvasView | null>;
   comments: readonly DesignCommentThread[];
   openThreadId: string | null;
   feedbackAnchor: DesignFeedbackAnchor | null;
@@ -2777,7 +2791,7 @@ type CanvasProps = {
    * frame alone, centred at its own size, with no canvas grid or frame label.
    */
   /** strip: the frames in a row at one scale above a phone sheet that changes them, the newest in view. */
-  fit: 'page' | 'phone' | 'play' | 'strip';
+  fit: CanvasFit;
   /** The tools offered (all when null). */
   tools: ReadonlySet<DesignCanvasTool> | null;
   /** Nothing on the canvas changes the work: no handles, no inline text editing. */
@@ -3578,7 +3592,7 @@ function Canvas(props: CanvasProps) {
    * pinned, ⌘. focus, the window resized) fits again. One pan or zoom ends that.
    */
   const pageKey = placements.map((placement) => placement.key).join('|');
-  const fitted = useRef<Readonly<{ pageKey: string; fit: typeof props.fit; width: number; height: number; camera: ReturnType<typeof store.camera> }> | null>(null);
+  const fitted = props.fitted;
   const fit = () => {
     const box = viewportRef.current?.getBoundingClientRect();
     if (!box || box.width === 0 || box.height === 0 || placements.length === 0) return;
@@ -3596,7 +3610,7 @@ function Canvas(props: CanvasProps) {
       store.setCamera({ x: added ? Math.min(start, box.width - 20 - (added.x + added.viewport.width) * zoom) : start, y: top, zoom });
     } else if (phoneFrame) {
       // The phone shows one phone-width frame, its neighbours peeking at the edges.
-      const phoneZoom = Math.min(1, (box.width - 150) / phoneFrame.viewport.width);
+      const phoneZoom = clampDesignZoom(Math.min(1, (box.width - 150) / phoneFrame.viewport.width));
       store.setCamera({ x: (box.width - phoneFrame.viewport.width * phoneZoom) / 2 - phoneFrame.x * phoneZoom, y: 130, zoom: phoneZoom });
     } else {
       store.setCamera(designFitCamera({ box, insets: clearInsets, frames: placements }));
@@ -3611,7 +3625,10 @@ function Canvas(props: CanvasProps) {
     return last !== undefined && last.x === camera.x && last.y === camera.y && last.zoom === camera.zoom;
   };
   useLayoutEffect(() => {
-    if (fitted.current?.pageKey !== pageKey || (fitted.current.fit === 'strip') !== (props.fit === 'strip')) fit();
+    const last = fitted.current;
+    if (last?.pageKey !== pageKey
+        || (last.fit === 'strip') !== (props.fit === 'strip')
+        || (last.fit !== props.fit && untouched())) fit();
   }, [pageKey, store, props.fit]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Chrome opening over the canvas (a drawer, a panel, a phone sheet) or a new selection under it: fit again while the
@@ -3636,7 +3653,8 @@ function Canvas(props: CanvasProps) {
   resizeFit.current = ({ width, height }) => {
     const last = fitted.current;
     if (last?.pageKey !== pageKey
-        || (props.fit !== 'phone' && (width !== last.width || height !== last.height) && untouched())) fit();
+        || ((last.fit !== props.fit || width !== last.width || (props.fit !== 'phone' && height !== last.height))
+          && untouched())) fit();
   };
   useEffect(() => {
     const viewport = viewportRef.current;

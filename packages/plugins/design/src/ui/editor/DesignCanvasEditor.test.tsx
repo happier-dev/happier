@@ -57,16 +57,18 @@ async function mount(
   const onEdit = vi.fn();
   const commits = vi.fn();
   const root = createRoot(container);
-  await act(async () => {
+  const render = (overrides: Partial<DesignCanvasEditorProps> = {}) => act(async () => {
     root.render(
       <Profiler id="Design canvas" onRender={commits}><DesignCanvasEditor
         title="Pricing hero"
         onEdit={onEdit}
         readCode={async () => ''}
         {...props}
+        {...overrides}
       /></Profiler>,
     );
   });
+  await render();
   const button = (name: string) =>
     [...container.querySelectorAll('button')].find((candidate) =>
       (
@@ -80,6 +82,7 @@ async function mount(
     root,
     onEdit,
     commits,
+    render,
     button,
     unmount: () => act(async () => root.unmount()),
   };
@@ -137,6 +140,64 @@ describe('DesignCanvasEditor', () => {
     } finally {
       await editor.unmount();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('refits an untouched phone canvas after its width settles and preserves manual zoom', async () => {
+    let resize: ResizeObserverCallback | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { resize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 62, 844));
+    const work = createPricingWork();
+    const editor = await mount({ work, chrome: 'touch' });
+    try {
+      const canvas = editor.container.querySelector<HTMLElement>('.dce-canvas')!;
+      const world = editor.container.querySelector<HTMLElement>('.dce-world')!;
+      const reportSize = async (width: number, height: number) => {
+        const rect = new DOMRect(0, 0, width, height);
+        bounds.mockReturnValue(rect);
+        await act(async () => resize?.([{ contentRect: rect } as ResizeObserverEntry], {} as ResizeObserver));
+      };
+      await reportSize(390, 844);
+      const fitted = world.style.transform;
+      const [, x, scale] = /translate3d\((-?[\d.]+)px, [^)]+\) scale\(([\d.]+)\)/u.exec(fitted)!;
+      const mobile = designFramePlacements(work, work.roots[0]!).find(({ viewport }) => viewport.width === 390)!;
+      expect(mobile.viewport.width * Number(scale)).toBeCloseTo(240);
+      expect(Number(x) + mobile.x * Number(scale)).toBeCloseTo(75);
+      await reportSize(390, 470);
+      expect(world.style.transform).toBe(fitted);
+      await act(async () => canvas.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: -120, cancelable: true })));
+      const zoomed = world.style.transform;
+      expect(zoomed).not.toBe(fitted);
+      await reportSize(420, 844);
+      expect(world.style.transform).toBe(zoomed);
+    } finally {
+      await editor.unmount();
+      bounds.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves a manually moved canvas when the window switches to phone chrome', async () => {
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 580, 840));
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio' });
+    try {
+      const worldTransform = () => editor.container.querySelector<HTMLElement>('.dce-world')!.style.transform;
+      const fitted = worldTransform();
+      const canvas = editor.container.querySelector<HTMLElement>('.dce-canvas')!;
+      await act(async () => canvas.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: -120, cancelable: true })));
+      const zoomed = worldTransform();
+      expect(zoomed).not.toBe(fitted);
+
+      bounds.mockReturnValue(new DOMRect(0, 0, 390, 844));
+      await editor.render({ chrome: 'touch' });
+      expect(worldTransform()).toBe(zoomed);
+    } finally {
+      await editor.unmount();
+      bounds.mockRestore();
     }
   });
 
