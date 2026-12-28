@@ -309,7 +309,7 @@ describe('WorkflowResultFieldsEditor', () => {
     ).toMatchObject({ path: ['passed'] });
   });
 
-  const pictureInput = { kind: 'result' as const, producer: { blockId: 'picture', scope: { kind: 'current' as const } }, path: [], optional: true };
+  const pictureInput: WorkflowAuthoredResultReference = { kind: 'result', producer: { blockId: 'picture', scope: { kind: 'current' } }, path: [], optional: true };
   it.each([{ imageInputs: undefined }, { imageInputs: [] }, { imageInputs: [pictureInput] }])('selects exact authored field names for image inputs $imageInputs', async ({ imageInputs }) => {
     const prefix = imageInputs?.length ? ['value'] : [];
     const result = buildWorkflowResultFieldsContract([

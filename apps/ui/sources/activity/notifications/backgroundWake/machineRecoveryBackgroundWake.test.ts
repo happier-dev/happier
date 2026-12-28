@@ -19,7 +19,7 @@ it('dismisses only a recovered machine notice belonging to the prepared Account 
     const dismissNotificationAsync = vi.fn(async () => {});
     const alert = { type: 'machine_alert', v: 1, serverId: 'srv_recovery', accountId: 'owner', machineId: 'machine', phase: 'recovered', previewBehavior: 'status_only' };
     const notice = (identifier: string, data: Record<string, unknown>): Notification => ({ date: 1, request: { identifier, trigger: null,
-        content: { title: null, subtitle: null, body: null, data, sound: null, categoryIdentifier: null } } });
+        content: { title: null, subtitle: null, body: null, data, sound: null, categoryIdentifier: null, launchImageName: null, badge: null, attachments: [], threadIdentifier: null } } });
     const getPresentedNotificationsAsync = vi.fn(async () => [
         notice('os-actual-id', { ...alert, phase: 'offline' }),
         notice('os-return-notice', alert),

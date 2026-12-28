@@ -40,7 +40,7 @@ describe('Provider authoring addressed Account custody', () => {
         const screen = await renderScreen(<NavigationBoundary><ProviderConnectionAuthoringScreen /></NavigationBoundary>);
         const name = () => screen.findAllByTestId('settings-provider-authoring-name')
             .find(node => typeof node.props.onChangeText === 'function')!;
-        const selection = () => screen.findByType(MachineAdministrationContextBar).props.selection;
+        const selection = (): React.ComponentProps<typeof MachineAdministrationContextBar>['selection'] => screen.findByType(MachineAdministrationContextBar).props.selection;
         await waitForHomeGovernance(() => expect(name()).toBeDefined());
         await React.act(async () => { name().props.onChangeText('Active Home draft'); });
 

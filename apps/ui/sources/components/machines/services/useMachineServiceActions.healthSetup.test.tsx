@@ -177,7 +177,7 @@ it.each([
         return null;
     }
     const screen = await renderScreen(<AppShellPluginUiProjectionProvider><ModalProvider><WatchedService /></ModalProvider></AppShellPluginUiProjectionProvider>);
-    if ('refusal' in scenario) {
+    if (scenario.refusal !== undefined) {
         expect(actions).toMatchObject({ addCheck: null, addCheckRefusal: t(scenario.refusal) });
         expect(screen.findByTestId('health-check-setup')).toBeNull();
         return;

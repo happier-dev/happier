@@ -363,7 +363,7 @@ function answerDefinition(definition: AutomationDefinitionListItem) {
     const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
         mode: 'plain',
         binding: { v: 1, automationId: definition.id, triggerId: trigger.id, triggerRevision: trigger.revision,
-            triggerKind: trigger.kind, eventRef: trigger.eventRef, sourceSelectorId: trigger.sourceSelectorId },
+            triggerKind: trigger.kind, eventRef: trigger.eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },
         definition: { v: 1, sourceInstanceId: 'repository:42', sourceConfig: { repositoryId: '42' },
             displayLabel: 'acme/widgets', filter: null, maximumObservationAgeMs: null },
     }));

@@ -63,7 +63,7 @@ const { ContextMemorySection } = await import('@/components/settings/prompts/con
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 let administration: Awaited<ReturnType<typeof createMachineAdministrationFixture>>;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
-let focusedConnection: typeof connection = null;
+let focusedConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let webLocks: ReturnType<typeof installWebLockManagerMock>;
 let caseSignal: AbortSignal;
 const baseline = storage.getState();

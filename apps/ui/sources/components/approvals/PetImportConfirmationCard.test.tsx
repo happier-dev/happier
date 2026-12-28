@@ -59,7 +59,7 @@ afterEach(async () => { restorePopoverGlobals?.(); await standardCleanup(); });
 
 describe('the Session pet card after Keep (R12 §16: the Store listing\'s outcome)', () => {
   it('shows the requested sheet with its own atlas only after the preview read succeeds', async () => {
-    const served = await serveActionHomes({ homes: [{ key: 'preview', serverUrl: 'https://pet-preview.test', accountId: 'owner' }] });
+    const served = await serveActionHomes({ homes: [{ key: 'preview', serverUrl: 'https://pet-preview.test', accountId: 'owner' }], route: () => undefined });
     const waiting = createDeferred<unknown>();
     readPreview.mockReturnValueOnce(waiting.promise);
     const original = confirmation(null);

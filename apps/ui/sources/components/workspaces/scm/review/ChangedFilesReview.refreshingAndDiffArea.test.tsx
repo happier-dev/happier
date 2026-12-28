@@ -1107,7 +1107,7 @@ describe('ChangedFilesReview', () => {
                 initialCollapsedPaths: [fileC.fullPath],
                 focusPath: fileC.fullPath,
             });
-            await act(async () => vi.advanceTimersByTimeAsync(220));
+            await act(async () => { await vi.advanceTimersByTimeAsync(220); });
             expect(flashListScrollToIndexSpy).toHaveBeenCalledWith(expect.objectContaining({ index: 2 }));
             expect(flashListScrollableNode.scrollTop).toBe(1500);
         } finally {

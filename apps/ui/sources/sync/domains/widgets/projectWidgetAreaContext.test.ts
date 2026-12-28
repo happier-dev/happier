@@ -56,7 +56,7 @@ it('publishes only the accepted checkout current branch and retracts it for deta
 it('reconciles relevant equal admitted refreshes before publication without admitting refs again', () => {
     const ref = WorkspaceRefV1Schema.parse({ id: 'checkout', projectKey: 'project', serverId: 'home', machineId: 'machine', rootPath: '/repo', createdAtMs: 1,
         source: { sourceId: 'source', revision: 1 }, repositoryIdentity: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' } });
-    const source: ProjectSourceV1 = { id: 'source', revision: 1, name: 'Repo', audience: [], createdByAccountId: 'owner', repository: {
+    const source: ProjectSourceV1 = { id: 'source', revision: 1, name: 'Repo', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner', repository: {
         provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'owner/repo' }, protocol: 'https' } };
     let current = true;
     const authority = { isCurrent: () => current };
@@ -138,7 +138,7 @@ it('does not publish hosting-provider display metadata as a Project context chan
 it('withholds a foreign or mismatched checkout Source and preserves unaffected leaves when Source metadata changes', () => {
     const ref = { id: 'checkout', projectKey: 'project', serverId: 'home', machineId: 'machine', rootPath: '/repo', createdAtMs: 1,
         source: { sourceId: 'source', revision: 1 } };
-    const source: ProjectSourceV1 = { id: 'source', revision: 1, name: 'Repo', audience: [], createdByAccountId: 'owner', repository: {
+    const source: ProjectSourceV1 = { id: 'source', revision: 1, name: 'Repo', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner', repository: {
         provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' }, repository: { nameWithOwner: 'owner/repo' }, protocol: 'https' } };
     const first = readProjectWidgetAreaContextV1({ serverId: 'home', projectRef: ref, activeCheckout: ref, source: { serverId: 'home', source } });
     const next = readProjectWidgetAreaContextV1({ serverId: 'home', projectRef: ref, activeCheckout: ref,

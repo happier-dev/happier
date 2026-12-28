@@ -23,7 +23,7 @@ vi.mock('@/hooks/ui/useKeyboardHeight', async () => import('@/hooks/ui/useKeyboa
 
 vi.mock('react-native-keyboard-controller', () => {
     const nativeView = (name: string) => React.forwardRef<unknown, React.PropsWithChildren<Record<string, unknown>>>(
-        (props, _ref) => React.createElement(name, props, props.children),
+        (props, _ref) => React.createElement(name, props),
     );
     return {
         KeyboardAvoidingView: nativeView('KeyboardAvoidingView'),

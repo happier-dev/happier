@@ -4,6 +4,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { ImageMarksDocumentV1 } from '@happier-dev/protocol';
 
 import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popoverTestHelpers';
@@ -175,7 +176,7 @@ describe('BrowserAnnotator', () => {
         it.each([{ ok: true }, { ok: false }])('pauses marks and comment until Attach settles ($ok)', async (result) => {
             let latest = marked;
             const changes: ImageMarksDocumentV1[] = [];
-            const pending = Promise.withResolvers<Readonly<{ ok: boolean }>>();
+            const pending = createDeferred<Readonly<{ ok: boolean }>>();
             const onAttach = vi.fn(() => pending.promise);
             const session: BrowserAnnotatorSession = {
                 source, draftId: 'test-draft', document: marked, comment: 'Check the total', pageLabel: 'Checkout',
@@ -232,8 +233,8 @@ describe('BrowserAnnotator', () => {
         });
 
         it('keeps overlapping attachments busy only in their own views', async () => {
-            const firstUpload = Promise.withResolvers<Readonly<{ ok: boolean }>>();
-            const secondUpload = Promise.withResolvers<Readonly<{ ok: boolean }>>();
+            const firstUpload = createDeferred<Readonly<{ ok: boolean }>>();
+            const secondUpload = createDeferred<Readonly<{ ok: boolean }>>();
             const first: BrowserAnnotatorSession = {
                 source: { ...source, uri: A }, draftId: 'draft-view-a', document: marked, comment: 'First view', pageLabel: 'Checkout',
                 onCancel: () => {}, onAttach: () => firstUpload.promise,

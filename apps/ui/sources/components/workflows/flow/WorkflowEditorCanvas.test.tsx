@@ -128,7 +128,9 @@ describe('workflow canvas authoring', () => {
   it('opens a phone card immediately even when the pointer reports a click count', async () => {
     const canvas = await renderTouchCanvas();
     const flow = canvas.screen.root.findByType(WorkflowFlowView);
-    await act(async () => flow.props.onSelectNode('fetch', 1));
+    const { onSelectNode } = flow.props;
+    if (!onSelectNode) throw new Error('Expected the workflow node selection handler');
+    await act(async () => onSelectNode('fetch', 1));
     expect(canvas.onEditStep).toHaveBeenCalledExactlyOnceWith({ kind: 'prompt', blockId: 'fetch' });
     expect(canvas.changes).toHaveLength(0);
     expect(canvas.screen.findByTestId('canvas-grip-fetch')).toBeNull();

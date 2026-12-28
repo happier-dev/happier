@@ -3,7 +3,7 @@ import { Pressable } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { UpdatesSummary } from '@/updates/items/buildUpdatesSummary';
@@ -256,7 +256,7 @@ describe('UpdatesPopoverButton', () => {
         const machineRow = `updates.machine.machine:${machineId}`;
         const start = group ? `${machineRow}.action` : 'updates.updateAll';
         const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'account-a' };
-        const firstUpdate = Promise.withResolvers<void>();
+        const firstUpdate = createDeferred<void>();
         rpc.machineRpc.mockClear();
         rpc.upgrade.mockClear();
         rpc.detect.mockClear();

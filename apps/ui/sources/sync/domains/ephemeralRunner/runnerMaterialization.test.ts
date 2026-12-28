@@ -167,7 +167,7 @@ function claimedFixture(
         activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey,
     });
     return { activationKey, installationKey, binding, claim, projection: {
-        ...binding, draftId: 'draft-a', state: 'claimed' as const, closeReason: null,
+        ...binding, draftId: 'draft-a', state: 'claimed' as const, closeReason: null, progressPhase: null,
         claim, endpointFacts: { status: 'available' as const, facts }, review: null, consent: null, readiness: null, materialization: null,
     } };
 }
