@@ -502,7 +502,8 @@ export async function upsertAccountDirectoryLink(params: Readonly<{
         relink: body.relink,
     })).catch((error: unknown) => {
         if (isPrismaUniqueConstraintError(error)) {
-            throw new AccountDirectoryError("directory_link_conflict", "Issuer identity is already linked");
+            // A conflict makes the App offer to link again, which cannot work for somebody else's identity.
+            throw new AccountDirectoryError("invalid_request", "Issuer identity is already linked");
         }
         throw error;
     });

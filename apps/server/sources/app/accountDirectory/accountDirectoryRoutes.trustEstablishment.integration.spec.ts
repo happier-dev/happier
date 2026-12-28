@@ -185,7 +185,7 @@ describe("Account Directory Home trust route admission (integration)", () => {
             expect(AccountDirectoryLinkPutResponseV1Schema.parse(linked.json())).toEqual(payload);
 
             const otherLink = await app.inject({ method: "PUT", url, headers: other.headers, payload });
-            expect(otherLink.statusCode).toBe(issuer === "local issuer" ? 400 : 409);
+            expect(otherLink.statusCode).toBe(400);
             expect(AccountDirectoryRouteErrorResponseV1Schema.parse(otherLink.json())).toEqual({
                 error: "invalid_request",
             });
