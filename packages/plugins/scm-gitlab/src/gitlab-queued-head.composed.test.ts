@@ -33,14 +33,25 @@ const file = (path: string) => ({ old_path: path, new_path: path, new_file: fals
   collapsed: false, too_large: false, diff: '@@ -1 +1 @@\n-old\n+new\n' });
 
 /** GitLab after the push that followed the queued one: only its version list still knows the queued head. */
-function gitlabAfterNewerPush(versions: readonly Readonly<{ id: number }>[] = [newerVersion, queuedVersion]) {
+const secondVersionPage = `https://forge.example${item}/versions?per_page=100&page=2`;
+
+function gitlabAfterNewerPush(
+  versions: readonly Readonly<{ id: number }>[] = [newerVersion, queuedVersion],
+  continuation?: 'match' | 'exhausted' | 'failed',
+) {
   return createStubGitlabTransport({ origin: baseUrl, respond: ({ url }) => {
     const path = new URL(url).pathname;
     if (path === item) return { status: 200, body: { id: 123, iid: 4, project_id: 77, source_project_id: 77,
       title: 'Update widgets', state: 'opened', source_branch: 'feature', target_branch: 'main',
       references: { full: 'acme/widgets!4' }, web_url: `${baseUrl}/acme/widgets/-/merge_requests/4`, sha: newerHead, changes_count: '1',
       diff_refs: { base_sha: newerBase, start_sha: targetTip, head_sha: newerHead } } };
-    if (path === `${item}/versions`) return { status: 200, body: versions };
+    if (path === `${item}/versions`) {
+      if (url === secondVersionPage) return continuation === 'failed'
+        ? { status: 503, body: { message: 'Unavailable' } }
+        : { status: 200, body: continuation === 'match' ? [queuedVersion] : [] };
+      return { status: 200, body: versions,
+        ...(continuation === undefined ? {} : { headers: { link: `<${secondVersionPage}>; rel="next"` } }) };
+    }
     if (path === `${item}/versions/23`) return { status: 200, body: { ...queuedVersion, diffs: [file('queued.ts')] } };
     if (path === `${item}/diffs`) return { status: 200, body: [file('newer.ts')] };
     if (path === '/gitlab/api/v4/projects/77') return { status: 200, body: { ...project, http_url_to_repo: `${baseUrl}/acme/widgets.git` } };
@@ -110,6 +121,38 @@ describe('GitLab Review queued before a newer push', () => {
       readPage: createPullRequestComparisonPageReader(async (_action, input) =>
         GitlabChangesResultV1Schema.parse(await listGitlabChanges(input, transport.context))) });
     expect(captured).toMatchObject({ state: 'complete', before: queuedBase, after: queuedHead, files: [{ path: 'queued.ts' }] });
+  });
+
+  it.each(['match', 'exhausted', 'failed'] as const)('settles a retained revision when the next version page is %s', async continuation => {
+    const initial = gitlabAfterNewerPush();
+    const { target } = await deliver(initial);
+    if (target?.occurrenceNativeRevision === undefined) throw new Error('The queued version was not kept');
+    const observed = { baseSha: queuedBase, headSha: queuedHead, nativeRevision: target.occurrenceNativeRevision };
+    const baseline = await prepareQueued(observed, initial, target);
+    if (baseline.result.kind !== 'prepared' || baseline.result.comparisonSource?.kind !== 'pullRequest') throw new Error('Missing comparison source');
+    const action = baseline.result.comparisonSource.locator.sourceAction;
+    if (action === undefined) throw new Error('Missing comparison read');
+
+    const paged = gitlabAfterNewerPush([newerVersion], continuation);
+    const prepared = await prepareQueued(observed, paged, target);
+    const comparison = GitlabChangesResultV1Schema.parse(await listGitlabChanges(action.input, paged.context));
+
+    if (continuation === 'match') {
+      expect.soft(prepared.result.kind).toBe('prepared');
+      expect.soft(prepared.tips).toEqual([expect.objectContaining({ sourceHeadSha: queuedHead, fetchRef: queuedHead })]);
+      expect.soft(comparison).toMatchObject({ kind: 'changedFiles', comparison: { baseOid: queuedBase, headOid: queuedHead } });
+    } else {
+      expect.soft(prepared.tips).toEqual([]);
+      expect.soft(prepared.result).toMatchObject(continuation === 'exhausted'
+        ? { kind: 'refused', reason: 'observedHeadMoved' }
+        : { kind: 'unavailable', reason: 'account', failure: { code: 'server-error' } });
+      expect.soft(comparison).toMatchObject({ kind: 'unavailable', failure: {
+        code: continuation === 'exhausted' ? 'gitlab-comparison-version-unavailable' : 'server-error',
+      } });
+      expect.soft(paged.requests.some(request => new URL(request.url).pathname.endsWith('/versions/23')
+        || new URL(request.url).pathname.endsWith('/diffs'))).toBe(false);
+    }
+    expect(paged.requests.filter(request => request.url === secondVersionPage)).toHaveLength(2);
   });
 
   it('refuses a pinned commit pair the merge request never had', async () => {

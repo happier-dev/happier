@@ -22,7 +22,7 @@ import { admitForgeRequestUrl, executeTriageReviewWorkspaceActionV1, projectTria
 
 import { admitGitlabItemInvocation } from './admission.js';
 import { buildGitlabComparisonSource } from './detail/comparison.js';
-import { listGitlabDiffVersions } from './detail/diffVersions.js';
+import { findPinnedGitlabDiffVersion } from './detail/diffVersions.js';
 import type { GitlabDetailReadDependenciesV1 } from './detail/reads.js';
 import { buildGitlabItemUrl, buildGitlabProjectUrl } from './detail/routes.js';
 import { requestGitlabJson } from './http/gitlabClient.js';
@@ -247,10 +247,10 @@ async function authorizeGitlabReviewWorkspace(
   const pinned = input.observed.pinnedOccurrence === true
     ? { baseOid: input.observed.baseSha, headOid: input.observed.headSha } : null;
   if (pinned !== null) {
-    const versions = await listGitlabDiffVersions(admitted.route, admitted.dependencies);
+    const match = await findPinnedGitlabDiffVersion(admitted.route, pinned, admitted.dependencies);
     context.signal.throwIfAborted();
-    if (!versions.ok) return { kind: 'unavailable', reason: 'account', failure: projectGitlabSourceFailure(versions.failure) };
-    if (!versions.value.some(version => version.baseOid === pinned.baseOid && version.headOid === pinned.headOid)) {
+    if (!match.ok) return { kind: 'unavailable', reason: 'account', failure: projectGitlabSourceFailure(match.failure) };
+    if (match.value === null) {
       return { kind: 'refused', reason: 'observedHeadMoved' };
     }
   } else if (revision.baseSha !== input.observed.baseSha

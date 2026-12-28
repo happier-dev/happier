@@ -9,7 +9,7 @@ import type { GitlabComparisonEndpoints } from '../mapping/mergeRequestHead.js';
 import { buildGitlabComparisonRepositoryKey } from '../identity.js';
 import type { GitlabChangesInputV1, GitlabChangesResultV1, GitlabComparisonFileV1 } from './contracts.js';
 import { decodeGitlabDetailContinuation, encodeGitlabDetailContinuation, type GitlabDetailContinuationProvenanceV1 } from './continuation.js';
-import { listGitlabDiffVersions, readGitlabDiffVersionFiles } from './diffVersions.js';
+import { findPinnedGitlabDiffVersion, readGitlabDiffVersionFiles } from './diffVersions.js';
 import { GITLAB_DETAIL_BOUNDS_V1, projectGitlabChangedFileRows } from './projection.js';
 import { GITLAB_CHANGES_PAGE_SIZE_V1 } from './routes.js';
 import { readGitlabChangesPage, readGitlabComparisonMetadata, type GitlabDetailPagePositionV1 } from './reads.js';
@@ -53,10 +53,10 @@ async function readPinnedComparison(
 ): Promise<GitlabChangesResultV1> {
   const moved = { kind: 'unavailable' as const,
     failure: { class: 'unsupportedContract' as const, code: 'gitlab-comparison-version-unavailable' } };
-  const versions = await listGitlabDiffVersions(admitted.route, admitted.dependencies);
-  if (!versions.ok) return { kind: 'unavailable', failure: projectGitlabSourceFailure(versions.failure) };
-  const version = versions.value.find(candidate => candidate.baseOid === pinned.baseOid && candidate.headOid === pinned.headOid);
-  if (version === undefined) return moved;
+  const match = await findPinnedGitlabDiffVersion(admitted.route, pinned, admitted.dependencies);
+  if (!match.ok) return { kind: 'unavailable', failure: projectGitlabSourceFailure(match.failure) };
+  const version = match.value;
+  if (version === null) return moved;
   const read = await readGitlabDiffVersionFiles(admitted.route, version, admitted.dependencies);
   if (!read.ok) return { kind: 'unavailable', failure: projectGitlabSourceFailure(read.failure) };
   if (read.value === null) return moved;
