@@ -1,4 +1,4 @@
-import { AlphaType, ColorType, ImageFormat, Skia, type SkImage } from '@shopify/react-native-skia';
+import { AlphaType, BlendMode, ColorType, ImageFormat, Skia, type SkImage } from '@shopify/react-native-skia';
 import { stepNumbers, type ImageMarksDocumentV1, type ImageMarkSizeV1, type ImageRectV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 
 import { drawMarkGeometry } from './drawMarkSkia.native';
@@ -96,12 +96,18 @@ export async function flattenAnnotatedImage(source: ImageAnnotationSource, docum
       const burned = blurredRegion(untouched, mark.rect, mark.size, source);
       if (burned) {
         try {
-          canvas.drawImage(burned.image, burned.region.x - crop.x, burned.region.y - crop.y);
+          if (!drawPaint) {
+            drawPaint = Skia.Paint();
+            drawPaint.setBlendMode(BlendMode.Src);
+          }
+          canvas.drawImage(burned.image, burned.region.x - crop.x, burned.region.y - crop.y, drawPaint);
         } finally {
           disposeQuietly(burned.image);
         }
       }
     }
+    disposeQuietly(drawPaint);
+    drawPaint = null;
     // All blur reads are complete; release untouched snapshot before drawing vectors and encoding PNG.
     disposeQuietly(untouched);
     untouched = null;
