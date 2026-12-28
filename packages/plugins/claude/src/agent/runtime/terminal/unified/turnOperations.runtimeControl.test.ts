@@ -356,6 +356,134 @@ describe('Claude Unified TUI runtime control integration (updateSessionRuntimeCo
     }
   });
 
+  it('refuses the pending prompt if the mode stays unverified after the terminal draft clears', async () => {
+    const markerlessComposer = ['╭─────╮', '│ >   │', '╰─────╯'].join('\n');
+    const { envelope, runtime, fakePort, terminalHost } = buildRuntime({
+      configDir: await makeConfigDir(), featureEnabled: true,
+      controlPortCaptures: [USER_DRAFT, markerlessComposer],
+    });
+    let screen = USER_DRAFT;
+    vi.mocked(terminalHost.service.captureInputState).mockImplementation(async () => ({
+      stable: true,
+      currentInput: screen,
+      observedAt: Date.now(),
+    }));
+    const rejected = vi.fn();
+    const nativeRuntime = envelope.nativeRuntime as typeof envelope.nativeRuntime & {
+      setOnPromptTerminallyRejectedBeforeProvider(handler: typeof rejected): void;
+    };
+    nativeRuntime.setOnPromptTerminallyRejectedBeforeProvider(rejected);
+    try {
+      await runtime.startProviderSession();
+      await expect(runtime.updateSessionRuntimeConfig({ modeId: 'plan' }))
+        .resolves.toMatchObject({ status: 'applied', timing: 'queued_until_safe_window' });
+      await runtime.sendTurnPrompt('prompt requiring Plan', { localId: 'plan-prompt', localIds: ['plan-prompt'] });
+      expect(rejected).not.toHaveBeenCalled();
+      expect(fakePort?.sentKeys).toEqual([]);
+
+      screen = markerlessComposer;
+      await vi.waitFor(() => expect(rejected).toHaveBeenCalledWith(expect.objectContaining({
+        localIds: ['plan-prompt'],
+        deliveryBlockedReason: 'runtime_config_blocked',
+      })), { timeout: 3_000 });
+      expect(fakePort?.sentKeys).toEqual([]);
+      expect(terminalHost.service.injectUserPrompt).not.toHaveBeenCalled();
+    } finally {
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
+  it.each(['while the draft is present', 'after the draft is cleared'] as const)(
+    'sends the first App prompt in Plan when effort changes %s',
+    async (effortOrder) => {
+      const manualComposer = ['╭─────╮', '│ >   │', '╰─────╯', '  ⏸ manual'].join('\n');
+      const planComposer = ['╭─────╮', '│ >   │', '╰─────╯', '  ⏸ plan mode on (shift+tab to cycle)'].join('\n');
+      const publishSessionEvent = vi.fn(async (_event: { type: string }) => ({ status: 'custodied' as const }));
+      const { envelope, runtime, fakePort, terminalHost } = buildRuntime({
+        configDir: await makeConfigDir(), featureEnabled: true, controlPortCaptures: [],
+        initialModelId: 'claude-sonnet-4-6', publishSessionEvent,
+      });
+      if (!fakePort) throw new Error('Expected the terminal control port');
+      let screen = USER_DRAFT;
+      const allowReadinessCapture = Promise.withResolvers<void>();
+      let holdReadinessCapture = false;
+      vi.mocked(terminalHost.service.captureInputState).mockImplementation(async () => {
+        if (holdReadinessCapture) await allowReadinessCapture.promise;
+        return { stable: true, currentInput: screen, observedAt: Date.now() };
+      });
+      vi.spyOn(fakePort, 'captureScreen').mockImplementation(async () => ({
+        status: 'captured',
+        capture: { text: screen, capturedAtMs: Date.now(), hostKind: fakePort.hostKind },
+      }));
+      const sendSpecialKey = fakePort.sendSpecialKey.bind(fakePort);
+      vi.spyOn(fakePort, 'sendSpecialKey').mockImplementation(async (key) => {
+        if (key === 'Enter') screen = EFFORT_OK + '\n  ⏸ manual';
+        if (key === 'ShiftTab') screen = screen === ACCEPT_EDITS_IDLE ? planComposer : ACCEPT_EDITS_IDLE;
+        return sendSpecialKey(key);
+      });
+      const injectPrompt = vi.mocked(terminalHost.service.injectUserPrompt);
+      const injectUserPrompt = injectPrompt.getMockImplementation();
+      if (!injectUserPrompt) throw new Error('Expected the terminal prompt writer');
+      const screensAtWrite: string[] = [];
+      injectPrompt.mockImplementation(async (handle, input) => {
+        screensAtWrite.push(screen);
+        return injectUserPrompt(handle, input);
+      });
+      const rejected = vi.fn();
+      const nativeRuntime = envelope.nativeRuntime as typeof envelope.nativeRuntime & {
+        setOnPromptTerminallyRejectedBeforeProvider(handler: typeof rejected): void;
+      };
+      nativeRuntime.setOnPromptTerminallyRejectedBeforeProvider(rejected);
+      try {
+        await runtime.startProviderSession();
+        await expect(runtime.updateSessionRuntimeConfig({ modeId: 'plan' }))
+          .resolves.toMatchObject({ status: 'applied', timing: 'queued_until_safe_window', reason: 'user_draft' });
+        await runtime.sendTurnPrompt('first prompt in Plan', { localId: 'plan-prompt', localIds: ['plan-prompt'] });
+        expect(screensAtWrite).toEqual([]);
+        expect(fakePort.sentKeys).toEqual([]);
+        expect(fakePort.sentLiteral).toEqual([]);
+        holdReadinessCapture = true;
+        if (effortOrder === 'after the draft is cleared') screen = manualComposer;
+
+        const effort = await runtime.updateSessionRuntimeConfig({
+          configOption: { id: 'reasoning_effort', value: 'high' },
+        });
+        expect(effort).toMatchObject({ status: 'applied' });
+        if (effortOrder === 'while the draft is present') {
+          expect(screen).toBe(USER_DRAFT);
+          expect(fakePort.sentKeys).toEqual([]);
+          expect(fakePort.sentLiteral).toEqual([]);
+          screen = manualComposer;
+        } else {
+          expect(fakePort.sentLiteral).toEqual(['/effort high']);
+          expect(screen).toBe(planComposer);
+        }
+        expect(screensAtWrite).toEqual([]);
+        expect(rejected).not.toHaveBeenCalled();
+
+        allowReadinessCapture.resolve();
+        await vi.waitFor(() => {
+          expect(rejected).not.toHaveBeenCalled();
+          expect(screensAtWrite).toEqual([planComposer]);
+        }, { timeout: 3_000 });
+        expect(terminalHost.service.injectUserPrompt).toHaveBeenCalledWith(
+          expect.anything(), expect.objectContaining({ text: 'first prompt in Plan' }),
+        );
+        expect(publishSessionEvent.mock.calls.filter(([event]) => event.type === 'terminal-composer-draft-blocked'))
+          .toHaveLength(1);
+        if (effortOrder === 'after the draft is cleared') {
+          // Changing the underlying permission preference preserves the now-effective Session mode.
+          await expect(runtime.updateSessionRuntimeConfig({ permissionMode: 'acceptEdits' }))
+            .resolves.toMatchObject({ status: 'applied', timing: 'skipped_already_effective' });
+          expect(screen).toBe(planComposer);
+        }
+      } finally {
+        allowReadinessCapture.resolve();
+        await runtime.resetOrDisposeRuntime();
+      }
+    },
+  );
+
   it('does not block prompt delivery when ambient runtime config cannot apply before delivery', async () => {
     const configDir = await makeConfigDir();
     const { envelope, runtime, terminalHost } = buildRuntime({

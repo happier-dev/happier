@@ -57,6 +57,7 @@ vi.mock('react-native-typography', async () => (
 ).createReactNativeTypographyMock());
 
 type TerminalVendor = SimulatedVendor & {
+  prompts: (VendorPrompt & { terminalMode: string })[];
   stopFailure(error: string, lastAssistantMessage: string): Promise<void>;
   readPermissionMode(): string;
   readModeCaptures(): number;
@@ -81,6 +82,7 @@ const withTerminal = (
   liveControls = false,
   permissionResponseLocation: 'app_only' | 'app_and_terminal' = 'app_only',
   retained = false,
+  recordedComposer = false,
 ) => withClaudeEngine(async engine => {
   const terminal = createTerminalHostFixture();
   if (retained) vi.mocked(terminal.service.adoptExistingHost!).mockResolvedValue(terminal.handle);
@@ -93,7 +95,7 @@ const withTerminal = (
   });
   const owners = createSessionHostServiceOwners();
   let hooks: Parameters<typeof owners.sessionHooks.startServer>[0] | undefined;
-  const prompts: VendorPrompt[] = [];
+  const prompts: TerminalVendor['prompts'] = [];
   let providerSessionId = '';
   let resumed: string | null = null;
   let running = 0;
@@ -104,6 +106,20 @@ const withTerminal = (
   let appliedEffort: string | null = null;
   let failSettingSubmit = false;
   const captureComposer = () =>
+    recordedComposer ? [
+      ' ▐▛███▛█   Claude Code v2.1.358',
+      '▝▜██████▀  Opus 5.6 · API Usage Billing',
+      ' ▝▝   ▝▝   /work/proj',
+      '',
+      draft.startsWith('/') ? '                                                                                          ctrl+y to paste deleted text'
+        : '                                                                                                    ◐ medium · /effort',
+      '────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────',
+      `❯ ${draft}`,
+      '────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────',
+      permissionMode === 'default'
+        ? draft ? '  ⏸ manual mode on' : '  ⏸ manual mode on · ? for shortcuts · ← for agents'
+        : '  ' + modeMarkers[permissionMode],
+    ].join('\n') :
     ['╭───────────────────────────────────────────────╮', `│ > ${draft} │`, '╰───────────────────────────────────────────────╯', '  ' + modeMarkers[permissionMode]].join('\n');
   let permissionMode = 'default';
   const modeChanges: string[] = [];
@@ -159,7 +175,7 @@ const withTerminal = (
   vi.mocked(terminal.service.captureInputState).mockImplementation(async () => ({
     stable: true,
     currentInput: permissionScreen ?? captureComposer(),
-    ...(draft && !permissionScreen ? { cursor: { x: 4 + draft.length, y: 1 } } : {}),
+    ...(draft && !permissionScreen ? { cursor: recordedComposer ? { x: 2 + draft.length, y: 6 } : { x: 4 + draft.length, y: 1 } } : {}),
     observedAt: ++draftCaptures,
   }));
   let startup = Promise.resolve();
@@ -231,6 +247,7 @@ const withTerminal = (
   const inject = vi.mocked(terminal.service.injectUserPrompt);
   const write = inject.getMockImplementation()!;
   inject.mockImplementation(async (handle, payload) => {
+    const terminalMode = permissionMode;
     const receipt = await write(handle, payload);
     // Claude follows the terminal input with its hook and native JSONL user row.
     const text = payload.text;
@@ -238,7 +255,7 @@ const withTerminal = (
       await startup;
       await hook({ hook_event_name: 'UserPromptSubmit', prompt: text });
       await row({ type: 'user', message: { role: 'user', content: text } });
-      prompts.push({ text, conversation: providerSessionId, resumed, model: null, effort: null });
+      prompts.push({ text, conversation: providerSessionId, resumed, model: null, effort: null, terminalMode });
     });
     void input.catch(() => undefined);
     return receipt;
@@ -858,6 +875,72 @@ it('waits with one draft notice and removes the App pending row when Claude acce
       await home.close();
     }
   }, true), 75_000);
+
+// Claude 2.1.358 screens as captured in tmux: the idle composer and both drafts.
+it.each([
+  { draft: 'i was thinking', modeId: 'ask-first', expectedMode: 'default' },
+  { draft: '/effort low', modeId: 'ask-first', expectedMode: 'default' },
+  { draft: 'i was thinking', modeId: 'plan', expectedMode: 'plan' },
+])('waits for a terminal draft before the first App message in $modeId ($draft)', ({ draft, modeId, expectedMode }) =>
+  withTerminal(async engine => {
+    const { createProtectedFirstInputHomeHarness } = await import('../backends/protectedFirstInputHome.composed.testkit');
+    const home = await createProtectedFirstInputHomeHarness();
+    try {
+      const fixture = await home.createSession('', { enqueueImmediately: false, enqueueViaAccountHttp: true, metadata: { path: engine.cwd } });
+      try {
+        const session = await openSession(engine, null, undefined, undefined, fixture);
+        try {
+          const { vendor } = engine;
+          await session.openTerminal();
+          expect(vendor.readPermissionMode()).toBe('default');
+          const initialKeys = vendor.readTerminalKeys();
+          vendor.writeDraft(draft);
+          await session.chooseMode(modeId);
+          const text = 'Start from the App';
+          const localId = await fixture.enqueueOwnerInput(text);
+          const readPendingRow = async () => (await fixture.readPending()).find(row => row.localId === localId);
+          const readRows = async () => (await fixture.readTranscript()).flatMap(row => {
+            const content = SessionStoredMessageContentSchema.parse(row.content);
+            if (content.t !== 'plain') throw new Error('Expected a plain Session');
+            const message = normalizeRawMessage(row.id, row.localId, row.createdAt.getTime(), content.v, { seq: row.seq });
+            return message ? [message] : [];
+          });
+          const countDraftNotices = (rows: Awaited<ReturnType<typeof readRows>>) =>
+            rows.filter(row => row.role === 'event' && isTerminalComposerDraftBlockedEvent(row.content)).length;
+          await vi.waitFor(async () => {
+            const pending = await readPendingRow();
+            const rows = await readRows();
+            expect(rows.flatMap(row => {
+              const issue = readRuntimeIssueMessageMeta(row.meta);
+              return issue?.inputRejected ? [issue.code] : [];
+            })).toEqual([]);
+            expect(pending).toBeDefined();
+            expect(pending?.deliveryState).not.toBe('blocked');
+            expect(countDraftNotices(rows)).toBe(1);
+          }, { timeout: 25_000 });
+          expect(vendor.readDraft()).toBe(draft);
+          expect(vendor.readTerminalKeys()).toEqual(initialKeys);
+          expect(vendor.prompts).toEqual([]);
+
+          vendor.writeDraft('');
+          await vi.waitFor(() => expect(vendor.prompts.map(prompt => [prompt.text, prompt.terminalMode]))
+            .toEqual([[text, expectedMode]]), { timeout: 35_000 });
+          await vendor.say('The first input reached Claude.');
+          await vendor.finishTurn();
+          await vi.waitFor(async () => expect(await readPendingRow()).toBeUndefined(), { timeout: 5_000 });
+          expect(countDraftNotices(await readRows())).toBe(1);
+          expect(vendor.prompts).toHaveLength(1);
+        } finally {
+          fixture.client.prepareForClose();
+          await session.dispose();
+        }
+      } finally {
+        await fixture.close();
+      }
+    } finally {
+      await home.close();
+    }
+  }, true, 'app_only', false, true), 75_000);
 
 it('clears the command left in the composer by a failed App setting submit', () =>
   withTerminal(async engine => {

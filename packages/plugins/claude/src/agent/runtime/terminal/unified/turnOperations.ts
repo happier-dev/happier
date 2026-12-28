@@ -165,7 +165,7 @@ import {
   type RuntimeConfigApplyOutcome,
   type ClaudeUnifiedTuiControlController,
 } from './tuiControls/index.js';
-import { isDeferredTiming, isRuntimeConfigChangePromptBlocking, readVerifiedRuntimeConfigEffort } from './tuiControls/outcome.js';
+import { isControlWaitingForUserDraft, isDeferredTiming, isRuntimeConfigChangePromptBlocking, readVerifiedRuntimeConfigEffort } from './tuiControls/outcome.js';
 import { createClaudeUnifiedSteerCapabilityPublisher } from './steerCapabilityPublisher.js';
 import { isClaudeUnifiedPendingInputInterruptAndRunEnabled } from './pendingInputInterruptAndRunActivation.js';
 import { captureScreenState } from './tuiControls/controlRuntime.js';
@@ -1384,7 +1384,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
     for (const text of unechoedTextLog.snapshot()) ownInjectedTextLog.record(text);
   });
   const recentProviderPromptSubmissions: ClaudeUnifiedProviderAcceptanceEvidence[] = [];
-  let pendingRuntimeConfigDeliveryBlocker: ClaudeUnifiedPromptDeliveryBlockedReason | null = null;
+  type RuntimeConfigDeliveryBlocker = 'user_draft' | 'runtime_config_blocked';
+  let pendingRuntimeConfigDeliveryBlocker: RuntimeConfigDeliveryBlocker | null = null;
   let pendingProviderUnavailableDeliveryBlocker = false;
   let pendingTerminalHostStartupFailurePromptMeta: ClaudeUnifiedPromptDeliveryMeta | null = null;
 
@@ -1440,36 +1441,38 @@ export function createClaudeUnifiedTerminalTurnOperations(
     return true;
   }
 
-  const DEPENDENT_RUNTIME_CONFIG_CHANGE_KEYS = new Set(['permissionMode', 'sessionMode']);
-
   function isRuntimeConfigUpdatePromptDependent(update: Readonly<Record<string, unknown>>): boolean {
     return readNonEmptyString(update.permissionMode) !== null || readNonEmptyString(update.modeId) !== null;
   }
 
-  function dependentRuntimeConfigPromptMayProceed(outcome: RuntimeConfigApplyOutcome): boolean {
-    const dependentChanges = outcome.changes.filter((change) => DEPENDENT_RUNTIME_CONFIG_CHANGE_KEYS.has(change.key));
-    if (dependentChanges.length === 0) return true;
-    return !dependentChanges.some(isRuntimeConfigChangePromptBlocking);
+  function rememberRuntimeConfigModeChange({ modeChange }: RuntimeConfigApplyOutcome): void {
+    if (!modeChange) return;
+    const { desired, outcome } = modeChange;
+    if (outcome.status !== 'applied' || isRuntimeConfigChangePromptBlocking(outcome)) {
+      setRuntimeConfigDeliveryBlocker(
+        outcome.status === 'applied' && isControlWaitingForUserDraft(outcome) ? 'user_draft' : 'runtime_config_blocked',
+      );
+      return;
+    }
+    launchPermissionMode = desired.permissionMode ?? launchPermissionMode;
+    if (desired.agentModeId !== undefined) launchAgentModeId = desired.agentModeId;
+    setRuntimeConfigDeliveryBlocker(null);
   }
 
   function rememberRuntimeConfigUpdateOutcome<T extends ClaudeProviderConfigurationOutcome | void>(
     outcome: T,
-    opts: Readonly<{ promptMayProceed?: boolean }> = {},
+    blocker?: RuntimeConfigDeliveryBlocker | null,
   ): T {
-    if (!outcome) return outcome;
-    if (opts.promptMayProceed === undefined) {
-      return outcome;
-    }
-    if (opts.promptMayProceed) {
-      const hadRuntimeConfigDeliveryBlocker = pendingRuntimeConfigDeliveryBlocker === 'runtime_config_blocked';
-      pendingRuntimeConfigDeliveryBlocker = null;
-      if (hadRuntimeConfigDeliveryBlocker) {
-        notifyPromptDeliveryBlockerCleared('runtime_config_blocked');
-      }
-    } else {
-      pendingRuntimeConfigDeliveryBlocker = 'runtime_config_blocked';
-    }
+    if (outcome && blocker !== undefined) setRuntimeConfigDeliveryBlocker(blocker);
     return outcome;
+  }
+
+  function setRuntimeConfigDeliveryBlocker(blocker: RuntimeConfigDeliveryBlocker | null): void {
+    const previous = pendingRuntimeConfigDeliveryBlocker;
+    pendingRuntimeConfigDeliveryBlocker = blocker;
+    if (previous === 'runtime_config_blocked' && blocker !== 'runtime_config_blocked') {
+      notifyPromptDeliveryBlockerCleared('runtime_config_blocked');
+    }
   }
 
   function rejectCurrentQueuedPromptBeforeProvider(
@@ -1520,8 +1523,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
 
   async function handlePendingRuntimeConfigDeliveryBlockerBeforeDrain(): Promise<boolean> {
-    if (!pendingRuntimeConfigDeliveryBlocker) return false;
-    if (rejectCurrentQueuedPromptBeforeProvider(pendingRuntimeConfigDeliveryBlocker)) {
+    if (pendingRuntimeConfigDeliveryBlocker !== 'runtime_config_blocked') return false;
+    if (rejectCurrentQueuedPromptBeforeProvider('runtime_config_blocked')) {
       return true;
     }
     if (!isCanonicalTurnActive()) return false;
@@ -1531,6 +1534,22 @@ export function createClaudeUnifiedTerminalTurnOperations(
     });
     ensureStaleTurnWake();
     return true;
+  }
+
+  async function applyModeBeforePromptWrite(): Promise<boolean> {
+    // The arbiter reached a writable composer. Reuse the controller's stashed mode; the
+    // terminal control must prove it before the arbiter can write the pending prompt.
+    const outcome = await tuiController?.applyPendingPermissionMode();
+    if (outcome) {
+      rememberRuntimeConfigModeChange(outcome);
+      await publishRuntimeConfigOutcome(outcome);
+    } else if (pendingRuntimeConfigDeliveryBlocker === 'user_draft') {
+      // Another apply can consume the pending mode while this call waits for the control lock.
+      // Its outcome settles the same blocker. A draft blocker still present here is unverified.
+      setRuntimeConfigDeliveryBlocker('runtime_config_blocked');
+    }
+    await handlePendingRuntimeConfigDeliveryBlockerBeforeDrain();
+    return pendingRuntimeConfigDeliveryBlocker === null;
   }
 
   function rememberRecentProviderPromptSubmission(
@@ -1808,6 +1827,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
     inFlightConfigApplySupported: isTuiRuntimeControlFeatureEnabled(),
   });
   const arbiter = createClaudeUnifiedInputArbiter({
+    preparePromptWrite: () => {
+      if (pendingRuntimeConfigDeliveryBlocker === null) return true;
+      if (pendingRuntimeConfigDeliveryBlocker === 'user_draft') return applyModeBeforePromptWrite();
+      rejectCurrentQueuedPromptBeforeProvider('runtime_config_blocked');
+      return false;
+    },
     injectPrompt: async (input, delivery) => {
       const handle = await ensureHost();
       // Never interleave prompt bytes with an in-flight control sequence (slash command /
@@ -3826,6 +3851,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         const permissionMode = readNonEmptyString(value);
         if (permissionMode === null) return null;
         sawRecognizedDirective = true;
+        if (hasPendingControls) return null;
         if (mapToClaudePermissionMode(permissionMode) !== mapToClaudePermissionMode(launchPermissionMode)) return null;
         continue;
       }
@@ -4318,7 +4344,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         && update.workspaceWrites !== launchWorkspaceWrites) {
         if (state.handle) return rememberRuntimeConfigUpdateOutcome(Object.freeze({
           status: 'requires_restart', reason: 'role_policy_restart_required',
-        } as const), { promptMayProceed: false });
+        } as const), 'runtime_config_blocked');
         launchWorkspaceWrites = update.workspaceWrites;
       }
       const nextProviderModel = update.providerBinding === undefined
@@ -4355,7 +4381,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         if (convergedTiming) {
           return commitProviderModelIfApplied(rememberRuntimeConfigUpdateOutcome(
             Object.freeze({ status: 'applied', timing: convergedTiming } as const),
-            promptDependentUpdate ? { promptMayProceed: true } : {},
+            promptDependentUpdate ? null : undefined,
           ));
         }
         // Live TUI runtime control (feature-gated): route the update through the verified
@@ -4369,6 +4395,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
               desired: resolution.desired,
               reason: 'out_of_band',
             });
+            rememberRuntimeConfigModeChange(outcome);
             await controller.whenControlIdle();
             await publishRuntimeConfigOutcome(outcome);
             const mapped = mapApplyOutcomeToUpdateOutcome(outcome);
@@ -4382,18 +4409,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
               // Fold the now-effective values into the launch-effective baseline so the
               // convergence check and a future respawn reflect the applied config.
               if (resolution.desired.model !== undefined) launchModelId = resolution.desired.model;
-              launchPermissionMode = resolution.desired.permissionMode ?? launchPermissionMode;
-              if (resolution.desired.agentModeId !== undefined) launchAgentModeId = resolution.desired.agentModeId;
             }
-            return commitProviderModelIfApplied(rememberRuntimeConfigUpdateOutcome(
-              Object.freeze(mapped),
-              promptDependentUpdate ? { promptMayProceed: dependentRuntimeConfigPromptMayProceed(outcome) } : {},
-            ));
+            return commitProviderModelIfApplied(Object.freeze(mapped));
           }
           return rememberRuntimeConfigUpdateOutcome(Object.freeze({
             status: 'requires_interactive_control',
             reason: resolution.reason,
-          } as const), promptDependentUpdate ? { promptMayProceed: false } : {});
+          } as const), promptDependentUpdate ? 'runtime_config_blocked' : undefined);
         }
         // Gate off / no control port: model/effort/fallback stay launch-time only, so this
         // override cannot take effect now. A non-applied outcome (gap 27) keeps the override
@@ -4402,12 +4424,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
           return rememberRuntimeConfigUpdateOutcome(Object.freeze({
             status: 'requires_restart',
             reason: 'tui_runtime_control_unavailable',
-          } as const), { promptMayProceed: false });
+          } as const), 'runtime_config_blocked');
         }
         return rememberRuntimeConfigUpdateOutcome(Object.freeze({
           status: 'requires_interactive_control',
           reason: 'claude_unified_terminal_running',
-        } as const), promptDependentUpdate ? { promptMayProceed: false } : {});
+        } as const), promptDependentUpdate ? 'runtime_config_blocked' : undefined);
       }
       const configOptionId = update.configOption && typeof update.configOption === 'object'
         ? readNonEmptyString((update.configOption as Readonly<Record<string, unknown>>).id)
@@ -4419,7 +4441,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         return rememberRuntimeConfigUpdateOutcome(Object.freeze({
           status: 'unsupported',
           reason: 'effort_unsupported_by_installed_cli',
-        } as const), promptDependentUpdate ? { promptMayProceed: false } : {});
+        } as const), promptDependentUpdate ? 'runtime_config_blocked' : undefined);
       }
       const modelId = readClaudeRuntimeConfigModelUpdate(update.modelId, effectiveProviderModel);
       if (modelId !== undefined) {
@@ -4450,7 +4472,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       // Captured into the next launch args; it will take effect before the next prompt.
       return commitProviderModelIfApplied(rememberRuntimeConfigUpdateOutcome(
         Object.freeze({ status: 'applied', timing: 'before_next_prompt' } as const),
-        promptDependentUpdate ? { promptMayProceed: true } : {},
+        promptDependentUpdate ? null : undefined,
       ));
     },
     async disposeProviderSession(reason) {

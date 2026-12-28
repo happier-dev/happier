@@ -33,6 +33,13 @@ export type ControlAttemptResult =
   | Readonly<{ kind: 'unsupported'; reason?: string | undefined }>
   | Readonly<{ kind: 'failed'; reason: string }>;
 
+export function isControlWaitingForUserDraft(result: Readonly<{
+  timing?: RuntimeConfigOutcomeTimingV1 | undefined;
+  reason?: string | undefined;
+}>): boolean {
+  return result.timing === 'queued_until_safe_window' && result.reason === 'user_draft';
+}
+
 const PUBLIC_STATUSES: ReadonlySet<RuntimeConfigOutcomeStatusV1> = new Set([
   'applied',
   'requires_restart',

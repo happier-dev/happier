@@ -7,6 +7,7 @@ import type { ControlRuntime } from './controlRuntime.js';
 import {
   aggregateApplyOutcome,
   controlResultToChangeOutcome,
+  isControlWaitingForUserDraft,
   isDeferredTiming,
   readVerifiedRuntimeConfigEffort,
   type ControlAttemptResult,
@@ -92,6 +93,16 @@ function modeChangeKey(desired: ClaudeDesiredRuntimeConfig): RuntimeConfigOutcom
   const target = resolveTargetModeMarker({ permissionMode: desired.permissionMode, agentModeId: desired.agentModeId });
   return readClaudeSessionPermissionModeOverride(desired.agentModeId) !== null
     || (target.kind === 'cyclable' && target.marker === 'plan') ? 'sessionMode' : 'permissionMode';
+}
+
+function buildApplyOutcome(
+  changes: readonly RuntimeConfigChangeOutcome[],
+  { permissionMode, agentModeId }: ClaudeDesiredRuntimeConfig,
+): RuntimeConfigApplyOutcome {
+  const outcome = aggregateApplyOutcome(changes);
+  const modeOutcome = changes.find((change) => change.key === 'permissionMode' || change.key === 'sessionMode');
+  if (!modeOutcome) return outcome;
+  return { ...outcome, modeChange: { desired: { permissionMode, agentModeId }, outcome: modeOutcome } };
 }
 
 function permissionModeToMarker(mode: string): ClaudeTuiModeMarker | null {
@@ -357,7 +368,7 @@ export function createClaudeUnifiedTuiControlController(
     key: RuntimeConfigOutcomeChangeKeyV1,
     result: ControlAttemptResult,
   ): ControlAttemptResult {
-    if (isUnsafeWindowDeferral(result)) {
+    if (isUnsafeWindowDeferral(result) && !isControlWaitingForUserDraft(result)) {
       consecutiveDialogDeclines.delete(key);
       const count = (consecutiveUnsafeWindowDeferrals.get(key) ?? 0) + 1;
       consecutiveUnsafeWindowDeferrals.set(key, count);
@@ -436,32 +447,29 @@ export function createClaudeUnifiedTuiControlController(
       changes.push(change);
       emitChange(change);
     }
-    return aggregateApplyOutcome(changes);
+    return buildApplyOutcome(changes, desired);
   }
 
   return {
     async applyDesiredRuntimeConfig(input: ApplyRuntimeConfigInput): Promise<RuntimeConfigApplyOutcome> {
       const reason = input.reason ?? 'before_prompt';
-      const effectiveDesired = mergeDesired(pending, input.desired);
-      pending = {};
-      telemetry.emit({
-        name: 'unified.control.start',
-        properties: { changeKeys: describeChangeKeys(effectiveDesired), reason, featureEnabled: deps.featureEnabled },
-      });
-
-      if (disposed) {
-        // Fail-closed: never let a dependent prompt proceed under a disposed controller.
-        return buildStaticOutcome(effectiveDesired, () => ({ kind: 'failed', reason: 'controller_disposed' }));
-      }
-      if (!deps.featureEnabled) {
-        // Gate off → fall back to existing structured restart/unsupported outcomes.
-        return buildStaticOutcome(effectiveDesired, () => ({ kind: 'requires_restart', reason: 'tui_runtime_control_disabled' }));
-      }
-
       return runExclusive(async () => {
+        const effectiveDesired = mergeDesired(pending, input.desired);
+        pending = {};
+        telemetry.emit({
+          name: 'unified.control.start',
+          properties: { changeKeys: describeChangeKeys(effectiveDesired), reason, featureEnabled: deps.featureEnabled },
+        });
+        if (disposed) {
+          return buildStaticOutcome(effectiveDesired, () => ({ kind: 'failed', reason: 'controller_disposed' }));
+        }
+        if (!deps.featureEnabled) {
+          return buildStaticOutcome(effectiveDesired, () => ({ kind: 'requires_restart', reason: 'tui_runtime_control_disabled' }));
+        }
+
         const { changes, scheduled } = await applyControls(effectiveDesired, reason);
         pending = mergeDesired(pending, scheduled);
-        return aggregateApplyOutcome(changes);
+        return buildApplyOutcome(changes, effectiveDesired);
       });
     },
 
@@ -489,7 +497,19 @@ export function createClaudeUnifiedTuiControlController(
         // before-next-prompt apply converges it.
         const { changes, scheduled } = await applyControls(modeDesired, 'in_flight_steer');
         pending = mergeDesired(pending, scheduled);
-        return aggregateApplyOutcome(changes);
+        return buildApplyOutcome(changes, modeDesired);
+      });
+    },
+
+    async applyPendingPermissionMode() {
+      return runExclusive(async () => {
+        if (disposed || !deps.featureEnabled || !hasModeChange(pending)) return null;
+        const { permissionMode, agentModeId, ...otherPending } = pending;
+        const desired = { permissionMode, agentModeId };
+        pending = otherPending;
+        const { changes, scheduled } = await applyControls(desired, 'before_prompt');
+        pending = mergeDesired(pending, scheduled);
+        return buildApplyOutcome(changes, desired);
       });
     },
 

@@ -1130,10 +1130,13 @@ export function resolveClaudeScreenInFlightSteerVeto(state: ClaudeScreenState): 
   if (state.effortChangeDialogVisible) return 'effort_change_dialog';
   if (state.unrecognizedConfirmationDialogVisible) return 'unrecognized_confirmation_dialog';
   if (state.permissionEditorOpen) return 'permission_editor';
-  if (state.slashPickerOpen || (state.composerContent?.startsWith('/') ?? false)) return 'slash_picker';
+  if (state.slashPickerOpen) return 'slash_picker';
   if (state.selectionListVisible) return 'selection_list';
   if (isClaudeUsageLimitWaitBlockingComposerClear(state)) return 'usage_limit_wait';
   if (state.userDraftPresent) return 'user_draft';
+  if (state.composerContent?.startsWith('/')) {
+    return hasClaudeInteractiveComposer(state) ? 'user_draft' : 'slash_picker';
+  }
   if (state.generating) return null;
   return hasClaudeInteractiveComposer(state) ? null : 'no_interactive_composer';
 }

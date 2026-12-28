@@ -98,6 +98,11 @@ export type RuntimeConfigApplyOutcome = Readonly<{
   status: RuntimeConfigOutcomeStatusV1;
   timing?: RuntimeConfigOutcomeTimingV1 | undefined;
   changes: readonly RuntimeConfigChangeOutcome[];
+  /** Internal mode selection and result from this batch, including any merged pending change. */
+  modeChange?: Readonly<{
+    desired: ClaudeDesiredInFlightModeConfig;
+    outcome: RuntimeConfigChangeOutcome;
+  }>;
   /**
    * False when a required control could not be made effective, so a dependent prompt MUST NOT be
    * injected under the wrong configuration. `requires_restart`/`unsupported` are non-blocking
@@ -158,6 +163,7 @@ export interface ClaudeUnifiedTuiControlController {
    * never be typed mid-generation); a deferred mode result is re-stashed for the next prompt.
    */
   applyPermissionModeInFlight(desired: ClaudeDesiredInFlightModeConfig): Promise<RuntimeConfigApplyOutcome>;
+  applyPendingPermissionMode(): Promise<RuntimeConfigApplyOutcome | null>;
   scheduleDesiredRuntimeConfig(input: ApplyRuntimeConfigInput): RuntimeConfigScheduleOutcome;
   reconcileAfterProviderPromptSubmit(metadata: ClaudePromptSubmitMetadata): void;
   /**

@@ -111,6 +111,8 @@ export type ClaudeUnifiedInputArbiter = Readonly<{
 }>;
 
 export type ClaudeUnifiedInputArbiterOptions = Readonly<{
+  /** Settle prompt-dependent work while this head is still unwritten. */
+  preparePromptWrite?: () => boolean | Promise<boolean>;
   injectPrompt(input: TerminalPromptInput, delivery?: Readonly<{
     resolveDeliveryState: NonNullable<TerminalPromptInput['resolveDeliveryState']>;
   }>): Promise<TerminalInputInjectionResult>;
@@ -833,6 +835,15 @@ export function createClaudeUnifiedInputArbiter(
         ))) {
           lastDeferredReason = 'matching_prompt_awaiting_provider_acceptance';
           lastFailureReason = null;
+          headInputState = 'waiting_for_readiness';
+          return;
+        }
+      }
+      const preparation = turnNeutralControlInputs.has(input) ? true : options.preparePromptWrite?.() ?? true;
+      if (preparation !== true) {
+        const mayWrite = preparation === false ? false : await preparation;
+        if (disposed || queue[0] !== input || retainedHeadDeliveryBlocker?.input === input) continue;
+        if (!mayWrite || readiness?.status !== 'writable') {
           headInputState = 'waiting_for_readiness';
           return;
         }

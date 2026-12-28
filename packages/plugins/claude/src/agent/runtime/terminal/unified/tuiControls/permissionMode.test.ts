@@ -61,6 +61,30 @@ describe('applyPermissionModeControl — verified ShiftTab cycling (B11)', () =>
     expect(port.sentKeys).toEqual([]);
   });
 
+  it.each(['a draft', '/effort low'])('keeps waiting to change modes while the composer contains %s', async (draft) => {
+    const port = createFakeControlPort({ captures: [DEFAULT.replace('>   ', `> ${draft} `), DEFAULT, ACCEPT] });
+
+    expect(await applyPermissionModeControl(ctxFor(port), { permissionMode: 'acceptEdits' })).toMatchObject({
+      kind: 'scheduled', reason: 'user_draft',
+    });
+    expect(port.sentKeys).toEqual([]);
+
+    expect(await applyPermissionModeControl(ctxFor(port), { permissionMode: 'acceptEdits' })).toMatchObject({
+      kind: 'applied', effective: 'acceptEdits',
+    });
+    expect(port.sentKeys).toEqual(['ShiftTab']);
+  });
+
+  it.each([
+    { screen: ['Do you trust the files in this folder?', '❯ 1. Yes', '  2. No', '  ? for shortcuts'].join('\n'), reason: 'unsafe_or_unknown_screen' },
+    { screen: DEFAULT.replace('>   ', '> a draft ').replace('? for shortcuts', 'Opus 5.6'), reason: 'user_draft' },
+  ])('does not verify Ask first from a screen without a mode-bearing composer ($reason)', async ({ screen, reason }) => {
+    const port = createFakeControlPort({ captures: [screen] });
+
+    expect(await applyPermissionModeControl(ctxFor(port), { agentModeId: 'ask-first' })).toMatchObject({ reason });
+    expect(port.sentKeys).toEqual([]);
+  });
+
   it('does not infer default or continue cycling when the footer disappears after a press', async () => {
     const cropped = ['────────────────────', '❯ ', '────────────────────', '  Opus 5.5'].join('\n');
     const port = createFakeControlPort({ captures: [DEFAULT, cropped] });

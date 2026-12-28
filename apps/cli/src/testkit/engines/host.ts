@@ -382,6 +382,7 @@ export async function openSession(
   chooseMode(modeId: string, updatedAt?: number): Promise<void>;
   answerNativeChoice(choiceId: string): Promise<void>;
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
+  openTerminal(): Promise<void>;
 }> {
   const { agent, pluginId, backend, contributions } = readAgent(engine);
   const resume = stored ? readProviderSessionIdSessionState(stored).value : null;
@@ -633,6 +634,10 @@ export async function openSession(
       answered++;
     },
     updateConfiguration: update => operations.updateSessionRuntimeConfig(update),
+    async openTerminal() {
+      if (!operations.prepareTerminalPresentation) throw new Error('The engine has no terminal presentation');
+      await operations.prepareTerminalPresentation();
+    },
     chooseMode: async (modeId, updatedAt = Date.now()) => {
       await session.updateMetadata(metadata => metadata && writeSessionStateFieldToMetadata(metadata,
         'intent.acpSessionMode', { v: 1, modeId, updatedAt }) as Metadata);
