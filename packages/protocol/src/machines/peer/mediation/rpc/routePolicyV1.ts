@@ -1423,6 +1423,15 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
       && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
       ? binding.actionId : null;
   }
+  if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST
+    || method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) {
+    const actionId = method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST
+      ? 'workspace.sync.relationships.list' : 'workspace.sync.conflicts.list';
+    return binding?.actionId === actionId
+      && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+      && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
+      ? actionId : null;
+  }
   if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE || method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT) {
     return binding && (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT
       ? isWorkspaceSyncConflictInspectActionIdV1(binding.actionId) : isWorkspaceSyncConflictResolveActionIdV1(binding.actionId))

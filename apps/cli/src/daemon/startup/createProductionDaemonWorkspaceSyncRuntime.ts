@@ -3525,11 +3525,11 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   // Account, its installed rows are the asker's rows, so the destination
   // inspection resolves the named source there. Any other asker keeps the
   // requester read and its refusal.
+  const isInstalledTransportOnlyRequester = (authorization?: ExternalActionExecutionAuthorizationV1) =>
+    Boolean(authorization && authorization.binding.accountId === installedAccountId
+      && !readRequesterAccountActionContext(authorization) && readRequesterAccountActionTransportContext(authorization));
   const readSessionAskerSourceSnapshot = async (sourceWorkspaceRefId: string, context: RpcHandlerContext) => {
-    const authorization = context.callerInputAuthorization;
-    if (!authorization || readRequesterAccountActionContext(authorization)
-      || !readRequesterAccountActionTransportContext(authorization)
-      || authorization.binding.accountId !== installedAccountId) return null;
+    if (!isInstalledTransportOnlyRequester(context.callerInputAuthorization)) return null;
     const current = factories.getProjectSnapshot();
     return current && resolveWorkspaceRefById(current.workspaceRefs, sourceWorkspaceRefId, semanticServerId)
       ? current : await refreshInstalledProjectRows(context.signal);
@@ -3965,8 +3965,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       if (!accountId) throw new RpcError('Requester Account admission is unavailable', 'project_requester_authority_unavailable');
       const retained = executionRegistry()?.list() ?? [];
       const owned = retained.filter(value => requesterOwnsPrivateExecution(value.execution, context));
-      // Read the requester projection once at ingress. No controller method may
-      // fall back to the installed Account when this requester has no capture.
+      // Other Accounts can see and change only their own retained or device-supplied rows.
       const deviceSnapshot = await readRequesterDeviceSnapshot(context);
       const requesterRows = selectWorkspaceSyncRequesterRows(readRequesterAuthorization(context));
       const snapshot = requesterRows.kind !== 'account' || owned.some(value => value.execution.deviceRows)
@@ -3985,6 +3984,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         return capture;
       };
       const controller = runtime.managedWorkspaceSync;
+      const authorization = readRequesterAuthorization(context);
+      const ownSessionGraph = accountId === installedAccountId && authorization
+        && readOriginalRequesterSessionCustodyId(authorization.binding)
+        && isInstalledTransportOnlyRequester(authorization);
       /** The capture a change acts on. An encrypted guest's device brings the link's current rows; without a capture
        * they reopen the private record. Null means this computer holds nothing of that link. */
       const openForChange = async (relationshipId: string): Promise<RetainedWorkspaceSyncPrivateExecution | null> => {
@@ -4014,6 +4017,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         return capture;
       };
       const stopLink: WorkspaceSyncRelationshipOwner['stop'] = async (id, signal, retirement) => {
+        if (ownSessionGraph && !retirement && !owned.some(value => value.relationshipId === id)) {
+          const current = await refreshInstalledProjectRows(signal);
+          if (current.relationships.some(value => value.relationshipId === id)) {
+            return createCanonicalRelationshipOwner({ retirementContext: context }).stop(id, signal);
+          }
+        }
         const capture = retirement?.removeTargetCopy ? await requireForChange(id) : await openForChange(id);
         // The device's row is all that is left of a creation that never reached this computer.
         if (!capture) return undefined;
@@ -4044,7 +4053,13 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           resume: async (id, signal) => { requireOwned(id); return controller.resume(id, signal); },
           terminate: async (id, signal) => { requireOwned(id); return controller.terminate(id, signal); },
           listConflicts: async (request, signal) => { requireOwned(request.relationshipId); return controller.listConflicts(request, signal); },
-          listRelationships: (request, signal) => controller.listRelationships(request, signal, ids, definitions),
+          listRelationships: async (request, signal) => {
+            if (!ownSessionGraph) return controller.listRelationships(request, signal, ids, definitions);
+            const current = await refreshInstalledProjectRows(signal);
+            const relationships = [...current.relationships, ...(definitions ?? []).filter(value =>
+              !current.relationships.some(committed => committed.relationshipId === value.relationshipId))];
+            return controller.listRelationships(request, signal, new Set(relationships.map(value => value.relationshipId)), relationships);
+          },
           inspectConflict: (request, signal, _admittedIds, requestContext) => controller.inspectConflict(request, signal, ids, requestContext),
           resolveConflict: async (request, signal, receipt, requestContext) => {
             request.relationshipIds.forEach(requireOwned);

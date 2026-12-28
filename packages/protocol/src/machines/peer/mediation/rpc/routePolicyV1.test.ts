@@ -25,6 +25,23 @@ async function importRpcPolicy() {
 }
 
 describe('MachineRpcRoutePolicyV1', () => {
+  it.each([
+    ['workspace.sync.relationships.list', RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST, RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST],
+    ['workspace.sync.conflicts.list', RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST, RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIPS_LIST],
+  ])('binds the signed %s read to its selected controller and method', async (actionId, method, otherMethod) => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const target = { machineId: 'controller', installationId: 'installed-controller' };
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'sync-read', binding: {
+      accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', ...target, actionId, requestId: 'read-sync', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: target.machineId },
+    } }).binding;
+    expect(resolve(method, binding, target)).toBe(actionId);
+    expect(resolve(otherMethod, binding, target)).toBeNull();
+    expect(resolve(method, binding, { ...target, installationId: 'replacement' })).toBeNull();
+    expect(resolve(method)).toBeNull();
+  });
+
   it('lets an admitted MCP Test spend only its own native probe at the selected installation', async () => {
     const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
     const target = { machineId: 'selected-machine', installationId: 'selected-installation' };

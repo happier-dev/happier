@@ -147,6 +147,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   /** A Manage requester on a separate-users Machine (Use always gets one). */
   separateUsers?: true;
   sourceCustodianAccountId?: string;
+  sourceAccountIncludesTargetRefs?: true;
   realMemberProcess?: Readonly<{ denyWorkspacePromotion?: () => boolean }>;
   installedCredentials?: StoredCredentials;
   requesterCredentials?: StoredCredentials;
@@ -618,7 +619,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     serverId: installed.homeServerIdentityId, profileId: installed.serverId, managedHomeId: installed.homeServerIdentityId,
     ...(options.prepareActiveServerDirectory ? { prepareActiveServerDirectory: options.prepareActiveServerDirectory } : {}),
     credentials: installed.bootstrap.credentials, sourceMachineId: installed.machineId, sourcePath, targetPath,
-    sourceAccountIncludesTargetRefs: sourceCustodianAccountId === 'member-a',
+    sourceAccountIncludesTargetRefs: options.sourceAccountIncludesTargetRefs || sourceCustodianAccountId === 'member-a',
     ...(options.remoteTarget ? { separateTargetParent: true, targetCredentials,
       readTargetSessionDirectories: options.readTargetSessionDirectories,
       ...(options.remoteSeed ? { remoteSeed: true } : {}), ...(options.resolutionTransfer ? { resolutionTransfer: true } : {}),
@@ -945,10 +946,13 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     nowMs: 1, createId: () => fixture.targetRef.id,
   }).workspaceRef : fixture.targetRef;
   rows.push(createRequesterRefRow(fixture.sourceRef), createRequesterRefRow(targetRef));
+  if (options.sourceAccountIncludesTargetRefs && custodianRows !== rows) {
+    custodianRows.push(createPlainProjectAccountRefRow(fixture.sourceRef), createPlainProjectAccountRefRow(targetRef));
+  }
   const custodianRef = { ...fixture.sourceRef, id: 'custodian-private-ref', rootPath: join(installed.directory, 'custodian-private') };
   custodianRows.push(installedOwnerE2ee ? sealOwnerRefRow(custodianRef, installedSecret) : createPlainProjectAccountRefRow(custodianRef));
   const custodianBefore = [...custodianRows];
-  if (sourceCustodianAccountId === 'member-a') {
+  if (sourceCustodianAccountId === 'member-a' || options.sourceAccountIncludesTargetRefs) {
     await runWithServerHttpBaseUrl(installed.serverHttpBaseUrl, () => readProjectAccountRows({
       credentials: installed.bootstrap.credentials, serverId: installed.serverId, publication: 'installed' }));
   }

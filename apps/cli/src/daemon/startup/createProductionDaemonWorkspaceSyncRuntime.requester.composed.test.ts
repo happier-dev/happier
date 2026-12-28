@@ -2312,6 +2312,47 @@ it.skipIf(process.platform !== 'linux')('refuses a Move preparation for another 
   expect(reads).toEqual([]);
 });
 
+it.skipIf(process.platform !== 'linux').each(['own Account', 'another Account'] as const)(
+  'scopes Agent list and approved Stop to the %s graph without a private capture', async account => {
+    executionBoundary.member = false;
+    const custodian = account === 'own Account' ? 'member-a' : 'requester';
+    const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', sourceCustodianAccountId: custodian,
+      targetCustodianAccountId: custodian, sourceAccountIncludesTargetRefs: true,
+      remoteTarget: account === 'own Account', socketIo });
+    const created = WorkspaceSyncRelationshipCreateResultV1Schema.parse(
+      await setup.fixture.parent.workspaceSync.relationshipOwner.create(setup.request));
+    await readProjectAccountRows({ credentials: setup.installed.bootstrap.credentials,
+      serverId: setup.installed.serverId, publication: 'installed' });
+    const full = readRequesterAccountActionContext(setup.account.authorization)!;
+    const signal = new AbortController().signal;
+    const requesterView = (actionId: 'workspace.sync.relationships.list' | 'workspace.sync.relationship.terminate') => {
+      const sessionActionOrigin = SessionActionRpcOriginV1Schema.parse({ v: 1,
+        caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'agent-turn', requestId: actionId, callerPermissionMode: 'default' });
+      const root = withTransportOnlyRequester(setup.account.authorization, { credentials: full.credentials,
+        serverHttpBaseUrl: full.serverHttpBaseUrl, isCurrent: full.isCurrent, resolveEncryption: full.resolveEncryption },
+      { actionId, sessionActionOrigin, sessionActionSource: { machineId: setup.installed.machineId,
+        installationId: setup.installed.installation.installationId } });
+      // The resolver receives the verified Home admission and opened transport context.
+      return setup.fixture.parent.workspaceSync.forRequester!({ signal, callerAuthority: 'account_automation',
+        callerInputAuthorization: root, sessionActionOrigin, verifyMachineAdmissionCurrent: async () => true,
+        machineAdmission: { actorAccountId: 'member-a', custodianAccountId: custodian, machineId: setup.installed.machineId,
+          installationId: setup.installed.installation.installationId, role: 'manage', encryptionMode: setup.sourceResourceMode } });
+    };
+    const relationships = () => setup.fixture.parent.workspaceSync.controller.listRelationships({});
+    const list = await (await requesterView('workspace.sync.relationships.list')).controller.listRelationships({}, signal);
+    const stop = (await requesterView('workspace.sync.relationship.terminate')).relationshipOwner.stop;
+    if (account === 'own Account') {
+      expect(list.relationships.map(row => row.definition.relationshipId)).toEqual([created.relationshipId]);
+      await stop(created.relationshipId, signal);
+      expect((await relationships()).relationships).toEqual([]);
+    } else {
+      expect(list.relationships).toEqual([]);
+      await expect(stop(created.relationshipId, signal)).rejects.toMatchObject({ rpcErrorCode: 'relationship_not_owned' });
+      expect((await relationships()).relationships.map(row => row.definition.relationshipId)).toEqual([created.relationshipId]);
+    }
+  });
+
 it.skipIf(process.platform !== 'linux')('refuses pause and flush from an installed Agent Session root without a private capture', async () => {
   executionBoundary.member = false;
   // The asking root's Account 'member-a' is the installed Account here.
