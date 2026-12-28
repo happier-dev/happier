@@ -1057,6 +1057,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     const findClearanceRef = React.useRef(0);
     const handleFindClearanceChange = React.useCallback((clearancePx: number) => { findClearanceRef.current = clearancePx; }, []);
     const transcriptFind = useTranscriptFind({
+        sequenceScope: { sessionId: props.sessionId, forkMessageMetadataById: props.forkMessageMetadataById },
         readCorpus: () => findCorpusRef.current,
         loadPage: transcriptSource.history.loadFindPage
             ? (direction) => transcriptSource.history.loadFindPage!(direction)

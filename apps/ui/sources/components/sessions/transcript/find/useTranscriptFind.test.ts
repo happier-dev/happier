@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Message } from '@happier-dev/session-core/messages';
 import { matchFindText } from '@happier-dev/plugin-ui/presentation';
 import type { TranscriptJumpResult, TranscriptJumpTarget } from '../viewport/jump/transcriptJumpTargetTypes';
-import { createTranscriptFindModel } from './useTranscriptFind';
+import type { TranscriptForkMessageMetadataById } from '../chatListTypes';
+import { createTranscriptFindModel, type TranscriptFindMatch } from './useTranscriptFind';
 import { revealTranscriptFindMatch } from './revealTranscriptFindMatch';
 import { createDeferred } from '@/dev/testkit';
 
@@ -142,6 +143,41 @@ describe('transcript Find model', () => {
         model.setQuery('graph');
         expect(model.status).toMatchObject({ total: 0, coverage: 'complete' });
     });
+    it.each(['already loaded', 'loaded on demand'] as const)('opens a fork search result on its own message with the same sequence and text as an ancestor (%s)', async (mode) => {
+        const query = 'same search text';
+        const ancestor = message('ancestor-hit', query, 4);
+        const child = message('child-hit', query, 4);
+        const sessionId = 'fork-session';
+        const forkMessageMetadataById = {
+            [ancestor.id]: { originSessionId: 'ancestor-session', isReadOnlyContext: true },
+            [child.id]: { originSessionId: sessionId, isReadOnlyContext: false },
+        } satisfies TranscriptForkMessageMetadataById;
+        const initiallyLoaded = mode === 'already loaded';
+        let messages = initiallyLoaded ? [ancestor, child] : [ancestor];
+        const target = { kind: 'seq', seq: 4 } as const;
+        const loadedTargets: TranscriptJumpTarget[] = [];
+        const revealed: string[] = [];
+        const input = {
+            sequenceScope: { sessionId, forkMessageMetadataById },
+            readCorpus: () => ({ messages, history: { isLoaded: true, hasOlder: !initiallyLoaded, isLoadingOlder: false } }),
+            loadPage: null,
+            jumpToTarget: async (requested: TranscriptJumpTarget): Promise<TranscriptJumpResult> => {
+                loadedTargets.push(requested);
+                messages = [ancestor, child];
+                return { status: 'window-rendered', target: requested, windowId: 'fork-window' };
+            },
+            reveal: async (match: TranscriptFindMatch) => { revealed.push(match.messageId); },
+        };
+        const model = createTranscriptFindModel(input);
+        try {
+            await model.applySeed({ query, options: { matchCase: false, regex: false }, target });
+            expect({ loadedTargets, revealed, current: model.getOverview().currentMessageId }).toEqual({
+                loadedTargets: initiallyLoaded ? [] : [target], revealed: [child.id], current: child.id,
+            });
+            expect(model.getOverview().messageIds).toEqual([ancestor.id, child.id]);
+        } finally { model.dispose(); }
+    });
+
     it('resolves a History seed outside the loaded window before selecting its addressed match', async () => {
         let messages = [message('first', 'needle', 20)];
         const revealed: string[] = [];

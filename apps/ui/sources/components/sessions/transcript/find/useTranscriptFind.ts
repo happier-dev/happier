@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { matchFindText, type FindController, type FindOptions, type FindStatus, type FindCoverage } from '@happier-dev/plugin-ui/presentation';
 import { buildMessageRouteId, type Message, type TranscriptOlderPageLoadResult } from '@happier-dev/session-core/messages';
+import type { TranscriptForkMessageMetadataById } from '../chatListTypes';
 import type { TranscriptHistoryState } from '../source/types';
+import { isMessageOnSessionSeqAxis } from '../viewport/jump/host/useTranscriptJumpHost';
 import type { TranscriptJumpResult, TranscriptJumpTarget } from '../viewport/jump/transcriptJumpTargetTypes';
 import { projectTranscriptFindText, type TranscriptFindTextBlock, type TranscriptFindTextContext } from './transcriptFindText';
 import { createTranscriptFindRowStore, type TranscriptFindRowSnapshot, type TranscriptFindSourceRange } from './transcriptFindRowStore';
@@ -18,6 +20,10 @@ export type TranscriptFindCorpus = Readonly<{
 type PageDirection = 'older' | 'newer';
 
 export type TranscriptFindModelInput = Readonly<{
+    sequenceScope?: Readonly<{
+        sessionId: string;
+        forkMessageMetadataById: TranscriptForkMessageMetadataById | null | undefined;
+    }>;
     readCorpus(): TranscriptFindCorpus;
     loadPage: ((direction: PageDirection) => Promise<TranscriptOlderPageLoadResult>) | null;
     jumpToTarget(target: TranscriptJumpTarget, context: Readonly<{ signal: AbortSignal }>): Promise<TranscriptJumpResult>;
@@ -206,10 +212,15 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
 
     const sameMatch = (a: TranscriptFindMatch | null, b: TranscriptFindMatch) => a?.messageId === b.messageId
         && a.blockId === b.blockId && a.start === b.start && a.end === b.end;
-    const messageMatchesTarget = (message: Message, target: TranscriptJumpTarget) => target.kind === 'route-message-id'
-        ? buildMessageRouteId(message) === target.routeMessageId
-            || message.id === target.routeMessageId || message.realID === target.routeMessageId || message.localId === target.routeMessageId
-        : message.seq === target.seq;
+    const messageMatchesTarget = (message: Message, target: TranscriptJumpTarget) => {
+        if (target.kind === 'route-message-id') {
+            return buildMessageRouteId(message) === target.routeMessageId
+                || message.id === target.routeMessageId || message.realID === target.routeMessageId || message.localId === target.routeMessageId;
+        }
+        if (message.seq !== target.seq) return false;
+        const scope = input.sequenceScope;
+        return !scope || isMessageOnSessionSeqAxis(message.id, scope.sessionId, scope.forkMessageMetadataById);
+    };
     function sameDisplayContext(a: TranscriptFindTextContext | undefined, b: TranscriptFindTextContext | undefined) {
         if (a === b) return true;
         if (!a || !b) return false;
@@ -529,6 +540,7 @@ export function useTranscriptFind(input: TranscriptFindModelInput): TranscriptFi
     const latest = React.useRef(input);
     latest.current = input;
     const [model] = React.useState(() => createTranscriptFindModel({
+        get sequenceScope() { return latest.current.sequenceScope; },
         readCorpus: () => latest.current.readCorpus(),
         loadPage: (direction) => latest.current.loadPage?.(direction) ?? Promise.resolve({ loaded: 0, hasMore: true, status: 'not_ready' }),
         jumpToTarget: (target, context) => latest.current.jumpToTarget(target, context),
