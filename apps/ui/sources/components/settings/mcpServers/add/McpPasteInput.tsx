@@ -407,6 +407,7 @@ export function McpPasteInput(props: Readonly<{
               projects: props.places.projects,
             }}
             agentTakes={props.places.agentTakes}
+            {...(added || busy ? { readOnlyReason: added ? t('capabilities.add.added') : t('capabilities.mcpAdd.custom.adding') } : {})}
             onChange={async change => {
               store.update(state => ({ ...state, rules: whereItsOnReach.apply(state.rules, change), where: change }));
               return { ok: true };

@@ -1561,6 +1561,53 @@ describe('McpServerEditorScreen', () => {
     expect(rowMutationRequests).toHaveLength(1);
   });
 
+  it.each(['catalog', 'paste'] as const)('locks the open %s reach picker while adding and edits again after refusal', async mode => {
+    const registry = createMcpAddRegistryFixture();
+    const screen = await renderEditorScreen(mode === 'catalog' ? {
+      addModal: true, addMode: mode, registry,
+    } : {
+      addModal: true, addMode: mode,
+      installLink: JSON.stringify({ mcpServers: { alpha: { command: 'alpha-mcp' } } }),
+    });
+    const stage = screen.findAllByTestId('mcp.add:collection:stage')
+      .find(node => typeof node.props.onLayout === 'function')!;
+    await act(async () => stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1080, height: 600 } } }));
+    const where = mode === 'catalog' ? 'mcp.add.detail.where' : 'mcp.add.paste.where';
+    const submit = mode === 'catalog' ? 'mcp.add:primary' : 'mcp.add.paste.add';
+    await vi.waitFor(() => expect(screen.findByTestId(`${where}:sentence`)).not.toBeNull());
+    await screen.pressByTestIdAsync(`${where}:sentence`);
+    const everywhere = () => screen.findAllByTestId(`${where}:everywhere`)
+      .find(node => typeof node.props.onChange === 'function');
+    expect(everywhere()?.props.disabled).toBe(false);
+    await vi.waitFor(() => expect(screen.findAllByTestId(submit).some(node => node.props.disabled === false)).toBe(true));
+
+    rowMutationOutcome = 'conflict';
+    let acknowledge: (() => void) | undefined;
+    rowMutationGate = new Promise<void>(resolve => { acknowledge = resolve; });
+    await act(async () => { screen.pressByTestId(submit); });
+    try {
+      await vi.waitFor(() => expect(rowMutationRequests.length).toBeGreaterThan(0));
+      expect(everywhere()?.props.disabled).toBe(true);
+      expect(screen.findByTestId(`${where}:readOnly`)).not.toBeNull();
+    } finally {
+      await act(async () => { acknowledge?.(); });
+    }
+    await vi.waitFor(() => expect(everywhere()?.props.disabled).toBe(false));
+    await act(async () => { everywhere()!.props.onChange('off'); });
+    expect(everywhere()?.props.value).toBe('off');
+    rowMutationOutcome = 'updated';
+    const writes = rowMutationRequests.length;
+    await act(async () => { screen.pressByTestId(submit); });
+    await vi.waitFor(() => expect(rowMutationRequests).toHaveLength(writes + 1));
+    expect(rowMutationRequests.at(-1)?.content).toMatchObject({
+      t: 'plain', v: { bindings: expect.arrayContaining([expect.objectContaining({ target: { t: 'allMachines' }, enabled: false })]) },
+    });
+    if (mode === 'catalog') {
+      await vi.waitFor(() => expect(screen.findByTestId('mcp.add:open-added')).not.toBeNull());
+      expect(everywhere()).toBeUndefined();
+    }
+  });
+
   it('retains a catalog result reach draft while visiting another Add mode', async () => {
     const registry = createMcpAddRegistryFixture();
     const screen = await renderEditorScreen({

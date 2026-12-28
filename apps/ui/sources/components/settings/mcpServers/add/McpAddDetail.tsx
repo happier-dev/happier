@@ -218,6 +218,7 @@ export const McpAddDetail = React.memo(function McpAddDetail(
     );
   const hasSecret = supported?.fields.some((f) => f.secret) ?? false;
   const added = props.state?.status === 'added';
+  const adding = props.state?.status === 'adding';
   const deprecated = props.row.flags?.deprecated === true;
   const purpose =
     server?.description?.trim() || props.row.description?.trim() || null;
@@ -406,6 +407,7 @@ export const McpAddDetail = React.memo(function McpAddDetail(
             }}
             agentTakes={props.places.agentTakes}
             onChange={changeReach}
+            {...(added || adding ? { readOnlyReason: added ? t('capabilities.add.added') : t('capabilities.mcpAdd.custom.adding') } : {})}
           />
 
           {supported.runs !== 'remoteSignIn' ? (
