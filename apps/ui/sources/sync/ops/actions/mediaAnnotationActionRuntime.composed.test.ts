@@ -17,7 +17,6 @@ import { createBrowserContextState } from '@/sync/domains/browser/context/state'
 import type { BrowserControlViewState } from '@/sync/domains/browser/control/state';
 import type { SkiaMockBoundary } from '@/dev/testkit/mocks/skia';
 import type { MediaStageItem } from '@/components/ui/media/stage/mediaStageItems';
-import { installQuickBase64Boundary } from '@/dev/testkit/mocks/quickBase64';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 
 const nativeSkia = vi.hoisted(() => ({ boundary: null as SkiaMockBoundary | null }));
@@ -67,7 +66,6 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 let canvas: ReturnType<typeof installImageAnnotationCanvasBoundary>;
 
 beforeEach(async () => {
-    if (process.env.HAPPIER_UI_TEST_NATIVE_PLATFORM) installQuickBase64Boundary();
     if (nativeSkia.boundary) nativeSkia.boundary.encodes = 0;
     await home.reset();
     const serverUrl = 'https://annotation-actions.test';

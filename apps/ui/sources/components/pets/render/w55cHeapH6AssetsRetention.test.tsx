@@ -6,7 +6,6 @@ import { act } from 'react-test-renderer';
 
 import { renderScreen } from '@/dev/testkit';
 import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
-import { installQuickBase64Boundary } from '@/dev/testkit/mocks/quickBase64';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 
 const V2_ATLAS_RGBA_BYTES = 1536 * 2288 * 4; // 14,057,472 B raw RGBA8888 (~18.74 MB with mipmaps)
@@ -189,7 +188,6 @@ describe('W55-C H6 Assets & Native Media Memory contracts', () => {
     beforeEach(() => {
         skiaCounters.reset();
         nativeFsState.reset();
-        installQuickBase64Boundary();
     });
 
     afterEach(() => {

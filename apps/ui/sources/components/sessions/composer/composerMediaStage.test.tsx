@@ -3,7 +3,6 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
-import { installQuickBase64Boundary } from '@/dev/testkit/mocks/quickBase64';
 import type { ComposerRefV1 } from '@happier-dev/protocol';
 
 vi.mock('react-native', async () => {
@@ -93,7 +92,6 @@ describe('Composer draft media stage', () => {
         const { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const { getStorage } = await import('@/sync/domains/state/storageStore');
         const { syncSettings } = await import('@/sync/engine/settings/syncSettings');
-        installQuickBase64Boundary();
         installImageAnnotationCanvasBoundary();
         installDisconnectedServerSocketBoundary();
         const home = createHomeGovernanceHarness();

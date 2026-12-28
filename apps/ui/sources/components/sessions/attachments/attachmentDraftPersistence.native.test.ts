@@ -1,7 +1,6 @@
 // App release QA runs this file with the native SecureStore SDK installed and HAPPIER_UI_TEST_NATIVE_PLATFORM set to ios or android.
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
-import { installQuickBase64Boundary } from '@/dev/testkit/mocks/quickBase64';
 import type { AttachmentDraft } from './attachmentDraftModel';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({
@@ -24,7 +23,6 @@ const removeSecureBoundary = installOptionalNativeModuleForTests('ExpoSecureStor
 });
 afterEach(() => { secureFailure = false; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 afterAll(() => removeSecureBoundary());
-beforeEach(installQuickBase64Boundary);
 
 const scope = { serverId: 'native-recovery-home', accountId: 'native-recovery-account' };
 const draft: AttachmentDraft = { id: 'native-picture', status: 'pending', source: {

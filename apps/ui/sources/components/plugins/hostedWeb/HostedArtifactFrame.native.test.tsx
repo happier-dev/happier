@@ -597,7 +597,12 @@ describe('HostedArtifactFrame native adapter', () => {
             if (!placeholder) throw new Error('Expected the native retained frame placeholder');
             await act(() => { placeholder.props.onLayout({ nativeEvent: { layout: { x: 20, y: 120, width: 335, height: 280 } } }); });
             expect(fullscreenButton()).toBeUndefined();
-            await act(async () => { await import('./mcpAppSandbox.native'); });
+            // The frame and its sandbox are two lazy modules; the document is registered after both.
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(nativeModuleMock.registerInlineDocument).toHaveBeenCalled();
+                expect(nativeViewMock).toHaveBeenCalled();
+            });
             const inlineToken = nativeModuleMock.registerInlineDocument.mock.calls.at(-1)?.[0]?.token;
             expect(inlineToken).toBeTypeOf('string');
             expect(nativeViewMock.mock.calls.at(-1)?.[0]?.inlineDocumentHandleToken).toBe(inlineToken);
