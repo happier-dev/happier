@@ -1430,6 +1430,8 @@ Run/event evidence for the occurrences you need.
 An event that arrives while no computer is set for a Workflow, for example after
 its computer was replaced, doesn't start it later either: the trigger's **History**
 says so, and the next event starts it once you have chosen another computer.
+If the sender repeats the same event, the Workflow still skips it, as long as that
+entry is among the trigger's newest 50 in **History**.
 
 In 0.3 development source, you can ask an agent to start a new baseline for
 the affected GitHub trigger on its watcher Machine. The Action asks for
