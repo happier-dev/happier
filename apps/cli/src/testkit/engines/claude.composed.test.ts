@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
+import { deriveAgentTeamSubagents } from '../../../../ui/sources/sync/domains/session/providers/agent/team/subagents';
+import { CLAUDE_UI_DESCRIPTOR } from '../../../../../packages/plugins/claude/src/ui/descriptor';
 import { CLAUDE_CODE_STATIC_MODELS } from '../../../../../packages/plugins/claude/src/provider/catalog';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { openSession, startRun } from './host';
@@ -451,4 +453,85 @@ it('shows a question as one row with its answer, live and after reopening', () =
   } finally {
     await conversation.dispose();
   }
+}));
+
+it('keeps a named Claude teammate sendable until the config edit succeeds, and restores them on respawn', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'Work with beta');
+  const descriptor = CLAUDE_UI_DESCRIPTOR.session.providerBehavior.agentTeam;
+  // Claude stream-json frames from WALK3 journey 3, with temporary IDs and path.
+  const call = (id: string, name: string, input: object) => vendor.replay!([{
+    type: 'assistant', uuid: '$id', session_id: '$conversation', parent_tool_use_id: null,
+    message: { id: '$id', role: 'assistant', type: 'message', content: [{ type: 'tool_use', id, name, input }] },
+  }]);
+  const settle = (id: string, content: string, toolUseResult?: object, failed = false) => vendor.replay!([{
+    type: 'user', uuid: '$id', session_id: '$conversation', parent_tool_use_id: null,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, ...(failed ? { is_error: true } : {}) }] },
+    ...(toolUseResult ? { tool_use_result: toolUseResult } : {}),
+  }]);
+  const edit = {
+    file_path: engine.cwd + '/.claude/teams/qa-live/config.json',
+    old_string: '{"agentId":"beta@qa-live"}',
+    new_string: '{}',
+  };
+  const readApp = () => {
+    const { rows, agentState } = conversation.readAppTranscriptSources();
+    return reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true }).messages;
+  };
+  const waitForTool = (id: string, status: 'running' | 'completed' | 'error') => vi.waitFor(() => {
+    const messages = readApp();
+    expect(messages.find(row => row.kind === 'tool-call' && row.tool.id === id)).toMatchObject({ tool: { state: status } });
+    return messages;
+  }, { timeout: 5_000 });
+  const expectBetaSendable = (messages: ReturnType<typeof readApp>, sendable: boolean, step: string) => {
+    const beta = deriveAgentTeamSubagents({ descriptor, flavor: 'claude', messages })
+      .find(({ id }) => id === 'agent_team_member:qa-live:beta@qa-live');
+    expect.soft(beta, step).toMatchObject({
+      capabilities: { canSend: sendable, canOpen: true },
+      recipient: sendable ? { kind: 'agent_team_member', teamId: 'qa-live', memberId: 'beta@qa-live' } : null,
+    });
+  };
+  const spawn = async (id: string) => {
+    await call(id, 'Task', { name: 'beta', team_name: 'qa-live', subagent_type: 'general-purpose',
+      prompt: 'Check earlier conversation', description: 'Beta checks earlier conversation', run_in_background: true });
+    await settle(id, 'Spawned beta', { status: 'teammate_spawned', agent_id: 'beta@qa-live', team_name: 'qa-live', name: 'beta' });
+    return waitForTool(id, 'completed');
+  };
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    await call('toolu_team', 'TeamCreate', { team_name: 'qa-live' });
+    await settle('toolu_team', 'Team qa-live created', { ok: true });
+
+    const spawned = await spawn('toolu_beta');
+    expect(spawned.find(row => row.kind === 'tool-call' && row.tool.id === 'toolu_beta')).toMatchObject({
+      seq: expect.any(Number), tool: { name: 'SubAgent', result: { tool_use_result: { status: 'teammate_spawned' } } },
+    });
+    expectBetaSendable(spawned, true, 'before editing the config');
+
+    await call('toolu_failed_edit', 'Edit', edit);
+    expectBetaSendable(await waitForTool('toolu_failed_edit', 'running'), true, 'while the config edit is pending');
+    await settle('toolu_failed_edit', 'Permission denied', undefined, true);
+    expectBetaSendable(await waitForTool('toolu_failed_edit', 'error'), true, 'after the config edit fails');
+
+    await call('toolu_edit', 'Edit', edit);
+    await settle('toolu_edit', 'updated');
+    const edited = await waitForTool('toolu_edit', 'completed');
+    expect(edited.find(row => row.kind === 'tool-call' && row.tool.id === 'toolu_edit')).toMatchObject({
+      seq: expect.any(Number), tool: { name: 'Edit', input: edit, result: { message: 'updated' } },
+    });
+    expectBetaSendable(edited, false, 'after the config edit succeeds');
+
+    expectBetaSendable(await spawn('toolu_beta_again'), true, 'after the second spawn');
+    const approval = vendor.readToolApproval('Bash', { command: 'touch scratch.txt' });
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1), { timeout: 5_000 });
+    const withPermission = readApp();
+    const permission = withPermission.find(row => row.kind === 'tool-call' && row.tool.name === 'Bash');
+    expect(permission).toMatchObject({ tool: { permission: { status: 'pending' } } });
+    expect(permission?.seq).toBeUndefined();
+    expectBetaSendable(withPermission, true, 'after respawn with an unrelated permission-only row');
+    await conversation.answer('denied');
+    await approval;
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await conversation.dispose(); }
 }));

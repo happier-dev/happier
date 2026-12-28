@@ -17,6 +17,7 @@ import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
 export type ClaudeQuestion = Readonly<{ question: string; header: string; multiSelect: boolean; options: readonly Readonly<{ label: string; description: string }>[] }>;
 export type ClaudeVendor = SimulatedVendor & {
+  readToolApproval(name: string, input: unknown): Promise<Readonly<{ behavior?: string; message?: string }>>;
   refuseInitialization(reason: string | null): void;
   /** The model asks the person; resolves with the answers Claude was given, or null for a refusal. */
   askQuestions(questions: readonly ClaudeQuestion[]): Promise<Readonly<Record<string, string>> | null>;
@@ -202,6 +203,7 @@ export const withClaudeEngine = (
       await sdk.emit(row);
     },
     finishTurn: () => result({}),
+    readToolApproval: askPermission,
     async askForTool({ name, input }, runAllowedTool) {
       const { behavior, updatedPermissions } = await askPermission(name, input);
       if (behavior === 'allow') await runAllowedTool?.();

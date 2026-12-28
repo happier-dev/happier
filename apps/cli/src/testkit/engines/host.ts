@@ -33,6 +33,7 @@ import { resolveAccountConfiguredAcpLaunch } from '@/agent/runtime/registry/engi
 import { resolveBackendRuntimeCore } from '@/agent/runtime/registry/engineRegistry/runtimeCore';
 import { resolveBackendRuntimeOwner } from '@/agent/runtime/registry/engineRegistry/runtimeOwnerResolution';
 import { createCurrentSessionTranscriptPort } from '@/api/session/createCurrentSessionTranscriptPort';
+import { prepareAcpTranscriptDispatch, type TranscriptDispatchToolMaps } from '@/api/session/outbound/transcriptDispatch';
 import { commitSessionMediaForTranscript } from '@/api/session/client/transcript/sessionMediaBridge';
 import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
@@ -376,14 +377,23 @@ export async function openSession(
   const outcomes: Awaited<ReturnType<EngineConversation['outcome']>>[] = [];
   let lastMessage = '';
   let turnOpen = false;
-  const writeAgentRow = async (
-    provider: unknown, body: { type?: unknown; message?: unknown }, options?: { localId?: string; meta?: { runtimeIssueV1?: { inputRejected?: true } } },
-  ) => {
+  const toolMaps: TranscriptDispatchToolMaps = {
+    toolCallCanonicalNameByProviderAndId: new Map(),
+    permissionToolCallRawInputByProviderAndId: new Map(),
+    toolCallInputByProviderAndId: new Map(),
+  };
+  const writeAgentRow: ApiSessionClient['enqueueAgentMessageCommitted'] = async (provider, body, options) => {
     if (options?.localId) drafts.delete(options.localId);
-    const receipt = await write(provider, body, options);
+    const { normalizedBody } = prepareAcpTranscriptDispatch({
+      ...toolMaps, provider, body, source: options.toolNormalizationSource, meta: options.meta, localId: options.localId,
+    });
+    const receipt = await write(provider, normalizedBody, options);
     if (body.type === 'message') {
       lastMessage = String(body.message);
-      if (options?.meta?.runtimeIssueV1?.inputRejected) outcomes.push({ status: 'failed', reason: lastMessage });
+      const issue = options.meta?.runtimeIssueV1;
+      if (issue && typeof issue === 'object' && 'inputRejected' in issue && issue.inputRejected === true) {
+        outcomes.push({ status: 'failed', reason: lastMessage });
+      }
     }
     return receipt;
   };
@@ -416,7 +426,7 @@ export async function openSession(
             return typeof localId === 'string' ? [localId] : [];
           })) }),
       } : {}),
-      enqueueAgentMessageCommitted: writeAgentRow as never, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
+      enqueueAgentMessageCommitted: writeAgentRow, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
       sendAgentSessionMediaCommitted: (provider, request) => commitSessionMediaForTranscript({
         sessionId: fixtureSessionId, workingDirectory: engine.cwd, provider, request,
         enqueueAgent: write, enqueueUser: write, clearAssistantSnapshot: () => {},

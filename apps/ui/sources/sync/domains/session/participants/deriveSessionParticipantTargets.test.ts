@@ -412,6 +412,30 @@ describe('deriveSessionParticipantTargets', () => {
         ).toBe(true);
     });
 
+    it.each([
+        { flavor: 'claude', teammates: ['beta@probe'] },
+        { flavor: 'codex', teammates: [] },
+    ])('takes an ordinary subagent for no team evidence ($flavor)', ({ flavor, teammates }) => {
+        const targets = deriveSessionParticipantTargets({
+            session: { metadata: { flavor } } as any,
+            messages: [
+                createUserTextMessage({
+                    id: 'to-beta', seq: 1, text: 'Look at the failure.',
+                    meta: { happier: { kind: 'participant_message.v1', payload: {
+                        recipient: { kind: 'agent_team_member', teamId: 'probe', memberId: 'beta@probe', memberLabel: 'beta' },
+                    } } },
+                }),
+                createToolMessage({
+                    id: 'ordinary', seq: 2, name: 'SubAgent', state: 'completed',
+                    input: { description: 'Find the test', prompt: 'Find the test' }, result: { content: 'Found it.' },
+                }),
+            ],
+        });
+
+        expect(targets.flatMap(({ recipient }) => recipient.kind === 'agent_team_member' ? [recipient.memberId] : []))
+            .toEqual(teammates);
+    });
+
     it('includes a freshly launched Claude teammate from subagent_launch.v1 meta even when prior team tool calls already exist', () => {
         const messages: Message[] = [
             createToolMessage({

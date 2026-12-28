@@ -1,3 +1,5 @@
+import { canonicalizeGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2';
+
 import type { AgentTeamSessionProviderDescriptor } from './types';
 
 function readStringSet(values: readonly string[] | undefined): ReadonlySet<string> {
@@ -43,7 +45,12 @@ export function isAgentTeamSubagentSpawnToolName(
     descriptor: AgentTeamSessionProviderDescriptor,
     toolName: string | null | undefined,
 ): boolean {
-    return hasToolName(descriptor.tools.subagentSpawn, toolName);
+    const name = toolName?.trim();
+    if (!name) return false;
+    return descriptor.tools.subagentSpawn?.some((tool) => {
+        const declaredName = tool.trim();
+        return declaredName === name || canonicalizeGenericSubAgentToolName(declaredName) === name;
+    }) ?? false;
 }
 
 export function isAgentTeamActiveTeamFallbackSubagentSpawnToolName(
@@ -71,7 +78,8 @@ export function messagesContainAgentTeamToolSignal(
             isAgentTeamCreateToolName(descriptor, toolName)
             || isAgentTeamSendMessageToolName(descriptor, toolName)
             || isAgentTeamDeleteToolName(descriptor, toolName)
-            || isAgentTeamSubagentSpawnToolName(descriptor, toolName)
+            // The stored name is shared with ordinary subagents, which say nothing about a team.
+            || hasToolName(descriptor.tools.subagentSpawn, toolName)
         ) {
             return true;
         }

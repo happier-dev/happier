@@ -414,7 +414,8 @@ function deriveRemovedTeamMemberIdsFromConfigMutation(params: Readonly<{
         ? result.tool_use_result as Record<string, unknown>
         : null;
 
-    if (!coerceTextFromToolResult(params.toolResult)?.trim() && !toolUseResult && !hasAgentTeamDeleteSuccessSignal(result)) return null;
+    if (!readStringField(result, 'message') && !coerceTextFromToolResult(params.toolResult)?.trim()
+        && !toolUseResult && !hasAgentTeamDeleteSuccessSignal(result)) return null;
 
     const filePath =
         (typeof input?.file_path === 'string' ? input.file_path : null)
@@ -578,10 +579,6 @@ export function deriveAgentTeamParticipants(params: Readonly<{
 
             return left.index - right.index;
         });
-    const hasCompleteSeqSignal = orderedToolMessages.length > 0
-        && orderedToolMessages.every(
-            (entry) => typeof entry.message.seq === 'number' && Number.isFinite(entry.message.seq),
-        );
     const deferredConfigRemovals: Array<{ teamId: string | null; memberId: string }> = [];
 
     for (const { message: toolMsg } of orderedToolMessages) {
@@ -651,10 +648,10 @@ export function deriveAgentTeamParticipants(params: Readonly<{
                 const normalizedRemovedMemberId = String(removedMemberId).trim();
                 if (!normalizedRemovedMemberId) continue;
                 terminatedMemberIdsLower.add(readMemberLifecycleKey(effectiveTeamId, normalizedRemovedMemberId));
-                deferredConfigRemovals.push({
-                    teamId: effectiveTeamId ?? null,
-                    memberId: normalizedRemovedMemberId,
-                });
+                // Legacy edits without a sequence may arrive ahead of the spawn they remove.
+                if (!Number.isFinite(toolMsg.seq)) {
+                    deferredConfigRemovals.push({ teamId: effectiveTeamId, memberId: normalizedRemovedMemberId });
+                }
 
                 const resolvedByExact =
                     resolveTeammateIdFromShutdownNotification(normalizedRemovedMemberId, effectiveTeamId, membersById)
@@ -712,22 +709,20 @@ export function deriveAgentTeamParticipants(params: Readonly<{
         }
     }
 
-    if (!hasCompleteSeqSignal) {
-        for (const removal of deferredConfigRemovals) {
-            const removedMemberId = removal.memberId;
-            const resolvedByExact =
-                resolveTeammateIdFromShutdownNotification(removedMemberId, removal.teamId ?? teamId, membersById)
-                ?? (removedMemberId.includes('@')
-                    ? resolveTeammateIdFromShutdownNotification(
-                        String(removedMemberId.split('@')[0] ?? '').trim(),
-                        removal.teamId ?? teamId,
-                        membersById,
-                    )
-                    : null);
-            if (resolvedByExact) {
-                terminatedMemberIdsLower.add(readMemberLifecycleKey(removal.teamId ?? teamId, resolvedByExact));
-                membersById.delete(resolvedByExact);
-            }
+    for (const removal of deferredConfigRemovals) {
+        const removedMemberId = removal.memberId;
+        const resolvedByExact =
+            resolveTeammateIdFromShutdownNotification(removedMemberId, removal.teamId ?? teamId, membersById)
+            ?? (removedMemberId.includes('@')
+                ? resolveTeammateIdFromShutdownNotification(
+                    String(removedMemberId.split('@')[0] ?? '').trim(),
+                    removal.teamId ?? teamId,
+                    membersById,
+                )
+                : null);
+        if (resolvedByExact) {
+            terminatedMemberIdsLower.add(readMemberLifecycleKey(removal.teamId ?? teamId, resolvedByExact));
+            membersById.delete(resolvedByExact);
         }
     }
 
