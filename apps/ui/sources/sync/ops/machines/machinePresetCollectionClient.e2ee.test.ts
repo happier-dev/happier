@@ -315,6 +315,15 @@ describe('machine preset content envelopes', () => {
         expect(harness.requestsFor('/v1/machines/presets/update')).toEqual([]);
         if (listed.kind !== 'succeeded' || !listed.value[0] || !isOpenedManagedMachinePresetV1(listed.value[0]))
             throw new Error('Legacy Plain content must remain readable before save');
+        const preset = listed.value[0];
+        await expect(client.prepareLaunchNameOverride(preset, 'Launch name')).resolves.toEqual({
+            kind: 'failed', code: 'content_unavailable',
+        });
+        await expect(client.prepareAcquireOverride(preset, {
+            launchName: 'Launch name', enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
+        })).resolves.toEqual({ kind: 'failed', code: 'content_unavailable' });
+        await expect(client.readAcquireContents(preset, { content: incumbent.content })).resolves.toEqual([null, null]);
+
         await client.execute('machines.presets.update', { homeId, id: 'legacy-preset', expectedRevision: 4,
             patch: { privateContent: { v: 1, name: 'Edited legacy name', launch } } }, { preset: listed.value[0] });
         expect(harness.requestsFor('/v1/machines/presets/update')[0]?.input).toMatchObject({

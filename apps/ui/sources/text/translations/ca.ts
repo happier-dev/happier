@@ -16710,7 +16710,7 @@ settingsSession: {
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `El Happier no ha pogut obrir la clau de xifrat de ${name}. Torna a vincular aquesta màquina o elimina-la de Màquines i torna-ho a provar.`,
         encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Obre la sessió «${name}» en un dispositiu que la pugui llegir i torna a provar de canviar el xifrat.`,
         encryptionRequestTooLarge: "La sol·licitud és massa gran perquè aquest Home canviï el xifratge en una sola operació. Si tens molt d’historial d’execucions, obre les execucions acabades i tria «Elimina l’historial d’execucions» al menú de cadascuna. Després, torna-ho a provar. També pots desactivar «Conserva l’historial d’execucions per sempre» a Fluxos de treball → Configuració d’execució i tornar-ho a provar quan caduquin les execucions més antigues.",
-        encryptionPetBlocks: "Aquest compte té una mascota desada. Les biblioteques de mascotes encara no es poden convertir entre modes de xifratge.",
+        encryptionPetBlocks: "Aquest compte té una mascota desada. Les biblioteques de mascotes encara no es poden convertir entre modes de xifratge. Suprimeix-la primer i després canvia de mode.",
         encryptionNamedLinksBlock: ({ names }: { names: string }) => `Aquests elements encara tenen enllaços per compartir: ${names}.`,
         encryptionPluginWebhooksPending: "Espera que s’acabin de processar els webhooks de connectors en cua i torna a provar de canviar el xifratge.",
         encryptionCloudComputersBlock: "Elimina els ordinadors al núvol que paga aquest Home abans d’activar el xifratge del compte.",

@@ -1,5 +1,7 @@
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { core } from 'zod/mini';
+import { admitOwnItemPlainMode, isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
+import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import {
     MachinePresetActionInputSchemasV1, MachinePresetActionOutputSchemasV1,
@@ -635,6 +637,20 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         return await openStoredMachinePresetAtCustody({ ...repaired, ...(raw.lastUsedAt === undefined ? {} : { lastUsedAt: raw.lastUsedAt }) }, reader);
     }
 
+    async function admitsPlainLaunch(preset: OpenedMachinePreset, signal?: AbortSignal): Promise<boolean> {
+        if (preset.owner.kind !== 'account' || preset.owner.accountId !== scope.accountId) return true;
+        const account = await captureLazyActionAccountContext(scope.serverId, signal);
+        try {
+            account.assertCurrent();
+            if (account.accountId !== scope.accountId) return false;
+            admitOwnItemPlainMode({ own: true, custody: readAccountE2eeCustody(account.credentials) });
+            return true;
+        } catch (error) {
+            if (isAccountModeDowngradeUnverifiedError(error)) return false;
+            throw error;
+        } finally { account.dispose(); }
+    }
+
     /**
      * Seal a requested launch name under the exact projection already opened for
      * this revision. The action caller receives only the opaque same-DEK carrier.
@@ -643,6 +659,8 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         signal?: AbortSignal): Promise<MachinePresetLaunchNameOverrideResult> {
         const normalizedName = launchName.trim();
         if (!preset.launch || !normalizedName) return { kind: 'failed', code: 'content_unavailable' };
+        if (preset.contentEncryptionMode === 'plain' && !await admitsPlainLaunch(preset, signal))
+            return { kind: 'failed', code: 'content_unavailable' };
         if (preset.launch.name === normalizedName) return { kind: 'unchanged' };
         if (preset.contentEncryptionMode === 'plain') {
             const override = createManagedMachinePresetLaunchNameOverrideV1({ presetId: preset.id, mode: 'plain',
@@ -661,6 +679,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
     async function readAcquireContents(preset: OpenedMachinePreset, override: ManagedMachinePresetLaunchNameOverrideV1,
         recipientEnvelope?: ManagedMachinePresetRecipientProjectionV1['recipientEnvelope']) {
         const mode = preset.contentEncryptionMode;
+        if (mode === 'plain' && !await admitsPlainLaunch(preset)) return [null, null] as const;
         const custody = mode === 'e2ee' ? await resolveReaderKey(scope) : null;
         const open = (projection: ManagedMachinePresetRecipientProjectionV1) =>
             openManagedMachinePresetRecipientProjectionAtCustodyV1({ presetId: preset.id, mode, projection, custody });
@@ -692,6 +711,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
             : undefined;
         if (!launchName && !input.enrollmentIdentity) return { kind: 'failed', code: 'content_unavailable' };
         if (preset.contentEncryptionMode === 'plain') {
+            if (!await admitsPlainLaunch(preset, signal)) return { kind: 'failed', code: 'content_unavailable' };
             const override = createManagedMachinePresetAcquireOverrideV1({ presetId: preset.id, mode: 'plain',
                 projection: preset.recipientProjection, ...(launchName ? { launchName } : {}),
                 ...(input.enrollmentIdentity ? { enrollmentIdentity: input.enrollmentIdentity } : {}) });

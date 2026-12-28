@@ -17852,7 +17852,7 @@ settingsSession: {
     encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier non ha potuto aprire la chiave di crittografia di ${name}. Associa nuovamente questa macchina o rimuovila dall’elenco delle macchine, quindi riprova.`,
     encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `Apri la sessione «${name}» su un dispositivo in grado di leggerla, poi riprova a cambiare la crittografia.`,
     encryptionRequestTooLarge: "La richiesta è troppo grande perché questo Home possa cambiare la crittografia in una sola operazione. Se hai molta cronologia delle esecuzioni, apri le esecuzioni concluse, scegli «Elimina la cronologia delle esecuzioni» dai relativi menu e riprova. Oppure disattiva «Conserva per sempre la cronologia delle esecuzioni» in Flussi di lavoro → Impostazioni di esecuzione e riprova quando le esecuzioni più vecchie scadono.",
-    encryptionPetBlocks: "Questo account ha un animaletto salvato. Le raccolte di animaletti non possono ancora cambiare modalità di crittografia.",
+    encryptionPetBlocks: "Questo account ha un animaletto salvato. Le raccolte di animaletti non possono ancora cambiare modalità di crittografia. Eliminalo prima di cambiare modalità.",
     encryptionNamedLinksBlock: ({ names }: { names: string }) => `Questi elementi hanno ancora link di condivisione: ${names}.`,
     encryptionPluginWebhooksPending: "Attendi che i webhook dei plugin in coda vengano elaborati, poi riprova a cambiare la crittografia.",
     encryptionCloudComputersBlock: "Elimina i computer cloud pagati da questo Home prima di attivare la crittografia del tuo account.",

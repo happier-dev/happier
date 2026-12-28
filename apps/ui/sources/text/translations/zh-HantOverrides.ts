@@ -14673,7 +14673,7 @@ settingsSession: {
         encryptionMachineKeyUnavailable: ({ name }: { name: string }) => `Happier 無法開啟 ${name} 的加密金鑰。請重新配對此機器，或將它從機器清單移除，然後再試一次。`,
         encryptionSessionOwnerUnavailable: ({ name }: { name: string }) => `請在能讀取工作階段「${name}」的裝置上開啟該工作階段，再重試變更加密設定。`,
         encryptionRequestTooLarge: "要求過大，此 Home 無法一次切換加密模式。如果保留了大量執行歷程，請開啟已結束的執行，在選單中選擇「刪除執行紀錄」，然後再試一次。你也可以在「工作流程 → 執行設定」中關閉「永久保留執行歷程」，等較舊的執行到期後再試一次。",
-        encryptionPetBlocks: "此帳戶中有已儲存的寵物。寵物庫暫不支援切換加密模式。",
+        encryptionPetBlocks: "此帳戶中有已儲存的寵物。寵物庫暫不支援切換加密模式。請先刪除寵物，再切換模式。",
         encryptionNamedLinksBlock: ({ names }: { names: string }) => `以下項目仍有分享連結：${names}。`,
         encryptionPluginWebhooksPending: "請等候佇列中的外掛 Webhook 處理完畢，再試一次切換加密模式。",
         encryptionCloudComputersBlock: "開啟帳戶加密前，請先刪除由此 Home 付費的雲端電腦。",
