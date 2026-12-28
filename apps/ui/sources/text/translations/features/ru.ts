@@ -1371,7 +1371,7 @@ return { botFaceNameTranslations };
 const Domain_screenCaptureTranslations = (() => {
 const screenCaptureCopy = {
   "ru": {
-    privacy: { hiddenTagsTitle: "Теги приватных сессий", hiddenTagsDescription: "Сессии с этими тегами скрыты в списках во время записи или при включённой приватности демонстрации экрана." },
+    privacy: { hiddenTagsTitle: "Теги приватных сессий", hiddenTagsDescription: "Сессии с этими тегами скрыты в списках во время записи или при включённой приватности демонстрации экрана.", hiddenSessionsWhileRecording: "Скрытые сессии не отображаются во время записи." },
     recording: {
       systemSelectionTitle: 'Выберите окно или экран',
       systemSelectionReason: 'Система откроет выбор источника. Запись области недоступна в этом сеансе рабочего стола.',

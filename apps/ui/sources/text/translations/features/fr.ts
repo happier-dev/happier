@@ -1388,7 +1388,7 @@ return { botFaceNameTranslations };
 const Domain_screenCaptureTranslations = (() => {
 const screenCaptureCopy = {
   "fr": {
-    privacy: { hiddenTagsTitle: "Étiquettes de sessions privées", hiddenTagsDescription: "Les sessions portant ces étiquettes sont masquées dans les listes pendant l’enregistrement ou lorsque la confidentialité du partage est activée." },
+    privacy: { hiddenTagsTitle: "Étiquettes de sessions privées", hiddenTagsDescription: "Les sessions portant ces étiquettes sont masquées dans les listes pendant l’enregistrement ou lorsque la confidentialité du partage est activée.", hiddenSessionsWhileRecording: "Les sessions masquées ne s’affichent pas pendant l’enregistrement." },
     recording: {
       systemSelectionTitle: 'Choisir une fenêtre ou un écran',
       systemSelectionReason: 'Le système ouvrira un sélecteur de source. L’enregistrement d’une zone n’est pas disponible dans cette session de bureau.',

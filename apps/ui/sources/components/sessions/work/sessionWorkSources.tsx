@@ -55,7 +55,7 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { registerMountedWorkReadOwner } from '@/sync/ops/actions/mountedWorkReadAction';
 export { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
 
-import { readSessionRelationRecord, selectSessionAncestorIds, selectSessionReportIds } from './reportSubtree';
+import { readSessionRelationRecord, selectSessionAncestorIds, selectSessionReports } from './reportSubtree';
 import { readOwnTriggerRunIds } from './workflowRunTriggerScope';
 import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } from './sessionWorkPresentation';
 import {
@@ -82,6 +82,7 @@ import {
 export type SessionWorkSources = Readonly<{
     sessionId: string;
     serverId: string | null;
+    recordingPrivacyWithheld?: boolean;
     runningWorkCount?: number;
     leadStatus?: WorkStatusPresentation | null;
     workflowActivity: SessionWorkflowActivityState;
@@ -269,7 +270,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         return key ? state.sessionRelationsByServerId[key] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
     }, relationsScope);
     const isSessionVisible = useSessionRecordingVisibility(enabled);
-    const reportIds = React.useMemo(() => selectSessionReportIds(relations, params.sessionId, { serverId: params.serverId, isSessionVisible }),
+    const { reportIds, recordingPrivacyWithheld } = React.useMemo(() => selectSessionReports(relations, params.sessionId, { serverId: params.serverId, isSessionVisible }),
         [isSessionVisible, params.serverId, params.sessionId, relations]);
     const reportSessionsScope = React.useMemo<StorageSubscriptionScope>(
         () => (enabled && reportIds.length > 0
@@ -417,10 +418,11 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         workflowActivity,
         managedRuns,
         agentActivity: params.agentActivity,
+        recordingPrivacyWithheld,
         runningWorkCount: params.runningWorkCount,
         leadStatus,
         projection,
-    }), [leadStatus, managedRuns, params.agentActivity, params.runningWorkCount, params.serverId, params.sessionId, projection, workflowActivity]);
+    }), [leadStatus, managedRuns, params.agentActivity, params.runningWorkCount, params.serverId, params.sessionId, projection, recordingPrivacyWithheld, workflowActivity]);
 }
 
 /**

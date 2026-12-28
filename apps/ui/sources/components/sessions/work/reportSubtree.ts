@@ -60,17 +60,17 @@ export function selectSessionReportSubtree(
 ): readonly SessionRelationRecord[] {
     if (!serverId?.trim()) return EMPTY_SESSIONS;
     const records = selectSessionRelationRecords(sessions, serverId, rowsByServerId);
-    return selectSessionReportIds(readSessionRelationFacts(records), managerSessionId).map(id => records[id]!);
+    return selectSessionReports(readSessionRelationFacts(records), managerSessionId).reportIds.map(id => records[id]!);
 }
 
 /** Topology consumes only the Session/list producer's compact relationship facts. */
-export function selectSessionReportIds(
+export function selectSessionReports(
     relations: Readonly<Record<string, SessionRelationFact>>,
     managerSessionId: string,
     visibility?: Readonly<{ serverId: string | null | undefined; isSessionVisible: SessionRecordingVisibility }>,
-): readonly string[] {
+): Readonly<{ reportIds: readonly string[]; recordingPrivacyWithheld: boolean }> {
     const isVisible = (sessionId: string) => !visibility || visibility.isSessionVisible({ sessionId, serverId: visibility.serverId });
-    if (!isVisible(managerSessionId)) return [];
+    if (!isVisible(managerSessionId)) return { reportIds: [], recordingPrivacyWithheld: true };
     let childrenByLead: Map<string, string[]> | null = null;
     for (const [id, relation] of Object.entries(relations)) {
         const lead = relation.managerSessionId;
@@ -80,8 +80,9 @@ export function selectSessionReportIds(
         if (siblings) siblings.push(id);
         else childrenByLead.set(lead, [id]);
     }
-    if (!childrenByLead) return [];
+    if (!childrenByLead) return { reportIds: [], recordingPrivacyWithheld: false };
     const subtree: string[] = [];
+    let recordingPrivacyWithheld = false;
     const visited = new Set<string>([managerSessionId]);
     const queue = [managerSessionId];
     while (queue.length > 0) {
@@ -90,14 +91,17 @@ export function selectSessionReportIds(
             if (visited.has(child)) continue;
             visited.add(child);
             // A Session hidden while recording also withholds the branch reached through it.
-            if (!isVisible(child)) continue;
+            if (!isVisible(child)) {
+                recordingPrivacyWithheld = true;
+                continue;
+            }
             subtree.push(child);
             queue.push(child);
         }
     }
     // Siblings read oldest first, the order the lead started them in.
     subtree.sort((a, b) => relations[a]!.createdAt - relations[b]!.createdAt);
-    return subtree;
+    return { reportIds: subtree, recordingPrivacyWithheld };
 }
 
 export function selectSessionAncestorIds(relations: Readonly<Record<string, SessionRelationFact>>, sessionId: string): readonly string[] {

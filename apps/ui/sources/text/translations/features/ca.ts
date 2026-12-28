@@ -1368,7 +1368,7 @@ return { botFaceNameTranslations };
 const Domain_screenCaptureTranslations = (() => {
 const screenCaptureCopy = {
   "ca": {
-    privacy: { hiddenTagsTitle: "Etiquetes de sessions privades", hiddenTagsDescription: "Les sessions amb aquestes etiquetes s’oculten de les llistes durant la gravació o quan la privadesa en compartir està activada." },
+    privacy: { hiddenTagsTitle: "Etiquetes de sessions privades", hiddenTagsDescription: "Les sessions amb aquestes etiquetes s’oculten de les llistes durant la gravació o quan la privadesa en compartir està activada.", hiddenSessionsWhileRecording: "Les sessions ocultes no es mostren durant la gravació." },
     recording: {
       systemSelectionTitle: 'Tria una finestra o pantalla',
       systemSelectionReason: 'El sistema obrirà un selector. La gravació de regions no està disponible en aquesta sessió d’escriptori.',

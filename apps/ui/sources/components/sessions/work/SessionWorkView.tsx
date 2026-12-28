@@ -729,6 +729,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     onLayout={workViewport.onLayout}
                     onContentSizeChange={workViewport.onContentSizeChange}
                 >
+                    {sources?.recordingPrivacyWithheld ? (
+                        <SurfaceStateCard size="line" kind="empty" title={t('screenCapture.privacy.hiddenSessionsWhileRecording')} />
+                    ) : null}
                     {stepRunId ? (
                         <>
                             {/* A workflow step (lab `session-F`): the run it is part of and why nothing is set
@@ -805,7 +808,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                             action={sources ? { label: t('common.retry'), onPress: sources.managedRuns.retry } : undefined} />
                     ) : null}
                     {/* With no work yet the invite stands where the list will be (lab `convo-ST`). */}
-                    {nothingStarted ? (
+                    {nothingStarted && !sources?.recordingPrivacyWithheld ? (
                         // In flow above Automations, the invite fits its content: no optical lift to fill the pane.
                         <HappierSurfaceStateFit.Provider value="content">
                         <View style={styles.empty}>

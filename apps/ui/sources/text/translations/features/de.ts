@@ -1364,7 +1364,7 @@ return { botFaceNameTranslations };
 const Domain_screenCaptureTranslations = (() => {
 const screenCaptureCopy = {
   "de": {
-    privacy: { hiddenTagsTitle: "Private Session-Tags", hiddenTagsDescription: "Sessions mit diesen Tags bleiben während der Aufnahme oder bei aktiviertem Datenschutz beim Teilen aus den Listen ausgeblendet." },
+    privacy: { hiddenTagsTitle: "Private Session-Tags", hiddenTagsDescription: "Sessions mit diesen Tags bleiben während der Aufnahme oder bei aktiviertem Datenschutz beim Teilen aus den Listen ausgeblendet.", hiddenSessionsWhileRecording: "Ausgeblendete Sessions werden während der Aufnahme nicht angezeigt." },
     recording: {
       systemSelectionTitle: 'Fenster oder Bildschirm wählen',
       systemSelectionReason: 'Das System öffnet eine Quellenauswahl. Bereichsaufnahmen sind in dieser Desktop-Session nicht verfügbar.',

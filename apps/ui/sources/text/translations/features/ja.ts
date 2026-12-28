@@ -1361,7 +1361,7 @@ return { botFaceNameTranslations };
 const Domain_screenCaptureTranslations = (() => {
 const screenCaptureCopy = {
   "ja": {
-    privacy: { hiddenTagsTitle: "非公開セッションのタグ", hiddenTagsDescription: "これらのタグが付いたセッションは、録画中または画面共有のプライバシーがオンの間、リストに表示されません。" },
+    privacy: { hiddenTagsTitle: "非公開セッションのタグ", hiddenTagsDescription: "これらのタグが付いたセッションは、録画中または画面共有のプライバシーがオンの間、リストに表示されません。", hiddenSessionsWhileRecording: "録画中は非表示のセッションは表示されません。" },
     recording: {
       systemSelectionTitle: 'ウインドウまたは画面を選択',
       systemSelectionReason: 'システムの共有元選択画面が開きます。このデスクトップセッションでは領域録画は利用できません。',

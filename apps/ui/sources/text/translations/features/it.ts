@@ -1366,7 +1366,7 @@ return { botFaceNameTranslations };
 const Domain_screenCaptureTranslations = (() => {
 const screenCaptureCopy = {
   "it": {
-    privacy: { hiddenTagsTitle: "Tag delle sessioni private", hiddenTagsDescription: "Le sessioni con questi tag sono nascoste dagli elenchi durante la registrazione o quando la privacy durante la condivisione è attiva." },
+    privacy: { hiddenTagsTitle: "Tag delle sessioni private", hiddenTagsDescription: "Le sessioni con questi tag sono nascoste dagli elenchi durante la registrazione o quando la privacy durante la condivisione è attiva.", hiddenSessionsWhileRecording: "Le sessioni nascoste non vengono mostrate durante la registrazione." },
     recording: {
       systemSelectionTitle: 'Scegli una finestra o uno schermo',
       systemSelectionReason: 'Il sistema aprirà un selettore della sorgente. La registrazione di un’area non è disponibile in questa sessione desktop.',

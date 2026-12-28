@@ -495,6 +495,38 @@ describe('Bots roster', () => {
     expect(leadTakesPet).not.toHaveBeenCalled();
   });
 
+  it('explains the empty report list when recording privacy withholds the branch', async () => {
+    const { setScreenSharingPrivacyActive } = await import('@/desktop/capture/useNativeRecordingActive');
+    const serverId = connection!.home.id;
+    replaceCollapsedGroupKeys({});
+    storage.getState().applyServerScopedSessionListRows(serverId, [
+      createSessionListRenderableSessionFixture({ id: 'lead-bot', metadata: { path: '/project', bot: { kind: 'bot' } },
+        managedSessions: { total: 1, working: 0, stalled: 0, needsYou: 0, finished: 0, attentionPrimary: null } }),
+      createSessionListRenderableSessionFixture({ id: 'ordinary-report',
+        metadata: { path: '/project' }, manager: { sessionId: 'lead-bot' } }),
+    ], { source: 'ordinary', mode: 'replace' });
+    const { BotsPopoverContent } = await import('./BotsPopoverContent');
+    const screen = await renderScreen(
+      <InjectedAuthProvider credentials={null}>
+        <BotsPopoverContent close={() => {}} maxHeight={520} />
+      </InjectedAuthProvider>,
+    );
+    try {
+      await pressNativeBoundary(screen, 'session-row-reports-disclosure:lead-bot');
+      expect(screen.findByTestId('session-list-item-reports-gutter-ordinary-report')).not.toBeNull();
+      await act(async () => {
+        storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] } });
+        storage.getState().setSessionTagAssignmentsOptimistic(serverId, 'ordinary-report', ['private']);
+        setScreenSharingPrivacyActive(true);
+      });
+      expect(screen.findByTestId('session-list-item-reports-gutter-ordinary-report')).toBeNull();
+      expect(screen.findByTestId('bots-roster.recording-privacy')).not.toBeNull();
+    } finally {
+      await screen.unmount();
+      setScreenSharingPrivacyActive(false);
+    }
+  });
+
   it('does not rescan expanded roster membership for hydrated message arrivals or unrelated publications', async () => {
     const serverId = connection!.home.id;
     const now = Date.now();

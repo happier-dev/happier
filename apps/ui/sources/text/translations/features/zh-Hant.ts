@@ -1374,7 +1374,7 @@ return { botFaceNameTranslations };
 const Domain_screenCaptureTranslations = (() => {
 const screenCaptureCopy = {
   "zh-Hant": {
-    privacy: { hiddenTagsTitle: "私密工作階段標籤", hiddenTagsDescription: "錄製期間或開啟分享隱私時，具有這些標籤的工作階段不會顯示在清單中。" },
+    privacy: { hiddenTagsTitle: "私密工作階段標籤", hiddenTagsDescription: "錄製期間或開啟分享隱私時，具有這些標籤的工作階段不會顯示在清單中。", hiddenSessionsWhileRecording: "錄製期間不會顯示隱藏的工作階段。" },
     recording: {
       systemSelectionTitle: '選擇視窗或螢幕',
       systemSelectionReason: '系統將開啟來源選擇器。此桌面工作階段不支援區域錄製。',

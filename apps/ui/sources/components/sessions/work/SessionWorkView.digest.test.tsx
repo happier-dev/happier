@@ -17,6 +17,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
 import { readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 
@@ -230,6 +231,30 @@ afterEach(async () => {
 });
 
 describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)', () => {
+  it.each(['lead', 'worker'])('explains which work is withheld when %s is hidden while recording', async (sessionId) => {
+    const work = await renderWork({ lead: {}, messages: [] });
+    const privacyLine = "Hidden Sessions aren't shown while recording.";
+    try {
+      expect(work.screen.getTextContent()).toContain('Support runbook');
+      expect(work.screen.getTextContent()).not.toContain(privacyLine);
+      await act(async () => {
+        storage.getState().applySettingsLocal({ sessionListHiddenTagIdsWhileRecording: { [work.serverId]: ['private'] } });
+        storage.getState().setSessionTagAssignmentsOptimistic(work.serverId, sessionId, ['private']);
+        setScreenSharingPrivacyActive(true);
+      });
+      expect(work.screen.getTextContent()).not.toContain('Support runbook');
+      expect(work.screen.getTextContent()).toContain(privacyLine);
+      expect(work.screen.findByTestId('session-work-empty')).toBeNull();
+
+      await act(async () => setScreenSharingPrivacyActive(false));
+      expect(work.screen.getTextContent()).toContain('Support runbook');
+      expect(work.screen.getTextContent()).not.toContain(privacyLine);
+    } finally {
+      setScreenSharingPrivacyActive(false);
+      await work.dispose();
+    }
+  });
+
   it('releases relative-time deadline callbacks while hidden and shows a newly delivered result on reopening', async () => {
     const work = await renderWork({
       lead: { managedSessions: managed(0), receivedRuleCount: 2 },

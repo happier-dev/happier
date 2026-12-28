@@ -1366,7 +1366,7 @@ return { botFaceNameTranslations };
 const Domain_screenCaptureTranslations = (() => {
 const screenCaptureCopy = {
   "es": {
-    privacy: { hiddenTagsTitle: "Etiquetas de sesiones privadas", hiddenTagsDescription: "Las sesiones con estas etiquetas se ocultan de las listas al grabar o cuando la privacidad al compartir está activada." },
+    privacy: { hiddenTagsTitle: "Etiquetas de sesiones privadas", hiddenTagsDescription: "Las sesiones con estas etiquetas se ocultan de las listas al grabar o cuando la privacidad al compartir está activada.", hiddenSessionsWhileRecording: "Las sesiones ocultas no se muestran durante la grabación." },
     recording: {
       systemSelectionTitle: 'Elige una ventana o pantalla',
       systemSelectionReason: 'El sistema abrirá un selector de origen. La grabación de regiones no está disponible en esta sesión de escritorio.',

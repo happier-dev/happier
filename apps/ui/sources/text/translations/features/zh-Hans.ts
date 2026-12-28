@@ -1353,7 +1353,7 @@ return { botFaceNameTranslations };
 const Domain_screenCaptureTranslations = (() => {
 const screenCaptureCopy = {
   "zh-Hans": {
-    privacy: { hiddenTagsTitle: "私密会话标签", hiddenTagsDescription: "录制期间或开启共享隐私时，具有这些标签的会话不会显示在列表中。" },
+    privacy: { hiddenTagsTitle: "私密会话标签", hiddenTagsDescription: "录制期间或开启共享隐私时，具有这些标签的会话不会显示在列表中。", hiddenSessionsWhileRecording: "录制期间不会显示隐藏的会话。" },
     recording: {
       systemSelectionTitle: '选择窗口或屏幕',
       systemSelectionReason: '系统将打开来源选择器。此桌面会话不支持区域录制。',

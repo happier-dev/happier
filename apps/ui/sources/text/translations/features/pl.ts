@@ -1361,7 +1361,7 @@ return { botFaceNameTranslations };
 const Domain_screenCaptureTranslations = (() => {
 const screenCaptureCopy = {
   "pl": {
-    privacy: { hiddenTagsTitle: "Tagi prywatnych sesji", hiddenTagsDescription: "Sesje z tymi tagami są ukrywane na listach podczas nagrywania lub gdy prywatność udostępniania jest włączona." },
+    privacy: { hiddenTagsTitle: "Tagi prywatnych sesji", hiddenTagsDescription: "Sesje z tymi tagami są ukrywane na listach podczas nagrywania lub gdy prywatność udostępniania jest włączona.", hiddenSessionsWhileRecording: "Ukryte sesje nie są wyświetlane podczas nagrywania." },
     recording: {
       systemSelectionTitle: 'Wybierz okno lub ekran',
       systemSelectionReason: 'System otworzy wybór źródła. Nagrywanie obszaru jest niedostępne w tej sesji pulpitu.',

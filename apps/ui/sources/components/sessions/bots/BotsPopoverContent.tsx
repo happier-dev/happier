@@ -20,7 +20,7 @@ import {
 } from '@/components/sessions/shell/search/sessionListViewFilters';
 import { SessionItem } from '@/components/sessions/shell/SessionItem';
 import { filterCollapsedSessionListItems } from '@/components/sessions/shell/filterCollapsedSessionListItems';
-import { readSessionRelationRecord, selectSessionReportIds } from '@/components/sessions/work/reportSubtree';
+import { readSessionRelationRecord, selectSessionReports } from '@/components/sessions/work/reportSubtree';
 import { resolveSessionListHomeKey, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { EMPTY_SESSION_RELATION_FACTS } from '@/sync/store/domains/sessionRelations';
 import { nestSessionListReports } from '@/sync/domains/session/listing/nestSessionListReports';
@@ -35,6 +35,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon } from '@/components/ui/icons/Icon';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
 import type { PetAccountReferenceV1 } from '@happier-dev/protocol/pets/selection';
@@ -282,10 +283,15 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
     return key ? state.sessionRelationsByServerId[key] ?? EMPTY_SESSION_RELATION_FACTS : EMPTY_SESSION_RELATION_FACTS;
   })), relationScope);
   const isSessionVisible = useSessionRecordingVisibility(expandedBots.length > 0);
-  const descendantItems = React.useMemo(() => expandedBots.flatMap((item, index) =>
-    selectSessionReportIds(relationInputs[index]!, item.sessionId, { serverId: item.serverId, isSessionVisible }).map(sessionId => ({
-      type: 'session' as const, serverId: item.serverId, sessionId,
-    }))), [expandedBots, isSessionVisible, relationInputs]);
+  const { descendantItems, recordingPrivacyWithheld } = React.useMemo(() => {
+    const recordingPrivacyWithheld = new Set<string>();
+    const descendantItems = expandedBots.flatMap((item, index) => {
+      const reports = selectSessionReports(relationInputs[index]!, item.sessionId, { serverId: item.serverId, isSessionVisible });
+      if (reports.recordingPrivacyWithheld) recordingPrivacyWithheld.add(buildSessionListIndexNodeId(item));
+      return reports.reportIds.map(sessionId => ({ type: 'session' as const, serverId: item.serverId, sessionId }));
+    });
+    return { descendantItems, recordingPrivacyWithheld };
+  }, [expandedBots, isSessionVisible, relationInputs]);
   // Exact current rows and hydrated bases remain separate from the topology memo.
   const descendantScope = React.useMemo(() => {
     if (descendantItems.length === 0) return { sessions: EMPTY_SCOPED_KEYS, sessionListRowsByServerId: EMPTY_SCOPED_KEYS };
@@ -675,7 +681,13 @@ function BotsRosterContent(props: BotsPopoverContentProps) {
               <BotRosterReadiness accountLifetime={readinessLifetime} sessionId={row.session.id} />
             ) : null}
             {readSessionLiveManagedSessionCountV1(row.session.managedSessions) > 0 && collapsed[buildSessionListIndexNodeId(items[index]!)] === false
-              ? <BotRosterReports lead={row.session} item={items[index]!} />
+              ? <>
+                  <BotRosterReports lead={row.session} item={items[index]!} />
+                  {recordingPrivacyWithheld.has(buildSessionListIndexNodeId(items[index]!)) ? (
+                    <SurfaceStateCard size="line" kind="empty" lineDensity="menu" testID="bots-roster.recording-privacy"
+                      title={t('screenCapture.privacy.hiddenSessionsWhileRecording')} />
+                  ) : null}
+                </>
               : null}
             </React.Fragment>
           ) : null;
