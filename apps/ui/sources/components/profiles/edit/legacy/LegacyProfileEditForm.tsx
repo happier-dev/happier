@@ -342,7 +342,6 @@ function LegacyProfileEditFormReady({
 
     const [defaultBackendTargetKey, setDefaultBackendTargetKey] = React.useState<string | null>(profile.defaultBackendTargetKey ?? null);
     const [authMode, setAuthMode] = React.useState<AIBackendProfile['authMode']>(profile.authMode);
-    const [requiresMachineLogin, setRequiresMachineLogin] = React.useState<AIBackendProfile['requiresMachineLogin']>(profile.requiresMachineLogin);
     const compatibleBackendEntries = React.useMemo(() => {
         return resolvedBackendEntries.filter((entry) => {
             const profileTargetKey = resolveProfileBackendTargetKeyForEntry(entry);
@@ -443,19 +442,10 @@ function LegacyProfileEditFormReady({
         if (authMode === 'machineLogin' && !canSelectMachineLogin) {
             setAuthMode(undefined);
         }
-        if (effectiveAuthMode !== 'machineLogin') {
-            if (!requiresMachineLogin) return;
-            setRequiresMachineLogin(undefined);
-            return;
-        }
-        if (!machineLoginRequirement.machineLoginKey) return;
-        if (requiresMachineLogin !== machineLoginRequirement.machineLoginKey) {
-            setRequiresMachineLogin(machineLoginRequirement.machineLoginKey);
-        }
-    }, [authMode, canSelectMachineLogin, effectiveAuthMode, machineLoginRequirement.machineLoginKey, requiresMachineLogin, sourcePreservingClone, backendCatalogAvailable]);
+    }, [authMode, canSelectMachineLogin, sourcePreservingClone, backendCatalogAvailable]);
 
     const bodySnapshot = React.useMemo(() => JSON.stringify({ environmentVariables, defaultPermissionModesByTargetKey,
-        defaultTranscriptStorageModesByTargetKey, defaultBackendTargetKey, compatibilityByTargetKeyState, authMode, requiresMachineLogin,
+        defaultTranscriptStorageModesByTargetKey, defaultBackendTargetKey, compatibilityByTargetKeyState, authMode,
         derivedEnvVarRequirements, secretBindings: profileSecretBindings }), [
         authMode,
         compatibilityByTargetKeyState,
@@ -464,7 +454,6 @@ function LegacyProfileEditFormReady({
         defaultTranscriptStorageModesByTargetKey,
         environmentVariables,
         derivedEnvVarRequirements,
-        requiresMachineLogin,
         profileSecretBindings,
     ]);
     const initialBodySnapshotRef = React.useRef(bodySnapshot);
@@ -590,27 +579,14 @@ function LegacyProfileEditFormReady({
                             disabled={!canSelectMachineLogin}
                             onValueChange={(next) => {
                                 if (!canSelectMachineLogin) return;
-                                if (!next) {
-                                    setAuthMode(undefined);
-                                    setRequiresMachineLogin(undefined);
-                                    return;
-                                }
-                                setAuthMode('machineLogin');
-                                setRequiresMachineLogin(undefined);
+                                setAuthMode(next ? 'machineLogin' : undefined);
                             }}
                         />
                     )}
                     showChevron={false}
                     onPress={() => {
                         if (!canSelectMachineLogin) return;
-                        const next = effectiveAuthMode !== 'machineLogin';
-                        if (!next) {
-                            setAuthMode(undefined);
-                            setRequiresMachineLogin(undefined);
-                            return;
-                        }
-                        setAuthMode('machineLogin');
-                        setRequiresMachineLogin(undefined);
+                        setAuthMode(effectiveAuthMode === 'machineLogin' ? undefined : 'machineLogin');
                     }}
                     showDivider={false}
                 />
