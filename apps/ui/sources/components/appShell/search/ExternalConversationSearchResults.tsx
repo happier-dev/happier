@@ -247,6 +247,11 @@ function ActivatedResults(props: ExternalConversationSearchResultsProps) {
                 {search.error ? <View style={styles.statusRow}><Text style={styles.statusInline}>{t('externalSessions.browseFailedToLoad')}</Text><TextLinkButton size="meta" tone="strong" label={t('common.retry')} onPress={search.reload} /></View> : null}
                 </>}
                 ListFooterComponent={<>
+                {search.result?.continuations?.map(continuation => continuation.machineId !== null && continuation.sourceKey === undefined
+                    ? <TextLinkButton key={continuation.machineId} testID={`external-conversation-index-more:${continuation.machineId}`} size="meta" tone="strong"
+                        label={allMachines ? [t('externalSessions.browseContentMore'), machineName(continuation.machineId)].join(' · ') : t('externalSessions.browseContentMore')}
+                        disabled={search.loading} onPress={() => { void search.loadMore(continuation); }} />
+                    : null)}
                 {/* How much was covered closes the list (lab H1r "Searched 3,102 conversations"): hits first. */}
                 {coverage ? <Text testID="external-conversation-coverage" style={styles.status}>{coverage}</Text> : null}
                 {failures.length > 0 ? <CoverageFailures failures={failures} sources={sources} machineName={machineName} showMachine={allMachines} defaultExpanded={hitCount === 0}

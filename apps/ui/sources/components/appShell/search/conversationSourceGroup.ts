@@ -16,7 +16,7 @@ export function readConversationSourceGroup(
     return {
         candidates: projectConversationSearchCandidates(result?.hits ?? [], source, query),
         continuation: result?.continuations?.find(value => value.machineId === source.machineId
-            && (value.sourceKey === undefined || value.sourceKey === source.sourceKey)),
+            && value.sourceKey === source.sourceKey),
     };
 }
 
