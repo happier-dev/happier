@@ -5,6 +5,7 @@ import { readPluginTranslationResources } from '../../../../../scripts/testing/r
 import { act } from 'react';
 import { createPluginClientTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginClientTestkit, PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { ComposerSnapshotV1Schema, ComposerTransactionV1Schema } from '@happier-dev/plugin-sdk/ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import type {
@@ -108,6 +109,7 @@ type OpenCall = Readonly<{ view: unknown; input: unknown }>;
 
 function createHarness(options: Readonly<{
     scanFailure?: TriageSourceFailureV1;
+    firstRefreshFailure?: PluginError;
     scanPage?: (page: TriageScanInputV1['page']) => TriageScanResultV1;
     cancelFirstComposerApply?: boolean;
     observations?: readonly TriageSourceScanObservationV1[];
@@ -260,6 +262,7 @@ function createHarness(options: Readonly<{
             },
             executeAction: async ({ action, input }: Readonly<{ action: unknown; input: unknown }>) => {
                 listActionCalls.push(action);
+                if (listActionCalls.length === 1 && options.firstRefreshFailure) throw options.firstRefreshFailure;
                 return await listTriageEntries(TriageListEntriesInputV1Schema.parse(input), {
                     sourceInstances: collections.sourceInstances,
                     readSourceSnapshot: async () => ({ contributions: admitted }),
@@ -392,6 +395,28 @@ afterEach(async () => {
 });
 
 describe('the mounted Composer entry picker', () => {
+    it.each(['Composer', 'comparison'])('shows a failed first refresh and clears it after recovery in the %s picker', async kind => {
+        const harness = createHarness({ firstRefreshFailure: new PluginError({
+            code: 'timeout', message: 'The list request timed out.', retryable: true,
+            details: { requestId: 'request-picker-first-read' },
+        }) });
+        const picker = await openPicker(harness, kind === 'Composer' ? COMPOSER_A : null, 'picker-first-refresh', {}, kind === 'comparison');
+        const refresh = async () => {
+            await act(async () => { await picker.press(await picker.getByRole('button', { name: 'Refresh' })); });
+        };
+
+        await refresh();
+        expect(await picker.queryByText('Not synchronized yet')).toBeUndefined();
+        await act(async () => { await picker.press(await picker.getByRole('button', { name: 'Details' })); });
+        expect(await picker.getByText('timeout')).toBeDefined();
+        expect(await picker.getByText('request-picker-first-read')).toBeDefined();
+
+        await refresh();
+        expect(harness.scanCalls.count).toBe(1);
+        expect(await picker.queryByRole('button', { name: 'Details' })).toBeUndefined();
+        expect(await picker.queryByText('timeout')).toBeUndefined();
+        expect(await picker.queryByText('request-picker-first-read')).toBeUndefined();
+    });
     it('addresses comparison search and refresh through the same mounted Action without reading providers on search', async () => {
         const harness = createHarness();
         const picker = await openPicker(harness, null, 'comparison-picker', {}, true);

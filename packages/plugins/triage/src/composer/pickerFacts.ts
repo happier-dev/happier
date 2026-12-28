@@ -65,6 +65,7 @@ export function projectTriagePickerCorpusFacts(input: Readonly<{
         coverage: snapshot.window?.coverage === 'complete' ? 'complete' : 'progressive',
         freshness: pickerFreshness(snapshot),
         refreshRunning: snapshot.pending !== 'idle',
+        ...(snapshot.window === undefined && snapshot.error !== undefined ? { firstRefreshError: snapshot.error } : {}),
         // The page's own list of connections that could not be read, so both name the same ones.
         health: readTriageListSourceFailuresV1(snapshot),
         // Whether a Refresh press can read anything is the refresh coordinator's
