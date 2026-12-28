@@ -785,6 +785,33 @@ describe('the mounted GitHub Feedback plane', () => {
     expect(document.body.textContent).toContain('scm.suggestion.apply');
   });
 
+  it('offers overlapping suggestions separately and keeps compatible changes together', async () => {
+    const first = { path: 'src/pump.ts', commitOid: 'c'.repeat(40), startLine: 42, endLine: 42,
+      originalLines: ['drop(tail);'], replacement: 'keep(tail);', outdated: false };
+    const alternative = { ...first, replacement: 'save(tail);' };
+    const later = { ...first, startLine: 45, endLine: 45 };
+    const other = { ...first, path: 'src/tail.ts' };
+    const reply = { id: 'PRRC_s', author: 'octocat', body: 'Keep it.', suggestions: [first, alternative, later, other] };
+    answers.threads = { kind: 'threads', rows: [{
+      id: 'PRRT_s', isResolved: false, path: first.path, line: 42, firstReply: reply, replyCount: 1, replies: [reply],
+    }] };
+    const detail = await mountFeedback(launchInput('pull-request', [],
+      [{ sessionId: 'session-fix-1', displayTitle: 'Fix the pump' }]));
+    await openFeedback(detail);
+
+    const host = suggestionControls.get(detail)!;
+    for (const title of [
+      'Apply 1 suggestions in Fix the pump · keep(tail);',
+      'Apply 1 suggestions in Fix the pump · save(tail);',
+      'Apply 2 suggestions in Fix the pump',
+    ]) {
+      expect(host.presentation(title)).toBeDefined();
+      await act(async () => { await host.press(title); });
+    }
+    expect(mutationInputs).toEqual([[first], [alternative], [later, other]]
+      .map(suggestions => ({ localId: 'scm.suggestion.apply', input: { sessionId: 'session-fix-1', suggestions } })));
+  });
+
   it('renders envelope omissions and an unavailable continuation as partial evidence', async () => {
     answers.comments = {
       kind: 'comments',

@@ -3754,6 +3754,15 @@ function GithubSuggestionApply({ input, suggestions }: Readonly<{
       'Link a Session to this pull request to apply these suggestions in it.')} />;
   }
   const session = sessions.length === 1 ? sessions[0] : sessions.find((candidate) => candidate.sessionId === chosen);
+  const overlapping = new Set(suggestions.filter((suggestion, index) => suggestions.some((other, otherIndex) =>
+    otherIndex !== index && suggestion.path === other.path
+    && suggestion.startLine <= other.endLine && other.startLine <= suggestion.endLine)));
+  const compatible = suggestions.filter(suggestion => !overlapping.has(suggestion));
+  const batches = [...(compatible.length === 0 ? [] : [{ suggestions: compatible, preview: '' }]),
+    ...[...overlapping].map(suggestion => ({
+      suggestions: [suggestion],
+      preview: suggestion.replacement.trim() || suggestion.originalLines.join('\n').trim(),
+    }))];
   const sessionTitle = (candidate: TriageLinkedSessionProjectionV1) => candidate.displayTitle
     ?? text('plugins.github.ui.linkedSession', 'Session');
   const settle: import('@happier-dev/plugin-sdk/ui').PluginUiActionControlController['onSettled'] = (execution) => {
@@ -3795,19 +3804,24 @@ function GithubSuggestionApply({ input, suggestions }: Readonly<{
           disabled={pending}
         />
       ) : null}
-      <Row gap="small">
-        <Action.Control action="scm.suggestion.apply"
-          title={text('plugins.github.ui.suggestion.apply', 'Apply {count} suggestions in {session}', {
-            count: String(suggestions.length),
-            session: session === undefined ? text('plugins.github.ui.linkedSession', 'Session') : sessionTitle(session),
-          })}
-          variant="secondary" disabled={session === undefined || pending}
-          controller={{ prepare() {
-            if (session === undefined || pending) return null;
-            setPending(true); setAnswer(null);
-            return { input: { sessionId: session.sessionId, suggestions: [...suggestions] } };
-          }, onSettled: settle }} />
-      </Row>
+      {batches.map((batch, index) => {
+        const title = text('plugins.github.ui.suggestion.apply', 'Apply {count} suggestions in {session}', {
+          count: String(batch.suggestions.length),
+          session: session === undefined ? text('plugins.github.ui.linkedSession', 'Session') : sessionTitle(session),
+        });
+        return (
+          <Row key={index} gap="small">
+            <Action.Control action="scm.suggestion.apply"
+              title={batch.preview ? `${title} · ${batch.preview}` : title}
+              variant="secondary" disabled={session === undefined || pending}
+              controller={{ prepare() {
+                if (session === undefined || pending) return null;
+                setPending(true); setAnswer(null);
+                return { input: { sessionId: session.sessionId, suggestions: batch.suggestions } };
+              }, onSettled: settle }} />
+          </Row>
+        );
+      })}
       {answer === null ? null : 'execution' in answer
         ? <Action.Failure execution={answer.execution} />
         : <Status tone={answer.tone} label={answer.label} />}
