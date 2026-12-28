@@ -15897,7 +15897,7 @@ export async function startDaemonSessionControlRuntime(
                     expectedResourceRevision: number;
                     nativeDelivery?: TeamCredentialProviderModelSelectionV1['nativeDelivery'];
                     application?: TeamCredentialProviderApplicationV1;
-                    acceptedDirect?: SessionTeamCredentialBindingIntentV1;
+                    acceptedDirect?: Extract<SessionTeamCredentialBindingIntentV1, { resourceId: string }>;
                   }> | null> => {
                     if (carriesRunSelection) {
                       return operation.consumer?.kind === 'execution_run'

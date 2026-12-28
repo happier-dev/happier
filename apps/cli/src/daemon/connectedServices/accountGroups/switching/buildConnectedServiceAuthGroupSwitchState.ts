@@ -109,7 +109,8 @@ export function applyConnectedServiceAuthGroupUserSelectedActiveMember<
 }
 
 export function readActiveTeamCredentialGroupMember(group: QualifiedConnectedAccountGroupV4) {
-    return group.members.find(member => !isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+    type TeamMember = Extract<typeof group.members[number], { memberKey: string }>;
+    return group.members.find((member): member is TeamMember => !isOwnedQualifiedConnectedAccountGroupMemberV4(member)
         && member.memberKey === group.activeTeamCredentialMemberKey && member.enabled);
 }
 
