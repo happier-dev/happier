@@ -101,10 +101,19 @@ export async function requestNativeEmailVerification(
 }
 
 /** Existence-neutral Plain password reset request. */
-export async function requestNativePasswordReset(request: ServerFetch, email: string): Promise<void> {
+export async function requestNativePasswordReset(
+    request: ServerFetch,
+    email: string,
+    purpose?: 'account_service',
+): Promise<void> {
+    // Older Homes validate the request body strictly. The optional mail marker
+    // travels in the query, so those Homes can still send the original link.
+    const path = purpose === 'account_service'
+        ? `${NATIVE_AUTH_PASSWORD_RESET_REQUEST_PATH_V1}?purpose=account_service`
+        : NATIVE_AUTH_PASSWORD_RESET_REQUEST_PATH_V1;
     NativeAuthEmailAcceptedResponseV1Schema.parse(await post(
         request,
-        NATIVE_AUTH_PASSWORD_RESET_REQUEST_PATH_V1,
+        path,
         NativePasswordResetRequestV1Schema.parse({ v: 1, email }),
     ));
 }

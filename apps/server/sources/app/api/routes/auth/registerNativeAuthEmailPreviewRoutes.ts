@@ -167,12 +167,16 @@ export function registerNativeAuthEmailOperationRoutes(
                 } as const;
             });
             if (eligible?.mode === "plain") {
+                const query = request.query;
+                const accountService = query && typeof query === "object" && "purpose" in query
+                    && query.purpose === "account_service" && isAccountDirectoryServiceEnabled(deps.env);
                 await requestPlainPasswordReset({ delivery: deps.delivery, resolveApplicationLinkTarget: deps.resolveApplicationLinkTarget }, {
                     recipient: eligible.recipient,
                     accountId: eligible.accountId,
                     credentialRevision: eligible.revision,
                     nativeIdentityId: eligible.nativeIdentityId,
                     expectedNativeIdentity: eligible.identity,
+                    ...(accountService ? { linkPurpose: "account_service" } : {}),
                 });
             } else if (eligible?.mode === "e2ee") {
                 await sendE2eePasswordRecoveryGuidance({ delivery: deps.delivery, resolveApplicationLinkTarget: deps.resolveApplicationLinkTarget }, { recipient: eligible.recipient });

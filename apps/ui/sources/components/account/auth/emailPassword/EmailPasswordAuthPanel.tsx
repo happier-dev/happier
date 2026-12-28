@@ -317,6 +317,7 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             target,
             email: validated.email,
             password: validated.password,
+            ...(props.credentialTarget ? { credentialTarget: props.credentialTarget } : {}),
             ...(props.signal ? { signal: props.signal } : {}),
             isCurrent,
         }));
@@ -409,11 +410,14 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
             focusProblem(validated.problem);
             return;
         }
-        await withHomeTransport((target) => requestNativePasswordReset(createPublicRequest(target), validated.email));
+        await withHomeTransport((target) => requestNativePasswordReset(
+            createPublicRequest(target), validated.email,
+            props.credentialTarget === 'account_directory' ? 'account_service' : undefined,
+        ));
         if (!isCurrent()) return;
         setResent(view.kind === 'reset_requested');
         setView({ kind: 'reset_requested', email: validated.email });
-    }), [captureCurrentTarget, createPublicRequest, draft, focusProblem, run, view.kind, withHomeTransport]);
+    }), [captureCurrentTarget, createPublicRequest, draft, focusProblem, props.credentialTarget, run, view.kind, withHomeTransport]);
 
     const emailErrorId = 'email-password-email-error';
     const emailInvalid = problem?.field === 'email' && problemMessage !== null;

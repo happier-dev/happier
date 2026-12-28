@@ -415,7 +415,7 @@ it('signs in to the exact carried Home after a successful reset instead of falli
     expect(homes.requestsFor(LOGIN)[0]?.serverId).toBe(savedHomeProfileId);
     expect(await TokenStorage.getCredentialsForServerUrl(SAVED_HOME_URL, { serverId: savedHomeProfileId })).toEqual({ token });
 });
-function freshHomeBoundary(identity: string) {
+function freshHomeBoundary(identity: string, reset = false) {
     const features = createRootLayoutFeaturesResponse();
     Object.assign(features.capabilities, { serverIdentity: { serverIdentityId: identity } });
     const calls: Array<{ path: string; input: unknown }> = [];
@@ -425,11 +425,53 @@ function freshHomeBoundary(identity: string) {
         calls.push({ path: url.pathname, input: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
         if (url.pathname === '/health') return Response.json({ status: 'ok' });
         if (url.pathname === '/v1/features') return Response.json(features);
+        if (reset) {
+            if (url.pathname === ENTRY) return Response.json(AuthEntryProjectionV1Schema.parse({
+                v: 1, scope: { kind: 'home' }, state: 'ready', autoRedirect: null,
+                actions: [{ kind: 'authenticate', action: 'login', methodId: 'email_password',
+                    mode: 'keyless', origin: 'home', presentation: { displayName: 'Email and password' } }],
+            }));
+            if (url.pathname === RESET_PREVIEW) return Response.json({ v: 1, valid: true });
+            if (url.pathname === RESET_SUBMIT) return Response.json({ v: 1, status: 'password_reset' });
+            if (url.pathname === '/v1/auth/email/prelogin') return Response.json({
+                v: 1, kind: 'password_sign_in', kdf: { ...PASSWORD_ENVELOPE_WRITER_PROFILE_V1, salt: 'AAAAAAAAAAAAAAAAAAAAAA' },
+            });
+            if (url.pathname === LOGIN) return Response.json({ token });
+        }
         if (url.pathname === PREVIEW) return Response.json(NativeEmailVerifyPreviewResponseV1Schema.parse({ v: 1, valid: true, maskedDestination: MASKED_EMAIL, continuation: 'account_admission' }));
         return new Response('{}', { status: 404 });
     });
     return calls;
 }
+it('finishes a marked reset on a fresh device with a Directory credential for the reset service', async () => {
+    const calls = freshHomeBoundary(FRESH_HOME_IDENTITY, true);
+    const previousHome = getActiveServerSnapshot().serverId;
+    expect(listServerProfiles().some(profile => profile.serverIdentityId === FRESH_HOME_IDENTITY)).toBe(false);
+    screen = await renderScreen(root(<NativeAuthPasswordResetScreen token={RESET}
+        homeTarget={currentLinkCarrier(FRESH_HOME_IDENTITY, FRESH_HOME_URL)} purpose="account_service" />));
+    await waitForId('native-auth-reset-password');
+    await fill('native-auth-reset-password', PASSWORD);
+    await fill('native-auth-reset-confirm', PASSWORD);
+    await screen!.pressByTestIdAsync('native-auth-reset-submit');
+    await waitForId('native-auth-reset-sign-in');
+    await screen!.pressByTestIdAsync('native-auth-reset-sign-in');
+    if (screen!.findByTestId('home-auth-email_password-login-keyless')) await chooseLoginMethod();
+    await waitForId('email-password-email');
+    await fill('email-password-email', 'person@example.test');
+    await fill('email-password-password', PASSWORD);
+    await screen!.pressByTestIdAsync('email-password-submit');
+    expect(AuthEntryRequestV1Schema.parse(calls.find(call => call.path === ENTRY)?.input))
+        .toMatchObject({ scope: { kind: 'home' }, purpose: 'account_service' });
+    expect(calls.filter(call => call.path === RESET_SUBMIT)).toHaveLength(1);
+    await waitForHomeGovernance(() => expect(calls.find(call => call.path === LOGIN)?.input)
+        .toMatchObject({ credentialTarget: 'account_directory' }));
+    await waitForHomeGovernance(() => expect(router.replace).toHaveBeenCalledWith('/settings/account'));
+    expect(await TokenStorage.accountDirectoryAuthCredentials.get({
+        endpoint: FRESH_HOME_URL, serverIdentityId: FRESH_HOME_IDENTITY,
+    })).toEqual({ token });
+    expect(getActiveServerSnapshot().serverId).toBe(previousHome);
+    expect(router.replace).toHaveBeenCalledWith('/settings/account');
+});
 it('acquires the exact Home a fresh-device link names, then previews the bearer against it', async () => {
     const calls = freshHomeBoundary(FRESH_HOME_IDENTITY);
     expect(listServerProfiles().some(profile => profile.serverIdentityId === FRESH_HOME_IDENTITY)).toBe(false);

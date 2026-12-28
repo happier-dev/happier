@@ -53,7 +53,7 @@ import {
 import { resolveTeamJoinPresentation } from '@/components/teams/join/teamJoinOutcome';
 
 import { PasswordField } from './PasswordField';
-import { EmailPasswordAuthPanel } from './EmailPasswordAuthPanel';
+import { EmailPasswordAuthPanel, type EmailPasswordAuthOutcome } from './EmailPasswordAuthPanel';
 import { EmailPasswordSetupSteps } from './EmailPasswordSetupSteps';
 import { completeEmailPasswordAuthentication } from './completeEmailPasswordAuthentication';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -85,7 +85,7 @@ type NativeAuthLandingTargetState =
         serverId: string;
         homeServerIdentityId: string;
         homeLabel: string;
-        readEntry: (signal: AbortSignal, scope?: AuthEntryScope) => Promise<AuthEntryFetchResult>;
+        readEntry: (signal: AbortSignal, scope?: AuthEntryScope, purpose?: 'account_service') => Promise<AuthEntryFetchResult>;
         publicRequest: ServerFetch;
         authenticatedRequest: ServerFetch;
         createAuthenticatedRequest: (credentials: AuthCredentials) => ServerFetch;
@@ -137,9 +137,9 @@ function useNativeAuthLandingTarget(carrier: string | null): NativeAuthLandingTa
             serverId: target.serverId,
             homeServerIdentityId: target.serverIdentityId,
             homeLabel: resolveHomeDisplayLabel(getServerProfileById(target.serverIdentityId), target.serverIdentityId),
-            readEntry: (signal, scope) => withHomeAuthenticationTransport(target, async (transport) => {
+            readEntry: (signal, scope, purpose) => withHomeAuthenticationTransport(target, async (transport) => {
                 const input = { ...transport, endpointUrl: target.endpointUrl, serverId: target.serverId, signal };
-                return scope ? await fetchAuthEntry({ ...input, scope }) : await fetchHomeAuthEntry(input);
+                return scope ? await fetchAuthEntry({ ...input, scope }) : await fetchHomeAuthEntry({ ...input, ...(purpose ? { purpose } : {}) });
             }, signal),
             publicRequest: requestAtHome({ credentials: null }),
             authenticatedRequest: requestAtHome({}),
@@ -728,8 +728,9 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
 
 /** Read-only landing plus explicit new-password submission for a Plain reset. */
 export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPasswordResetScreen(
-    props: Readonly<{ token: string | null; homeTarget: string | null }>,
+    props: Readonly<{ token: string | null; homeTarget: string | null; purpose?: 'account_service' | null }>,
 ) {
+    const accountService = props.purpose === 'account_service';
     const auth = useAuth();
     const router = useRouter();
     const landingTarget = useNativeAuthLandingTarget(props.homeTarget);
@@ -792,7 +793,7 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
                 abortController.abort();
             };
         }
-        void landingTarget.readEntry(abortController.signal).then((entry) => {
+        void landingTarget.readEntry(abortController.signal, undefined, props.purpose ?? undefined).then((entry) => {
             if (!active) return;
             if (entry.kind !== 'ready' || entry.projection.state !== 'ready') {
                 setLoginActions(null);
@@ -806,7 +807,7 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
             active = false;
             abortController.abort();
         };
-    }, [authenticationRead.attempt, landingTarget]);
+    }, [authenticationRead.attempt, landingTarget, props.purpose]);
 
     React.useEffect(() => {
         setDraft(createEmailPasswordDraft());
@@ -854,6 +855,29 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
     }
 
     const emailLogin = loginActions?.find(({ execution }) => execution.kind === 'email_password')?.execution;
+    const completeDirectorySignIn = async (outcome: EmailPasswordAuthOutcome) => {
+        if (landingTarget.kind !== 'ready') return;
+        const target = landingTarget.authenticationTarget;
+        await completeEmailPasswordAuthentication({
+            outcome,
+            target: { serverUrl: target.canonicalServerUrl, serverId: target.serverId },
+            reminderTarget: { kind: 'account_service', serverIdentityId: target.serverIdentityId },
+            loginWithCredentials: async (credentials) => {
+                const endpointUrl = await resolveAccountServiceAddress(target);
+                return endpointUrl && await commitAccountServiceCreation({
+                    endpointUrl,
+                    serverIdentityId: target.serverIdentityId,
+                    token: credentials.token,
+                })
+                    ? { kind: 'completed' }
+                    : { kind: 'recovery_failed' };
+            },
+            onCompleted: () => {
+                setAuthenticationOpen(false);
+                router.replace('/settings/account');
+            },
+        });
+    };
     if (state.kind === 'invalid' && retryForgotOpen && landingTarget.kind === 'ready' && emailLogin?.kind === 'email_password') {
         return <LandingShell testID="native-auth-reset" stepId="reset-request" title="">
             <EmailPasswordAuthPanel
@@ -865,7 +889,7 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
                 mode={emailLogin.mode}
                 passwordReset={emailLogin.passwordReset}
                 initialView="forgot"
-                onAuthenticated={() => {}}
+                {...(accountService ? { credentialTarget: 'account_directory', onAuthenticated: completeDirectorySignIn } : { onAuthenticated: () => {} })}
                 onBack={() => moveLandingStep('back', () => setRetryForgotOpen(false))}
             />
         </LandingShell>;
@@ -934,7 +958,24 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
                 />
             </LandingShell>;
         }
-        if (authenticationOpen && landingTarget.kind === 'ready' && loginActions && loginActions.length > 0) {
+        if (accountService && authenticationOpen && landingTarget.kind === 'ready' && emailLogin?.kind === 'email_password') {
+            return <LandingShell testID="native-auth-reset" stepId="reset-authentication" homeLabel={landingTarget.homeLabel}
+                title={t('settingsAccount.nativePassword.resetCompleteTitle')}>
+                <EmailPasswordAuthPanel
+                    presentation="step"
+                    target={landingTarget.authenticationTarget}
+                    recoveryTarget={landingTarget.homeServerIdentityId}
+                    homeLabel={landingTarget.homeLabel}
+                    action="login"
+                    mode={emailLogin.mode}
+                    passwordReset={emailLogin.passwordReset}
+                    credentialTarget="account_directory"
+                    onAuthenticated={completeDirectorySignIn}
+                    onBack={() => moveLandingStep('back', () => setAuthenticationOpen(false))}
+                />
+            </LandingShell>;
+        }
+        if (!accountService && authenticationOpen && landingTarget.kind === 'ready' && loginActions && loginActions.length > 0) {
             return <LandingShell testID="native-auth-reset" stepId="reset-authentication" homeLabel={landingTarget.homeLabel}
                 title={t('settingsAccount.nativePassword.resetCompleteTitle')}>
                 <HomeAuthenticationFlow
@@ -953,7 +994,8 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
                 />
             </LandingShell>;
         }
-        const canSignIn = landingTarget.kind === 'ready' && loginActions && loginActions.length > 0;
+        const canSignIn = landingTarget.kind === 'ready'
+            && (accountService ? emailLogin?.kind === 'email_password' : loginActions && loginActions.length > 0);
         return <LandingShell homeLabel={landingTarget.kind === 'ready' ? landingTarget.homeLabel : undefined} testID="native-auth-reset"
             mark="check"
             title={t('settingsAccount.nativePassword.resetCompleteTitle')}

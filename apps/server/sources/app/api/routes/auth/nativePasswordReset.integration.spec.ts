@@ -137,6 +137,36 @@ describe("native Plain password reset", () => {
         } finally { await prepared.app.close(); }
     });
 
+    it("marks a requested Account Service reset and keeps older links unmarked", async () => {
+        const email = "account-service-reset@example.test";
+        const delivered: AuthEmailMessage[] = [];
+        const prepared = await fixture(email, {
+            isEmailDeliveryReady: () => true,
+            authEmailDelivery: { isReady: async () => true, deliver: async message => {
+                delivered.push(message);
+                return { status: "sent" };
+            } },
+            resolveApplicationLinkTarget: async () => ({
+                applicationOrigin: "https://app.example.test", homeTarget: "portable-home-target", serverId: "home",
+            }),
+        });
+        try {
+            for (const purpose of ["account_service", null]) {
+                const response = await prepared.app.inject({
+                    method: "POST",
+                    url: "/v1/auth/password/reset/request" + (purpose ? "?purpose=account_service" : ""),
+                    payload: { v: 1, email },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                const message = delivered.shift();
+                if (message?.kind !== "plain_password_reset") throw new Error("expected Plain reset mail");
+                const link = new URL(message.resetUrl);
+                expect(link.searchParams.get("target")).toBe("portable-home-target");
+                expect(link.searchParams.get("purpose")).toBe(purpose);
+            }
+        } finally { await prepared.app.close(); }
+    });
+
     it("projects a fresh mailbox proof as Account admission even without a separate continuation record", async () => {
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         const disconnectAccountSockets = vi.fn();

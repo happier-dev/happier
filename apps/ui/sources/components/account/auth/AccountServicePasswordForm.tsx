@@ -166,7 +166,7 @@ export const AccountServicePasswordForm = React.memo(function AccountServicePass
             focusProblem(validated.problem);
             return;
         }
-        await withPublicRequest((request) => requestNativePasswordReset(request, validated.email), signal);
+        await withPublicRequest((request) => requestNativePasswordReset(request, validated.email, 'account_service'), signal);
         if (!mountedRef.current) return;
         setResent(view.kind === 'reset_sent');
         setView({ kind: 'reset_sent', email: validated.email });
