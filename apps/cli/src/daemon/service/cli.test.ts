@@ -935,7 +935,7 @@ describe('runDaemonServiceCliCommand', () => {
         loadCliModule(),
         import('@/persistence'),
       ]);
-      clearDaemonStateForTestTeardown();
+      await clearDaemonStateForTestTeardown();
 
       const output = captureStdoutJsonOutput<{ ok: boolean; platform: string }>();
       try {
@@ -995,7 +995,7 @@ describe('runDaemonServiceCliCommand', () => {
           loadCliModule(),
           import('@/persistence'),
         ]);
-        clearDaemonStateForTestTeardown();
+        await clearDaemonStateForTestTeardown();
 
         const output = captureStdoutJsonOutput<{ ok: boolean; platform: string }>();
         try {
@@ -1313,7 +1313,7 @@ describe('runDaemonServiceCliCommand', () => {
       const paths = resolveDaemonServicePaths(runtime);
       mkdirSync(dirname(paths.installedPath), { recursive: true });
       writeValidInstalledDaemonServiceFile(paths.installedPath, happierHomeDir);
-      clearDaemonStateForTestTeardown();
+      await clearDaemonStateForTestTeardown();
 
       const output = captureStdoutJsonOutput<{ ok: boolean; platform: string }>();
       try {
@@ -1413,7 +1413,7 @@ describe('runDaemonServiceCliCommand', () => {
       });
       writeFileSync(paths.installedPath, expectedPlan.files[0]?.content ?? '', 'utf-8');
       await writeCredentialsLegacy({ secret: new Uint8Array(32).fill(1), token: 'token-delayed-owner' });
-      clearDaemonStateForTestTeardown();
+      await clearDaemonStateForTestTeardown();
 
       const output = captureStdoutJsonOutput<{ ok: boolean; platform: string }>();
       try {
@@ -1463,7 +1463,7 @@ describe('runDaemonServiceCliCommand', () => {
       const paths = resolveDaemonServicePaths(runtime);
       mkdirSync(dirname(paths.installedPath), { recursive: true });
       writeValidInstalledDaemonServiceFile(paths.installedPath, happierHomeDir);
-      clearDaemonStateForTestTeardown();
+      await clearDaemonStateForTestTeardown();
 
       const startOutput = captureStdout();
       try {
@@ -1605,7 +1605,7 @@ describe('runDaemonServiceCliCommand', () => {
         targetMode: 'default-following',
       });
       await writeCredentialsLegacy({ secret: new Uint8Array(32).fill(1), token: 'token-drifted-active-unit' });
-      clearDaemonStateForTestTeardown();
+      await clearDaemonStateForTestTeardown();
 
       const output = captureStdoutJsonOutput<{ ok: boolean; platform: string }>();
       try {
@@ -1693,7 +1693,7 @@ describe('runDaemonServiceCliCommand', () => {
       });
       writeFileSync(paths.installedPath, expectedPlan.files[0]?.content ?? '', 'utf-8');
       await writeCredentialsLegacy({ secret: new Uint8Array(32).fill(1), token: 'token-default-following-wrong-relay' });
-      clearDaemonStateForTestTeardown();
+      await clearDaemonStateForTestTeardown();
 
       const output = captureStdoutJsonOutput<{ ok: boolean; platform: string }>();
       try {
@@ -2783,7 +2783,7 @@ describe('runDaemonServiceCliCommand', () => {
       const paths = resolveDaemonServicePaths(runtime);
       mkdirSync(dirname(paths.installedPath), { recursive: true });
       writeValidInstalledDaemonServiceFile(paths.installedPath, happierHomeDir);
-      clearDaemonStateForTestTeardown();
+      await clearDaemonStateForTestTeardown();
 
       const output = captureStdoutJsonOutput<{ ok: boolean; platform: string }>();
       try {
