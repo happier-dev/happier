@@ -10,6 +10,7 @@ import { createAcpExecutionRunRuntimeContextFixture } from '@/agent/acp/testkit/
 import { createPluginFileSystemService } from '@/plugins/runtime/invocation/services/filesystem';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { activate, PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/review-deepsec/src/index';
+import { spawnFromDeepSecRun } from '../../../../../../../packages/plugins/review-deepsec/src/agent/reviews/testkit';
 import { buildGitSnapshot } from '../../../../../../../packages/plugins/scm-git/src/statusSnapshot';
 
 it.each([
@@ -41,12 +42,18 @@ it.each([
             fs: { ...unavailable.fs, ...nativeFs, stat },
             connectedAccounts: { ...unavailable.connectedAccounts, resolveSelection: async () => ({ credentialSource: 'machineLogin' }) },
             exec: { ...unavailable.exec,
+                spawn: spawnFromDeepSecRun((request, options) => services.exec.run(request, options)),
                 agentCli: { checkReadiness: async () => ({ launchable: [{ agentId: 'claude' }] }) },
                 systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'deepsec-cli' }, executablePath: '/native/deepsec' }) },
                 async run(request) {
                     const listIndex = request.args?.indexOf('--files-from') ?? -1;
                     const list = listIndex < 0 ? undefined : request.args?.[listIndex + 1];
                     if (list) nativeLists.push(await readFile(list, 'utf8'));
+                    if (request.args?.[0] === 'export') {
+                        const outIndex = request.args.indexOf('--out');
+                        if (outIndex < 0 || !request.args[outIndex + 1]) throw new Error('Missing DeepSec export destination');
+                        await writeFile(request.args[outIndex + 1]!, '[]');
+                    }
                     return { termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
                         stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
                 },
@@ -83,7 +90,8 @@ it.each([
                     expect(nativeLists).toEqual([]);
                     expect(stat).not.toHaveBeenCalled();
                 } else {
-                    expect(events.at(-1)).toMatchObject({ kind: 'run-complete' });
+                    expect(events.at(-1), JSON.stringify({ terminal: events.at(-1), nativeLists }))
+                        .toMatchObject({ kind: 'run-complete' });
                     expect(nativeLists).toEqual([`${slashPath}\n`]);
                     expect(stat).toHaveBeenCalledWith({ root: 'workspace', relativePath: slashPath },
                         { signal: expect.any(AbortSignal) });

@@ -147,6 +147,7 @@ vi.mock('node:fs/promises', async importOriginal => {
 vi.mock('node:fs', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs')>(); fixtureOs.sync = actual;
   const path = await import('node:path');
+  const { EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE } = await import('@happier-dev/cli-common/firstPartyRuntime/installLayoutContract');
   const repo = path.resolve(new URL('../../../../../', import.meta.url).pathname);
   // This exact disposable root is installed by the canonical Vitest
   // createTestHomeEnvironment owner BEFORE Configuration is imported.
@@ -161,8 +162,12 @@ vi.mock('node:fs', async importOriginal => {
   for (const method of ['existsSync', 'lstatSync', 'statSync', 'readFileSync', 'accessSync', 'realpathSync', 'readlinkSync', 'readdirSync',
     'readFile', 'lstat', 'stat', 'access', 'realpath', 'readlink', 'readdir', 'createReadStream']) {
     functions[method] = (...args: unknown[]) => {
-      if (fixtureOs.syncRoute) return fixtureOs.syncRoute(method, args);
       const target = typeof args[0] === 'string' ? path.resolve(args[0]) : '';
+      // The fixture runs from source and has no installed release marker.
+      if (method === 'lstatSync' && path.basename(target) === EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE
+        && args[1] && typeof args[1] === 'object' && 'throwIfNoEntry' in args[1]
+        && args[1].throwIfNoEntry === false) return undefined;
+      if (fixtureOs.syncRoute) return fixtureOs.syncRoute(method, args);
       if (target === repo || target.startsWith(repo + path.sep) || method === 'existsSync' && inBootstrap(target)) {
         const original: unknown = Reflect.get(actual, method);
         if (typeof original === 'function') return Reflect.apply(original, actual, args);
