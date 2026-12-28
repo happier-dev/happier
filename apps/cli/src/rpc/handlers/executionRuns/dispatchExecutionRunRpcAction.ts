@@ -1882,9 +1882,9 @@ export function createExecutionRunRpcActionExecutor(
         // Derive once from admitted ingress for both start stamping and list selection.
         context = { ...context, requesterWorkAttributionV1: requesterAttribution };
       }
-      const resumesRun = (actionId === 'execution.run.ensure' || actionId === 'execution.run.send'
-        || actionId === 'execution.run.ensure_or_start')
-        && input && typeof input === 'object' && 'resume' in input && input.resume === true;
+      // An ordinary detached Send can reopen an idle retained Run.
+      const mayReopenRun = (detachedRunAction && actionId === EXECUTION_RUN_SEND_ACTION_ID_V1)
+        || resumesKeptRun || (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && request.resume === true);
       const projectSetupOperation = !params.context.projectSetupOperation && context?.signal && context.operationProgress
         && context.operationOwnerUpdate && context.operationAcceptance ? {
           signal: context.signal, actionRequestId: context.actionRequestId ?? undefined, operationProgress: context.operationProgress,
@@ -1892,7 +1892,7 @@ export function createExecutionRunRpcActionExecutor(
           ...(context.operationCancellation ? { operationCancellation: context.operationCancellation } : {}),
           ...(context.operationReview ? { operationReview: context.operationReview } : {}),
         } : undefined;
-      if ((createsRun || resumesRun) && (params.context.resolveProjectLaunchContext || projectSetupOperation)) {
+      if ((createsRun || mayReopenRun) && (params.context.resolveProjectLaunchContext || projectSetupOperation)) {
         const launchContext = await params.context.resolveProjectLaunchContext?.(callerContext ? context : { surface: 'rpc' });
         const projectLaunchContext = launchContext && context ? { ...launchContext, setupAutostart: {
           parent: { actionId, input: projectNativeJsonValueForTransport(input) as Record<string, JsonValue> },

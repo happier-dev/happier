@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { reloadConfiguration } from '@/configuration';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { RetainedExecutionRunRecordSchema } from '../retainedState';
@@ -7,7 +8,10 @@ import { RetainedExecutionRunRecordSchema } from '../retainedState';
 reloadConfiguration();
 process.on('message', (input: unknown) => {
   void (async () => {
-    await retainExecutionRunState(RetainedExecutionRunRecordSchema.shape.state.parse(input));
+    const { requesterWorkAttributionV1, ...state } = z.looseObject({
+      requesterWorkAttributionV1: RetainedExecutionRunRecordSchema.shape.requesterWorkAttributionV1,
+    }).parse(input);
+    await retainExecutionRunState(RetainedExecutionRunRecordSchema.shape.state.parse(state), undefined, requesterWorkAttributionV1);
     process.send?.('retained');
   })().catch((error: unknown) => {
     process.stderr.write(String(error));

@@ -5886,6 +5886,33 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
+        it('admits ordinary detached Send for the guest until their Full access is removed', async () => {
+            const { EXECUTION_RUN_SEND_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+            const shared = await sharedFullMachine('classic E2EE');
+            const { app, fixture, requester, installationId, machineId } = shared;
+            const input = { sessionId: null, runId: 'kept-run', message: 'Continue', localInputId: 'next-turn' };
+            const send = async (signIn: 'app' | 'own CLI', accountId = requester.accountId) =>
+                (await shared.mint(EXECUTION_RUN_SEND_ACTION_ID_V1, input, { signIn, accountId })).response;
+            try {
+                await shared.registerInstallationKey();
+                const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+                expect((await send('app', outsider.id)).json()).toMatchObject({ code: 'target_unavailable' });
+                for (const signIn of ['app', 'own CLI'] as const) {
+                    const admitted = await send(signIn);
+                    expect(admitted.statusCode, admitted.body).toBe(200);
+                    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json());
+                    expect(authorization.binding).toMatchObject({ actionId: EXECUTION_RUN_SEND_ACTION_ID_V1,
+                        accountId: requester.accountId, custodianAccountId: fixture.account.id,
+                        fullRequesterStart: true, accountEncryptionMode: 'e2ee' });
+                    expect(authorization.installationRecipient).toMatchObject({ installationId, accessClass: 'full' });
+                }
+                expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id, machineId,
+                    principal: { kind: 'account', accountId: requester.accountId } }))).toMatchObject({ kind: 'removed' });
+                expect((await send('app')).json()).toMatchObject({ code: 'target_unavailable' });
+                expect((await send('own CLI')).json()).toMatchObject({ code: 'target_unavailable' });
+            } finally { await app.close(); }
+        });
+
         it('seals a new round of an encrypted guest’s Review like the Run that started it', async () => {
             const shared = await sharedFullMachine('plain');
             const { app, fixture, requester, machineId, installationId } = shared;
