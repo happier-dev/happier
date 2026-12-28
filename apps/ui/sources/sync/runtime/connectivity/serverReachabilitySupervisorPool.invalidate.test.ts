@@ -75,6 +75,44 @@ describe('serverReachabilitySupervisorPool (invalidate)', () => {
         unsubscribe();
     });
 
+    it('keeps a terminal gateway refusal offline after the authenticated Home can answer again', async () => {
+        const serverUrl = 'https://example.test';
+        const token = 'accepted-token';
+        let reachable = true;
+        const fetchHome = vi.fn(async () => reachable
+            ? Response.json({ ok: true })
+            : new Response('No required SSL certificate was sent', { status: 400 }));
+        setRuntimeFetch(fetchHome);
+        const detachStore = bindEndpointConnectivityStateToRealtimeStore({
+            subscribe: (listener) => subscribeServerReachabilityState(serverUrl, listener, token),
+        });
+
+        try {
+            await startServerReachabilitySupervisor({ serverUrl, token });
+            reachable = false;
+            reportServerUnreachable(serverUrl, new Error('transport close'), token);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(peekServerReachabilityState(serverUrl, token)).toMatchObject({
+                phase: 'offline', nextRetryAt: null, failure: { retryable: false, status: 400 },
+            });
+            expect(storage.getState().endpointStatus).toBe('offline');
+
+            reachable = true;
+            fetchHome.mockClear();
+            reportServerUnreachable(serverUrl, new Error('transport still down'), token);
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(fetchHome).not.toHaveBeenCalled();
+            expect(storage.getState().endpointStatus).toBe('offline');
+            expect(peekServerReachabilityState(serverUrl, token)?.nextRetryAt).toBeNull();
+
+            await invalidateServerReachabilitySupervisor({ serverUrl, token, supersede: true });
+            expect(fetchHome).toHaveBeenCalledTimes(1);
+            expect(storage.getState().endpointStatus).toBe('online');
+        } finally {
+            detachStore();
+        }
+    });
+
     it('keeps a shared supervisor active until its last subscriber is removed', async () => {
         setRuntimeFetch(async () => new Response(null, { status: 200, headers: new Headers() }));
         const serverUrl = 'https://example.test';

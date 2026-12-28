@@ -70,7 +70,7 @@ import { prepareThemeProfileCss } from '@/theme/css/prepareThemeCss';
 import { projectThemeSurfacePaintMap } from '@/theme/css/themeSurfacePaintMap';
 import { readThemeProfileReferenceSelection } from '@/theme/profiles/themeProfilePersistence';
 import { apiSocket } from '@/sync/api/session/apiSocket';
-import { isHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
+import { isHomeKnownUnreachable, throwIfHomeKnownUnreachable } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext';
 import { replayLiveCliApproval } from './liveCliApprovalReplay';
 import { createWidgetInputActionDepsV1 } from './widgetInputActionDeps';
 import { createUiProjectWorkerActionV1 } from './projectWorkerAction';
@@ -324,7 +324,7 @@ import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import { settleTypedAppFailure } from './typedAppFailure';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
+import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
 import { admitDeploymentHomeInputV1 } from '@happier-dev/protocol/actions/executor/deploymentHomeAdmission';
 import { isMachineTerminalActionId } from '@happier-dev/protocol/actions/specs/machineTerminal';
@@ -7471,9 +7471,16 @@ type DefaultActionExecutor = Omit<UiProtocolActionExecutor, 'execute' | 'prepare
   prepare: (actionId: ActionId, input: unknown, context?: UiActionExecutorContext,
     options?: import('@happier-dev/protocol/actions/executor/types').ActionPrepareOptions) => ReturnType<ReturnType<typeof createActionExecutor>['prepare']>;
 }>;
+type ActionAdmissionInvocation = Readonly<{
+  actionId: ActionId;
+  input: unknown;
+  context?: UiActionExecutorContext;
+}>;
+
 type DefaultActionExecuteContext = Pick<UiActionExecutorContext, 'expectedAccountId' | 'externalActionCredential' | 'openRoute' | 'archiveOperation' | 'defaultSessionId' | 'contributedActionInvocation' | 'voiceSpeechSource' | 'managedMachineGetBatchMember'
   | 'deliverDeploymentInventoryArtifacts' | 'workflowTriggerArmingPreset' | 'newWorkflowTriggerId' | 'debounceRegistryQuery'> & Readonly<{
   archiveInput?: unknown;
+  invocation?: ActionAdmissionInvocation;
   serverId: string;
   signal?: AbortSignal;
   /** Synchronously consumes a failure only while this captured Account is still current. */
@@ -7849,13 +7856,38 @@ type ActionAdmissionSettings = Readonly<{
   agentInventoryRow?: ReturnType<typeof readAcpCatalogRowInContext>;
 }>;
 
+async function recheckHomeForActionPress(account: LazyActionAccountContext, invocation: ActionAdmissionInvocation, signal?: AbortSignal): Promise<void> {
+  if (!isHomeKnownUnreachable(account.serverId)) return;
+  const { actionId, input, context } = invocation;
+  const surface = context?.surface ?? 'ui';
+  const credential = account.credentialAuthorityKind;
+  const authority = context?.authority ?? resolveInvocationAuthority({ credential, surface, actionId });
+  if (context?.approvedActionReplay || !isPresentUserHostInvocation({ ...context, surface, authority })) return;
+  const spec = getActionSpec(actionId);
+  if (!isActionEffectResult(spec.sideEffectClass) || isBuiltInLocalSettingMutation(actionId, input)) return;
+
+  // A person's fresh write can replace a stored verdict with the active Home's answer.
+  account.assertCurrent();
+  throwIfAborted(signal);
+  await apiSocket.recheckHome();
+  account.assertCurrent();
+  throwIfAborted(signal);
+  // A client-placed effect can finish on the device. Any Home request it makes still uses the scoped gate.
+  const parsed = spec.executionPlacementForInput ? spec.inputSchema.safeParse(input) : undefined;
+  const placement = parsed?.success
+    ? resolveActionExecutionPlacementForInput(spec, parsed.data, context?.actionCaller, surface) : spec.executionPlacement;
+  if (placement !== 'client') throwIfHomeKnownUnreachable(account.serverId);
+}
+
 /** A failed policy read precedes Action admission: no mutation has entered its transport. */
 async function readActionAdmissionSettings(
   account: LazyActionAccountContext,
   actionId?: ActionId,
   signal?: AbortSignal,
+  invocation?: ActionAdmissionInvocation,
 ): Promise<ActionAdmissionSettings> {
   try {
+    if (invocation) await recheckHomeForActionPress(account, invocation, signal);
     // The catalog read can overlap admission. Its content is opened only by the admitted inventory path.
     const agentInventoryRow = actionId === AGENT_BACKENDS_LIST_ACTION_ID_V1 && account.credentialAuthorityKind !== 'api_token'
       ? readAcpCatalogRowInContext(account, signal) : undefined;
@@ -7927,7 +7959,7 @@ export async function withDefaultActionExecuteContext<TResult>(
   try {
     try {
       assertExpectedActionAccount(account, context);
-      const admission = await readActionAdmissionSettings(account, executedActionId, context.signal);
+      const admission = await readActionAdmissionSettings(account, executedActionId, context.signal, context.invocation);
       account.assertCurrent();
       throwIfAborted(context.signal);
       const listContributedActionDefinitions = context.contributedActionInvocation?.listContributedActionDefinitions ?? opts?.listContributedActionDefinitions;
@@ -8080,7 +8112,7 @@ export async function executeDefaultActionInCapturedAccount(
   if (local) return local.execute(actionId, input, context);
   const execute = async (signal?: AbortSignal) => {
     assertExpectedActionAccount(account, context);
-    const admission = await readActionAdmissionSettings(account, actionId, signal);
+    const admission = await readActionAdmissionSettings(account, actionId, signal, { actionId, input, context });
     account.assertCurrent();
     throwIfAborted(signal);
     const { archiveOperation, ...actionContext } = context ?? {};
@@ -8336,17 +8368,10 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       const prepared = prepareAuthoredInput();
       return prepared.ok ? await (confirmInFlow ? ordinary().executeConfirmed : ordinary().execute)(actionId, prepared.input, actionContext) : prepared;
     }
-    // The stored verdict may be older than the Home's return. Check again before refusing.
-    if ((actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1
-      || actionId === EXECUTION_RUN_SEND_ACTION_ID_V1 || actionId === EXECUTION_RUN_STOP_ACTION_ID_V1)
-      && isHomeKnownUnreachable(serverId)) {
-      await apiSocket.recheckHome();
-      if (isHomeKnownUnreachable(serverId)) return { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' };
-    }
     try {
       const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(executorOpts, { ...actionContext, signal, openRoute, archiveOperation, voiceSpeechSource,
         managedMachineGetBatchMember, deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, newWorkflowTriggerId, debounceRegistryQuery,
-        archiveInput: input, serverId }, async (executor, account, settings) => {
+        archiveInput: input, invocation: { actionId, input, context }, serverId }, async (executor, account, settings) => {
         if (authorInput) {
           const prepared = prepareAuthoredInput(settings);
           if (!prepared.ok) return prepared;
@@ -8415,7 +8440,8 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       const archiveInvocation = createSessionArchiveInvocation(actionId, input, archiveOperation, account.serverId, context?.defaultSessionId);
       try {
         assertExpectedActionAccount(account, context);
-        const { settings } = await readActionAdmissionSettings(account);
+        const invocation = options?.reviewOnly ? undefined : { actionId, input, context };
+        const { settings } = await readActionAdmissionSettings(account, undefined, context?.signal, invocation);
         account.assertCurrent();
         throwIfAborted(context?.signal);
         const listContributedActionDefinitions = actionContext.contributedActionInvocation?.listContributedActionDefinitions ?? opts?.listContributedActionDefinitions;
@@ -8464,6 +8490,18 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
             run: () => {
               result ??= account.runPrepared(async () => {
                 try {
+                  if (options?.reviewOnly) {
+                    try {
+                      await recheckHomeForActionPress(account, { actionId, input, context }, context?.signal);
+                    } catch (error) {
+                      const failure = accountScopeFailure(error);
+                      if (failure) return failure;
+                      if (readServerUnreachableFetchCode(error)) {
+                        return { ok: false as const, errorCode: 'server_unreachable', error: 'server_unreachable' };
+                      }
+                      throw error;
+                    }
+                  }
                   const result = await prepared.invocation.run();
                   return shouldRetryNativeAnswerWithLegacyWake(actionId, result)
                     ? await executeAction(actionId, input, { ...context, serverId, expectedAccountId: account.accountId, [nativeAnswerDelivery]: 'legacy' })

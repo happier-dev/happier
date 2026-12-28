@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ATMOSPHERE_PICTURES, releaseLook } from '@happier-dev/brand/atmosphere';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountOrganizationV1Schema, ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema,
     ProjectAccountRowMutationResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -16,6 +17,7 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { readProjectAtmosphere } from '@/sync/store/domains/projectAccountRows';
+import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 import { Modal } from '@/modal';
 import type { BackdropWorkerRequest, BackdropWorkerResponse } from '../backdropCanvas.types';
 import type { AtmosphereEditor } from './atmosphereEditor';
@@ -39,7 +41,7 @@ vi.mock('@/components/ui/popover', async importOriginal =>
 
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
-const { AtmosphereWhereItShows, AtmosphereMoments, useAtmosphereMomentsSummary } = await import('@/components/settings/appearance/AtmosphereAppearanceRows');
+const { AtmosphereAppearanceRows, AtmosphereWhereItShows, AtmosphereMoments, useAtmosphereMomentsSummary } = await import('@/components/settings/appearance/AtmosphereAppearanceRows');
 const { useHomeAtmosphereEditor } = await import('./atmosphereEditor');
 const { useProjectAtmosphereEditor } = await import('./useProjectAtmosphereEditor');
 const { AtmosphereShowOnPanel } = await import('./AtmosphereShowOnControl');
@@ -69,6 +71,61 @@ async function chooseShowOn(screen: Awaited<ReturnType<typeof renderScreen>>, mo
 }
 
 describe('Home Atmosphere editor through declared Settings Actions', () => {
+    it.each(['role', 'picture', 'outage', 'read'] as const)(
+        'rechecks an offline Home only for a person’s write (%s)',
+        async (operation) => {
+            const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+                homeAtmosphere: { ...settingsParse({}).homeAtmosphere, source: 'none' },
+                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'], 'roles.create': ['ui'] } },
+            }) });
+            const { apiSocket } = await import('@/sync/api/session/apiSocket');
+            const { roleActions } = await import('@/sync/ops/roles/roleActions');
+            const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+            const pictureScreen = operation === 'picture' ? await renderScreen(<AtmosphereAppearanceRows />) : null;
+            const role = { ...BUILT_IN_ROLES_V1.orchestrator, name: 'Recovered Home role' };
+            let homeState: 'refused' | 'online' | 'down' = 'refused';
+            const ping = vi.fn(async () => {
+                if (homeState === 'down') throw new TypeError('Failed to fetch');
+                return homeState === 'online'
+                    ? Response.json({ ok: true })
+                    : new Response('No required SSL certificate was sent', { status: 400 });
+            });
+            const restoreFetch = pushRuntimeFetchOverlay(next => (input, init) =>
+                new URL(String(input)).pathname === '/v1/auth/ping'
+                    ? ping() : next(input, init));
+            try {
+                await act(async () => {
+                    await expect(apiSocket.recheckHome()).rejects.toMatchObject({ status: 400 });
+                });
+                expect(storage.getState().endpointStatus).toBe('offline');
+                ping.mockClear();
+                account.request.mockClear();
+                homeState = operation === 'outage' ? 'down' : 'online';
+
+                if (pictureScreen) {
+                    await pictureScreen.pressByTestIdAsync('look-source:picture');
+                    await vi.waitFor(() => expect(account.persistedSettings.homeAtmosphere.source).toBe('picture'));
+                    expect(account.settingsWrites).toHaveLength(1);
+                } else if (operation === 'role') {
+                    expect(await roleActions.create(role)).toMatchObject({ ok: true });
+                    expect(account.artifacts.list()).toHaveLength(1);
+                } else if (operation === 'outage') {
+                    expect(await roleActions.create(role)).toMatchObject({ ok: false, errorCode: 'server_unreachable' });
+                    expect(account.request).not.toHaveBeenCalled();
+                } else {
+                    expect(await createFrontDoorActionExecute()('settings.get', { anchor: 'appearance.glassTint' }, { surface: 'ui' }))
+                        .toMatchObject({ ok: true });
+                    expect(account.request).not.toHaveBeenCalled();
+                }
+                expect(ping).toHaveBeenCalledTimes(operation === 'read' ? 0 : 1);
+            } finally {
+                restoreFetch();
+                standardCleanup();
+                await account.dispose();
+            }
+        },
+    );
+
     it('starts one shared thumbnail acquisition for a held picture before the Settings POST', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({
             homeAtmosphere: { ...settingsParse({}).homeAtmosphere, source: 'none' },
