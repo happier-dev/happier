@@ -152,8 +152,12 @@ async function discardMachineAddThroughActions(execute: MachineAddActionExecute)
     return true;
 }
 
-export function useMachineAddFlowServerId(requestedServerId?: string): string {
-    const draftServerId = useMachineAddFlowDraftSelector(draft => draft.serverId);
+export function useMachineAddFlowServerId(requestedServerId?: string, preferRequestedHome = false): string {
+    const draftServerId = useMachineAddFlowDraftSelector(draft => (
+        preferRequestedHome && requestedServerId && draft.startedAtMs === null && !draft.sshTask && !draft.thisComputerTask
+            && !areServerProfileIdentifiersEquivalent(draft.serverId, requestedServerId)
+            ? requestedServerId : draft.serverId
+    ));
     const active = useActiveServerSnapshot();
     return draftServerId ?? requestedServerId ?? active.serverId;
 }
@@ -224,7 +228,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
 } {
     const { draft, update, notSeeing } = useMachineAddFlowDraft();
     const active = useActiveServerSnapshot();
-    const serverId = useMachineAddFlowServerId(options.serverId);
+    const serverId = useMachineAddFlowServerId(options.serverId, options.startedFrom === 'picker');
     const isActiveHome = areServerProfileIdentifiersEquivalent(active.serverId, serverId);
     const profile = useHomeProfile(serverId);
     const runner = draft.thisComputerTask?.runner ?? draft.sshTask?.runner ?? options.runner ?? getSystemTasksRunner();
@@ -244,9 +248,10 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
         initialized.current = true;
         update((current) => {
             const creating = current.creating || (options.initialCreating === true && !current.sshTask && !current.thisComputerTask);
-            if (current.path !== null && creating === current.creating) return current;
+            const path = current.serverId === null || current.serverId === serverId ? current.path : null;
+            if (path !== null && creating === current.creating) return current;
             return { ...current, serverId, creating,
-                path: current.path ?? resolveMachineAddInitialPath(paths, options.initialPath), os: detectedOs ?? current.os,
+                path: path ?? resolveMachineAddInitialPath(paths, options.initialPath), os: detectedOs ?? current.os,
                 sshDraft: runner.mode === 'native' && !current.sshDraft.host ? createDefaultSshCredentialsDraft('password') : current.sshDraft,
             };
         });

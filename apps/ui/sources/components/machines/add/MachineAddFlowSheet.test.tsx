@@ -47,12 +47,13 @@ async function renderSheet(
       machine: Readonly<{ machineId: string; serverId: string }>,
     ) => void;
     create?: boolean;
+    requestedHome?: string;
   }> = {},
 ) {
   const serverId = await harness.addHome({
-    name: 'fathom',
-    serverUrl: 'https://fathom.example',
-    serverIdentityId: 'srv_fathom',
+    name: options.requestedHome ?? 'fathom',
+    serverUrl: `https://${options.requestedHome ?? 'fathom'}.example`,
+    serverIdentityId: `srv_${options.requestedHome ?? 'fathom'}`,
     accountId: 'owner',
   });
   if (options.guestCli) {
@@ -72,17 +73,21 @@ async function renderSheet(
       setChrome: (chrome: CustomModalChromeConfig | null) => void;
     }>,
   ) {
+    return options.create || options.requestedHome ? (
+      <MachineAddSheetContent purpose="session" serverId={serverId}
+        setChrome={props.setChrome} onClose={vi.fn()} onUseMachine={options.onUseMachine ?? vi.fn()}
+        createConfiguration={options.create ? { serverId, preset: null, accountId: 'owner', onUse: vi.fn(), startsSession: false } : undefined} />
+    ) : <ConnectionSheet setChrome={props.setChrome} />;
+  }
+  function ConnectionSheet({ setChrome }: React.ComponentProps<typeof Sheet>) {
     const flow = useMachineAddFlow({ startedFrom: 'picker' });
-    if (options.create) return <MachineAddSheetContent purpose="session" serverId={serverId}
-      setChrome={props.setChrome} onClose={vi.fn()} onUseMachine={vi.fn()}
-      createConfiguration={{ serverId, preset: null, accountId: 'owner', onUse: vi.fn(), startsSession: false }} />;
     return (
       <MachineAddFlowSheet
         testID="machine-add-sheet"
         purpose="session"
         canCreate={false}
         flow={options.arrived ? { ...flow, arrived: options.arrived } : flow}
-        setChrome={props.setChrome}
+        setChrome={setChrome}
         onClose={vi.fn()}
         onUseMachine={options.onUseMachine ?? vi.fn()}
       />
@@ -102,7 +107,7 @@ async function renderSheet(
     </AuthProvider>,
   );
   await flushHookEffects({ cycles: 5 });
-  return { screen, chrome: () => chromes.at(-1)! };
+  return { screen, serverId, chrome: () => chromes.at(-1)! };
 }
 
 const primaryTitle = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
@@ -111,6 +116,31 @@ const primaryTitle = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
     .find((node) => typeof node.props.title === 'string')?.props.title;
 
 describe('Connect a machine, as a flow sheet', () => {
+  it('joins and selects a machine on the requested Home after leaving a draft on another Home', async () => {
+    const first = await renderSheet({ requestedHome: 'first-home' });
+    await first.screen.pressByTestIdAsync('machine-add-sheet.choice:anotherComputer');
+    await first.screen.unmount();
+
+    const onUseMachine = vi.fn();
+    const { screen, serverId } = await renderSheet({ requestedHome: 'second-home', onUseMachine });
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const scope = { serverId, accountId: 'owner' };
+    await act(async () => publishMachineInventoryForTest(scope, []));
+    await screen.pressByTestIdAsync('machine-add-sheet.choice:anotherComputer');
+    await screen.pressByTestIdAsync('machine-add-sheet.primary');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('https://second-home.example'));
+    await act(async () => publishMachineInventoryForTest(scope, [
+      createAnsweredMachineFixture({ id: 'joined', active: true, activeAt: Date.now() }),
+    ]));
+    await waitForHomeGovernance(() =>
+      expect(screen.findAllByTestId('machine-add-sheet.addAnother').length).toBeGreaterThan(0),
+    );
+    await screen.pressByTestIdAsync('machine-add-sheet.primary');
+    expect(onUseMachine).toHaveBeenCalledWith({ machineId: 'joined', serverId });
+    await screen.unmount();
+  });
+
   it('returns from Create one to the ways even while an earlier join is being watched', async () => {
     const { screen, chrome } = await renderSheet({ create: true });
     await screen.pressByTestIdAsync('machine-add-sheet.choice:anotherComputer');

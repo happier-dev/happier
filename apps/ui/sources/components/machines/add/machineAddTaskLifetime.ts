@@ -16,8 +16,9 @@ export function hasRunningMachineAddTask(): boolean {
 export function beginMachineAddWatch(serverId: string, path: MachineAddPathId): void {
     const profile = getServerProfileById(serverId);
     const state = storage.getState();
-    const machines = state.machineListByServerId[serverId];
-    const presence = state.machinePresenceByServerId[resolveServerProfileScopeIdForIdentifier(serverId)];
+    const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+    const machines = state.machineListByServerId[scopeId];
+    const presence = state.machinePresenceByServerId[scopeId];
     const baseline = profile && Array.isArray(machines) ? createAwaitedMachineArrivalBaseline(profile.serverUrl, machines, serverId, presence) : null;
     updateMachineAddFlowDraft((draft) => draft.startedAtMs !== null ? draft : { ...draft, serverId, path, baseline, startedAtMs: Date.now() });
 }
