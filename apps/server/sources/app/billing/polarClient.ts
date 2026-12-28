@@ -1,4 +1,4 @@
-import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { readServerConfig, type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { z } from "zod/mini";
 
 import { BILLING_SERVER_CONFIG } from './billingServerConfig';
@@ -20,7 +20,7 @@ export type PolarConfig = Readonly<{
  * Billing is configured on this server when a Polar server token is present (Happier Cloud).
  * Absent env disables requests to Polar.
  */
-export function readPolarConfig(env: NodeJS.ProcessEnv): PolarConfig | null {
+export function readPolarConfig(env: ServerConfigEnv): PolarConfig | null {
     const accessToken = readServerConfig(env, BILLING_SERVER_CONFIG.POLAR_ACCESS_TOKEN);
     if (!accessToken) return null;
     const webhookSecret = readServerConfig(env, BILLING_SERVER_CONFIG.POLAR_WEBHOOK_SECRET) ?? null;

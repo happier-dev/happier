@@ -1,5 +1,5 @@
 import { SERVER_CONFIG } from "@happier-dev/protocol/serverConfig/registry";
-import { readServerConfig } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
+import { readServerConfig, type ServerConfigEnv } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
 import { z } from "zod/mini";
 
 import { BILLING_SERVER_CONFIG } from "./billingServerConfig";
@@ -85,7 +85,7 @@ export class RevenueCatRequestError extends Error {
     override name = "RevenueCatRequestError";
 }
 
-export function readRevenueCatConfig(env: NodeJS.ProcessEnv) {
+export function readRevenueCatConfig(env: ServerConfigEnv) {
     const secret = readServerConfig(env, SERVER_CONFIG.REVENUECAT_SECRET_KEY);
     return secret ? { secret, webhookAuth: readServerConfig(env, BILLING_SERVER_CONFIG.REVENUECAT_WEBHOOK_AUTH) ?? null } : null;
 }
