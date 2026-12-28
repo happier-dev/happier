@@ -109,6 +109,24 @@ describe('Gemini v0.64 native conversation reader', () => {
     } finally { await kit.dispose(); }
   });
 
+  it('renders the recorded function response once as tool output and keeps the later answer', async () => {
+    const { reader, request, path, kit } = await fixture();
+    try {
+      const id = 'read_file__read_file_1798482492711_0';
+      const output = 'sample content\n';
+      const response = { functionResponse: { id, name: 'read_file', response: { output } } };
+      await writeFile(path, jsonl([header, user('u1', 'Read sample.txt'), {
+        ...gemini('a1', 'SAYFIRST.'), toolCalls: [{ id, name: 'read_file', args: { file_path: '/repo/sample.txt' },
+          status: 'success', timestamp: header.startTime, result: [response], resultDisplay: '' }],
+      }, { ...user('tool-echo', ''), content: [response] }, gemini('a2', 'SAYMSGAANSWER.')]));
+      const page = await reader.pageTranscript({ ...request, remoteSessionId: sessionId, direction: 'older' });
+      if (!page.ok) throw new Error(page.code);
+      expect(page.value.items.map(item => item.id)).toEqual(['u1', 'a1', `a1:tool:${id}`, 'a2']);
+      expect(page.value.items[2]?.raw.content).toMatchObject({ data: { type: 'tool-result', output } });
+      expect(page.value.truncated).not.toBe(true);
+    } finally { await kit.dispose(); }
+  });
+
   it('yields within a patch replay before publishing a subsequently rewound hit', async () => {
     const { reader, request, path, kit } = await fixture();
     try {

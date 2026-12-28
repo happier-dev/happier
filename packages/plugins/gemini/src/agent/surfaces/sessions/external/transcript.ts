@@ -86,8 +86,20 @@ export class UnsupportedGeminiTranscript extends Error {
   constructor(message: string, readonly sessionId?: string) { super(message); }
 }
 
-/** Gemini's PartListUnion text projection, never a generic object stringify. */
-function parts(value: unknown): { text: string; partial: boolean } {
+// Text, known non-text, and unsupported parts share a classification with Browse's count.
+function readGeminiPartText(part: Record<string, unknown>, toolResult: boolean): string | null | undefined {
+  if (typeof part.text === 'string' && part.thought !== true) return part.text;
+  if (part.thought === true || 'inlineData' in part || 'fileData' in part || 'functionCall' in part) return null;
+  if (isRecord(part.functionResponse) && isRecord(part.functionResponse.response)) {
+    if (!toolResult) return null; // The conversation echoes the tool result recorded on the call.
+    const { output } = part.functionResponse.response;
+    if (typeof output === 'string') return output;
+  }
+  return undefined;
+}
+
+/** Gemini's PartListUnion text projection. */
+function parts(value: unknown, toolResult = false): { text: string; partial: boolean } {
   if (typeof value === 'string') return { text: value, partial: false };
   if (value === undefined || value === null) return { text: '', partial: true };
   const values = Array.isArray(value) ? value : [value];
@@ -99,9 +111,8 @@ function parts(value: unknown): { text: string; partial: boolean } {
     // @google/genai 1.30.0 Part, pinned by Gemini CLI v0.64.0.
     if (isRecord(part)) {
       if (hasUnknownKeys(part, PART_ALLOWED_KEYS)) partial = true;
-      if (typeof part.text === 'string' && part.thought !== true) { text += part.text; continue; }
-      // Characterized non-text Google GenAI parts are not transcript prose.
-      if (part.thought === true || 'inlineData' in part || 'fileData' in part || 'functionCall' in part) continue;
+      const partText = readGeminiPartText(part, toolResult);
+      if (partText !== undefined) { text += partText ?? ''; continue; }
     }
     partial = true;
   }
@@ -109,7 +120,7 @@ function parts(value: unknown): { text: string; partial: boolean } {
 }
 
 /** Zero-concatenation PartListUnion presence check for metadata listing. */
-function partsHasText(value: unknown): { hasText: boolean; partial: boolean } {
+function partsHasText(value: unknown, toolResult = false): { hasText: boolean; partial: boolean } {
   if (typeof value === 'string') return { hasText: value.length > 0, partial: false };
   if (value === undefined || value === null) return { hasText: false, partial: true };
   const values = Array.isArray(value) ? value : [value];
@@ -120,8 +131,8 @@ function partsHasText(value: unknown): { hasText: boolean; partial: boolean } {
     if (typeof part === 'string') { if (part.length > 0) hasText = true; continue; }
     if (isRecord(part)) {
       if (hasUnknownKeys(part, PART_ALLOWED_KEYS)) partial = true;
-      if (typeof part.text === 'string' && part.thought !== true) { if (part.text.length > 0) hasText = true; continue; }
-      if (part.thought === true || 'inlineData' in part || 'fileData' in part || 'functionCall' in part) continue;
+      const partText = readGeminiPartText(part, toolResult);
+      if (partText !== undefined) { if (partText) hasText = true; continue; }
     }
     partial = true;
   }
@@ -181,7 +192,7 @@ function projectGeminiMessage(
       if (!isRecord(tool) || typeof tool.id !== 'string') { partial = true; continue; }
       if (hasUnknownKeys(tool, TOOL_CALL_ALLOWED_KEYS)) partial = true;
       if (tool.result === undefined || tool.result === null) continue;
-      const output = parts(tool.result);
+      const output = parts(tool.result, true);
       partial ||= output.partial;
       if (output.text) {
         items.push({
@@ -217,7 +228,7 @@ function countGeminiMessageItems(message: Record<string, unknown>): { count: num
       if (!isRecord(tool) || typeof tool.id !== 'string') { partial = true; continue; }
       if (hasUnknownKeys(tool, TOOL_CALL_ALLOWED_KEYS)) partial = true;
       if (tool.result === undefined || tool.result === null) continue;
-      const output = partsHasText(tool.result);
+      const output = partsHasText(tool.result, true);
       partial ||= output.partial;
       if (output.hasText) count += 1;
     }
