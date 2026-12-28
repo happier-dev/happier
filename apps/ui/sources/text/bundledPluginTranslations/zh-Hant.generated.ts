@@ -2666,6 +2666,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.reasonBlocked": "正在等待另一個工作階段",
   "plugins.database.insights.reasonDeadRows": "此資料表有許多死列",
   "plugins.database.insights.reasonFullScans": "大多數掃描讀取整張資料表",
+  "plugins.database.insights.reasonHighTotalTime": "呼叫 {count} 次，共耗時 {time}，占此清單總耗時的 {share}",
   "plugins.database.insights.reasonSlow": "平均耗時 {time}",
   "plugins.database.insights.reasonUnusedIndex": "自統計開始以來沒有讀取使用過它",
   "plugins.database.insights.resetSince": "統計資料在你上次查看後已重新開始收集",

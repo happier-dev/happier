@@ -2666,6 +2666,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.reasonBlocked": "Attende un’altra sessione",
   "plugins.database.insights.reasonDeadRows": "Questa tabella contiene molte righe morte",
   "plugins.database.insights.reasonFullScans": "La maggior parte delle scansioni legge tutta la tabella",
+  "plugins.database.insights.reasonHighTotalTime": "{count} chiamate hanno richiesto {time}, il {share} del tempo di questo elenco",
   "plugins.database.insights.reasonSlow": "Richiede in media {time}",
   "plugins.database.insights.reasonUnusedIndex": "Nessuna lettura l’ha usato dall’inizio delle statistiche",
   "plugins.database.insights.resetSince": "le statistiche sono ripartite dopo la tua ultima consultazione",

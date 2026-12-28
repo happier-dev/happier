@@ -405,6 +405,7 @@ export type SessionLifecycleActionResultById = {
         v: 1;
         relationshipId: string;
         terminated: true;
+        uncheckedMachineIds?: string[] | undefined;
     };
     readonly "workspace.sync.relationships.list": {
         controllerMachineId: string;

@@ -2666,6 +2666,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.reasonBlocked": "別のセッションを待っています",
   "plugins.database.insights.reasonDeadRows": "このテーブルには不要行が多数あります",
   "plugins.database.insights.reasonFullScans": "スキャンの大半がテーブル全体を読んでいます",
+  "plugins.database.insights.reasonHighTotalTime": "{count} 回の呼び出しに {time} かかり、この一覧の合計時間の {share} を占めます",
   "plugins.database.insights.reasonSlow": "平均 {time} かかっています",
   "plugins.database.insights.reasonUnusedIndex": "統計の開始以降、読み取りで使われていません",
   "plugins.database.insights.resetSince": "前回の確認後に統計がリセットされました",

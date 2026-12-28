@@ -156,9 +156,7 @@
     "dnt": [
       "`.github/skills`",
       "`~/.copilot/skills`",
-      "`happier tools`",
-      "~/.copilot/skills",
-      "happier tools"
+      "~/.copilot/skills"
     ]
   },
   "agents.AGENTS.copilot.whatItDoes.0": {
@@ -187,9 +185,7 @@
   "agents.AGENTS.qwen.lead.2": {
     "dnt": [
       "`qwen`",
-      "`/auth`",
-      "`happier tools`",
-      "happier tools"
+      "`/auth`"
     ]
   },
   "agents.AGENTS.qwen.whatItDoes.0": {
@@ -302,9 +298,7 @@
   },
   "agents.AGENTS.auggie.lead.2": {
     "dnt": [
-      "`--permission`",
-      "`happier tools`",
-      "happier tools"
+      "`--permission`"
     ]
   },
   "agents.AGENTS.auggie.whatItDoes.0": {
