@@ -92,7 +92,7 @@ export function useServicesListView(
       // Keep that watch only if the change can affect membership in this exact view.
       if (!hasStateFilter || !item.runtimeTargetLink?.activeDeploymentId) continue;
       const settled = facts.state === 'deployed' || (facts.state === 'needsYou'
-        && deploymentEnvironmentListFilterFacts({ ...item, healthAggregate: undefined, healthFeed: undefined }).state === 'deployed');
+        && deploymentEnvironmentListFilterFacts({ ...item, healthAggregate: undefined }).state === 'deployed');
       if (!settled) continue;
       const alternate = facts.state === 'deployed' ? 'needsYou' : 'deployed';
       if ((result === 'match') !== (match({ ...facts, state: alternate }) === 'match')) {

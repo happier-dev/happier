@@ -33,7 +33,7 @@ export function ProductPropertyPicker(props: Readonly<{
     request: typeof request;
     failure: string | null;
   }) | null>(null);
-  const current = page?.request.selection === selection && page.request.key === key ? page : null;
+  const current = page && page.request.selection === selection && page.request.key === key ? page : null;
   const pending = current?.request !== request;
   const nextOffset = current?.nextOffset;
   React.useEffect(() => {
