@@ -180,18 +180,20 @@ describe('SessionListSelectionActionBarHost', () => {
         const first = await compose('select-all-sessions');
         const screen = await renderScreen(body(first));
         try {
-            const selectedIds = () => {
+            // No Home answers here, so To names each chosen Session as one it cannot reach.
+            const chosenIds = () => {
                 const chips: readonly AgentInputExtraActionChip[] = screen.findByType(AgentInput).props.extraActionChips;
-                const selection = chips.find(chip => chip.key === SESSION_RECIPIENT_CHIP_KEY)?.collapsedOptionsPopover?.selection;
-                return selection?.kind === 'multiple' ? [...selection.selectedIds] : [];
+                const to = chips.find(chip => chip.key === SESSION_RECIPIENT_CHIP_KEY)?.collapsedOptionsPopover;
+                return (to?.rootStep?.sections ?? []).flatMap(section => section.kind === 'static'
+                    ? section.options.map(option => option.id.replace(/^skipped:/, '')) : []);
             };
             const a = sessionAddressKey({ serverId: 'server-a', sessionId: 'session-a' });
             const b = sessionAddressKey({ serverId: 'server-a', sessionId: 'session-b' });
-            expect(selectedIds()).toEqual([a, b]);
+            expect(chosenIds()).toEqual([a, b]);
             const second = await compose('select-session-a');
             expect(second).not.toBe(first);
             await screen.update(body(second));
-            expect(selectedIds()).toEqual([a]);
+            expect(chosenIds()).toEqual([a]);
         } finally {
             await screen.unmount();
             await list.unmount();
