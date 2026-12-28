@@ -7,6 +7,8 @@ import type {
   PluginExecutionInterceptionResult,
 } from '@happier-dev/protocol';
 
+import { withSharedUserScopedSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
+
 import { dispatchPluginHookEvent } from './dispatchPluginHookEvent';
 
 const EXECUTION_INTERCEPTION_HOOK_TIMEOUT_MS = 2_000;
@@ -150,10 +152,10 @@ export async function observeActionExecutionThroughRuntimeRegistry(params: Reado
   actionRequesterAccountId?: string;
   signal?: AbortSignal;
 }>): Promise<void> {
-  await observeAfter({
+  await withSharedUserScopedSocket(() => observeAfter({
     ...params,
     eventId: 'action.execute.after',
-  });
+  }));
 }
 
 export async function observeAgentToolExecutionThroughRuntimeRegistry(params: Readonly<{
