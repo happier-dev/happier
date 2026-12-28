@@ -22,7 +22,7 @@ import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { getInternalTask, type TaskList } from '../../internalTasks/source.js';
 import { projectSessionWorkTasksV1 } from '../../sessions/work/sessionWorkTasksSection.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
-import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
+import { normalizeTriageSourceSessionLinksCoverageV1, REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
 import { REVIEW_ACCOUNT_DATA_INSTANCE_V1 } from '../../reviews/source.js';
 import { testkitLocator, testkitSnapshot, testkitViewer } from '../../corpus/testkit/observations.test-support.js';
 import { TRIAGE_LIST_DEFAULT_LENS_V1, MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from '../../projection/listWindow.js';
@@ -736,6 +736,9 @@ it('updates Session Work on exact Task link, unlink, claim and removal pushes', 
     await vi.waitFor(() => expect(workIds()).toEqual([task.id, unrelated.id]));
     push({ ...task, version: 3, updatedAt: 12 });
     await vi.waitFor(() => expect(workIds()).toEqual([unrelated.id]));
+    // The row's activity clears only on a reading that covers the Task: "no links", not "links unread".
+    const reread = snapshot().taskProjection?.entries.find(entry => entry.entryRef.entryId === task.id);
+    expect(reread && normalizeTriageSourceSessionLinksCoverageV1(reread.result)).toMatchObject({ kind: 'complete', links: [] });
     const attemptBinding = { sessionId: selectedSession.sessionId, runId: 'run-a' };
     push({ ...task, version: 4, updatedAt: 13, attemptBinding, claimedAt: 13 });
     await vi.waitFor(() => expect(workIds()).toEqual([task.id, unrelated.id]));

@@ -112,7 +112,8 @@ describe('registered internal Happier task source', () => {
     await withSource(async (kit, calls) => {
       const result = TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef }));
       expect(result).toMatchObject({ kind: 'present', localRef });
-      expect(result.kind === 'present' && result.detailData).toEqual(detailData);
+      expect(result.kind === 'present' && result.detailData).toEqual({ ...detailData, sessionLinks: { kind: 'complete',
+        links: [{ localRef, sessionId: 'session-old', linkedAtMs: 19, displayPath: predecessor.title }] } });
       expect(calls).toEqual([
         { id: 'tasks.internal.read', input: { taskId: predecessor.id } },
         { id: 'tasks.internal.list', input: { parent: { ownerAccountId: scope.accountId, taskId: predecessor.id } } },

@@ -88,7 +88,10 @@ export function projectInternalTaskExactListEntryV1(
     entryRef,
     result: { kind: 'complete', links: detail.sessionLinks.links.map(({ localRef: _localRef, ...link }) => ({
       ...link, entryRef, sourceInstanceId,
-    })) },
+    })),
+    // Names what this reading covers; without it readers take the links for an older, incomplete reply.
+    lanes: [{ source: entryRef.source, sourceInstanceId, displayLabel: sourceInstanceId, kindIds: [entryRef.kindId],
+      health: { kind: 'complete' } }] },
     ...(claim === undefined || read.taskVersion === undefined ? {} : { claim: { ...claim, version: read.taskVersion } }),
   };
 }
