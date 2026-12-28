@@ -128,7 +128,7 @@ import { createHostScmCommandRunner, isRequesterScmCommandRunnerSelected, resolv
 import { isHostRequesterUnrestrictedOwner, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { FilesystemEffectAdmission, FilesystemEffectRequester } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import type { ApiMachineClient } from '@/api/apiMachine';
-import { isScmHostingCredentialRpcMethod, isScmLocalRepositoryRpcMethod, isScmMemberFolderRpcMethod, supportsManagedWorkspaceScmRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
+import { isScmHostingCredentialRpcMethod, isScmLocalRepositoryRpcMethod, isScmMemberFolderRpcMethod, scmRpcAcceptsGitIdentity, supportsManagedWorkspaceScmRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
 import { isScmActionId } from '@happier-dev/protocol/actions/executor/actionFamilies';
 import { randomUUID } from 'node:crypto';
 import { resolve as resolvePath } from 'node:path';
@@ -388,7 +388,9 @@ export function registerScmHandlers(
                 const isCustodian = custody.kind === 'custodian';
                 const gitIdentity = await readScmRequestGitIdentity(base.data, isCustodian,
                     turn => deps?.openRequesterGitIdentity?.(turn, context?.signal) ?? Promise.resolve(null));
-                if (gitIdentity.person && semanticInput && typeof semanticInput === 'object') semanticInput = { ...semanticInput, gitIdentity: gitIdentity.person };
+                if (gitIdentity.person && scmRpcAcceptsGitIdentity(method) && semanticInput && typeof semanticInput === 'object') {
+                    semanticInput = { ...semanticInput, gitIdentity: gitIdentity.person };
+                }
                 return runWithGitIdentity(gitIdentity, () => runWithWorkspaceSourceDemand(selected, () => {
                     const operationContext = context ?? Object.freeze({ signal: new AbortController().signal });
                     const machinePolicy = deps?.accessPolicy ?? resolveFilesystemAccessPolicy();

@@ -2311,6 +2311,22 @@ export function isScmHostingCredentialRpcMethod(method: string): boolean {
   return findScmRpcSpec(method)?.hostingCredentials === true;
 }
 
+/** Derive Git identity enrichment from the declared input shared by the App and daemon. */
+export function scmRpcAcceptsGitIdentity(method: string): boolean {
+  const schema = findScmRpcSpec(method)?.inputSchema;
+  return schema === undefined ? false : declaresGitIdentity(schema);
+}
+
+function declaresGitIdentity(schema: z.core.$ZodType): boolean {
+  const def = (schema as z.core.$ZodTypes)._zod.def;
+  switch (def.type) {
+    case 'object': return Object.hasOwn(def.shape, 'gitIdentity');
+    case 'union': return def.options.every(declaresGitIdentity);
+    case 'lazy': return declaresGitIdentity((schema as z.core.$ZodLazy)._zod.innerType);
+    default: return false;
+  }
+}
+
 function findScmRpcSpec(method: string) {
   return SCM_GIT_ACTION_SPECS.find((spec) => spec.bindings && 'rpcMethod' in spec.bindings && spec.bindings.rpcMethod === method);
 }

@@ -88,7 +88,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, requiresExplicitScmMachineTarget } from '@happier-dev/protocol/actions/actionSpecs';
 import { RPC_METHODS, type SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
-import { getScmRpcSideEffectClass, supportsManagedWorkspaceScmRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
+import { getScmRpcSideEffectClass, scmRpcAcceptsGitIdentity, supportsManagedWorkspaceScmRpcMethod } from '@happier-dev/protocol/actions/scmGitActionSpecs';
 import { ManagedWorkspaceScmRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { scmFallbackError, type ScmRpcFailure } from './scmRpcFailure';
@@ -187,8 +187,7 @@ type MachineScmRpcRequest = Readonly<{
 }>;
 
 async function withRequesterGitIdentity<T extends MachineScmRpcRequest>(method: string, request: T, options?: MachineScmCallOptions): Promise<T> {
-    // Comparison and analysis schemas have closed operands without an author identity.
-    if (method.startsWith('scm.diffSummary.')) return request;
+    if (!scmRpcAcceptsGitIdentity(method)) return request;
     const state = storage.getState();
     const serverId = resolveServerProfileScopeIdForIdentifier(options?.workspace?.serverId ?? options?.serverId ?? state.settingsScope?.serverId ?? '');
     let accountId = options?.accountId ?? (state.settingsScope && areServerProfileIdentifiersEquivalent(serverId, state.settingsScope.serverId)

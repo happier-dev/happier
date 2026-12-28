@@ -5,7 +5,10 @@ import { renderHook, renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { addFolderListingHomeForTests, type FolderListingForTests, type FolderListingRequestForTests } from '@/dev/testkit/harness/folderListingHome';
-import type { ScmEntryHistoryV1 } from '@happier-dev/protocol/scm';
+import { ScmHistoryEntriesRequestSchema, type ScmEntryHistoryV1 } from '@happier-dev/protocol/scm';
+import { storage } from '@/sync/domains/state/storage';
+import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useWorkspaceRepositoryTreeBrowser } from './useWorkspaceRepositoryTreeBrowser';
 import { useWorkspaceEntryHistory } from './useWorkspaceEntryHistory';
 
@@ -105,6 +108,24 @@ describe('workspace browser demanded history', () => {
         expect(current!.entries).not.toBe(before);
         expect(renders).toEqual(['file-42']);
         expect(current!.entries.get('file-149')).toBe(before.get('file-149'));
+    });
+    it('shows the last-touch commit when the addressed Account has a Git identity', async () => {
+        const { settings } = storage.getState();
+        const accountId = 'folder-reader';
+        const serverId = resolveServerProfileScopeIdForIdentifier(scope.serverId);
+        saveAccountSettings({ serverId, accountId }, { ...settings,
+            scmGitIdentity: { name: 'Code Account', email: 'code@example.test' } }, 1);
+        historyRpc.mockImplementation(async ({ payload }) => {
+            if (!ScmHistoryEntriesRequestSchema.safeParse(payload).success) return { success: false, errorCode: 'INVALID_REQUEST' };
+            return { success: true, headOid: newHead, entries: [{ path: 'one', kind: 'commit',
+                commit: { oid: newHead, subject: 'Known last-touch', authorName: 'Author', committedAt: 2000 } }] };
+        });
+        const hook = await renderHook(() => useWorkspaceEntryHistory({ scope, repoRootPath: scope.rootPath,
+            folder: '', paths: ['one'], headOid: newHead, enabled: true }));
+        try {
+            await waitForHomeGovernance(() => expect(hook.getCurrent().entries.get('one'))
+                .toMatchObject({ kind: 'commit', commit: { subject: 'Known last-touch' } }));
+        } finally { await hook.unmount(); }
     });
     it('maps nested workspace demand into the captured repository and returns only workspace entry identities', async () => {
         const nestedScope = { ...scope, rootPath: '/repository/sub' };

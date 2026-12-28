@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ScmBranchListResponseSchema, ScmRemoteResponseSchema, ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
@@ -6,10 +6,32 @@ import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { createScmBackendRegistry } from '@/scm/registry';
-import { createTestRpcManager } from '@/scm/rpc/__tests__/testRpcHarness';
+import { createTestGitRpcManager, createTestRpcManager, runGit } from '@/scm/rpc/__tests__/testRpcHarness';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 describe('registered SCM target scope', () => {
+    it('reads the last-touch commit with a daemon Git identity and keeps the addressed identity on Describe', async () => {
+        await withTempDir('scm-history-identity-', async cwd => {
+            const daemonIdentity = { name: 'Daemon Person', email: 'daemon@example.test' };
+            const addressedIdentity = { name: 'Code Person', email: 'code@example.test' };
+            runGit(cwd, ['init']);
+            await writeFile(join(cwd, 'one'), 'contents');
+            runGit(cwd, ['add', 'one']);
+            runGit(cwd, ['-c', 'user.name=Last Author', '-c', 'user.email=last@example.test', 'commit', '-m', 'Known last-touch']);
+            setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'owner-account', loadedAtMs: 1,
+                settings: accountSettingsParse({ scmGitIdentity: daemonIdentity }), settingsVersion: 1, settingsSecretsReadKeys: [] });
+            try {
+                const receiver = createTestGitRpcManager({ workingDirectory: cwd, ownerAccountId: 'owner-account' });
+                await expect(receiver.call(RPC_METHODS.SCM_HISTORY_ENTRIES, { cwd, folder: '', paths: ['one'] }))
+                    .resolves.toMatchObject({ success: true, entries: [{ path: 'one', kind: 'commit', commit: { subject: 'Known last-touch' } }] });
+                await expect(receiver.call(RPC_METHODS.SCM_BACKEND_DESCRIBE, { cwd, gitIdentity: addressedIdentity }))
+                    .resolves.toMatchObject({ success: true, gitIdentityResolution: { source: 'person', identity: addressedIdentity } });
+            } finally { resetActiveAccountSettingsSnapshotForTests(); }
+        });
+    });
+
     it('refuses Agent local dispatch before an arbitrary SCM root while preserving trusted host dispatch', async () => {
         await withTempDir('scm-local-requester-', async workingDirectory => {
             const receiver = createTestRpcManager({ workingDirectory, registry: createScmBackendRegistry([]) });
