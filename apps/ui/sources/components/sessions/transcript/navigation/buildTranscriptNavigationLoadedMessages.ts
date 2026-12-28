@@ -73,7 +73,12 @@ function normalizeSessionId(value: string): string {
     return value.trim();
 }
 
-function buildLoadedMessageRow(sessionId: string, message: Message, isForeignContext: boolean, sessionRestart: 'unavailable' | undefined): TranscriptNavigationLoadedMessage {
+function buildLoadedMessageRow(
+    sessionId: string,
+    message: Message,
+    contextSegment: TranscriptNavigationLoadedMessage['contextSegment'],
+    sessionRestart: 'unavailable' | undefined,
+): TranscriptNavigationLoadedMessage {
     return {
         sessionId: normalizeSessionId(sessionId),
         messageId: message.id,
@@ -84,7 +89,7 @@ function buildLoadedMessageRow(sessionId: string, message: Message, isForeignCon
         text: readTranscriptNavigationMessagePreview(message, sessionRestart),
         createdAtMs: normalizeFiniteInteger(message.createdAt),
         loaded: true,
-        isForeignContext,
+        ...(contextSegment ? { contextSegment } : {}),
         tool: toolFactsForMessage(message),
         preNormalized: true,
     };
@@ -222,13 +227,19 @@ export function buildTranscriptNavigationLoadedMessages(params: Readonly<{
         const message = params.messagesById[messageId];
         if (!message) continue;
         const origin = params.forkMetadataByMessageId?.[messageId];
-        const isForeignContext = origin !== undefined && (origin.isReadOnlyContext || origin.originSessionId !== params.sessionId);
+        const contextSegment = origin && (origin.isReadOnlyContext || origin.originSessionId !== params.sessionId)
+            ? origin
+            : undefined;
         const cachedRow = rowsByMessage?.get(message);
         let row: TranscriptNavigationLoadedMessage;
-        if (cachedRow && cachedRow.sessionId === params.sessionId && cachedRow.isForeignContext === isForeignContext) {
+        if (
+            cachedRow && cachedRow.sessionId === params.sessionId
+            && cachedRow.contextSegment?.segmentIndex === contextSegment?.segmentIndex
+            && cachedRow.contextSegment?.originSessionId === contextSegment?.originSessionId
+        ) {
             row = cachedRow;
         } else {
-            row = buildLoadedMessageRow(params.sessionId, message, isForeignContext, params.sessionRestart);
+            row = buildLoadedMessageRow(params.sessionId, message, contextSegment, params.sessionRestart);
             rowsByMessage?.set(message, row);
         }
         const index = loadedMessages.length;
@@ -280,7 +291,7 @@ function computeTailTurnAnchor(params: Readonly<{
     for (let index = params.loadedMessages.length - 1; index >= 0; index -= 1) {
         const row = params.loadedMessages[index]!;
         if (normalizeSessionId(row.sessionId) !== sessionId) continue;
-        if (row.role !== 'user') continue;
+        if (row.contextSegment || row.role !== 'user') continue;
         const seq = normalizeFiniteInteger(row.seq);
         const text = row.preNormalized === true ? row.text : normalizeTranscriptNavigationTextPreview(row.text);
         if (seq === null || !text) continue;
@@ -292,13 +303,13 @@ function computeTailTurnAnchor(params: Readonly<{
 
     const entryIndex = params.entries.length - 1;
     const lastEntry = params.entries[entryIndex]!;
-    if (lastEntry.role !== 'user' || lastEntry.seq !== startSeq) return null;
+    if (lastEntry.contextSegment || lastEntry.role !== 'user' || lastEntry.seq !== startSeq) return null;
 
     // Ensure every loaded row strictly before startIndex has seq < startSeq (so nothing
     // before the anchor can sort into or after the active tail turn).
     for (let index = 0; index < startIndex; index += 1) {
         const row = params.loadedMessages[index]!;
-        if (normalizeSessionId(row.sessionId) !== sessionId) continue;
+        if (normalizeSessionId(row.sessionId) !== sessionId || row.contextSegment) continue;
         const seq = normalizeFiniteInteger(row.seq);
         if (seq === null || seq >= startSeq) return null;
     }
@@ -366,7 +377,7 @@ function deriveTailTurnEntries(
     const sessionId = normalizeSessionId(params.sessionId);
     const tailMessages = params.loadedMessages.slice(anchor.startIndex);
     for (const row of tailMessages) {
-        if (normalizeSessionId(row.sessionId) !== sessionId) return null;
+        if (normalizeSessionId(row.sessionId) !== sessionId || row.contextSegment) return null;
         const seq = normalizeFiniteInteger(row.seq);
         if (seq === null || seq < anchor.startSeq) return null;
     }
@@ -517,7 +528,7 @@ function deriveSingleAppendedUserTurnEntries(
     if (!loadedMessagePrefixMatches(params.cache, cachedDerivation.loadedMessages, params.loadedMessages)) return null;
 
     const appendedMessage = params.loadedMessages[params.loadedMessages.length - 1];
-    if (!appendedMessage || appendedMessage.role !== 'user') return null;
+    if (!appendedMessage || appendedMessage.contextSegment || appendedMessage.role !== 'user') return null;
     const sessionId = params.sessionId.trim();
     const seq = normalizeFiniteInteger(appendedMessage.seq);
     const promptPreview = appendedMessage.preNormalized === true
@@ -537,10 +548,10 @@ function deriveSingleAppendedUserTurnEntries(
 
     const previousEntries = cachedDerivation.entries;
     const previousMaxSeq = previousEntries.reduce<number | null>((maxSeq, entry) => {
-        if (entry.seq === null) return maxSeq;
+        if (entry.contextSegment || entry.seq === null) return maxSeq;
         return maxSeq === null ? entry.seq : Math.max(maxSeq, entry.seq);
     }, null);
-    if (previousMaxSeq !== null && seq < previousMaxSeq) return null;
+    if (previousMaxSeq !== null && seq <= previousMaxSeq) return null;
 
     const appendedEntry = buildUserEntry({
         sessionId,
@@ -555,7 +566,7 @@ function deriveSingleAppendedUserTurnEntries(
         blockOrder: 0,
         transcriptBlockIndex: normalizeFiniteInteger(appendedMessage.transcriptBlockIndex),
         facts: resolvePromptOnlyTurnFacts(appendedMessage),
-        settledDurationMs: appendedMessage.isForeignContext ? undefined : indexSettledDurationsByPromptSeq(params.turnEnds).get(seq),
+        settledDurationMs: indexSettledDurationsByPromptSeq(params.turnEnds).get(seq),
     }, 'all', null);
     if (!appendedEntry) return null;
 

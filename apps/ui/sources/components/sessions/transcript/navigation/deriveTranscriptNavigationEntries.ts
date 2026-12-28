@@ -6,6 +6,7 @@ import { normalizeTranscriptNavigationTextPreview } from './transcriptNavigation
 import type {
     DeriveTranscriptNavigationEntriesParams,
     TranscriptNavigationEntry,
+    TranscriptNavigationContextSegment,
     TranscriptNavigationFallbackLabelKind,
     TranscriptNavigationEntryKind,
     TranscriptNavigationLoadedMessage,
@@ -24,6 +25,7 @@ export type NavigationEntryWithOrder = Readonly<{
 
 export type UserTurnDraft = Readonly<{
     sessionId: string;
+    contextSegment?: TranscriptNavigationContextSegment;
     seq: number;
     routeMessageId: string | null;
     promptPreview: string;
@@ -152,7 +154,18 @@ function normalizeBlockIndex(value: number | null | undefined, role: TranscriptN
     return roleRank(role);
 }
 
+function compareContextSegments(
+    a: TranscriptNavigationContextSegment | undefined,
+    b: TranscriptNavigationContextSegment | undefined,
+): number {
+    if (!a) return b ? 1 : 0;
+    if (!b) return -1;
+    return a.segmentIndex - b.segmentIndex || a.originSessionId.localeCompare(b.originSessionId);
+}
+
 function compareLoadedMessage(a: TranscriptNavigationLoadedMessage, b: TranscriptNavigationLoadedMessage): number {
+    const segmentDelta = compareContextSegments(a.contextSegment, b.contextSegment);
+    if (segmentDelta !== 0) return segmentDelta;
     const aSeq = normalizeFiniteInteger(a.seq);
     const bSeq = normalizeFiniteInteger(b.seq);
     if (aSeq !== null && bSeq !== null && aSeq !== bSeq) return aSeq - bSeq;
@@ -167,6 +180,8 @@ function compareLoadedMessage(a: TranscriptNavigationLoadedMessage, b: Transcrip
 }
 
 function compareEntries(a: NavigationEntryWithOrder, b: NavigationEntryWithOrder): number {
+    const segmentDelta = compareContextSegments(a.entry.contextSegment, b.entry.contextSegment);
+    if (segmentDelta !== 0) return segmentDelta;
     const aSeq = a.entry.seq;
     const bSeq = b.entry.seq;
     if (aSeq !== null && bSeq !== null && aSeq !== bSeq) return aSeq - bSeq;
@@ -188,8 +203,11 @@ function compareEntries(a: NavigationEntryWithOrder, b: NavigationEntryWithOrder
     return a.entry.id.localeCompare(b.entry.id);
 }
 
-function userTurnId(sessionId: string, seq: number): string {
-    return `${sessionId}:user-turn:${seq}`;
+function userTurnId(turn: Pick<UserTurnDraft, 'sessionId' | 'contextSegment' | 'seq'>): string {
+    const { sessionId, contextSegment, seq } = turn;
+    return contextSegment
+        ? `${sessionId}:context:${contextSegment.segmentIndex}:${contextSegment.originSessionId}:user-turn:${seq}`
+        : `${sessionId}:user-turn:${seq}`;
 }
 
 function pinRowIdentityKey(pin: TranscriptNavigationPin): string | null {
@@ -223,6 +241,7 @@ function buildLoadedMessagePinIndex(
     const firstIndexByFallbackKey = new Map<string, number>();
     for (let index = 0; index < loadedMessages.length; index += 1) {
         const message = loadedMessages[index]!;
+        if (message.contextSegment) continue;
         const identityKey = resolveSessionMessagePinRowIdentityKey({
             sessionId: message.sessionId,
             seq: message.seq,
@@ -322,8 +341,8 @@ function deriveLoadedUserTurns(
     sessionId: string,
     loadedMessages: readonly TranscriptNavigationLoadedMessage[],
     settledDurationsByPromptSeq: ReadonlyMap<number, number>,
-): Map<number, UserTurnDraft> {
-    const turnsBySeq = new Map<number, UserTurnDraft>();
+): Iterable<UserTurnDraft> {
+    const turns = new Map<string, UserTurnDraft>();
     let activeUser: TranscriptNavigationLoadedMessage | null = null;
     let activeAgentPreview: string | null = null;
     let activeToolPreview: string | null = null;
@@ -345,8 +364,9 @@ function deriveLoadedUserTurns(
             return;
         }
 
-        turnsBySeq.set(seq, {
+        const turn: UserTurnDraft = {
             sessionId,
+            ...(activeUser.contextSegment ? { contextSegment: activeUser.contextSegment } : {}),
             seq,
             routeMessageId: activeUser.routeMessageId,
             promptPreview,
@@ -359,8 +379,9 @@ function deriveLoadedUserTurns(
             blockOrder: normalizeBlockIndex(activeUser.transcriptBlockIndex, 'user'),
             transcriptBlockIndex: normalizeFiniteInteger(activeUser.transcriptBlockIndex),
             facts: activeFacts ? finishTurnFacts(activeFacts) : null,
-            settledDurationMs: activeUser.isForeignContext ? undefined : settledDurationsByPromptSeq.get(seq),
-        });
+            settledDurationMs: activeUser.contextSegment ? undefined : settledDurationsByPromptSeq.get(seq),
+        };
+        turns.set(userTurnId(turn), turn);
         activeUser = null;
         activeAgentPreview = null;
         activeToolPreview = null;
@@ -370,6 +391,7 @@ function deriveLoadedUserTurns(
     };
 
     for (const message of loadedMessages) {
+        if (activeUser && compareContextSegments(activeUser.contextSegment, message.contextSegment) !== 0) commitActiveUser();
         if (message.role === 'user') {
             commitActiveUser();
             activeUser = message;
@@ -403,7 +425,7 @@ function deriveLoadedUserTurns(
     }
     commitActiveUser();
 
-    return turnsBySeq;
+    return turns.values();
 }
 
 /**
@@ -421,6 +443,7 @@ function mergeRemoteNavigationMessages(
 ): TranscriptNavigationLoadedMessage[] {
     const claimedIdentities = new Set<string>();
     for (const message of loadedMessages) {
+        if (message.contextSegment) continue;
         const routeMessageId = typeof message.routeMessageId === 'string' ? message.routeMessageId.trim() : '';
         if (routeMessageId) claimedIdentities.add(`route:${routeMessageId}`);
         const seq = normalizeFiniteInteger(message.seq);
@@ -467,8 +490,9 @@ export function buildUserEntry(turn: UserTurnDraft, mode: 'all' | 'pinned', pin:
         blockOrder: turn.blockOrder,
         pinOrder: pinnedAtMs ?? Number.MAX_SAFE_INTEGER,
         entry: {
-            id: mode === 'pinned' && pinned ? pinnedEntryId(turn.sessionId, pin) : userTurnId(turn.sessionId, turn.seq),
+            id: mode === 'pinned' && pinned ? pinnedEntryId(turn.sessionId, pin) : userTurnId(turn),
             sessionId: turn.sessionId,
+            ...(turn.contextSegment ? { contextSegment: turn.contextSegment } : {}),
             seq: turn.seq,
             routeMessageId: pin?.routeMessageId ?? turn.routeMessageId,
             transcriptBlockIndex: normalizeFiniteInteger(pin?.transcriptBlockIndex) ?? turn.transcriptBlockIndex,
@@ -566,22 +590,25 @@ export function deriveTranscriptNavigationEntries(params: DeriveTranscriptNaviga
             loadedMessages,
             params.remoteMessages.map(normalizeLoadedMessage),
         ).sort(compareLoadedMessage);
-    const turnsBySeq = deriveLoadedUserTurns(sessionId, turnRows, indexSettledDurationsByPromptSeq(params.turnEnds));
-
-    const userTurns = [...turnsBySeq.values()].sort((a, b) => a.seq - b.seq);
+    const userTurns = deriveLoadedUserTurns(sessionId, turnRows, indexSettledDurationsByPromptSeq(params.turnEnds));
+    const ownUserTurns: UserTurnDraft[] = [];
     const entries: NavigationEntryWithOrder[] = [];
     const userPinBySeq = indexUserPinsBySeq(pins);
+    const representedUserPins = new Set<TranscriptNavigationPin>();
 
     for (const turn of userTurns) {
-        const userEntry = buildUserEntry(turn, params.mode, userPinBySeq.get(turn.seq) ?? null);
+        if (!turn.contextSegment) ownUserTurns.push(turn);
+        const pin = turn.contextSegment ? null : userPinBySeq.get(turn.seq) ?? null;
+        const userEntry = buildUserEntry(turn, params.mode, pin);
         if (userEntry) entries.push(userEntry);
+        if (pin) representedUserPins.add(pin);
     }
 
     let loadedMessagePinIndex: ReturnType<typeof buildLoadedMessagePinIndex> | null = null;
     for (let index = 0; index < pins.length; index += 1) {
         const pin = pins[index]!;
-        if (pin.role === 'user') continue;
-        if (params.mode === 'all' && pin.role !== 'assistant' && pin.role !== 'tool') continue;
+        if (representedUserPins.has(pin)) continue;
+        if (params.mode === 'all' && pin.role !== 'user' && pin.role !== 'assistant' && pin.role !== 'tool') continue;
         const seq = normalizeFiniteInteger(pin.seq);
         if (seq === null) continue;
         if (!loadedMessagePinIndex) {
@@ -592,7 +619,7 @@ export function deriveTranscriptNavigationEntries(params: DeriveTranscriptNaviga
             sessionId,
             pin,
             loadedMessage,
-            nearestUserTurn: findNearestUserTurn(userTurns, seq),
+            nearestUserTurn: pin.role === 'user' ? null : findNearestUserTurn(ownUserTurns, seq),
             pinOrder: index,
         });
         if (pinnedEntry) entries.push(pinnedEntry);
