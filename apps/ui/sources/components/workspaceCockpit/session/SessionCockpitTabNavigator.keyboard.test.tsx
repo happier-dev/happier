@@ -423,6 +423,7 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
             sessionListIndexByServerId: {
                 'server-session': [{ type: 'session', sessionId: 's1', serverId: 'server-session', serverName: 'Test Home' }],
             },
+            ordinarySessionListMembershipByServerId: { 'server-session': ['s1'] },
         });
         await activatePersistenceRealm('server-session', 'account-a');
         await primeBoardFeature(false);
@@ -1113,13 +1114,34 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
     async function makeNavigator(serverId?: string) {
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
-        const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() };
-
         const { resolveCompactAppDestinations, resolveDestinationRefFromHref } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
         const { resolvePhoneWorkspaceTabHref } = await import('@/components/appShell/workspace/workspacePhoneProjection');
         const { buildSessionCollaborationRouteHref } = await import('@/components/sessions/collaboration/useOpenSessionCollaboration');
         const { resolveSessionCockpitRouteFromPathname, resolveSessionRoutePathForSurface } = await import('./sessionCockpitState');
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, friends: false, workflows: false } });
+
+        function HostedNavigator({ target, pathname, ...navigatorProps }: Readonly<{
+            target: NonNullable<ReturnType<typeof resolveDestinationRefFromHref>>;
+            pathname: string;
+        }> & Pick<React.ComponentProps<typeof SessionCockpitTabNavigator>,
+            'experience' | 'initialSurface' | 'terminalTabAvailable' | 'terminalDecisionPending'>) {
+            const [qualifiedHome, setQualifiedHome] = React.useState<string>();
+            const navigation = React.useMemo(() => ({
+                push: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn(),
+                // Reflect the Home the hosted qualification owner publishes, as the retained tab does.
+                setCurrentParams: (_target: typeof target, values: Readonly<Record<string, string>>) => {
+                    setQualifiedHome(values.serverId);
+                },
+            }), []);
+            const routeServerId = target.params.serverId ?? qualifiedHome;
+            const committedTarget = routeServerId ? { ...target, params: { ...target.params, serverId: routeServerId } } : target;
+            return (
+                <DestinationInstanceHost tabId="session-test" pathname={pathname} focused visible navigation={navigation} ref={committedTarget}>
+                    <SessionCockpitTabNavigator routeServerId={routeServerId} scopeId="session:s1" sessionId="s1"
+                        {...navigatorProps} />
+                </DestinationInstanceHost>
+            );
+        }
 
         return (surface?: SessionMobileSurface, experience: 'cockpit' | 'classic' = 'cockpit', initialSurface?: SessionMobileSurface, terminalTabAvailable = true, terminalDecisionPending = false) => {
             const route = { sessionId: 's1', serverId };
@@ -1132,11 +1154,9 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
             const pathname = projected!.split('?')[0];
             const routeSurface = resolveSessionCockpitRouteFromPathname(pathname, null, true, target.params.mobileSurface)?.surface;
             return (
-                <DestinationInstanceHost tabId="session-test" pathname={pathname} focused visible navigation={navigation} ref={target}>
-                    <SessionCockpitTabNavigator experience={experience} initialSurface={initialSurface ?? routeSurface ?? 'chat'}
-                        routeServerId="server-session" scopeId="session:s1" sessionId="s1"
-                        {...{ terminalTabAvailable, terminalDecisionPending }} />
-                </DestinationInstanceHost>
+                <HostedNavigator target={target} pathname={pathname} experience={experience}
+                    initialSurface={initialSurface ?? routeSurface ?? 'chat'}
+                    {...{ terminalTabAvailable, terminalDecisionPending }} />
             );
         };
     }

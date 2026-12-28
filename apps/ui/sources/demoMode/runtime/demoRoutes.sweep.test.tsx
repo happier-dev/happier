@@ -191,6 +191,13 @@ function resolveRoute(file: string): { pathname: string; params: Record<string, 
         params.source = source.id;
         params.target = homeTarget;
     }
+    if (key === 'settings/external-sessions') {
+        const [machine] = story.machines;
+        const serverIdentityId = getServerProfileById(scope.serverId)?.serverIdentityId;
+        if (!machine || !serverIdentityId) throw new Error('The Demo External Sessions link requires a Computer and a Home identity');
+        params.machineId = machine.id;
+        params.serverIdentityId = serverIdentityId;
+    }
     if (root === 'session') {
         switch (segments[2]) {
             case 'file': params.path = story.checkout.diff.path; break;
@@ -311,6 +318,10 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
         case 'settings/session/provider-limits':
             return has('settings-session-provider-limits-unavailable')
                 && content.includes(t('settingsSessionPages.providerLimits.unavailableTitle'));
+        case 'settings/agents/[agentId]/models':
+            return has('agent-models.identity')
+                && content.includes(t('settingsProviders.unavailable'))
+                && content.includes(t('settingsProviders.unavailableDescription'));
         case 'settings/account/public-profile':
             return has('settings-public-profile-unavailable');
         case 'workflows/events':
@@ -386,6 +397,10 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
         case 'plugins':
         case 'plugins/listing':
             return has('store.discover');
+        case 'plugins/browser-profile':
+            return has('store.browserProfile.header')
+                && content.includes(t('capabilities.store.kinds.browserExtension.title'))
+                && !has('store.browserProfile.extensions');
         case 'plugins/panels':
             return has('plugins.panels.host');
         case 'projects/open':
@@ -453,6 +468,10 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             return has('identity-connection-forbidden');
         case 'settings/teams/[serverId]/[teamId]/authentication/directory/[sourceId]':
             return has('team-directory-source-forbidden');
+        case 'settings/teams/[serverId]/[teamId]/compute/[providerId]':
+            return has('team-compute-forbidden')
+                && content.includes(t('errors.permissionDenied'))
+                && content.includes(t('teams.compute.managersOnly'));
         case 'settings/teams/[serverId]/[teamId]/credentials/[resourceId]':
             return has('team-credential-unavailable-card') && content.includes(t('teams.credentials.unavailable'));
         case 'settings/teams/[serverId]/[teamId]/shared':
