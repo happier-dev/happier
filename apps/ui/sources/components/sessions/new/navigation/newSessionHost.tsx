@@ -109,6 +109,7 @@ export type NewSessionCreationProfile = Readonly<{
     permissionModes?: readonly PermissionMode[] | null;
     /** Default `true`. */
     attachments?: boolean;
+    engineControls?: 'auto' | 'none';
 }>;
 
 const NewSessionEmbeddedHostContext = React.createContext<NewSessionEmbeddedHost | null>(null);

@@ -205,6 +205,7 @@ function NewSessionEmbeddedComposerCard(props: Readonly<{
             {...(props.controlPreset ? { controlPreset: props.controlPreset } : {})}
             {...(props.creationProfile ? {
                 attachments: props.creationProfile.attachments !== false,
+                engineControls: props.creationProfile.engineControls,
                 voiceAffordance: 'none' as const,
             } : {})}
         />

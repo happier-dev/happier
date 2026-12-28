@@ -94,6 +94,7 @@ export function EmbeddedSessionNewChat(props: Readonly<{
     target: EmbeddedSessionNewChatTarget;
     serverId: string | null;
     arrangement?: React.ReactNode;
+    engineControls?: NewSessionCreationProfile['engineControls'];
     onCreated: (sessionId: string) => void;
 }>) {
     const targetRef = React.useRef(props.target);
@@ -133,7 +134,8 @@ export function EmbeddedSessionNewChat(props: Readonly<{
         ...(creation.modelCatalog !== undefined ? { modelCatalog: creation.modelCatalog } : {}),
         ...(creation.permissionModes !== undefined ? { permissionModes: creation.permissionModes } : {}),
         ...(creation.attachments !== undefined ? { attachments: creation.attachments } : {}),
-    }), [creation.draftScope, creation.machineId, creation.agentTargetKey, creation.allowedModels, creation.modelCatalog, creation.attachments, creation.permissionModes]);
+        engineControls: props.engineControls,
+    }), [creation.draftScope, creation.machineId, creation.agentTargetKey, creation.allowedModels, creation.modelCatalog, creation.attachments, creation.permissionModes, props.engineControls]);
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({
         params,
         setParams,

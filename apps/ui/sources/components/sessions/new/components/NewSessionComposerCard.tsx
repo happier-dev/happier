@@ -50,6 +50,7 @@ export function NewSessionComposerCard(input: Readonly<{
     reservedHeight?: number;
     /** `false` removes the attachment affordance (a host's creation profile). Default `true`. */
     attachments?: boolean;
+    engineControls?: React.ComponentProps<typeof AgentInput>['engineControls'];
     /** `none` mounts no voice affordance (an embedded presentation). Default `auto`. */
     voiceAffordance?: 'auto' | 'none';
     /** The host already resolved whether this card floats or sits in the working sheet. */
@@ -288,6 +289,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         submitLabel={props.automationSubmit?.label}
                         newSessionAfterSendMode={props.automationSubmit ? undefined : props.newSessionAfterSendMode}
                         inputPresentation={input.inputPresentation}
+                        engineControls={input.engineControls}
                         {...(input.voiceAffordance === 'none' ? { voiceAffordance: 'none' as const } : {})}
                         {...(offersOwnerTools ? {} : { promptLibrary: 'none' as const, allowPlacementCustomization: false })}
                         {...(input.controlPreset ? { controlPreset: input.controlPreset } : {})}
