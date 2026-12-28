@@ -629,8 +629,11 @@ describe('Project Open rendered choices', () => {
             workspaceRefs: [{ id: checkout.workspaceId, serverId: checkout.serverId, machineId: checkout.machineId,
                 rootPath: checkout.rootPath, createdAtMs: 1, source: { sourceId: source.id, revision: source.revision } }],
             relationships: [], organizations: [], revisionsByPhysicalKey: {} });
+        const { computeWorkspaceSyncPolicyDigest } = await import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas');
+        const gitPolicy = buildWorkspaceContentPolicy({ contentSelection: 'git_worktree', includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: ['.env.local'] });
+        const savedPolicy = { ...gitPolicy, selection: 'all_files' as const };
         const workspaceAction = { kind: 'create_relationship' as const, mode: 'keep_synced' as const, flushBeforeCommit: true as const,
-            contentPolicy: buildWorkspaceContentPolicy({ contentSelection: 'all_files', includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: ['.env.local'] }) };
+            contentPolicy: { ...savedPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(savedPolicy) } };
         writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId: 'home', machineId: seeded.machine.id,
             source: { ...source, subdir: 'saved/default', checkout }, materialization: { kind: 'sync', targetPath: '/target', workspaceAction } } } });
         const screen = await renderScreen(<ProjectOpenScreen />);
@@ -655,8 +658,11 @@ describe('Project Open rendered choices', () => {
         expect(files).toBeDefined();
         await act(async () => { files!.props.onPress(); });
         const content = screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.itemProps?.testID === 'projects.open-content-selection-trigger');
+        const ignored = () => screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.itemProps?.testID === 'projects.open-ignored-mode-trigger');
         expect(content).toBeDefined();
+        expect(ignored()).toBeUndefined();
         await act(async () => { content!.props.onSelect('git_worktree'); });
+        expect(ignored()?.props.selectedId).toBe('include_selected');
         expect(seeded.read().selection.value?.materialization).toMatchObject({ workspaceAction: { contentPolicy: { selection: 'git_worktree', extraIncludePatterns: ['.env.local'] } } });
     });
     it('presents an offline admission failure with its phase and request id', async () => {

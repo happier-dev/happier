@@ -1,6 +1,6 @@
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import * as React from 'react';
-import type { WorkspaceSyncPersistentModeV1, WorkspaceSyncDestinationIntentV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { workspaceContentPolicySupportsIncludes, type WorkspaceSyncPersistentModeV1, type WorkspaceSyncDestinationIntentV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { evaluateSessionHandoffWorkspaceTransferSourcePathSafety } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import { OpenProjectRefusalV1Schema, OpenProjectResultV1Schema, projectOpenProjectRefusalV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
@@ -194,6 +194,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
     );
     const [machineId, setMachineId] = React.useState<string | null>(props.options.targetMachineId ?? null);
     const replacement = props.options.replace;
+    const extraIgnorePatterns = replacement?.relationship.contentPolicy.extraIgnorePatterns;
     const [targetPath, setTargetPath] = React.useState(replacement?.beta.workspaceRef?.rootPath ?? '');
     const [mode, setMode] = React.useState<WorkspaceSyncPersistentModeV1>(replacement?.relationship.mode ?? 'keep_synced');
     const [chosenDestinationIntent, setDestinationIntent] = React.useState<WorkspaceSyncDestinationIntentV1>(
@@ -408,7 +409,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                 contentSelection,
                 includeIgnoredMode,
                 ignoredIncludeGlobs: parseSessionHandoffIgnoredIncludeGlobs(patternsDraft),
-                ...(replacement ? { extraIgnorePatterns: replacement.relationship.contentPolicy.extraIgnorePatterns } : {}),
+                extraIgnorePatterns,
             }),
         };
         const fingerprint = JSON.stringify(input);
@@ -456,7 +457,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
             props.operation.inFlight = false;
             props.operation.abortController = null;
         }
-    }, [binding, blockedReason, busy, confirmAndApprove, contentSelection, destinationIntent, existing, hub, includeIgnoredMode, inspectRequired, materializedSource, mode, patternsDraft, pendingApprovalId, phase, placement, props, resolvedPath, selectedMachine]);
+    }, [binding, blockedReason, busy, confirmAndApprove, contentSelection, destinationIntent, existing, extraIgnorePatterns, hub, includeIgnoredMode, inspectRequired, materializedSource, mode, patternsDraft, pendingApprovalId, phase, placement, props, resolvedPath, selectedMachine]);
 
     const changeTargetPath = (path: string) => { setTargetPath(path); invalidateDraft(); };
     const changeContentSelection = (value: 'git_worktree' | 'all_files') => { setContentSelection(value); invalidateDraft(); };
@@ -476,6 +477,8 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
             if (input !== 'git_worktree' && input !== 'all_files') return false;
             changeContentSelection(input);
         } });
+    }
+    if (advancedExpanded && workspaceContentPolicySupportsIncludes({ selection: contentSelection, extraIgnorePatterns })) {
         draftCommands.push({ key: 'ignored', title: t('settingsSession.handoff.includeIgnoredMode.title'), invoke: (input) => {
             if (input !== 'exclude' && input !== 'include_selected') return false;
             changeIgnoredMode(input);
@@ -574,6 +577,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
             >
                 <WorkspaceActivationContentPolicyFields
                     contentSelection={contentSelection}
+                    extraIgnorePatterns={extraIgnorePatterns}
                     onContentSelectionChange={changeContentSelection}
                     includeIgnoredMode={includeIgnoredMode}
                     onIncludeIgnoredModeChange={changeIgnoredMode}

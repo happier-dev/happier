@@ -6,6 +6,7 @@ import { isManagedWorkspaceRefV2, type WorkspaceAddressV2, type WorkspaceRefV1 }
 import { findWorkspaceProjectCandidatesV1, resolveWorkspacePathBasenameV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { ScmRepositoryDiscoverMatch, ScmRepositoryDiscoverRequest } from '@happier-dev/protocol/scm/repositoryDiscovery';
+import { createWorkspaceContentPolicyForTransfer } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { buildSessionHandoffWorkspaceAction, defaultProjectWorkspaceContentSelection } from '@/sync/domains/sessionHandoff/sessionHandoffDefaults';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveWorkspaceRefByAddress, resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
@@ -278,6 +279,12 @@ export function buildProjectOpenInput(selection: OpenProjectDraftSelectionV1, ch
   if (!parsed.success) return null;
   // A cleared field means "not set": no key at all, because the attempt is retained as strict JSON.
   const { ref, subdir, ...request } = parsed.data;
+  const ready = request.materialization;
+  if (ready.kind === 'sync' && 'contentPolicy' in ready.workspaceAction) {
+    return { ...request, ...(ref ? { ref } : {}), ...(subdir ? { subdir } : {}),
+      materialization: { ...ready, workspaceAction: { ...ready.workspaceAction,
+        contentPolicy: createWorkspaceContentPolicyForTransfer(ready.workspaceAction.contentPolicy) } } };
+  }
   return { ...request, ...(ref ? { ref } : {}), ...(subdir ? { subdir } : {}) };
 }
 

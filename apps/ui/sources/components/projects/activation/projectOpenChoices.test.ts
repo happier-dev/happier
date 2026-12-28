@@ -5,6 +5,7 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/drafts/sessionDraft
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { buildWorkspaceContentPolicy } from '@/sync/domains/sessionHandoff/sessionHandoffDefaults';
 import { MMKV } from 'react-native-mmkv';
 import { scopedStorageId } from '@/utils/system/storageScope';
@@ -176,10 +177,17 @@ describe('Project Open choices', () => {
     expect(buildProjectOpenInput(buildProjectOpenDraft({ ...state, ref: 'feature' }), [])).toMatchObject({
       source: selection.source, ref: 'feature', materialization: selection.materialization });
   });
+  const savedGitPolicy = buildWorkspaceContentPolicy({ contentSelection: 'git_worktree',
+    includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: ['.env.local'] });
+  const retainedAllFilesPolicy = { ...savedGitPolicy, selection: 'all_files' as const,
+    policyDigest: computeWorkspaceSyncPolicyDigest({ ...savedGitPolicy, selection: 'all_files' }) };
+  const effectiveAllFilesPolicy = buildWorkspaceContentPolicy({ contentSelection: 'all_files',
+    includeIgnoredMode: 'exclude', ignoredIncludeGlobs: [] });
+
   it.each([
-    { kind: 'copy_once' as const, contentPolicy: buildWorkspaceContentPolicy({ contentSelection: 'all_files', includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: ['.env.local'] }) },
+    { kind: 'copy_once' as const, contentPolicy: retainedAllFilesPolicy },
     { kind: 'create_relationship' as const, mode: 'keep_synced' as const, flushBeforeCommit: true as const,
-      contentPolicy: buildWorkspaceContentPolicy({ contentSelection: 'all_files', includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: ['.env.local'] }) },
+      contentPolicy: retainedAllFilesPolicy },
     { kind: 'relationship' as const, relationshipId: 'existing-link', flushBeforeCommit: false },
     { kind: 'linked_workspace' as const },
   ])('preserves a retained $kind activation when another Open field changes', workspaceAction => {
@@ -190,8 +198,11 @@ describe('Project Open choices', () => {
       materialization: { kind: 'sync' as const, targetPath: '/target', workspaceAction }, subdir: 'packages/app' };
     const state = projectOpenChoiceStateFromDraft(retained, [from], '/home/me');
     const edited = buildProjectOpenDraft({ ...state, ref: 'feature', destination: '/new-target' });
+    expect(edited.materialization).toMatchObject({ kind: 'sync', workspaceAction });
+    const effectiveAction = 'contentPolicy' in workspaceAction
+      ? { ...workspaceAction, contentPolicy: effectiveAllFilesPolicy } : workspaceAction;
     expect(buildProjectOpenInput(edited, [from])).toMatchObject({ ref: 'feature', subdir: 'packages/app',
-      source: { subdir: 'saved/default' }, materialization: { kind: 'sync', targetPath: '/new-target', workspaceAction } });
+      source: { subdir: 'saved/default' }, materialization: { kind: 'sync', targetPath: '/new-target', workspaceAction: effectiveAction } });
     expect(retained.source.subdir).toBe('saved/default');
   });
 

@@ -1,6 +1,6 @@
 import { DEFAULT_SESSION_HANDOFF_DEFAULTS_V1, SessionHandoffDefaultsV1Schema, type SessionHandoffDefaultsV1, type SessionHandoffDirectTargetMode } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1, type HandoffWorkspaceActionV1, type WorkspaceContentPolicyV1, type WorkspaceSyncModeV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { createWorkspaceContentPolicyForTransfer, createDefaultWorkspaceContentPolicyV1, type HandoffWorkspaceActionV1, type WorkspaceContentPolicyV1, type WorkspaceSyncModeV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 export {
     DEFAULT_SESSION_HANDOFF_DEFAULTS_V1,
@@ -158,10 +158,7 @@ export function buildWorkspaceContentPolicy(args: Readonly<{
             ? [...args.ignoredIncludeGlobs]
             : [],
     };
-    return {
-        ...base,
-        policyDigest: computeWorkspaceSyncPolicyDigest(base),
-    };
+    return createWorkspaceContentPolicyForTransfer(base);
 }
 
 /**

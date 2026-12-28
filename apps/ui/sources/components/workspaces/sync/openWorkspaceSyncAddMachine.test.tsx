@@ -359,8 +359,8 @@ describe('Project Add machine modal', () => {
         expect(screen.findAll(node => node.props?.value === '/draft-only').length).toBeGreaterThan(0);
         await invoke('settingsSession.handoff.advanced.title');
         expect(titles()).toEqual(['common.cancel', 'settingsSession.handoff.targetBootstrap.title', 'settingsSession.handoff.advanced.title',
-            'settingsSession.handoff.contentSelection.title', 'settingsSession.handoff.includeIgnoredMode.title']);
-        await invoke('settingsSession.handoff.contentSelection.title', 'all_files');
+            'settingsSession.handoff.contentSelection.title']);
+        await invoke('settingsSession.handoff.contentSelection.title', 'git_worktree');
         await invoke('settingsSession.handoff.includeIgnoredMode.title', 'include_selected');
         expect(titles()).toEqual(['common.cancel', 'settingsSession.handoff.targetBootstrap.title', 'settingsSession.handoff.advanced.title',
             'settingsSession.handoff.contentSelection.title', 'settingsSession.handoff.includeIgnoredMode.title', 'settingsSession.handoff.includeIgnoredMode.globsTitle']);
@@ -469,7 +469,7 @@ describe('Project Add machine modal', () => {
 
     it.each(['keep_both_in_sync', 'mirror_exactly'] as const)('replaces a selected link with %s after one confirmation, keeping its folders and content exclusions', async nextMode => {
         requireApproval = nextMode === 'mirror_exactly';
-        const base = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: ['private/**'], extraIncludePatterns: [] };
+        const base = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: ['private/**'], extraIncludePatterns: ['private/notes.txt'] };
         const contentPolicy = { ...base, policyDigest: computeWorkspaceSyncPolicyDigest(base) };
         const refs = [{ ...source(), createdAtMs: 1 },
             { id: 'target-ref', serverId: workspace.serverId, machineId: 'machine-b', rootPath: '/target', createdAtMs: 1 }];
@@ -570,7 +570,7 @@ describe('Project Add machine modal', () => {
         expect(screen.getTextContent()).not.toContain('/home/source/project');
     });
 
-    it('preserves the shared raw policy draft and submits exact-replica destination intent', async () => {
+    it('keeps ignored-file choices in the Git draft and leaves them out of All files requests', async () => {
         requireApproval = true;
         await startAddMachineLink({ waitFor: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT, configure: async screen => {
             const selectMenu = async (title: string, value: string) => {
@@ -584,7 +584,7 @@ describe('Project Add machine modal', () => {
                 && typeof node.props.onPress === 'function')[0];
             expect(advanced).toBeTruthy();
             await pressTestInstanceAsync(advanced!, 'show advanced workspace policy');
-            await selectMenu('settingsSession.handoff.contentSelection.title', 'all_files');
+            await selectMenu('settingsSession.handoff.contentSelection.title', 'git_worktree');
             await selectMenu('settingsSession.handoff.includeIgnoredMode.title', 'include_selected');
             const field = () => screen.find(node => typeof node.type === 'string'
                 && node.props.accessibilityLabel === 'settingsSession.handoff.includeIgnoredMode.globsTitle');
@@ -592,10 +592,18 @@ describe('Project Add machine modal', () => {
                 await act(async () => invokeTestInstanceHandler(field(), 'onChangeText', draft));
                 expect(field().props.value).toBe(draft);
             }
+            await selectMenu('settingsSession.handoff.contentSelection.title', 'all_files');
+            expect(screen.findAllByType(DropdownMenu).some(node =>
+                node.props.itemTrigger?.title === 'settingsSession.handoff.includeIgnoredMode.title')).toBe(false);
+            expect(screen.findAll(node => typeof node.type === 'string'
+                && node.props.accessibilityLabel === 'settingsSession.handoff.includeIgnoredMode.globsTitle')).toHaveLength(0);
+            await selectMenu('settingsSession.handoff.contentSelection.title', 'git_worktree');
+            expect(field().props.value).toBe('dist/**, .env.local');
+            await selectMenu('settingsSession.handoff.contentSelection.title', 'all_files');
         } });
         await vi.waitFor(() => expect(confirmModal).toHaveBeenCalledOnce());
         expect(reviewedLink().actionArgs).toMatchObject({ mode: 'mirror_exactly', destinationIntent: 'materialize_from_source_workspace',
-            contentPolicy: { selection: 'all_files', extraIncludePatterns: ['dist/**', '.env.local'] } });
+            contentPolicy: { selection: 'all_files', extraIncludePatterns: [] } });
         // The exact-mirror deletion consequence travels in the reviewed preview the consequences card presents.
         expect(reviewedLink().preview.handoffTargetReplacementApproval?.consequences)
             .toEqual(['replace_nonempty_workspace_target', 'delete_target_only_files_during_exact_mirror']);

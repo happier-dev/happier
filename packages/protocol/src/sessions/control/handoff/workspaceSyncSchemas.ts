@@ -86,6 +86,21 @@ export function computeWorkspaceSyncPolicyDigest(
   return bytesToHex(sha256(utf8ToBytes(canonical)));
 }
 
+/** In whole-folder copies, an include can only override an explicit exclusion. */
+export function workspaceContentPolicySupportsIncludes(
+  policy: Pick<WorkspaceContentPolicyV1, 'selection'> & { extraIgnorePatterns?: readonly string[] },
+): boolean {
+  return policy.selection === 'git_worktree' || (policy.extraIgnorePatterns?.length ?? 0) > 0;
+}
+
+/** Fingerprint the policy that the copy or link will actually use. */
+export function createWorkspaceContentPolicyForTransfer(
+  policy: Omit<WorkspaceContentPolicyV1, 'policyDigest'>,
+): WorkspaceContentPolicyV1 {
+  const effective = workspaceContentPolicySupportsIncludes(policy) ? policy : { ...policy, extraIncludePatterns: [] };
+  return { ...effective, policyDigest: computeWorkspaceSyncPolicyDigest(effective) };
+}
+
 /** Default Included selection shared by Session acquisition and Workspace handoff. */
 export function createDefaultWorkspaceContentPolicyV1(): WorkspaceContentPolicyV1 {
   const policy = {
