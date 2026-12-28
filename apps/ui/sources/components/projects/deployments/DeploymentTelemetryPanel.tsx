@@ -606,8 +606,12 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
   const [openQueryId, setOpenQueryId] = React.useState<string | null>(null);
   const captureTab = isCaptureTab(tab) ? tab : null;
   const logFilters = useTelemetryCaptureLogFilters(reads);
-  const { state, more, discardOlder, refresh } = useTelemetryCaptureList(lifetime, reads, active && !trace && captureTab !== null,
-    endpoint ? 'traces' : captureTab ?? 'endpoints', WINDOW_MS[windowId], captureTab === 'logs' ? logFilters.selection : endpointFilter);
+  const llmTab = tab === 'llmCalls' && !!readPrices;
+  const llmSelection = llmFilter && llmFilter.reads === reads ? llmFilter.selection : ALL_LLM_CALLS;
+  const llmFilters = React.useMemo(() => ({ appLlmCalls: llmSelection }), [llmSelection]);
+  const { state, more, discardOlder, refresh } = useTelemetryCaptureList(lifetime, reads, active && !trace && (captureTab !== null || llmTab),
+    endpoint || llmTab ? 'traces' : captureTab ?? 'endpoints', WINDOW_MS[windowId],
+    llmTab ? llmFilters : captureTab === 'logs' ? logFilters.selection : endpointFilter);
   const retry = React.useCallback(() => {
     void refreshStatus?.();
     void refresh?.();
@@ -680,7 +684,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
   }), [openQueryId, reads, active]);
   const data = captureTab ? state.data : null;
   const failed = captureTab !== null && state.failure !== null && !state.reading;
-  const retainedFailure = failed && data !== null;
+  const retainedFailure = !trace && (captureTab !== null || llmTab) && state.data !== null && state.failure !== null;
   const readiness = status?.environmentReadiness;
   const keptOn = t('deploymentTelemetry.recording.keptOn', { machine });
   const firstDataLabel = () => {
@@ -739,7 +743,13 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
   ) : tab === 'llmCalls' && reads && readPrices ? (
     <TelemetryAppLlmCalls key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}
       reads={reads} readPrices={readPrices} environmentId={environment.id} lifetime={lifetime} active={active} windowMs={WINDOW_MS[windowId]} locale={locale} onOpenCall={openRequest}
-      selection={llmFilter?.reads === reads ? llmFilter.selection : ALL_LLM_CALLS}
+      calls={{
+        items: state.data?.list === 'traces' ? state.data.items : undefined,
+        more: state.data?.nextCursor ? { onPress: more, busy: state.loadingMore } : null,
+        failure: state.data === null ? state.failure : null,
+        refresh,
+      }}
+      selection={llmSelection}
       onSelect={selection => setLlmFilter({ reads, selection })} {...(addTelemetry ? { onAddWithAgent: addTelemetry } : {})} />
   ) : tab === 'product' && reads && props.eventsEndpoint && props.environmentName !== undefined ? (
     <ProductAnalyticsTab key={JSON.stringify([lifetime?.scope, environment.id, collectorId])}

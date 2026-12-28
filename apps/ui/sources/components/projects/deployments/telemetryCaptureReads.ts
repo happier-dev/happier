@@ -552,21 +552,6 @@ export function createTelemetryCaptureReads(
       const page = settle(schema.safeParse(raw));
       return { items: page.items, nextCursor: page.nextCursor ?? null };
     },
-    /** Retained individual calls for the LLM calls view; each row keeps its own Trace detail operand. */
-    async appLlmCalls(
-      selection: TelemetryAppLlmCallSelection,
-      since: number,
-      until: number,
-      before: DatabaseCaptureCursorV1 | null,
-      signal?: AbortSignal,
-    ) {
-      const input = { source: source(environment), page: { limit: PAGE_LIMIT, ...(before ? { before } : {}) },
-        ...window(since, until), appLlmCalls: selection };
-      const result = settle(DatabaseCaptureTracesListResultV1Schema.safeParse(
-        await call(DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, input, signal),
-      ));
-      return { items: result.items, nextCursor: result.nextCursor ?? null };
-    },
     async readFindingDismissal(input: FindingDismissal, signal: AbortSignal) {
       const result = settle(DatabaseFindingReadResultV1ProtocolSchema.safeParse(
         await call(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, input, signal),
@@ -750,7 +735,6 @@ export function createHostedAnalyticsReads(
     async productOverview(input, signal) {
       return HostedAnalyticsOverviewResultV1Schema.parse(await executeQuery('overview', input, signal));
     },
-    appLlmCalls: unsupported,
     readFindingDismissal: unsupported,
     dismissFinding: unsupported,
     trace: unsupported,

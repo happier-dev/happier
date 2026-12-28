@@ -1084,7 +1084,7 @@ describe('Environment Telemetry tabs', () => {
     });
     const reads = createTelemetryCaptureReads(invoke, { scope: lifetime.scope, collectorMachineId: 'collector',
       environmentId: source.environmentId, serverIdentityId: source.serverId });
-    const retained = await reads.appLlmCalls(selection, 1_000, 2_000, null);
+    const retained = await reads.summaries('traces', 1_000, 2_000, null, undefined, { appLlmCalls: selection });
     const selected = retained.items.find(item => item.id === 'call-b');
     expect(selected?.genAi).toEqual(genAi);
     if (!selected) throw new Error('Expected a retained App LLM call');
@@ -2213,6 +2213,57 @@ describe('Environment Telemetry capability views', () => {
       expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(0);
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(0);
     } finally { await direct.unmount(); }
+  });
+
+  it('loads older LLM calls, drops them on a filter change, and opens an older call’s trace', async () => {
+    const first = { ...call, at: now - 60_000 };
+    const older = { ...first, id: 'call-older', traceId: 'trace-older', at: now - 120_000 };
+    const nextCursor = { at: first.at, id: first.id };
+    const { invoke, calls } = collector(read => {
+      if (read.actionId.endsWith('/capture/traces/list')) {
+        const input = read.input as { appLlmCalls?: { serviceName?: string }; page?: { before?: unknown } };
+        if (input.page?.before) return { ok: true, source, items: [older] };
+        return { ok: true, source, items: [first], ...(!input.appLlmCalls?.serviceName ? { nextCursor } : {}) };
+      }
+      if (read.actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1) return {
+        ok: true, source, traceId: older.traceId, summaries: [], repeatedQueries: [], slowChildSpans: [], logCorrelations: [],
+      };
+      return capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null })(read);
+    });
+    const screen = await renderScreen(panel(invoke, detailWith({ metrics: false, appLlmCost: true, exceptions: false }),
+      { initialTelemetryTab: 'llmCalls', telemetryApplied: true }));
+    const pager = 'telemetry.capture.llmCalls.older';
+    const olderRow = 'telemetry.capture.llmCall.call-older';
+    const serviceFilter = 'project-deployments.telemetry.llm.service';
+    try {
+      await settle();
+      await reportCollectionLayout(screen, 'telemetry.capture.llmCalls');
+      await screen.pressByTestIdAsync(pager);
+      await settle();
+      expect(screen.findByTestId(olderRow)).not.toBeNull();
+      expect(screen.findByTestId('telemetry.capture.llmCall.call-1')).not.toBeNull();
+      expect(calls.filter(read => read.actionId.endsWith('/capture/traces/list'))).toContainEqual(
+        expect.objectContaining({ input: expect.objectContaining({ page: expect.objectContaining({ before: nextCursor }) }) }),
+      );
+      await screen.pressByTestIdAsync(serviceFilter);
+      await vi.waitFor(() => expect(screen.findByTestId(`${serviceFilter}:billing-api`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${serviceFilter}:billing-api`);
+      await settle();
+      expect(screen.findByTestId(olderRow)).toBeNull();
+      expect(screen.findByTestId(pager)).toBeNull();
+      expect(screen.findByTestId('telemetry.capture.llmCall.call-1')).not.toBeNull();
+      await screen.pressByTestIdAsync(serviceFilter);
+      await vi.waitFor(() => expect(screen.findByTestId(`${serviceFilter}:`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${serviceFilter}:`);
+      await settle();
+      await screen.pressByTestIdAsync(pager);
+      await settle();
+      await screen.pressByTestIdAsync(olderRow);
+      await settle();
+      expect(calls.filter(read => read.actionId === DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1))
+        .toEqual([expect.objectContaining({ input: expect.objectContaining({ traceId: older.traceId }) })]);
+      expect(screen.findByTestId('project-deployments.telemetry.request')).not.toBeNull();
+    } finally { await screen.unmount(); }
   });
 
   it('refreshes the open LLM tab on collector change and stops the reads when it closes', async () => {
