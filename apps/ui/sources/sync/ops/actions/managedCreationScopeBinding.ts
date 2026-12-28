@@ -1,6 +1,7 @@
 import type { ManagedMachineBirthSourceV1 } from '@happier-dev/protocol/machines/managed/birthSourceV1';
 import { ManagedGetOutputV1Schema, ManagedMachineBirthResultV1Schema, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedPowerAsleepV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -58,14 +59,18 @@ export type ManagedCreationScopeRule = Readonly<{
     binding: ManagedCreationScopeBinding;
     effect: 'stop' | 'delete';
     afterMs?: number;
+    ended: boolean;
     waiting: boolean;
 }>;
-export function readManagedCreationScopeRule(machine: Pick<ManagedMachineV1, 'creationScopeRetention'>,
+export function readManagedCreationScopeRule(machine: Pick<ManagedMachineV1, 'allocation' | 'creationScopeRetention' | 'observation'>,
     birth?: ManagedCreationScopeSource | null): ManagedCreationScopeRule | null {
     const scope = machine.creationScopeRetention;
     if (!scope?.source || birth && !sameStrictJsonValue(scope.source, birth)) return null;
+    const ended = scope.endedAt !== undefined;
+    const complete = machine.allocation === 'confirmed-absent'
+        || scope.effect === 'stop' && isManagedPowerAsleepV1(machine.observation?.power);
     return { binding: { source: scope.source }, effect: scope.effect,
-        ...(scope.afterMs === undefined ? {} : { afterMs: scope.afterMs }), waiting: scope.endedAt !== undefined };
+        ...(scope.afterMs === undefined ? {} : { afterMs: scope.afterMs }), ended, waiting: ended && !complete };
 }
 
 /** Acquisition owns the choice; birth owns its source. This joins their acknowledged Home projection. */

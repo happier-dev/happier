@@ -2328,11 +2328,12 @@ describe('managed Machine detail', () => {
         } finally { await screen.unmount(); resetRemoteHostCatalogSnapshotsForTests(); }
     });
     it.each([
-        { intent: 'delete', afterMs: undefined },
-        { intent: 'stop', afterMs: undefined },
-        { intent: 'suspend', afterMs: undefined },
-        { intent: 'delete', afterMs: 60_000 },
-    ] as const)('shows the archived Session’s Keep rule on compact Machine detail ($intent, $afterMs)', async ({ intent, afterMs }) => {
+        { intent: 'delete', afterMs: undefined, stopped: false },
+        { intent: 'stop', afterMs: undefined, stopped: false },
+        { intent: 'suspend', afterMs: undefined, stopped: false },
+        { intent: 'delete', afterMs: 60_000, stopped: false },
+        { intent: 'stop', afterMs: 3_600_000, stopped: true },
+    ] as const)('shows the archived Session’s Keep rule on compact Machine detail ($intent, $afterMs, stopped=$stopped)', async ({ intent, afterMs, stopped }) => {
         device.phone = true;
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-archived-session-policy.test', scope: 'tab' });
         const homeId = 'srv_managed_archived_session_policy';
@@ -2346,7 +2347,8 @@ describe('managed Machine detail', () => {
         const retention = { kind: 'unused', effect, afterMs: afterMs ?? 0 } as const;
         const machine = ManagedMachineFullV1Schema.parse({ id: 'archived-session-policy', homeId, custodianAccountId: 'owner', launch, controller,
             allocation: 'bound', creationState: 'active', resource: { contributionRef: provider, schemaVersion: 1, value: {} },
-            desired: 'start', desiredWhen: 'now', intentRevision: 2, retention, wakeOnAcceptedMessage: false,
+            desired: stopped ? 'stop' : 'start', desiredWhen: 'now', intentRevision: 2, retention, wakeOnAcceptedMessage: false,
+            ...(stopped ? { observation: { observedAt: 4_620_010, availability: 'present', power: 'stopped', storage: 'retained' } } : {}),
             creationScopeRetention: { effect, source: { kind: 'session', sessionId: 'archived-session' }, endedAt: 10, afterMs },
             reviewedFacts: { launch, controller, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'billed' },
                 prerequisites: [], retentionCapabilities: { supportedIntents: ['start', intent] }, retention, wakeOnAcceptedMessage: false } });
@@ -2372,7 +2374,11 @@ describe('managed Machine detail', () => {
                 expect(screen.tree.findByType(ManagedMachinePolicySection).props.compactSummary).toBeDefined();
             });
             const row = screen.tree.findAllByType(Item).find(item => item.props.testID === 'managed-machine.policy.whenUnused');
-            const expected = afterMs === 60_000 ? t('managedRetention.deleteAfterUnused', { duration: t('managedRetention.minutes', { count: 1 }) })
+            const scopeRule = screen.tree.findByType(ManagedScopeRuleRow).props.rule;
+            expect(scopeRule.waiting).toBe(!stopped);
+            if (stopped) expect(screen.getTextContent()).toContain(t('managedPower.asleep'));
+            const expected = stopped ? t('managedRetention.stopAfterUnused', { duration: t('managedRetention.hours', { count: 1 }) })
+                : afterMs === 60_000 ? t('managedRetention.deleteAfterUnused', { duration: t('managedRetention.minutes', { count: 1 }) })
                 : intent === 'suspend' ? `${t('actionPresentation.options.suspend')} ·\u00a0${t('actionPresentation.options.afterIdle')}`
                     : t(intent === 'delete' ? 'managedRetention.scopeRuleDeleteIdle' : 'managedRetention.scopeRuleStopIdle', { name: launch.name });
             expect(row?.props.subtitle?.split('\n')[0]).toBe(expected);

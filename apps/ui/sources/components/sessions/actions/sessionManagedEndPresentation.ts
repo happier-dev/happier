@@ -66,7 +66,7 @@ export async function readSessionManagedEnds(
             if (machine.archivedAt !== undefined || machine.creationState !== 'active') continue;
             const rule = readManagedCreationScopeRule(machine);
             const source = rule?.binding.source;
-            if (!rule || rule.waiting || source?.kind !== 'session' || !targets.has(source.sessionId)) continue;
+            if (!rule || rule.ended || source?.kind !== 'session' || !targets.has(source.sessionId)) continue;
             ends.push({ sessionId: source.sessionId, effect: rule.effect, name: readManagedLaunchName(machine) ?? machine.id });
         }
         return ends;
