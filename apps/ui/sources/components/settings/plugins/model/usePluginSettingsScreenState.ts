@@ -47,6 +47,7 @@ import {
 import { t } from '@/text';
 import { presentActionTurnedOffNoticeIfOff } from '@/sync/ops/actions/actionTurnedOffNotice';
 import { Modal } from '@/modal';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import {
     type PluginMarketplaceCatalogEntry,
@@ -877,7 +878,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
             if (!isAuthorityCurrent()) return false;
             if (!response.ok) {
                 if (isActionApprovalDeclinedErrorCode(response.errorCode)) return false;
-                Modal.alert(t('common.error'), response.error);
+                Modal.alert(t('common.error'), presentActionExecutionFailure(response).reason);
                 return false;
             }
             const result = response.result;

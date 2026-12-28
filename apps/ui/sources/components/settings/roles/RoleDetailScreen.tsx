@@ -55,6 +55,7 @@ import { Typography } from '@/constants/Typography';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Modal } from '@/modal';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import { ArtifactCreateOwnerField } from '@/components/artifacts/owner/ArtifactCreateOwnerField';
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
@@ -148,7 +149,7 @@ async function reportFailure(
     return true;
   }
   if (isActionApprovalDeclinedErrorCode(result.errorCode)) return false;
-  await Modal.alertAsync(t('roles.settings.saveFailed'), result.error ?? '');
+  await Modal.alertAsync(t('roles.settings.saveFailed'), presentActionExecutionFailure(result).reason);
   return false;
 }
 

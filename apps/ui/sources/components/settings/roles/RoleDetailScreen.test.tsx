@@ -719,6 +719,30 @@ describe('Settings › Roles detail', () => {
         await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(`/settings/roles/${created.id}`));
         expect(storedRole(created.id).name).toBe('Payments reviewer');
     });
+    it('says the Home cannot be reached when a new role is not saved, and keeps the draft', async () => {
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+        const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+        const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
+        const screen = await renderScreen(<RoleDetailScreen target={{ kind: 'draft' }} />);
+        await act(async () => { screen.findByTestId('settings.roles.draft.name')!.props.onChangeText('Payments reviewer'); });
+        const restoreFetch = pushRuntimeFetchOverlay(next => async (input, init) => {
+            if (new URL(String(input)).pathname === '/v1/auth/ping') return new Response('Home unavailable', { status: 400 });
+            return next(input, init);
+        });
+        try {
+            await act(async () => { await expect(apiSocket.recheckHome()).rejects.toBeTruthy(); });
+            await screen.pressByTestIdAsync('settings.roles.draft.create');
+            await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+            const message = alert.mock.calls[0]![1];
+            expect(message).toBe(presentActionExecutionFailure({ ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' }).reason);
+            expect(message).not.toBe('server_unreachable');
+            expect(screen.findByTestId('settings.roles.draft.name')!.props.value).toBe('Payments reviewer');
+            expect(home.artifacts.list()).toHaveLength(1);
+        } finally {
+            restoreFetch();
+        }
+    });
     it('creates a new role under the selected Team', async () => {
         const screen = await renderScreen(<RoleDetailScreen target={{ kind: 'draft' }} />);
         await act(async () => { screen.findByTestId('settings.roles.draft.name')!.props.onChangeText('Release reviewer'); });

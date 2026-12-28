@@ -7,6 +7,7 @@ import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/cr
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { Modal } from '@/modal';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 /** UI edits enter the same admission and exact mounted-draft owner as agents. */
@@ -16,7 +17,7 @@ export function useSessionDraftActions(ref: ComposerRefV1, scope: ServerAccountS
         ...(scope ? { serverId: scope.serverId, expectedAccountId: scope.accountId } : {}) }), [scope?.serverId, scope?.accountId]);
     const presentResult = React.useCallback((result: Awaited<ReturnType<typeof execute>>) => {
         if (!result.ok) {
-            if (!isActionApprovalDeclinedErrorCode(result.errorCode)) Modal.alert(t('common.error'), result.error);
+            if (!isActionApprovalDeclinedErrorCode(result.errorCode)) Modal.alert(t('common.error'), presentActionExecutionFailure(result).reason);
             return false;
         }
         return result.result !== null && typeof result.result === 'object'

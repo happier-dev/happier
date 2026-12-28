@@ -6,6 +6,7 @@ import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { getThemeTryOnOwner } from './profiles/themeTryOnRuntime';
 import { projectThemeMiniature } from './profiles/themeProfilePresentation';
 import { Modal } from '@/modal';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 
@@ -25,7 +26,7 @@ const ThemeTryBarHostActive = React.memo(function ThemeTryBarHostActive(props: R
         setBusy(kind);
         try {
             const result = await execute(kind === 'install' ? THEME_ACTION_IDS.keep : THEME_ACTION_IDS.revert, { previewRef: preview.previewRef });
-            if (!result.ok) Modal.alert(t('common.error'), result.error);
+            if (!result.ok) Modal.alert(t('common.error'), presentActionExecutionFailure(result).reason);
         } catch (error) {
             Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.unknown'));
         } finally { setBusy(null); }

@@ -21,6 +21,7 @@ import { t } from '@/text';
 import { describeStoreThemeModes, groupInstalledStoreThemes, projectStoreThemeListingFacts, projectInstalledStoreThemeRows, type InstalledStoreThemeEntry } from './catalog/storeThemes';
 import { readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { Modal } from '@/modal';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readRegistryFailureStatus, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import type { StoreThemeListingViewProps } from './storeThemeViewTypes';
 import { StoreListingByline, StoreListingLikeButton } from './community/StoreListingByline';
@@ -135,7 +136,7 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
             if (!result.ok) {
                 if (kind === 'acquire') { rejectAcquisition(result); return; }
                 if (kind !== 'install' && kind !== 'update') {
-                    Modal.alert(t('common.error'), result.error);
+                    Modal.alert(t('common.error'), presentActionExecutionFailure(result).reason);
                     return;
                 }
                 const partial = result.errorCode === 'theme_install_partial' ? ThemeInstallResultSchema.safeParse(result.details) : null;

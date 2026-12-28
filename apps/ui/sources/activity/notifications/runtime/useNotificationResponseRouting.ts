@@ -10,6 +10,7 @@ import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
 import { homeAddressQuestions, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 import { Modal } from '@/modal';
+import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { executeNotificationPermissionAction, isNotificationExecutionAction, wasNotificationResponseHandled, markNotificationResponseHandled } from './notificationPermissionActions';
 import { consumeNotificationPermissionRecoveryNotice, markNotificationPermissionRecoveryNeeded } from './notificationPermissionRecovery';
@@ -352,7 +353,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                 fireAndForget((async () => {
                     const result = await executeGuardStopWarningAction(command, cancellation.signal, expectedAccountId);
                     if (cancellation.signal.aborted) return;
-                    if (result && !result.ok) Modal.alert(t('common.error'), result.error);
+                    if (result && !result.ok) Modal.alert(t('common.error'), presentActionExecutionFailure(result).reason);
                     await reconcileGuardStopWarningNotifications();
                     navigateToNotificationAccount({ serverId: command.target.serverId, serverUrl: command.target.serverUrl,
                         route, accountId: expectedAccountId ?? parsed.accountId }, () => { navigateExplicit(route); }, navigationIntent);
