@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { readdir } from 'node:fs/promises';
+import { readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { runClawpatchReview } from './run.js';
 import { createClawpatchProcessFixture as fixture } from './run.testkit.js';
@@ -42,11 +42,45 @@ describe('native clawpatch review', () => {
     const repeated = await f.run();
     expect(f.selected()).toEqual([]);
     expect(repeated).toMatchObject({ status: 'partial', findings: [] });
-    expect(f.commands.at(-3)).toEqual(expect.arrayContaining(['clean-locks', '--stale-only']));
+    expect(f.commands.at(-2)).toEqual(expect.arrayContaining(['clean-locks', '--stale-only']));
     const full = await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
       reviewAll: true, signal: f.controller.signal });
     expect(full).toMatchObject({ status: 'completed' });
     expect(full.findings).toHaveLength(2);
+  });
+  it('joins changed, pending and failed slices in one native review', async () => {
+    const slices = ['slice-a', 'slice-b', 'open', 'unchanged', 'deleted', 'unknown', 'missing', 'pending', 'failed', 'untracked'];
+    const f = await fixture('success', undefined, false, slices);
+    await f.git('rm', '--cached', '--', 'untracked.ts');
+    await f.git('-c', 'user.name=Review Test', '-c', 'user.email=review@example.test', 'commit', '-qm', 'Untrack local file');
+    await f.run();
+    await writeFile(join(f.directory, 'untracked.ts'), 'export const value = 2;');
+    await writeFile(join(f.directory, 'slice-a.ts'), 'export const value = 2;');
+    await writeFile(join(f.directory, 'open.ts'), 'export const value = 2;');
+    await f.git('add', '--', 'slice-a.ts', 'open.ts');
+    await f.git('-c', 'user.name=Review Test', '-c', 'user.email=review@example.test', 'commit', '-qm', 'Update two files');
+    await writeFile(join(f.directory, 'slice-b.ts'), 'export const value = 3;');
+    await unlink(join(f.directory, 'deleted.ts'));
+    for (const [id, status, runId] of [
+      ['open', 'needs-fix', 'native-run'],
+      ['unknown', 'reviewed', 'missing-record'],
+      ['missing', 'reviewed', 'older-run'],
+      ['pending', 'pending', 'native-run'],
+      ['failed', 'error', 'native-run'],
+    ]) {
+      const file = join(f.state, 'features', `${id}.json`);
+      const feature = JSON.parse(await readFile(file, 'utf8'));
+      await writeFile(file, JSON.stringify({ ...feature, status,
+        analysisHistory: [{ ...feature.analysisHistory[0], runId }] }));
+    }
+    const original = JSON.parse(await readFile(join(f.state, 'runs', 'native-run.json'), 'utf8'));
+    await writeFile(join(f.state, 'runs', 'older-run.json'), JSON.stringify({
+      ...original, runId: 'older-run', headSha: '1'.repeat(40),
+    }));
+    const result = await f.run();
+    expect(result.coverage?.reviewed).toBe(9);
+    expect(f.selected().sort()).toEqual(slices.filter(id => id !== 'unchanged').sort());
+    expect(f.commands.filter(([command]) => command === 'review')).toHaveLength(2);
   });
   it('explains partial and empty default Hunts in the Review overview', async () => {
     const f = await fixture();

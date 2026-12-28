@@ -40,6 +40,12 @@ export function readSliceSelection(value: unknown): Readonly<{ featureId: string
   return { featureId: text(native.featureId), status: text(native.status) };
 }
 
+export function readSlicePaths(value: unknown): readonly string[] {
+  const native = versioned(value);
+  return ['ownedFiles', 'contextFiles', 'entrypoints', 'tests'].flatMap(key =>
+    array(native[key] ?? []).map(ref => text(record(ref).path)));
+}
+
 export function readSliceReviewCheckpoint(value: unknown, expectedId: string) {
   const native = versioned(value);
   if (native.featureId !== expectedId) throw new Error('Native slice identity mismatch');
@@ -52,6 +58,8 @@ export function readSliceRun(value: unknown, expectedId: string) {
   const native = versioned(value);
   if (native.runId !== expectedId) throw new Error('Native slice run identity mismatch');
   return { status: text(native.status), command: nullableText(native.command),
+    headSha: typeof native.headSha === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(native.headSha)
+      ? native.headSha : null,
     startedAt: Date.parse(nullableText(native.startedAt) ?? ''), claimedFeatureIds: array(native.claimedFeatureIds).map(text),
     findingIds: array(native.findingIds).map(text),
     errors: array(native.errors).map(value => { const error = record(value); return { message: text(error.message), code: nullableText(error.code) }; }) };

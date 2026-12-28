@@ -27,7 +27,9 @@ Happier prepares that runner's selected Provider, Connected Account or admitted
 Machine login and passes it to the native review. An unavailable selected account
 fails visibly instead of using another login.
 
-clawpatch maps the repository and picks up new, changed and failed slices. Choose
+clawpatch maps the repository and picks up new, changed and failed slices.
+A default Hunt checks committed and uncommitted changes against each slice's
+last review commit. It also reruns slices whose review commit is unavailable. Choose
 **Review all slices again** to rerun every active slice, or enter **Selected
 slice IDs** to review specific slices. The Review overview reports how many
 mapped slices the default Hunt reviewed. After an interrupted Hunt, the next

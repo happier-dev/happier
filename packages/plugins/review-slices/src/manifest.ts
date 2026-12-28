@@ -16,7 +16,7 @@ export const CLAWPATCH_PLUGIN = definePlugin({
     { id: 'clawpatch-workspace', capability: 'filesystem', reason: 'Read the admitted repository with clawpatch.',
       scope: { locations: [{ root: 'workspace' }], access: ['read'] } },
     { id: 'clawpatch-process', capability: 'process', reason: 'Run the managed clawpatch reviewer.',
-      scope: { executables: [{ kind: 'managedDependency', id: 'review-executable' }] } },
+      scope: { executables: [{ kind: 'managedDependency', id: 'review-executable' }, { kind: 'systemTool', id: 'git' }] } },
   ], optional: [] },
   agents: { clawpatch: { declaration: { title: 'clawpatch', primary: 'executionRuns', runtime: { kind: 'custom' },
     runnerAgents: CLAWPATCH_RUNNER_AGENTS,
@@ -68,6 +68,7 @@ export const CLAWPATCH_PLUGIN = definePlugin({
     'review-prompt-resource': { kind: 'prompt', path: './resources/review-prompt.md', contentType: 'text/markdown' },
   },
   promptAssets: { 'review-prompt': { kind: 'systemPrompt', resource: 'review-prompt-resource', target: { kind: 'agent', agent: 'clawpatch' } } },
+  systemTools: { git: { title: 'Git', executableNames: ['git'] } },
   managedDependencies: {
     'review-executable': {
       title: { key: 'bundledPlugins.reviewSlices.text.clawpatchExecutable', fallback: 'clawpatch executable' }, executable: 'clawpatch',

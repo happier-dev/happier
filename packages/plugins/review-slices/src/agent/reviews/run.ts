@@ -5,7 +5,7 @@ import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/e
 import type { FileSystemService } from '@happier-dev/plugin-sdk/fs';
 import { createSecureTempDirectorySync } from '@happier-dev/plugin-sdk/fs';
 import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
-import { readSliceFinding, readSliceReviewCheckpoint, readSliceRun, readSliceSelection,
+import { readSliceFinding, readSliceReviewCheckpoint, readSliceRun, readSliceSelection, readSlicePaths,
   wasOpenFindingSavedInReview, type SliceFindingEvidence } from './state.js';
 
 export type ClawpatchReviewResult = Readonly<{
@@ -153,6 +153,8 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     }
     return result;
   };
+  const defaultHunt = !scoped && input.featureIds === undefined && !input.reviewAll;
+  const readFeatures = async () => Promise.all((await listRecordIds('features')).map(id => readRecord('features', id)));
   let initialized = true;
   try { await input.fs.stat(statePath('project.json'), { signal: input.signal }); }
   catch (error) {
@@ -179,6 +181,10 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
       await writeFile(configPath, JSON.stringify({ ...config, provider: { ...config.provider, codexConfig: input.codexConfig } }));
       common.unshift('--config', configPath);
     }
+    // Mapping can drop deleted paths from an otherwise active slice.
+    const previousPaths = new Map(defaultHunt && initialized
+      ? (await readFeatures()).map(feature => [readSliceSelection(feature).featureId, readSlicePaths(feature)] as const)
+      : []);
     const mapResult = await invoke(['map', ...providerArgs]);
     requireSuccess(mapResult);
     const mappedRepository = decode(mapResult);
@@ -187,15 +193,34 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
         || mappedRepository.features < 0) throw new Error('Invalid native clawpatch mapped feature count');
     const mappedCount = mappedRepository.features;
     let featureIds = input.featureIds;
-    if (featureIds === undefined && input.reviewAll) {
-      const ids = await listRecordIds('features');
-      featureIds = (await Promise.all(ids.map(async id => readSliceSelection(await readRecord('features', id)))))
-        .filter(item => item.status !== 'skipped').map(item => item.featureId);
-    }
-    const defaultHunt = !scoped && featureIds === undefined;
     const recoveryErrors: ClawpatchReviewResult['errors'][number][] = [];
+    const runs = new Map<string, ReturnType<typeof readSliceRun>>();
     const recovered = defaultHunt && initialized
-      ? await readUnfinishedReviewFindings(listRecordIds, readRecord, recoveryErrors) : new Map<string, UnfinishedFinding>();
+      ? await readUnfinishedReviewFindings(listRecordIds, readRecord, recoveryErrors, runs) : new Map<string, UnfinishedFinding>();
+    if (defaultHunt || input.reviewAll && featureIds === undefined) {
+      let dirtyPaths: Promise<readonly string[] | null> | undefined;
+      const changesByCommit = new Map<string, Promise<ReadonlySet<string> | null>>();
+      const activeFeatures = (await readFeatures()).map(native => ({ native, ...readSliceSelection(native) }))
+        .filter(feature => feature.status !== 'skipped');
+      const selected = await Promise.all(activeFeatures.map(async ({ native, featureId, status }) => {
+        if (input.reviewAll || status === 'pending' || status === 'error') return featureId;
+        if (status === 'claimed') return undefined;
+        const checkpoint = readSliceReviewCheckpoint(native, featureId);
+        const commit = checkpoint && runs.get(checkpoint.runId)?.headSha;
+        if (!commit) return featureId;
+        let changes = changesByCommit.get(commit);
+        if (!changes) {
+          dirtyPaths ??= readGitPaths(input, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'])
+            .then(entries => entries?.map(entry => entry.slice(3)) ?? null);
+          changes = readChangedPaths(input, commit, dirtyPaths);
+          changesByCommit.set(commit, changes);
+        }
+        const paths = await changes;
+        return !paths || [...readSlicePaths(native), ...previousPaths.get(featureId) ?? []].some(path => paths.has(path))
+          ? featureId : undefined;
+      }));
+      featureIds = selected.filter(id => id !== undefined);
+    }
     checkCancellation(input.signal);
     if (mappedCount === 0 || featureIds?.length === 0) {
       const mapped = await collectFindings(null, [], recovered, readRecord, recoveryErrors);
@@ -244,6 +269,27 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
   }
 }
 
+/** One repository comparison per distinct retained review commit. A missing
+ * object or incomplete Git response cannot establish that a slice is current. */
+async function readChangedPaths(input: RunClawpatchReviewInput, commit: string, dirtyPaths: Promise<readonly string[] | null>) {
+  const [committed, dirty] = await Promise.all([
+    readGitPaths(input, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '--relative', '-z', commit, 'HEAD', '--']),
+    dirtyPaths,
+  ]);
+  return committed && dirty ? new Set([...committed, ...dirty]) : null;
+}
+
+async function readGitPaths(input: RunClawpatchReviewInput, args: readonly string[]): Promise<readonly string[] | null> {
+  const result = await input.exec.run({
+    executable: { kind: 'systemTool', id: 'git' },
+    cwd: input.cwd,
+    args,
+  }, { signal: input.signal });
+  checkCancellation(input.signal);
+  if (!succeeded(result) || result.stdoutTruncated) return null;
+  return new TextDecoder().decode(result.stdout).split('\0').filter(Boolean);
+}
+
 type UnfinishedFinding = Readonly<{ runId: string; native: unknown }>;
 
 async function collectFindings(
@@ -271,6 +317,7 @@ async function readUnfinishedReviewFindings(
   listRecordIds: (folder: string) => Promise<string[]>,
   readRecord: (folder: string, id: string) => Promise<unknown>,
   errors: ClawpatchReviewResult['errors'][number][],
+  runs: Map<string, ReturnType<typeof readSliceRun>>,
 ): Promise<Map<string, UnfinishedFinding>> {
   const readForRecovery = async <T>(folder: string, id: string, read: (native: unknown) => T): Promise<T | undefined> => {
     try { return read(await readRecord(folder, id)); }
@@ -283,7 +330,10 @@ async function readUnfinishedReviewFindings(
   const unfinished = new Map<string, ReturnType<typeof readSliceRun>>();
   await Promise.all(runIds.map(async id => {
     const run = await readForRecovery('runs', id, native => readSliceRun(native, id));
-    if (run?.command === 'review' && run.status === 'running') unfinished.set(id, run);
+    if (run?.command === 'review') {
+      runs.set(id, run);
+      if (run.status === 'running') unfinished.set(id, run);
+    }
   }));
   const featureIds = [...new Set([...unfinished.values()].flatMap(run => run.claimedFeatureIds))].sort();
   // Native writes the finding before the slice checkpoint and indexes it in the
