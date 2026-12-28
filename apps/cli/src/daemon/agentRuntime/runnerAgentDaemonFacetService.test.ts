@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { RunnerAgentDaemonFacetResultV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonFacetProtocol';
 import {
   createAgentSessionRunnerFactoryBinding,
 } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
@@ -875,6 +876,33 @@ describe('runner Agent daemon-owned facet service', () => {
       kind: 'external_session.follow.open',
       followId: 'abort-follow',
     });
+  });
+
+  it.each([
+    { kind: 'pageTranscript', limit: {}, maxItems: 200 },
+    { kind: 'readAfterTranscript', limit: {}, maxItems: 200 },
+    { kind: 'pageTranscript', limit: { maxItems: 1 }, maxItems: 1 },
+  ] as const)('asks the Agent for $maxItems items in $kind when the reader names $limit', async ({ kind, limit, maxItems }) => {
+    const fixture = await setup();
+    fixture.executeFollow.mockImplementation(async (request) => {
+      const read = {
+        source: request.source, remoteSessionId: request.ref.remoteSessionId, maxBytes: 524_288,
+        signal: request.options.signal, ...limit,
+      };
+      if (kind === 'pageTranscript') await request.providerOps?.pageTranscript({ ...read, direction: 'older' });
+      else await request.providerOps?.readAfterTranscript({ ...read, cursor: 'known-position' });
+      return { status: 'following', startingCursor: null, subscription: { dispose: async () => undefined } };
+    });
+    const controller = new AbortController();
+    const pending = await fixture.service.dispatch({
+      ...direct, signal: controller.signal,
+      operation: {
+        kind: 'external_session.follow.open', requestId: 'limit-open', followId: 'limit-follow',
+        target: { kind: 'externalSession', ref, source },
+      },
+    });
+    expect(RunnerAgentDaemonFacetResultV1Schema.parse(pending)).toMatchObject({ request: { kind, maxItems } });
+    controller.abort();
   });
 
   it('retains the exact follow after source disposal rejects so the same close id can retry', async () => {

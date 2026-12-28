@@ -27,6 +27,7 @@ import type { PluginStorePaths } from '@/plugins/store/paths';
 import type {
   ExternalSessionHostOperationOwner,
 } from '@/session/external/hostOperationOwner';
+import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
 import type {
   HostExternalTranscriptFollowEvent,
 } from '@/session/external/privateContract';
@@ -798,7 +799,7 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
           remoteSessionId: request.remoteSessionId,
           direction: request.direction,
           maxBytes: request.maxBytes,
-          maxItems: request.maxItems,
+          maxItems: request.maxItems ?? EXTERNAL_SESSIONS_INVOCATION_POLICY.pageTranscript.maxItems,
           ...(request.deadlineAtMs === undefined
             ? {}
             : { deadlineAtMs: request.deadlineAtMs }),
@@ -821,7 +822,7 @@ export function createRunnerAgentDaemonFacetService(input: Readonly<{
           remoteSessionId: request.remoteSessionId,
           cursor: request.cursor,
           maxBytes: request.maxBytes,
-          maxItems: request.maxItems,
+          maxItems: request.maxItems ?? EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxItems,
           ...(request.deadlineAtMs === undefined
             ? {}
             : { deadlineAtMs: request.deadlineAtMs }),
