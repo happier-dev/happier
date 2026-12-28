@@ -561,8 +561,11 @@ const source = trigger?.advisories ?? input ?? null;
 if (source === null || source === undefined || (!Array.isArray(source) && !Array.isArray(source.items))) throw Object.assign(new Error("Dependency advisories payload is required"), { code: "source_unavailable" });
 const advisories = Array.isArray(source) ? source : source.items;
 if (advisories.length === 0) return { outcome: "no_work", fingerprint: "advisories-clear", summary: "No new actionable advisories", advisories: "" };
-const ids = advisories.map((a) => String(a?.id ?? a?.ghsaId ?? a?.package ?? a)).sort();
-return { outcome: "continue", fingerprint: \`advisories:\${JSON.stringify(ids)}\`, summary: \`\${advisories.length} dependency advisories found\`, advisories: JSON.stringify(advisories) };
+const ids = advisories.map((a) => {
+  const identity = a?.id ?? a?.ghsaId ?? a?.package ?? a;
+  return JSON.stringify(identity !== null && typeof identity === "object" ? identity : String(identity));
+}).sort();
+return { outcome: "continue", fingerprint: \`advisories:[\${ids.join(",")}]\`, summary: \`\${advisories.length} dependency advisories found\`, advisories: JSON.stringify(advisories) };
 `,
   dataField: 'advisories',
   agentId: 'assess-advisories',
@@ -579,8 +582,11 @@ const source = trigger?.flakes ?? trigger?.testRuns ?? input ?? null;
 if (source === null || source === undefined || (!Array.isArray(source) && !Array.isArray(source.flakes))) throw Object.assign(new Error("Flaky test runs payload is required"), { code: "source_unavailable" });
 const flakes = Array.isArray(source) ? source : source.flakes;
 if (flakes.length === 0) return { outcome: "no_work", fingerprint: "tests-stable", summary: "No repeated flaky tests", flakes: "" };
-const names = flakes.map((f) => String(f?.name ?? f?.testId ?? f)).sort();
-return { outcome: "continue", fingerprint: \`flakes:\${JSON.stringify(names)}\`, summary: \`\${flakes.length} flaky test(s) detected\`, flakes: JSON.stringify(flakes) };
+const names = flakes.map((f) => {
+  const identity = f?.name ?? f?.testId ?? f;
+  return JSON.stringify(identity !== null && typeof identity === "object" ? identity : String(identity));
+}).sort();
+return { outcome: "continue", fingerprint: \`flakes:[\${names.join(",")}]\`, summary: \`\${flakes.length} flaky test(s) detected\`, flakes: JSON.stringify(flakes) };
 `,
   dataField: 'flakes',
   agentId: 'collect-flake-evidence',
