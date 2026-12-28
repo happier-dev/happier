@@ -6141,7 +6141,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             agentEnvironment: cloudSelected && cloudOutcomeLabel ? {
                 text: cloudOutcomeLabel, textOnlyReason: cloudUi?.textOnlyKey ? translateCloud(cloudUi.textOnlyKey) : undefined,
             } : undefined,
-            serverId: targetServerId ?? null, machineName: simplePanelProps.machineName ?? null,
+            serverId: targetServerId ?? null,
+            machineName: managedMachineSelection?.selection.kind === 'one-off' && !selectedMachine
+                ? null : simplePanelProps.machineName ?? null,
             offline: selectedMachineReachability !== 'unknown' && selectedMachineOnline === false && !selectedMachineStartsOnSend,
             startRefusal: selectedMachineStartRefusal,
             managedPresence: selectedMachineManagedPresence,

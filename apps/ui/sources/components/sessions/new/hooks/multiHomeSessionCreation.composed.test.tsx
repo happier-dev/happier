@@ -1053,7 +1053,7 @@ describe('multi-Home Session creation composition', () => {
         } finally { await reopened.unmount(); }
     });
 
-    it.each(['send', 'route-send', 'manual-send', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
+    it.each(['send', 'route-send', 'manual-send', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-project-open', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
         'instructions-one-off', 'instructions-preset', 'instructions-after-enrollment', 'instructions-replay',
         'instructions-cancel', 'instructions-failure'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
         const withInstructions = intent.startsWith('instructions-');
@@ -1136,6 +1136,8 @@ describe('multi-Home Session creation composition', () => {
         const losesPrewarmResponse = intent === 'prewarm-response-lost';
         const prewarms = intent === 'prewarm-send' || losesPrewarmResponse;
         let acquireRequestId: string | undefined;
+        const refusesManagedStart = intent === 'start-refused-project-open';
+        const operationId = 'FIX30-acquire';
         const recoveryRequestIds: string[] = [];
         const controller = { machineId: 'machine-b', installationId: 'test-installation' };
         const controllerCustodian = appStartsAfterEnrollment
@@ -1149,7 +1151,7 @@ describe('multi-Home Session creation composition', () => {
             execute: (input, context) => {
                 acquireRequestId = context.requestId;
                 acquisitions.push({ input, requestId: acquireRequestId, instructionWriteCount: instructionWrites.length });
-                return { managedId: 'FIX30-paid' };
+                return { managedId: 'FIX30-paid', ...(refusesManagedStart ? { operation: { operationId } } : {}) };
             },
         });
         const preset = { id: 'guest-preset', homeId: homeA.serverIdentityId!, revision: 1 };
@@ -1181,14 +1183,18 @@ describe('multi-Home Session creation composition', () => {
             ...createMachineFixture().metadata!, homeDir: '/guest', host: 'FIX30-guest',
         } });
         const spawned: unknown[] = [];
+        const spawnRequestIds: Array<string | undefined> = [];
         const spawnHttp = await createExternalActionAccountHttpBoundary({
             serverUrl: homeA.serverUrl, serverIdentityId: homeA.serverIdentityId!, accountId: 'account-a',
             machineId: guest.id, machine: guest, installationId: 'FIX30-guest-installation', actionId: 'session.spawn_new', tokenEpoch: 1,
             ...(encryption ? { encryption } : {}),
             requesterInvocation: 'optional',
-            execute: input => {
+            execute: (input, context) => {
                 spawned.push(input);
-                if (intent.startsWith('start-refused') && spawned.length <= 2) return { type: 'error', code: 'target_unavailable', retryable: false };
+                spawnRequestIds.push(context.requestId);
+                if (!refusesManagedStart && intent.startsWith('start-refused') && spawned.length <= 2) {
+                    return { type: 'error', code: 'target_unavailable', retryable: false };
+                }
                 return { type: 'success', disposition: 'created', sessionId: 'FIX30-session',
                     executionTarget: { serverId: homeA.serverIdentityId, machineId: guest.id },
                     organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: 'FIX30-input' } };
@@ -1211,6 +1217,24 @@ describe('multi-Home Session creation composition', () => {
             creationState: 'active', enrolledMachineId: guest.id, desired: 'start', desiredWhen: 'now', intentRevision: 1,
             observation: { observedAt: Date.now(), availability: 'present', power: 'running', storage: 'retained' },
             retention: selection.receipt.retention, wakeOnAcceptedMessage: false });
+        const { MANAGED_AGENT_START_PHASE_V1 } = await import('@happier-dev/protocol/machines/managed/actionIdsV1');
+        const operationHttp = refusesManagedStart ? await createExternalActionAccountHttpBoundary({
+            serverUrl: homeA.serverUrl, serverIdentityId: homeA.serverIdentityId!, accountId: scope.accountId,
+            ...controller, actionId: 'action.operations.get', tokenEpoch: 1, requesterInvocation: 'optional',
+            execute: async () => {
+                await joined.promise;
+                return { kind: 'found', operation: {
+                    version: 1, operationId, revision: 2, actionId: 'machines.managed.acquire', requestId: acquireRequestId,
+                    state: 'failed', scope: { accountId: scope.accountId, machineId: controller.machineId },
+                    title: 'Create managed machine', createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'unsupported',
+                    domainRef: { kind: 'managedMachine', id: managed.id, controller, resource: managed.resource },
+                    progress: { kind: 'phase', phase: MANAGED_AGENT_START_PHASE_V1, label: 'Starting Session' },
+                    error: { errorCode: 'workspace_sync_child_unavailable', error: 'workspace_sync_child_unavailable', effectAttempted: false,
+                        failureCause: { phase: 'workspace_sync.endpoint_machine.read', errorClass: 'Error',
+                            errorCode: 'workspace_sync_child_unavailable', httpStatus: null } },
+                } };
+            },
+        }) : null;
         sessionHttpBoundary = async (url, init) => {
             const path = new URL(url).pathname;
             const accountResponse = encryptionHttp(url, init);
@@ -1230,6 +1254,9 @@ describe('multi-Home Session creation composition', () => {
             }
             if (path.startsWith('/v1/actions/session.spawn_new')) {
                 return await spawnHttp.handle(new URL(url), init);
+            }
+            if (operationHttp && path.startsWith('/v1/actions/action.operations.get')) {
+                return await operationHttp.handle(new URL(url), init);
             }
             if (path === managedMachineActionEndpointPathV1('machines.managed.get')) {
                 const target = JSON.parse(String(init?.body));
@@ -1338,6 +1365,19 @@ describe('multi-Home Session creation composition', () => {
                 expect(readNewSessionDraftFromRepository({ scope, draftId })?.instructionsDraft).toEqual(instructions);
                 return;
             }
+            if (intent === 'manual-send') {
+                const { describeSessionIsolationOutcome } = await import('../placement/sessionIsolationOutcome');
+                const composer = hook.getCurrent();
+                if (composer.variant !== 'simple' || !composer.sessionIsolation) {
+                    throw new Error('Expected the real simple composer and its placement outcome');
+                }
+                expect(composer.simpleProps.machineName).toBe('FIX30 guest');
+                expect(acquisitions).toHaveLength(0);
+                expect(describeSessionIsolationOutcome({
+                    ...composer.sessionIsolation, outcome: composer.sessionIsolation.proposedOutcome,
+                    approval: composer.simpleProps.launchApproval,
+                })).toEqual({ speaks: false });
+            }
             if (intent === 'manual-send' || handedBack || withInstructions) {
                 await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
             }
@@ -1426,6 +1466,20 @@ describe('multi-Home Session creation composition', () => {
             if (handedBack) socketBoundary.uninstalledAgentId = 'opencode';
             await listGuest();
             await act(async () => { joined.resolve(); });
+            if (refusesManagedStart) {
+                await vi.waitFor(() => expect(hook.getCurrent().managedMachineDraft?.progress)
+                    .toMatchObject({ kind: 'failed', code: 'workspace_sync_child_unavailable' }));
+                expect(spawned).toHaveLength(0);
+                expect(hook.getCurrent().managedMachineDraft?.retryCreation).toBe('send');
+                await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
+                await vi.waitFor(() => expect(spawned).toHaveLength(1));
+                expect(spawnRequestIds[0]).toBeTruthy();
+                expect(spawnRequestIds[0]).not.toBe(acquireRequestId);
+                expect(spawned[0]).toMatchObject({ executionTarget: { machineId: guest.id },
+                    managedCreation: { managedId: managed.id } });
+                expect(acquisitions).toHaveLength(1);
+                return;
+            }
             await vi.waitFor(() => expect(spawned, JSON.stringify({
                 progress: hook.getCurrent().managedMachineDraft?.progress,
                 rpcMethods: socketBoundary.emits.mock.calls.map(([request]) => request.payload?.method),

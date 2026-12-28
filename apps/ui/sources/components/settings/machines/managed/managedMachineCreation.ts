@@ -17,6 +17,7 @@ import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creat
 import type { SessionAgentUpdateNoticeV1, SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { MANAGED_AGENT_START_PHASE_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { approveManagedMachineEnrollment } from '@happier-dev/protocol/machines/managed/installationResponse';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -288,7 +289,10 @@ export async function settleEarlierManagedCreation(
         if (!over) return { kind: 'continues', managedId };
         const ended = read.kind === 'found' ? read.operation : null;
         const details = ended?.error?.details;
-        refused = ended?.state === 'cancelled' || Boolean(details && 'kind' in details && details.kind === 'managedAgentStart'
+        const agentStartFailure = details && 'kind' in details && details.kind === 'managedAgentStart';
+        const startRefusedBeforeEffect = ended?.progress?.kind === 'phase' && ended.progress.phase === MANAGED_AGENT_START_PHASE_V1
+            && ended.error?.effectAttempted === false;
+        refused = ended?.state === 'cancelled' || Boolean((agentStartFailure || startRefusedBeforeEffect)
             && !isActionOutcomeUnknownErrorCodeV1(ended?.error?.errorCode));
     }
     if (installs) return { kind: 'installation', managedId };
