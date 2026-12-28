@@ -1154,7 +1154,7 @@ describe('keyed machine offline Account consent', () => {
         const { deriveAccountRemoteAlertPolicyV1 } = await import('@happier-dev/protocol/account/settings/accountRemoteAlertPolicy');
         const { AccountRemoteAlertPolicyV1Schema} = await import('@happier-dev/protocol/account/settings/accountRemoteAlertPolicy');
         const machine = { serverId: 'home-a', machineId: 'studio-"quoted', name: 'Studio', directory: '' };
-        const suggestion = deriveMachineResourceSuggestions({ machine, online: false }).find(entry => entry.kind === 'notifyWhenBack')!;
+        const suggestion = deriveMachineResourceSuggestions({ machine, online: false, canOfferOfflineAlert: true }).find(entry => entry.kind === 'notifyWhenBack')!;
         const input = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(JSON.parse(suggestion.fill.text.split('\nsettings.set ')[1]!));
         const owner = createOwner(undefined, false, true, settingsParse({ machineOfflineAlertsV1: { machineIds: ['peer'] } }));
         const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1);
