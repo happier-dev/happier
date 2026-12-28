@@ -2444,7 +2444,7 @@ it.each([
     }
 });
 
-it('adopts a Store pack through the Account writer and posts its published sticker through the mounted Discussion picker', async () => {
+it('uses the installed sticker during a catalog outage and honors a confirmed withdrawal', async () => {
     const discussionId = deriveDiscussionIdV1({ createdByAccountId: 'alice', creationLocalId: 'store-thread' })!;
     const { serverId, scope, fixture, client, credentials } = await prepareDiscussionHome(undefined, {
         e2ee: { secret: new Uint8Array(32).fill(25), discussionId },
@@ -2499,13 +2499,13 @@ it('adopts a Store pack through the Account writer and posts its published stick
     }) });
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     const catalogReads: string[] = [];
-    let publicationAvailable = true;
+    let publicationStatus = 200;
     setRuntimeFetch(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         if (url.href === catalogUrl) {
             expect(init?.credentials).toBe('omit');
             catalogReads.push(url.href);
-            if (!publicationAvailable) return new Response(null, { status: 404 });
+            if (publicationStatus !== 200) return new Response(null, { status: publicationStatus });
             return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary, payload: pack }] });
         }
         return homes.request(input, init);
@@ -2592,10 +2592,21 @@ it('adopts a Store pack through the Account writer and posts its published stick
         await screen.unmount();
         consumerScreen = null;
 
-        publicationAvailable = false;
+        publicationStatus = 503;
+        const duringOutage = consumerScreen = await renderScreen(<DiscussionMessageContent message={reopened} serverId={serverId}
+            accountLifetime={accountLifetime} profile="transcript" />);
+        await waitForHomeGovernance(() => {
+            expect(catalogReads).toHaveLength(4);
+            expect(duringOutage.root.findAllByType(MediaPicture).map(({ props }) => props))
+                .toContainEqual(expect.objectContaining(postedSticker));
+        });
+        await duringOutage.unmount();
+        consumerScreen = null;
+
+        publicationStatus = 404;
         const withdrawn = consumerScreen = await renderScreen(<DiscussionMessageContent message={reopened} serverId={serverId}
             accountLifetime={accountLifetime} profile="transcript" />);
-        await waitForHomeGovernance(() => expect(catalogReads).toHaveLength(4));
+        await waitForHomeGovernance(() => expect(catalogReads).toHaveLength(5));
         await flushHookEffects();
         expect(withdrawn.getTextContent()).toContain(`:${pack.items[0]!.label}:`);
         expect(withdrawn.root.findAllByType(MediaPicture)).toHaveLength(0);

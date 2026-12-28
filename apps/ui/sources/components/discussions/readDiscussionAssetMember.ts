@@ -4,7 +4,7 @@ import {
     HAPPIER_COMMUNITY_SOURCE_ID, isCommunityIndexCatalogUrlV1,
     readRegistryPublishedAssetMemberAddressV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, type RegistrySourceDescriptorV1,
     decodeRegistryAssetPackBodyV1, readRegistryAssetArtifactVersionV1, readRegistryAssetMemberBytesV1,
-    parseHappierCatalogV1, readInlineHappierCatalogItemV1, RegistryAssetMediaTypeV1Schema,
+    parseHappierCatalogV1, readInlineHappierCatalogItemV1, RegistryAssetMediaTypeV1Schema, RegistryFetchErrorV1,
     type HappierCatalogV1, type RegistryAssetMemberBytesV1, type RegistryAssetMessageReferenceV1,
 } from '@happier-dev/protocol/registries';
 
@@ -132,10 +132,12 @@ export async function readDiscussionAssetMembers(scope: ServerAccountScope, refe
                     url => publicCatalogs.run(url, async catalogSignal => {
                         const http = createUiRegistryHttpV1((input, init) => runtimeFetch(input, { ...init, redirect: 'error' }), catalogSignal);
                         const result = await http.getJson(url);
-                        return result.ok ? { catalog: parseHappierCatalogV1(result.value), fetchedAt: result.fetchedAt } : null;
+                        if (!result.ok) throw new RegistryFetchErrorV1(result.status);
+                        return { catalog: parseHappierCatalogV1(result.value), fetchedAt: result.fetchedAt };
                     }, { scope: lifetime, signal: shared }), shared), options).catch(error => {
                     // A publication answer always wins. The Account's copy is only an offline fallback.
-                    if (cancellation.signal.aborted || !readServerUnreachableFetchCode(error)) return null;
+                    const catalogUnavailable = error instanceof RegistryFetchErrorV1 && error.status.state === 'unreachable';
+                    if (cancellation.signal.aborted || (!catalogUnavailable && !readServerUnreachableFetchCode(error))) return null;
                     installed ??= readLoadedInstalledAssetPacks(lifetime, new Set(references.map(item => item.packId)));
                     for (const entry of installed) {
                         if (entry.publishedPackId !== reference.packId) continue;
