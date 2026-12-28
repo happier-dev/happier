@@ -270,8 +270,15 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           latestInspection = await inspectDaemonRunningStateAndCleanupStaleState();
           return latestInspection.status === 'running' && latestInspection.machineControlReady === true;
         },
-        shouldAbort: () => startProcessExited()
-          || (latestInspection !== undefined && readDaemonStartBlockedByHome(latestInspection) !== undefined),
+        shouldAbort: () => {
+          if (startProcessExited()) return true;
+          if (!latestInspection) return false;
+          if (readDaemonStartBlockedByHome(latestInspection)) return true;
+          // This command can report a pending start while the daemon retries Home.
+          const route = latestInspection.status === 'starting' && 'state' in latestInspection
+            ? latestInspection.state.homeRoute : undefined;
+          return route?.carrier === null && 'readinessRefusal' in route;
+        },
         // Source loading may outlast the checkpoint before ownership is published.
         // Once it is published, a pending Home connection returns at the checkpoint.
         isStillStarting: () => latestInspection?.status === 'not-running'

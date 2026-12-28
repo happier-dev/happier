@@ -286,7 +286,7 @@ import { startServerFeaturesSnapshotRefreshLoop } from './serverFeaturesSnapshot
 import { resolveMachineConnectionHandover } from './lifecycle/requestDaemonSelfRestart';
 import { createDaemonPeerMediationObservabilityRuntime } from './machine/peerMediationObservabilityRuntime';
 import { resolvePeerMediationTrustRoots as resolvePeerMediationTrustRootsFromSnapshot } from './peer/mediation/resolvePeerMediationTrustRoots';
-import { readDaemonHomeGatewayRefusal, readSavedHttpHomeWait } from './homeRouteStatus';
+import { formatPublishedDaemonHomeRoute, readDaemonHomeGatewayRefusal, readSavedHttpHomeWait } from './homeRouteStatus';
 import type { DaemonMachineIrohRuntime } from './peer/iroh/daemonMachineIrohRuntime';
 import { prepareDaemonMachineIrohRuntime, createNativeRuntimeAbsentProviderBrokerError } from './startup/prepareDaemonMachineIrohRuntime';
 import { createScheduledProjectWorkspaceCopy } from './workflows/copyScheduledProjectWorkspace';
@@ -522,8 +522,17 @@ export async function startDaemon(
   const publishHomeRoute = (homeRoute: DaemonHomeRouteObservation): void => {
     if (!daemonLockHandle || !daemonStateOwner || isDeepStrictEqual(daemonStateOwner.homeRoute, homeRoute)) return;
     const state = { ...daemonStateOwner, homeRoute };
-    if (writeDaemonStateForLockOwner(daemonLockHandle, state)) daemonStateOwner = state;
-    else requestShutdown('exception', 'daemon_state_publication_ownership_lost');
+    if (!writeDaemonStateForLockOwner(daemonLockHandle, state)) {
+      requestShutdown('exception', 'daemon_state_publication_ownership_lost');
+      return;
+    }
+    daemonStateOwner = state;
+    if (state.httpPort === 0 && homeRoute.carrier === null
+      && ('certificateReason' in homeRoute || 'readinessRefusal' in homeRoute)) {
+      void formatPublishedDaemonHomeRoute(homeRoute).then(message => logger.warn(message)).catch(() => {
+        // Diagnostic output cannot interrupt daemon startup.
+      });
+    }
   };
   const isWaitingForSavedHttpHome = (
     readiness: ReadinessProbeResult,
