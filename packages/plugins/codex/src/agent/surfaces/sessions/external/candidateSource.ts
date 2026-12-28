@@ -495,11 +495,9 @@ function toCodexMergedOrderingCandidateRow(
  * The rollout half of a searched page: one bounded searched window per
  * request, continued across requests by the v6 cursor's scan state.
  *
- * Terms that can match a rollout filename keep the exact filename/metadata
- * search path, which prunes by filename before it stats or opens anything and
- * so answers an id lookup in one call; the cursor records that producer
- * (`filenameSelection`) because its rows are a complete, re-runnable
- * selection. Every other term consumes one bounded scan chunk
+ * Exact ID lookups and fast filename previews prune by filename before they
+ * stat or open anything. The cursor records that producer (`filenameSelection`)
+ * so it can reproduce those rows. Other searches consume one bounded scan chunk
  * (`scanCodexRolloutCandidateChunk`) sized by the same searched-candidate-limit
  * budget that always bounded the searched window — the whole-corpus
  * enumeration this replaces walked and statted every rollout file behind a
@@ -1198,7 +1196,8 @@ export async function listCodexSessionCandidates(input: Readonly<{
     // The probe's existing budget is an upper bound, not a minimum amount of
     // caller time. A short invocation must still be able to drain an empty or
     // immediately available native stream and advance its real cursor.
-    const appServerListing = params.searchMode === 'fast' && search.target !== 'content'
+    const skipsNativeListing = params.searchMode === 'fast' && search.target === 'metadata';
+    const appServerListing = skipsNativeListing
       ? {
         active: null,
         archived: null,
@@ -1219,7 +1218,7 @@ export async function listCodexSessionCandidates(input: Readonly<{
         preparation: params.preparation,
       });
     throwIfCodexExternalSessionInvocationStopped(params);
-    if (search.target === 'content' && appServerListing.incomplete
+    if (appServerListing.incomplete
       && !appServerListing.active && !appServerListing.archived
       && rolloutOrdering.rows.length === 0 && rolloutOrdering.nextBoundary === null) {
       // A native listing failure cannot discard independently readable rollout
@@ -1228,7 +1227,7 @@ export async function listCodexSessionCandidates(input: Readonly<{
       // than publishing an unchanged success cursor or false completeness.
       throw new CodexExternalSessionNativeListingUnavailableError();
     }
-    const nativeCursor = params.searchMode === 'fast' && search.target !== 'content'
+    const nativeCursor = skipsNativeListing
       ? Object.freeze({
         ...cursor,
         active: terminalNativeCandidateCursorState(),
@@ -1240,7 +1239,7 @@ export async function listCodexSessionCandidates(input: Readonly<{
       cursor: nativeCursor,
       activePage: appServerListing.active,
       archivedPage: appServerListing.archived,
-      nativeListingIncomplete: search.target === 'content' && appServerListing.incomplete,
+      nativeListingIncomplete: appServerListing.incomplete,
       limit,
       rolloutScan: {
         current: rolloutOrdering.scan,
@@ -1248,7 +1247,8 @@ export async function listCodexSessionCandidates(input: Readonly<{
       },
     };
     let page = selectBoundedCodexMergedCandidatePage(pageSelection);
-    const searchIncomplete = rolloutOrdering.searchIncomplete === true
+    const searchIncomplete = skipsNativeListing
+      || rolloutOrdering.searchIncomplete === true
       || appServerListing.incomplete === true
       || (Boolean(searchTerm) && page.hasPendingNativeContinuation);
 
