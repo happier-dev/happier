@@ -112,7 +112,7 @@ function SessionAutomationsLiveContent(props: SessionHabitsFrameProps) {
             change: changeSuggestions,
         },
     } : undefined;
-    return <SessionAutomationsPaneContent summary={read.status === 'ready' || automations.selectedRows.length > 0 ? summary : null}
+    return <SessionAutomationsPaneContent summary={!read.attachedPage?.nextCursor && (read.status === 'ready' || automations.selectedRows.length > 0) ? summary : null}
         bot={bot}>{props.children}</SessionAutomationsPaneContent>;
 }
 

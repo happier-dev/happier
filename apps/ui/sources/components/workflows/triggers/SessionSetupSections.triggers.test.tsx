@@ -97,6 +97,13 @@ const { SessionHabitsSection, SessionSetupSections } =
   await import('@/components/sessions/work/SessionSetupSections');
 const { SessionWorkComingUp } = await import('@/components/sessions/work/SessionWorkComingUp');
 const { SessionAutomationsPane } = await import('@/components/sessions/panes/SessionAutomationsPane');
+const { PaneHeaderSlotProvider, PaneHeaderSlotScope, usePublishedPaneHeaderContent } = await import('@/components/appShell/panes/paneHeaderSlot');
+
+/** The header above the pane, reading what the Automations tab publishes. */
+function AutomationsPaneHeaderLine() {
+  const line = usePublishedPaneHeaderContent('automations')?.line;
+  return <>{line?.segments.map(segment => typeof segment === 'string' ? segment : segment.text).join(' · ') ?? null}</>;
+}
 
 function SessionInfoSetup(props: Readonly<{ sessionId: string; offlineStatedAbove?: boolean }>) {
   const session = useSessionViewShellSession(props.sessionId, home.serverId);
@@ -609,6 +616,17 @@ describe('the Session Info page Automations section', () => {
       .find(node => typeof node.props.detail === 'string')?.props.detail).toBeUndefined();
     await screen.pressByTestIdAsync('session-work-coming-up:all');
     expect(openEditor).toHaveBeenCalledOnce();
+    await screen.unmount();
+
+    // The pane's header gives the same total: none until "Show more" has read the last page.
+    const pane = await renderScreen(<PaneHeaderSlotProvider>
+      <AutomationsPaneHeaderLine />
+      <PaneHeaderSlotScope slotKey="automations"><SessionAutomationsTestPane /></PaneHeaderSlotScope>
+    </PaneHeaderSlotProvider>);
+    await vi.waitFor(() => expect(pane.findByTestId('subject-triggers-more')).not.toBeNull());
+    expect(pane.getTextContent()).not.toContain('sessionWork.comingUp.enabledCount');
+    await pane.pressByTestIdAsync('subject-triggers-more');
+    await vi.waitFor(() => expect(pane.getTextContent()).toContain('sessionWork.comingUp.enabledCount'));
   });
 
   it('shares the admitted failures with Work even when inherited triggers group into one editor row', async () => {
