@@ -10,7 +10,7 @@ import { t } from '@/text';
 
 import { MachineSetupChangeGroupRow } from './MachineSetupChangeGroupRow';
 import { groupMachineSetupItems, machineSetupItemPresentation } from './machineSetupItems';
-import { machineSetupScriptCommandLines } from './machineSetupReviewChanges';
+import { machineSetupScriptCommandLines, machineSetupToolchainFileLines } from './machineSetupReviewChanges';
 import { describeMachineSetup, machineSetupItemReadRow, MACHINE_SETUP_ITEM_GROUP_TITLE } from './MachineSetupSection';
 import { ManagedSectionCount } from './ManagedSectionCount';
 
@@ -33,10 +33,11 @@ export function MachineSetupContents(
   const target = React.useMemo(() => props.scope ? { scope: props.scope, machine: null } : null, [props.scope]);
   const recipeOptions = useMachineSetupRecipeOptions(target, { presented: items.some((item) => item.kind !== 'app') });
   const offers = recipeOptions.state.status === 'ready' ? recipeOptions.state.options : null;
-  // The script's lines are shown as commands below; the item count is the rows themselves.
-  const facts = describeMachineSetup(props.setup).filter((fact) => fact.id !== 'setup-items' && fact.id !== 'setup-script');
+  const facts = describeMachineSetup(props.setup).filter((fact) =>
+    fact.id !== 'setup-items' && fact.id !== 'setup-script' && fact.id !== 'setup-toolchain');
   const commandLines = machineSetupScriptCommandLines(props.setup?.scripts);
-  const setupExtras = facts.length + (commandLines.length ? 1 : 0);
+  const toolchainLines = machineSetupToolchainFileLines(props.setup?.toolchain);
+  const setupExtras = facts.length + (commandLines.length ? 1 : 0) + toolchainLines.length;
   const total = items.length + setupExtras;
   if (total === 0 && !props.onEdit) return null;
   const setupGroups = setupExtras && !groups.some((group) => group.kind === 'setupRecipe')
@@ -52,6 +53,8 @@ export function MachineSetupContents(
           return <Item key={`${item.kind}:${index}:${read.title}`} testID={`${props.testID}.item.${index}`} {...read}
             subtitleLines={0} mode="info" showChevron={false} />;
         })}
+        {extras && toolchainLines.length ? <MachineSetupChangeGroupRow testID={`${props.testID}.files`} targetCount={0}
+          nameOf={String} group={{ kind: 'files', lines: toolchainLines, added: toolchainLines.length, removed: 0 }} /> : null}
         {extras ? facts.map((fact) => <Item key={fact.id} testID={`${props.testID}.${fact.id}`} title={fact.label}
           subtitle={fact.value} subtitleLines={0} mode="info" showChevron={false} />) : null}
         {extras && commandLines.length ? <MachineSetupChangeGroupRow testID={`${props.testID}.script`} targetCount={0}

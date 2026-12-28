@@ -230,6 +230,17 @@ describe('MachineSetupSection (D53)', () => {
     await empty.unmount();
   });
 
+  it('opens the tool configuration in a preset with only a toolchain', async () => {
+    const config = '[tools]\nnode = "22.14.0"\npython = "3.13"';
+    const screen = await renderScreen(<MachineSetupContents testID="sets" scope={null}
+      setup={{ toolchain: { adapterId: 'mise', config } }} />);
+    expect(screen.getTextContent()).not.toContain(config);
+    expect(screen.findByTestId('sets.files')).not.toBeNull();
+    await screen.pressByTestIdAsync('sets.files');
+    expect(screen.getTextContent()).toContain(`mise · ${config}`);
+    await screen.unmount();
+  });
+
   it('puts one kind of setup under the section\'s own heading, never a second heading for the same rows', async () => {
     const screen = await renderScreen(<MachineSetupContents testID="sets" setup={{ items: [], scripts: [{ body: 'touch /tmp/ok' }] }}
       scope={null} onEdit={() => {}} />);

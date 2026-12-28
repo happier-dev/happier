@@ -96,16 +96,33 @@ it('keeps managed creation incomplete until the saved preset inputs are edited',
     await screen.unmount();
 });
 
-it('names what each creation review summary count counts, never a bare number (F11)', async () => {
+it.each([true, false])('reviews preset setup before Create with tools configured (%s)', async (withTools) => {
+    const config = '[tools]\nnode = "22.14.0"\npython = "3.13"';
+    const onConfirm = vi.fn();
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     await act(async () => { showManagedCreationReview({ name: 'Host', server: { title: 'Host', spec: 'Server', mark: null },
-        preset: { name: 'Security', revision: 1 }, scope: null, confirmLabel: 'Create', onConfirm: vi.fn(), onEditSetup: vi.fn(),
+        preset: { name: 'Build tools', revision: 1 }, scope: null, confirmLabel: 'Create', onConfirm, onEditSetup: vi.fn(),
         projection: { ...EMPTY_PLUGIN_UI_PROJECTION, machineRecipesById: { [recipe.id]: recipe } },
-        setup: { items: [{ kind: 'setupRecipe', selection: { ref, inputs: {} } }] },
+        setup: {
+            items: [{ kind: 'setupRecipe', selection: { ref, inputs: { maximumUse: '2G' } } }],
+            ...(withTools ? { toolchain: { adapterId: 'mise', config } } : {}),
+        },
     }); });
+    const filesRow = 'managed-config.review.files';
     const summaryText = screen.getTextContent();
     expect(summaryText).toContain(t('machinePresets.setup.tab.recipesSetup'));
-    expect(summaryText).toContain(t('machinePresets.setup.itemCount', { count: 1 }));
+    expect(summaryText).toContain(t('machinePresets.setup.itemCount', { count: withTools ? 2 : 1 }));
+    expect(summaryText).not.toContain(config);
+    if (withTools) {
+        expect(screen.findByTestId(filesRow)).not.toBeNull();
+        await screen.pressByTestIdAsync(filesRow);
+        expect(screen.getTextContent()).toContain(`mise · ${config}`);
+    } else {
+        expect(screen.findByTestId(filesRow)).toBeNull();
+    }
+    expect(onConfirm).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('managed-config.review.confirm');
+    expect(onConfirm).toHaveBeenCalledOnce();
     await screen.unmount();
 });
 

@@ -1,4 +1,4 @@
-import { mergeMachineSetupsV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { mergeMachineSetupsV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { MachineSetupApplyInputV1, MachineSetupRemoveInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MachineSetupSourceEntryV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { MachineFirewallClosureReviewV1Schema, type MachineFirewallClosureReviewV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
@@ -39,6 +39,10 @@ export type MachineSetupReviewChangeTarget = MachineSetupApplyInputV1['targets']
 /** A setup's scripts as the review's Custom commands lines: the exact commands, as the person approves them. */
 export function machineSetupScriptCommandLines(scripts: readonly Readonly<{ body: string }>[] | undefined, machineIds: readonly string[] = []): MachineSetupChangeLine[] {
     return (scripts ?? []).filter(script => script.body.trim()).map(script => ({ machineIds, operand: `$ ${script.body.trim()}`, removes: false }));
+}
+
+export function machineSetupToolchainFileLines(toolchain: MachineSetupV1['toolchain']): MachineSetupChangeLine[] {
+    return toolchain ? [{ machineIds: [], operand: `${toolchain.adapterId} · ${toolchain.config}`, removes: false }] : [];
 }
 
 /** Count the same Plan operands that the grouped review describes. */
@@ -154,8 +158,9 @@ function visitMachineSetupTargetChanges(target: MachineSetupReviewChangeTarget,
         const merged = mergeMachineSetupsV1(openedSources.map(source => source.setup));
         if (merged.ok) {
             const { toolchain, scripts } = merged.setup;
-            if (toolchain) add('files', { machineId: target.machineId,
-                operand: `${toolchain.adapterId} · ${toolchain.config}`, removes: false });
+            for (const { machineIds: _machineIds, ...line } of machineSetupToolchainFileLines(toolchain)) {
+                add('files', { ...line, machineId: target.machineId });
+            }
             // A prepared review lists exactly the Plan's scripts; a bare Apply input lists its own source bodies.
             const lines = presentations?.scripts
                 ? presentations.scripts.map(script => 'body' in script ? `$ ${script.body.trim()}` : resolvePluginLocalizedStringV2Text(script.label))
