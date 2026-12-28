@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { StopSessionResultSchema } from '@happier-dev/protocol';
 
 	import { createRunDirs } from '../../src/testkit/runDir';
 	import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
@@ -238,14 +239,14 @@ describe('core e2e: daemon tmux spawn respawn supervision', () => {
         expect(pid2).toBeGreaterThan(0);
         expect(pid2).not.toBe(pid1);
 
-        const stopRes = await daemonControlPostJson<{ success: boolean }>({
+        const stopRes = await daemonControlPostJson<unknown>({
           port: daemonPort!,
           path: '/stop-session',
           body: { sessionId },
           controlToken,
         });
         expect(stopRes.status).toBe(200);
-        expect(stopRes.data.success).toBe(true);
+        expect(StopSessionResultSchema.parse(stopRes.data)).toEqual({ status: 'stopped' });
 
         await waitFor(async () => {
           const res = await daemonControlPostJson({ port: daemonPort!, path: '/list', body: {}, controlToken });
