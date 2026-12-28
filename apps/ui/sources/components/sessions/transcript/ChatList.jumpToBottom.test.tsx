@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -299,8 +299,9 @@ describe('ChatList cold reload', () => {
     it.each([
         { detail: 'previous row key', delayMs: 0, rotatedKey: true, pinned: false },
         { detail: 'delayed rows with the same key', delayMs: 12_000, rotatedKey: false, pinned: false },
+        { detail: 'rows that settle before the next frame', delayMs: 12_000, rotatedKey: false, pinned: false, holdFrames: true },
         { detail: 'delayed rows after a live-tail exit', delayMs: 12_000, rotatedKey: false, pinned: true },
-    ])('places the reader from the saved viewport with $detail', async ({ delayMs, rotatedKey, pinned }) => {
+    ])('places the reader from the saved viewport with $detail', async ({ delayMs, rotatedKey, pinned, holdFrames }) => {
         vi.useFakeTimers();
         try {
             const messages: Message[] = Array.from({ length: 25 }, (_, i) => ({
@@ -338,6 +339,8 @@ describe('ChatList cold reload', () => {
                 ...rect(), top: 1440 - scroller.scrollTop, bottom: 1560 - scroller.scrollTop,
             });
             if (delayMs === 0) scroller.setQuerySelectorAll('[data-testid]', [row]);
+            const heldFrames: FrameRequestCallback[] = [];
+            let frames: MockInstance<typeof requestAnimationFrame> | null = null;
             await withChatListHarnessWebScrollerDom(scroller, async () => {
                 const screen = await renderWithSessionTranscriptSource(
                     <ChatList session={session} sessionSurfaceKey={JSON.stringify(['test-server', session.id])} />, source,
@@ -368,6 +371,20 @@ describe('ChatList cold reload', () => {
                         });
                         await act(async () => { await vi.advanceTimersByTimeAsync(delayMs); });
                         expect(scroller.scrollTop).toBe(0);
+                        // A busy page can publish, measure and settle its rows without painting a frame.
+                        const measuredState = {
+                            contentLength: 3000, scrollLength: 600, startBuffered: 0, endBuffered: 8, scroll: 0,
+                            positionAtIndex: (index: number) => index * 120,
+                        };
+                        if (holdFrames) {
+                            // Legend publishes its scroll node, and its content length precedes the page's height.
+                            Object.assign(list, { getScrollableNode: () => document.querySelector('div') });
+                            chatListHarnessState.legendListState = measuredState;
+                            frames = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((callback) => {
+                                heldFrames.push(callback);
+                                return heldFrames.length;
+                            });
+                        }
                         // React publishes the page before Legend measures the new rows.
                         await act(async () => {
                             source.update({ messages, metadata: null, agentState: null, reducerState: null });
@@ -375,10 +392,8 @@ describe('ChatList cold reload', () => {
                         expect(scroller.scrollTop).toBe(0);
                         scroller.scrollHeight = 3000;
                         scroller.setQuerySelectorAll('[data-testid]', [row]);
-                        chatListHarnessState.legendListState = {
-                            contentLength: 3000, scrollLength: 600, startBuffered: 0, endBuffered: 8, scroll: 0,
-                            positionAtIndex: (index: number) => index * 120,
-                        };
+                        // The mounted rows replace the list's estimates.
+                        chatListHarnessState.legendListState = { ...measuredState, contentLength: 2990 };
                     }
                     const props = chatListHarnessState.legendListProps as LegendListProps<{ id: string }>;
                     expect(props.data.some((item) => item.id === resolveTranscriptMessageItemId(wanted))).toBe(true);
@@ -386,6 +401,13 @@ describe('ChatList cold reload', () => {
                         props.onLoad?.({ elapsedTimeInMs: 0 });
                         await vi.advanceTimersByTimeAsync(48);
                     });
+                    if (frames) {
+                        frames.mockRestore();
+                        await act(async () => {
+                            for (const callback of heldFrames.splice(0)) callback(performance.now());
+                            await vi.advanceTimersByTimeAsync(48);
+                        });
+                    }
                     if (pinned) {
                         expect(scroller.scrollTop).toBe(2400);
                     } else {

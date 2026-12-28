@@ -53,6 +53,7 @@ import {
 import type { WebTranscriptScrollMetrics } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
 import {
     getWebTranscriptDistanceFromBottom,
+    invalidateScopedWebTranscriptScrollMetrics,
 } from '@/components/sessions/transcript/webTranscriptScrollMetrics';
 import type {
     TranscriptPrependOlderLoadOptions,
@@ -276,7 +277,17 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
 
     const resolveEntryRestoreCanonicalMetrics = React.useCallback((): { contentHeight: number; layoutHeight: number } => {
         if (Platform.OS === 'web') {
-            const metrics = deps.resolveWebScrollMetrics();
+            let metrics = deps.resolveWebScrollMetrics();
+            // The list knows its rows before the next frame clears the remembered DOM reading.
+            // Read the page again when that reading predates them.
+            if (
+                metrics
+                && metrics.scrollHeight <= metrics.clientHeight
+                && deps.listContentHeightRef.current > metrics.clientHeight
+            ) {
+                invalidateScopedWebTranscriptScrollMetrics(metrics.element);
+                metrics = deps.resolveWebScrollMetrics();
+            }
             return {
                 contentHeight: metrics ? Math.max(0, Math.trunc(metrics.scrollHeight)) : 0,
                 layoutHeight: metrics ? Math.max(0, Math.trunc(metrics.clientHeight)) : 0,
@@ -287,7 +298,12 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         }
         const contentHeight = deps.listContentHeightRef.current;
         return { contentHeight, layoutHeight: deps.listLayoutHeightRef.current };
-    }, [deps.hasNativeContentMeasurementForCurrentSession, deps.resolveWebScrollMetrics]);
+    }, [
+        deps.hasNativeContentMeasurementForCurrentSession,
+        deps.listContentHeightRef,
+        deps.listLayoutHeightRef,
+        deps.resolveWebScrollMetrics,
+    ]);
 
     const applyEntryRestoreOwnerEffects = React.useCallback((
         effects: readonly EntryRestoreOwnerEffect[],
@@ -698,7 +714,10 @@ export function useTranscriptEntryHost(deps: TranscriptEntryHostDeps): Transcrip
         // viewport-sized placeholder cannot give a saved anchor a final verdict.
         const fillSettled = deps.sessionOpenLatch.initialFillStatus() === 'done'
             && (Platform.OS !== 'web' || !anchor || (items.length > 0 && (
-                contentHeight > layoutHeight || (deps.firstListPaintObserved ?? deps.firstListPaintObservedRef.current)
+                contentHeight > layoutHeight || (
+                    deps.listContentHeightRef.current <= layoutHeight
+                    && (deps.firstListPaintObserved ?? deps.firstListPaintObservedRef.current)
+                )
             )));
         const exactAnchorSourceIndex = anchor
             ? resolveTranscriptViewportAnchorIndex({ anchor, items })
