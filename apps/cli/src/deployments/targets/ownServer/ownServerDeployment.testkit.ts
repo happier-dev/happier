@@ -55,7 +55,12 @@ export async function createOwnServerDockerBoundary(directory: string, options?:
     const failuresPath = join(directory, 'docker-failures.jsonl');
     await writeFile(failuresPath, '');
     const require = createRequire(import.meta.url);
-    await writeFile(executablePath, `#!${process.execPath}\nconst tar = require(${JSON.stringify(require.resolve('tar'))});\nconst yaml = require(${JSON.stringify(require.resolve('yaml'))});\n` + String.raw`
+    await writeFile(executablePath, `#!${process.execPath}
+// A test starts this program hundreds of times, and most calls need neither package.
+const whenUsed = id => new Proxy({}, { get: (_, key) => require(id)[key] });
+const tar = whenUsed(${JSON.stringify(require.resolve('tar'))});
+const yaml = whenUsed(${JSON.stringify(require.resolve('yaml'))});
+` + String.raw`
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
