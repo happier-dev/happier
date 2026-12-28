@@ -144,9 +144,9 @@ function modelAnsweredBeforeFailure(turnText: string | undefined, line: string):
 }
 
 /**
- * Session diagnostic for agy's terminal failure chunk or a `refusal`; quoted or discussed text never
- * fails a turn. `readRecord` supplies the error agy recorded for the turn, read only for a failure.
- * A failure no known message describes fails as an unclassified provider error. Before the model
+ * Session diagnostic for agy's terminal failure chunk or a `refusal`. `readRecord` supplies the
+ * error agy recorded for the turn, read only when there is a warning or refusal. An unknown warning
+ * after prose in the same segment needs that record to distinguish it from quoted text. Before the model
  * answers, a 404 means an unknown or unentitled model; after it answered in the same turn (`turnText`,
  * typically right after a mid-turn steer) it is a transient edge error that the host continues once
  * (`turnFailureContinuation`).
@@ -160,6 +160,7 @@ export function projectAntigravityNativeFailure(input: Readonly<{
   const record = input.readRecord?.() ?? null;
   const failure = matchFailure(line, record, input.refusal === true);
   if (!failure) {
+    if (!record && modelAnsweredBeforeFailure(input.text, line!)) return null;
     const continuable = NOT_FOUND_FAILURE.test(record ? `${line!}\n${record}` : line!) && modelAnsweredBeforeFailure(input.turnText, line!);
     return { code: 'acp_turn_failed', severity: 'error' as const, message: line!, details: {
       ...(continuable ? { turnFailureContinuation: true } : {}),

@@ -63,6 +63,32 @@ it('withdraws an ACP form and steers the same turn after the provider moves on',
 }));
 
 it.each([
+  { surface: 'Session', open: openSession, quoted: true, expected: 'completed' },
+  { surface: 'Run', open: startRun, quoted: true, expected: 'completed' },
+  { surface: 'Session', open: openSession, quoted: false, expected: 'failed' },
+  { surface: 'Run', open: startRun, quoted: false, expected: 'failed' },
+])('settles an Antigravity $surface warning (quoted: $quoted) as $expected',
+  ({ open, quoted, expected }) => withQuietAntigravityEngine(async engine => {
+    // The standalone warning is the agy ACP usage-limit fixture followed by end_turn.
+    const warning = '\n\u26a0 5-hour usage limit reached. Resets in 2h.\n';
+    const conversation = await open(engine, quoted ? 'Explain what the warning means' : 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+      const explanation = 'The limit resets after two hours. The CLI shows this example:';
+      if (quoted) await engine.vendor.say(explanation);
+      await engine.vendor.say(warning);
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: expected });
+      if (quoted) {
+        expect(conversation.shown()).toContain(explanation);
+        expect(conversation.shown()).toContain(warning.trim());
+      }
+    } finally {
+      await conversation.dispose();
+    }
+  }));
+
+it.each([
   { surface: 'Session', open: openSession },
   { surface: 'Run', open: startRun },
 ])('keeps the Antigravity quota reset in a refused $surface turn', ({ open }) => withQuietAntigravityEngine(async engine => {

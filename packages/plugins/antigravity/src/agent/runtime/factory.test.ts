@@ -394,14 +394,14 @@ const RECORDED_NOT_FOUND_ERROR = 'Agent execution terminated due to error.\u0012
 const TERMINATED_CHUNK = '\n⚠ Agent execution terminated due to error.\n';
 
 it('marks an upstream 404 after the model answered as continuable, and only that', async () => {
-  const project = async (steps: ReadonlyArray<readonly [number, string]>, turnText: string) => withConversationStore(steps, async (geminiHome) => {
+  const project = async (steps: ReadonlyArray<readonly [number, string]>, turnText: string, segment = TERMINATED_CHUNK) => withConversationStore(steps, async (geminiHome) => {
     const [{ options }] = await openAll({}, { GEMINI_HOME: geminiHome }) as [Opened];
-    return options.definition?.sessionUpdates?.projectOutputDiagnostic?.(TERMINATED_CHUNK, { providerSessionId: 'native-session', turnText }) as
+    return options.definition?.sessionUpdates?.projectOutputDiagnostic?.(segment, { providerSessionId: 'native-session', turnText }) as
       { details?: Record<string, unknown> } | null | undefined;
   });
   // After a mid-turn steer; agy may append a bookkeeping step after the error (observed: type 101).
   const afterSteer = await project([[14, 'user input'], [15, 'partial answer'], [14, 'steer'], [ERROR_STEP, RECORDED_NOT_FOUND_ERROR], [101, 'trailing']],
-    `Here is the first part.${TERMINATED_CHUNK}`);
+    `Here is the first part.${TERMINATED_CHUNK}`, `Here is the first part.${TERMINATED_CHUNK}`);
   expect(afterSteer?.details).toMatchObject({ turnFailureContinuation: true, failureCause: { failureReason: 'unclassified_provider_error' } });
   // Before the model answered: an unknown or unentitled model, never continued.
   expect((await project([[14, 'user input'], [ERROR_STEP, RECORDED_NOT_FOUND_ERROR]], TERMINATED_CHUNK))?.details)
