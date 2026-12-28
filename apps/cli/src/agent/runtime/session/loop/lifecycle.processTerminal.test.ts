@@ -169,6 +169,56 @@ it('reports a rejected native interrupt and lets a retry settle the same active 
 });
 
 describe('host process-terminal metadata publication', () => {
+  it('shows streamed and commit-only answers in Logs only without repeating the streamed answer', async () => {
+    const base = createLifecycleParams();
+    const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
+    let sequence = 0;
+    const emit = (event: Readonly<Record<string, unknown>>) => {
+      const listener = vi.mocked(base.runtime.subscribeRuntimeEvents!).mock.calls[0]?.[0];
+      if (!listener) throw new Error('Runtime event subscription was unavailable');
+      listener(AgentSessionRuntimeEventV1Schema.parse({ sessionId: base.session.sessionId, emittedAtMs: 1,
+        sequence: ++sequence, ...(event.kind === 'turn-start' ? { startedBy: 'provider' } : {}), ...event }));
+    };
+    const terminalAnswers = () => base.messageBuffer.getMessages().filter(message => message.type === 'assistant')
+      .map(message => message.content);
+    const ttyDescriptors = [process.stdin, process.stdout].map(stream => Object.getOwnPropertyDescriptor(stream, 'isTTY'));
+    for (const stream of [process.stdin, process.stdout]) {
+      Object.defineProperty(stream, 'isTTY', { configurable: true, value: true });
+    }
+    const renderFn = vi.fn(() => ({ unmount: () => undefined, waitUntilExit: async () => undefined, cleanup: () => undefined, clear: () => undefined }));
+    try {
+      await runSessionLoopLifecycle({ ...base,
+        config: { ...base.config, shouldRenderTerminalDisplay: () => true },
+        opts: { ...base.opts, startedBy: 'terminal' },
+        deps: { ...base.deps, remoteOnlyTerminalDisplayComponent: () => null,
+          renderFn,
+          runPermissionModePromptLoopFn: async () => {
+            expect(renderFn).toHaveBeenCalledOnce();
+            emit({ kind: 'turn-start', turnId: 'first' });
+            emit({ kind: 'message-delta', turnId: 'first', channel: 'reasoning', text: 'Internal reasoning.' });
+            emit({ kind: 'message-delta', turnId: 'first', channel: 'assistant', text: 'First' });
+            emit({ kind: 'message-delta', turnId: 'first', channel: 'assistant', text: ' ' });
+            emit({ kind: 'message-delta', turnId: 'first', channel: 'assistant', text: 'answer.' });
+            expect(terminalAnswers()).toEqual(['First answer.']);
+            emit({ kind: 'transcript-message-committed', turnId: 'first', role: 'assistant', messageId: 'first-answer', text: 'First answer.' });
+            emit({ kind: 'turn-complete', turnId: 'first' });
+            emit({ kind: 'turn-start', turnId: 'second' });
+            emit({ kind: 'transcript-message-committed', turnId: 'second', role: 'assistant', messageId: 'second-answer', text: 'Second answer.' });
+            emit({ kind: 'turn-complete', turnId: 'second' });
+          },
+        },
+      });
+      expect(terminalAnswers()).toEqual(['First answer.', 'Second answer.']);
+    } finally {
+      restoreHttp();
+      for (const [index, stream] of [process.stdin, process.stdout].entries()) {
+        const descriptor = ttyDescriptors[index];
+        if (descriptor) Object.defineProperty(stream, 'isTTY', descriptor);
+        else Reflect.deleteProperty(stream, 'isTTY');
+      }
+    }
+  });
+
   it.each<{ event: RunnerTerminationEvent; stopped: boolean; runtimeEndCause?: 'processExited' | 'providerEnded' | 'connectionLost'; terminalExitCode?: number }>([
     { event: { kind: 'killSession' }, stopped: true },
     { event: { kind: 'exit', code: 0 }, stopped: true },

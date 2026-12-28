@@ -457,6 +457,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       ? 'remote' : terminalRemoteModeLoop?.startingMode,
   });
   let resolvedStartingMode = readStartingMode();
+  let terminalAnswerStream: Readonly<{ turnId: string; messageId: string | null }> | undefined;
   const terminalTurnStateMachine = createTerminalTurnStateMachine();
   /** Each unfinished transcript write with the number of the event it belongs to; an ending turn's own write has 0. */
   const pendingRuntimeTranscriptProjections = new Map<Promise<void>, number>();
@@ -1047,9 +1048,30 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     } else if (projectionTurnId
       && isForegroundTurnRuntimeTranscriptEvent(message)
       && ((message.kind === 'message-delta' && message.channel === 'assistant')
-        || (message.kind === 'transcript-message-committed' && message.role === 'assistant'))
-      && message.text.trim().length > 0) {
-      readTurnTranscriptState(projectionTurnId).assistantTextMessageIds.add(message.messageId ?? null);
+        || (message.kind === 'transcript-message-committed' && message.role === 'assistant'))) {
+      const observed = readTurnTranscriptState(projectionTurnId).assistantTextMessageIds;
+      const messageId = message.messageId ?? null;
+      const hasText = message.text.trim().length > 0;
+      if (terminalDisplayRequested && resolvedStartingMode.kind === 'remote-only') {
+        const stream = terminalAnswerStream?.turnId === projectionTurnId ? terminalAnswerStream : undefined;
+        if (message.kind === 'message-delta') {
+          if (stream?.messageId === messageId && message.text.length > 0) {
+            params.messageBuffer.updateLastMessage(message.text, 'assistant');
+          } else if (hasText) {
+            params.messageBuffer.removeLastMessage('system');
+            params.messageBuffer.addMessage(message.text, 'assistant');
+            terminalAnswerStream = { turnId: projectionTurnId, messageId };
+          }
+        } else if (stream && (stream.messageId === messageId || stream.messageId === null)) {
+          // A native commit can give the preceding unnamed stream its identity.
+          terminalAnswerStream = undefined;
+        } else if (hasText && !observed.has(messageId)) {
+          params.messageBuffer.removeLastMessage('system');
+          params.messageBuffer.addMessage(message.text, 'assistant');
+          terminalAnswerStream = undefined;
+        }
+      }
+      if (hasText) observed.add(messageId);
     }
     if (params.config.publishHostRuntimeEvent) {
       try {
