@@ -594,6 +594,106 @@ describe('hosted-web UI client bootstrap', () => {
         expect(preventControlDefault).not.toHaveBeenCalled();
     });
 
+    it('lets guest handlers read and cancel authored fragments before navigating within srcdoc', () => {
+        const documentUrl = 'about:srcdoc';
+        const harness = createRealm('', documentUrl);
+        const captureListeners = new Set<(event: unknown) => void>();
+        const windowListeners = new Set<(event: unknown) => void>();
+        const navigate = vi.fn();
+        Object.defineProperties(harness.realm, {
+            location: { value: { href: documentUrl + '#start', assign: navigate } },
+            document: { value: {
+                addEventListener: (_type: 'click', listener: (event: unknown) => void) => captureListeners.add(listener),
+                removeEventListener: (_type: 'click', listener: (event: unknown) => void) => captureListeners.delete(listener),
+            } },
+            addEventListener: { value: (type: string, listener: (event: unknown) => void) => { if (type === 'click') windowListeners.add(listener); } },
+            removeEventListener: { value: (type: string, listener: (event: unknown) => void) => { if (type === 'click') windowListeners.delete(listener); } },
+            __HAPPIER_UI_FRAME_BOOTSTRAP_V1__: { value: { identity, frameOrigin: 'null', hostOrigin: 'https://host.test' } },
+            __HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__: { value: true },
+        });
+        const { guestPort } = installDocumentChannel(harness.realm);
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
+        const activate = (attribute: string, href: string, guestHandler?: (anchor: { getAttribute(): string }, cancel: () => void) => void) => {
+            let rawHref = attribute;
+            const anchor = {
+                get href() { return rawHref === attribute ? href : rawHref; },
+                set href(value: string) { rawHref = value; },
+                getAttribute: () => rawHref,
+            };
+            const event = {
+                isTrusted: true, button: 0, defaultPrevented: false,
+                preventDefault() { this.defaultPrevented = true; },
+                target: { closest: () => anchor },
+            };
+            for (const listener of captureListeners) listener(event);
+            guestHandler?.(anchor, () => event.preventDefault());
+            for (const listener of windowListeners) listener(event);
+            return { prevented: event.defaultPrevented, attribute: anchor.getAttribute() };
+        };
+
+        const cancelled = activate('#/route', 'https://host.test/wrapper#/route', (anchor, cancel) => {
+            expect.soft(anchor.getAttribute()).toBe('#/route');
+            cancel();
+        });
+        expect.soft(cancelled).toEqual({ prevented: true, attribute: '#/route' });
+        expect.soft(navigate).not.toHaveBeenCalled();
+
+        const scroll = vi.fn();
+        const targets = new Map([['#section', { scrollIntoView: scroll }]]);
+        const followed = activate('#section', 'https://host.test/wrapper#section', anchor => {
+            targets.get(anchor.getAttribute())?.scrollIntoView();
+        });
+        expect.soft(scroll).toHaveBeenCalledOnce();
+        expect.soft(followed).toEqual({ prevented: true, attribute: '#section' });
+        expect.soft(navigate).toHaveBeenCalledExactlyOnceWith(documentUrl + '#section');
+        expect.soft(activate(documentUrl + '#legacy', documentUrl + '#legacy').prevented).toBe(false);
+        expect.soft(navigate).toHaveBeenCalledTimes(1);
+        expect(guestPort.postMessage).not.toHaveBeenCalled();
+
+        expect(activate('index.html#next', 'https://host.test/index.html#next').prevented).toBe(true);
+        expect(guestPort.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            kind: 'openExternal', payload: { url: 'https://host.test/index.html#next' },
+        }));
+    });
+
+    it('leaves trusted native anchors to the WebView navigation delegate', () => {
+        const documentUrl = 'https://plugin.test/widget.html';
+        const harness = createRealm('', documentUrl);
+        const clickListeners = new Set<(event: unknown) => void>();
+        const location = new URL(documentUrl + '#start');
+        const postMessage = vi.fn();
+        Object.defineProperties(harness.realm, {
+            location: { value: location },
+            document: { value: {
+                addEventListener: (_type: 'click', listener: (event: unknown) => void) => clickListeners.add(listener),
+                removeEventListener: (_type: 'click', listener: (event: unknown) => void) => clickListeners.delete(listener),
+            } },
+            ReactNativeWebView: { value: { postMessage } },
+            __HAPPIER_UI_FRAME_BOOTSTRAP_V1__: { value: {
+                identity, frameOrigin: 'https://plugin.test', hostOrigin: 'https://host.test',
+            } },
+            __HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__: { value: true },
+        });
+        expect(installHostedWebPluginUiHostApiClientBootstrap(harness.realm)).toBe(true);
+        expect(clickListeners.size).toBe(1);
+        postMessage.mockClear();
+
+        for (const [attribute, href] of [
+            ['#/route', documentUrl + '#/route'],
+            [documentUrl + '#legacy', documentUrl + '#legacy'],
+            ['index.html#next', 'https://plugin.test/index.html#next'],
+        ]) {
+            const preventDefault = vi.fn();
+            for (const listener of clickListeners) listener({
+                isTrusted: true, button: 0, preventDefault,
+                target: { closest: () => ({ getAttribute: () => attribute, href }) },
+            });
+            expect(preventDefault).not.toHaveBeenCalled();
+        }
+        expect(location.hash).toBe('#start');
+        expect(postMessage).not.toHaveBeenCalled();
+    });
+
     it('offers the document port through an opaque parent without trusting a WindowProxy reply', async () => {
         const harness = createRealm('', 'about:srcdoc');
         Object.defineProperty(harness.realm, '__HAPPIER_UI_FRAME_BOOTSTRAP_V1__', {

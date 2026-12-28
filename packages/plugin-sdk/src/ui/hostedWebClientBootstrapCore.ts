@@ -39,7 +39,7 @@ type HostedWebMessageChannel = Readonly<{
 type HostedWebThemeStyleElement = HTMLStyleElement;
 
 export interface HostedWebPluginUiClientRealm {
-    readonly location?: Readonly<{ href?: string }>;
+    readonly location?: Readonly<{ href?: string; assign?(url: string): void }>;
     /** `null` as text in a sandboxed document, whatever address it was loaded from. */
     readonly origin?: string;
     readonly parent?: Readonly<{
@@ -64,8 +64,8 @@ export interface HostedWebPluginUiClientRealm {
         observe(target: unknown): void;
         disconnect(): void;
     }>;
-    addEventListener(type: 'message', listener: (event: unknown) => void): void;
-    removeEventListener(type: 'message', listener: (event: unknown) => void): void;
+    addEventListener(type: 'message' | 'click', listener: (event: unknown) => void): void;
+    removeEventListener(type: 'message' | 'click', listener: (event: unknown) => void): void;
 }
 
 export type AwaitHostedWebPluginUiHostApiClientBootstrapOptions = Readonly<{
@@ -1044,7 +1044,8 @@ function createHostedWebBootstrapController(
     realm.addEventListener('message', handleMessage);
     if (Reflect.get(realm, '__HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__') === true
         && realm.document) {
-        const handleClick = (rawEvent: unknown): void => {
+        const web = typeof nativePostMessage !== 'function';
+        const handleClick = (rawEvent: unknown, capture: boolean): void => {
             if (!rawEvent || typeof rawEvent !== 'object' || state === 'disconnected') return;
             if (Reflect.get(rawEvent, 'defaultPrevented') === true
                 || Reflect.get(rawEvent, 'button') !== 0
@@ -1056,18 +1057,37 @@ function createHostedWebBootstrapController(
             const closest = target && typeof target === 'object' ? Reflect.get(target, 'closest') : null;
             const anchor = typeof closest === 'function' ? Reflect.apply(closest, target, ['a[href]']) : null;
             if (!anchor || typeof anchor !== 'object') return;
+            const trusted = Reflect.get(rawEvent, 'isTrusted') === true;
+            const location = realm.location;
+            const documentUrl = trusted && web ? location?.href?.split('#', 1)[0] : undefined;
+            const preventDefault = Reflect.get(rawEvent, 'preventDefault');
+            if (documentUrl && typeof location?.assign === 'function') {
+                const getAttribute = Reflect.get(anchor, 'getAttribute');
+                const rawHref = typeof getAttribute === 'function' ? Reflect.apply(getAttribute, anchor, ['href']) : null;
+                const fragment = typeof rawHref === 'string' ? rawHref.trim() : '';
+                if (fragment.startsWith('#')) {
+                    // A bare fragment in srcdoc resolves against the wrapper.
+                    // Give guest handlers the original href before navigating.
+                    if (!capture && typeof preventDefault === 'function') {
+                        Reflect.apply(preventDefault, rawEvent, []);
+                        location.assign(documentUrl + fragment);
+                    }
+                    return;
+                }
+            }
+            if (!capture) return;
             const href = Reflect.get(anchor, 'href');
             let parsed: URL | null = null;
             if (typeof href === 'string') {
                 try { parsed = new URL(href); } catch { /* Malformed anchors stay inside this document. */ }
             }
+            const fragmentIndex = parsed?.href.indexOf('#') ?? -1;
+            if (documentUrl && parsed && fragmentIndex >= 0 && parsed.href.slice(0, fragmentIndex) === documentUrl) return;
             const externalUrl = parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? parsed.href : null;
-            const trusted = Reflect.get(rawEvent, 'isTrusted') === true;
             // Native messages have no activation receipt. Preserve the existing
             // WebView gesture-validated navigation handoff instead of sending
             // a bridge request that the host must deny.
-            if (trusted && externalUrl !== null && typeof nativePostMessage === 'function') return;
-            const preventDefault = Reflect.get(rawEvent, 'preventDefault');
+            if (trusted && externalUrl !== null && !web) return;
             if (typeof preventDefault === 'function') Reflect.apply(preventDefault, rawEvent, []);
             // Synthetic anchor activation must not replace the live document.
             // Only a genuine browser activation may request an external open.
@@ -1081,8 +1101,14 @@ function createHostedWebBootstrapController(
                 payload: { url: externalUrl },
             });
         };
-        realm.document.addEventListener('click', handleClick, true);
-        removeExternalLinkCarrier = () => realm.document?.removeEventListener('click', handleClick, true);
+        const captureClick = (event: unknown) => handleClick(event, true);
+        const bubbleClick = (event: unknown) => handleClick(event, false);
+        realm.document.addEventListener('click', captureClick, true);
+        if (web) realm.addEventListener('click', bubbleClick);
+        removeExternalLinkCarrier = () => {
+            realm.document?.removeEventListener('click', captureClick, true);
+            if (web) realm.removeEventListener('click', bubbleClick);
+        };
     }
     state = 'readySent';
     sequence += 1;
