@@ -3,13 +3,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { act, isValidElement, Profiler, useMemo, type ReactNode } from 'react';
+import { act, cloneElement, isValidElement, Profiler, useMemo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '../../../../../../apps/cli/src/testkit/async/deferred.js';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protocol';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
-import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, encodeAnalyticsViewArtifact, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
+import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, encodeAnalyticsViewArtifact, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import {
   computeSha256HexDigest,
   PluginError,
@@ -32,10 +32,12 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import * as transport from '@happier-dev/plugin-sdk/protocol';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { defineUiSurface } from '@happier-dev/plugin-ui';
+import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { usePluginUiSurfaceBridge } from '@happier-dev/plugin-ui/advanced';
 import { HappierPageChromeProvider } from '@happier-dev/plugin-ui/presentation';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '@happier-dev/plugin-ui/hostApi';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { completePresentationPluginUiDataClient } from '../../../../../../apps/ui/sources/dev/testkit/pluginUiDataClient';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import {
   ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1,
@@ -1681,18 +1683,44 @@ describe('saved queries in the Databases catalogue', () => {
       previous: { ownerAccountId: first.ownerAccountId, rowId: first.rowId, revision: first.revision } });
     const opened: { subPath?: string }[] = [];
     const teamPages: Array<string | undefined> = [];
-    let teamPage: 'mixed' | 'waiting' | 'recovered' | 'empty' = 'mixed';
+    let teamPage: 'mixed' | 'waiting' | 'recovered' | 'empty' = 'waiting';
+    let teamConnectionReads = 0;
+    let active = true;
+    const recovery = createDeferred();
+    const collections = new Set<{ collectionId: string; notify: () => void }>();
+    let queryWatchCount = 0;
+    const dataClient: PluginUiDataClient = {
+      ...completePresentationPluginUiDataClient({
+        collection() { throw new Error('Unexpected collection client'); },
+        async openCollectionQuery() { throw new Error('Unexpected collection query'); },
+      }),
+      async watchAccountData(selection, notify, options) {
+        if (selection.kind !== 'collection' || options?.signal?.aborted) return { dispose() {} };
+        const observer = { collectionId: selection.collectionId, notify };
+        const dispose = () => { collections.delete(observer); };
+        collections.add(observer);
+        if (observer.collectionId === SAVED_DATABASE_QUERY_COLLECTION_ID_V1) queryWatchCount++;
+        options?.signal?.addEventListener('abort', dispose, { once: true });
+        return { dispose };
+      },
+    };
     const teamQuery = (queryId: string, label: string) => SavedDatabaseQueryReadResultV1Schema.parse({
       ownerAccountId: teamConnection.ownerAccountId, rowId: `${queryId}:1`, revision: 1,
       queryId, label, connectionRef: teamConnection, visibility: 'shared', status: 'verified', access: 'view',
       parameters: [], contentDigest: 'a'.repeat(64),
     });
     const connectionLookups: unknown[] = [];
+    const surfaceContext = createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+      pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } });
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'saved-query-catalogue', mountNonce: 'saved-query-catalogue' },
-      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
-      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
-        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => {
+        const entry = renderPage({ ...context, activity: { active } });
+        if (!isValidElement<{ dataClient?: PluginUiDataClient }>(entry)) throw new Error('Expected the mounted surface provider');
+        return cloneElement(entry, { dataClient });
+      },
+      surfaceContext,
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {
         executeAction: async (request): Promise<JsonValue> => {
@@ -1722,6 +1750,7 @@ describe('saved queries in the Databases catalogue', () => {
           }
           if (action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1) &&
               (request.input as { scope?: { teamId?: string } }).scope?.teamId === catalogueTeam.id) {
+            teamConnectionReads++;
             return projectNativeJsonValueForTransport({
               targets: [{ ...connectionDescriptor(), label: 'Team billing', target: { kind: 'connection', ...teamConnection } }],
               completeness: { complete: true },
@@ -1735,7 +1764,9 @@ describe('saved queries in the Databases catalogue', () => {
             switch (teamPage) {
               case 'mixed': return { queries: [teamQuery('readable-query', 'Readable sibling')], nextCursor: 'finance-next', unavailable: true };
               case 'waiting': return { queries: [], unavailable: true };
-              case 'recovered': return { queries: [teamQuery('recovered-query', 'Recovered query')] };
+              case 'recovered':
+                await recovery.promise;
+                return { queries: [teamQuery('readable-query', 'Readable sibling'), teamQuery('recovered-query', 'Recovered query')] };
               case 'empty': return { queries: [] };
             }
           }
@@ -1748,6 +1779,7 @@ describe('saved queries in the Databases catalogue', () => {
     cleanups.push(() => page.dispose());
     await settle();
     expect(await page.getByText('Saved queries')).toBeTruthy();
+    expect(collections.size).toBe(0);
     // The pinned query can open even when its connection is on a different Connections page.
     const row = Array.from(document.querySelectorAll<HTMLElement>('[role="button"], button'))
       .filter(button => button.textContent?.startsWith('MRR by month'));
@@ -1768,12 +1800,19 @@ describe('saved queries in the Databases catalogue', () => {
     await act(async () => page.press(finance));
     await settle();
     expect(teamPages).toEqual([undefined]);
+    expect(await page.queryByText('Nothing shared with this Team yet')).toBeUndefined();
+    expect(await page.queryByText('Readable sibling')).toBeUndefined();
+
+    teamPage = 'mixed';
+    await act(async () => page.press(await page.getByRole('button', { name: 'Try again' })));
+    await settle();
+    expect(teamPages).toEqual([undefined, undefined]);
     expect(await page.queryByText('Team revenue')).toBeUndefined();
     expect(await page.getByText('Readable sibling')).toBeTruthy();
     expect.soft(await page.queryByRole('button', { name: 'Try again' })).toBeTruthy();
     await page.press(await page.getByRole('button', { name: 'More saved queries' }));
     await settle();
-    expect(teamPages).toEqual([undefined, 'finance-next']);
+    expect(teamPages).toEqual([undefined, undefined, 'finance-next']);
     expect(await page.getByText('Team revenue')).toBeTruthy();
     expect(await page.getByText('Readable sibling')).toBeTruthy();
     expect.soft(await page.queryByRole('button', { name: 'Try again' })).toBeTruthy();
@@ -1787,30 +1826,43 @@ describe('saved queries in the Databases catalogue', () => {
     expect(sharedTarget).toMatchObject({ target: { kind: 'connection', ...teamConnection },
       savedQuery: { ownerAccountId: teamConnection.ownerAccountId, revision: 1 } });
 
-    teamPage = 'waiting';
-    await act(async () => page.press(await page.getByRole('button', { name: 'Try again' })));
-    await settle();
-    expect(await page.queryByText('Nothing shared with this Team yet')).toBeUndefined();
-    expect(await page.queryByText('Readable sibling')).toBeUndefined();
-
     teamPage = 'recovered';
-    await act(async () => page.press(await page.getByRole('button', { name: 'Try again' })));
-    await settle();
+    const connectionReadsBeforePush = teamConnectionReads;
+    const queryObservers = [...collections].filter(observer => observer.collectionId === SAVED_DATABASE_QUERY_COLLECTION_ID_V1);
+    expect.soft(queryWatchCount).toBe(1);
+    expect.soft(queryObservers).toHaveLength(1);
+    await act(async () => { for (const { notify } of queryObservers) notify(); });
+    expect.soft(teamPages).toEqual([undefined, undefined, 'finance-next', undefined]);
+    expect(await page.getByText('Readable sibling')).toBeTruthy();
+    expect(await page.getByText('Team revenue')).toBeTruthy();
+    expect(await page.queryByText('Recovered query')).toBeUndefined();
+
+    await act(async () => recovery.resolve());
     expect(await page.getByText('Recovered query')).toBeTruthy();
+    expect(await page.queryByText('Team revenue')).toBeUndefined();
     expect(await page.queryByRole('button', { name: 'Try again' })).toBeUndefined();
-    expect(teamPages).toEqual([undefined, 'finance-next', undefined, undefined]);
+    expect(teamPages).toEqual([undefined, undefined, 'finance-next', undefined]);
+    expect(teamConnectionReads).toBe(connectionReadsBeforePush);
+    expect(queryWatchCount).toBe(1);
     expect(connectionLookups).toEqual([{ kind: 'connection', ...connectionRef }]);
 
+    active = false;
+    await act(async () => page.updateSurface(surfaceContext));
+    expect(collections.size).toBe(0);
+    expect(teamPages).toEqual([undefined, undefined, 'finance-next', undefined]);
+
     teamPage = 'empty';
-    await act(async () => document.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click());
-    await act(async () => page.press(await page.getByRole('menuitemradio', { name: 'Yours' })));
-    await settle();
-    await act(async () => document.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click());
-    await act(async () => page.press(await page.getByRole('menuitemradio', { name: 'Finance' })));
+    active = true;
+    await act(async () => page.updateSurface(surfaceContext));
     await settle();
     expect(await page.getByText('Nothing shared with this Team yet')).toBeTruthy();
     expect(await page.queryByRole('button', { name: 'Try again' })).toBeUndefined();
-    expect(teamPages).toEqual([undefined, 'finance-next', undefined, undefined, undefined]);
+    expect(teamPages).toEqual([undefined, undefined, 'finance-next', undefined, undefined]);
+    expect(queryWatchCount).toBe(2);
+
+    await act(async () => document.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click());
+    await act(async () => page.press(await page.getByRole('menuitemradio', { name: 'Yours' })));
+    expect(collections.size).toBe(0);
   });
 
   it('does not read catalogue targets, teams, or saved queries while the surface is hidden, then loads once on reveal', async () => {

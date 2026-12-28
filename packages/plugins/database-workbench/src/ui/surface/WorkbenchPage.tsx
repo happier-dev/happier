@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { DATABASE_CONNECTION_COLLECTION_ID_V1, DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseWorkbenchChartEditLaunchV1Schema } from '@happier-dev/database-protocol/v1';
+import { DATABASE_CONNECTION_COLLECTION_ID_V1, DATABASE_WORKBENCH_CHART_EDITOR_V1, DatabaseWorkbenchChartEditLaunchV1Schema, SAVED_DATABASE_QUERY_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { DatabaseDescriptorV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
@@ -208,11 +208,26 @@ function WorkbenchPage(context: RenderContext) {
     : <MountedWorkbenchPage context={context} launch={launch ?? null} place={place} root={root} />;
 }
 
+function useTeamCatalogueRefresh(teamId: string | undefined, collectionId: string, refresh: () => void) {
+  const { active } = usePluginSurfaceActivity();
+  const dataClient = usePluginUiDataClientOrNull();
+  React.useEffect(() => {
+    if (!active || teamId === undefined || !dataClient) return;
+    const controller = new AbortController();
+    // The mounted Account client registers synchronously and releases on abort.
+    // Its only setup refusal is a retired Account or surface.
+    void dataClient.watchAccountData({ kind: 'collection', collectionId },
+      refresh, { signal: controller.signal }).catch(() => undefined);
+    // Catch up on changes that arrived while the surface was hidden.
+    refresh();
+    return () => controller.abort();
+  }, [active, collectionId, dataClient, refresh, teamId]);
+}
+
 function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostApi'> & Pick<RenderContext['surface'], 'accountScope'>) {
   const t = usePluginTranslation();
   const { active } = usePluginSurfaceActivity();
   const client = React.useMemo(() => createHostTargetCatalogueClient(hostApi), [hostApi]);
-  const dataClient = usePluginUiDataClientOrNull();
   const teams = useSavedQueryTeams(active);
   const [teamId, setTeamId] = React.useState<string>();
   const { resource, readPage } = React.useMemo(() => {
@@ -229,17 +244,7 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
       resource.invalidate();
     } };
   }, [client, teamId]);
-  React.useEffect(() => {
-    if (!active || teamId === undefined || !dataClient) return;
-    const controller = new AbortController();
-    // The mounted Account client registers synchronously and releases on abort.
-    // Its only setup refusal is a retired Account or surface.
-    void dataClient.watchAccountData({ kind: 'collection', collectionId: DATABASE_CONNECTION_COLLECTION_ID_V1 },
-      () => { void resource.refresh(); }, { signal: controller.signal }).catch(() => undefined);
-    // Acquire the current page on activation, including grants changed while hidden.
-    void resource.refresh();
-    return () => controller.abort();
-  }, [active, dataClient, resource, teamId]);
+  useTeamCatalogueRefresh(teamId, DATABASE_CONNECTION_COLLECTION_ID_V1, resource.refresh);
   const { data: page, error: readError } = useResource(resource);
   const nextCursor = page?.nextCursor;
   const discoveryUnavailable = page?.completeness.complete === false && page.completeness.reason === 'transport_unproven';
@@ -307,6 +312,7 @@ function SavedQueryCatalogue({ hostApi, client, connections, teamId }: Readonly<
 }>) {
   const t = usePluginTranslation();
   const list = useSavedQueryList(teamId);
+  useTeamCatalogueRefresh(teamId, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, list.retry);
   const [failedOpen, setFailedOpen] = React.useState<{ query: SavedQuery; error: unknown }>();
   const connectionFor = (query: SavedQuery) => connections?.find(descriptor => descriptor.target.kind === 'connection'
     && descriptor.target.ownerAccountId === query.connectionRef.ownerAccountId
