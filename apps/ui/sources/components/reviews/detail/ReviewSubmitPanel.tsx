@@ -28,7 +28,8 @@ export function ReviewSubmitPanel(
     roundOrdinal: number;
     /** What goes with the verdict ("Your 2 decisions and 1 comment go with it"), from the findings owner. */
     caption?: string | null;
-    initialVerdict?: ReviewVerdictKindV1;
+    initialVerdict?: Readonly<{ verdict: ReviewVerdictKindV1; body?: string }>;
+    blockedReason?: string;
     onSubmit: (
       input: Readonly<{
         verdict: ReviewVerdictKindV1;
@@ -39,9 +40,9 @@ export function ReviewSubmitPanel(
   }>,
 ): React.ReactElement {
   const [verdict, setVerdict] = React.useState<ReviewVerdictKindV1>(
-    props.initialVerdict ?? 'approve',
+    props.initialVerdict?.verdict ?? 'approve',
   );
-  const [body, setBody] = React.useState('');
+  const [body, setBody] = React.useState(props.initialVerdict?.body ?? '');
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<string | null>(null);
   const tabs = React.useMemo(
@@ -64,18 +65,18 @@ export function ReviewSubmitPanel(
     ],
     [],
   );
-  const { onSubmit } = props;
+  const { onSubmit, initialVerdict, blockedReason } = props;
   const submit = React.useCallback(async () => {
+    if (blockedReason) return;
     setBusy(true);
     setFailure(null);
     const trimmed = body.trim();
-    const result = await onSubmit({
-      verdict,
-      body: trimmed.length > 0 ? trimmed : undefined,
-    });
+    const bodyChanged = trimmed !== (initialVerdict?.body?.trim() ?? '');
+    const carryBody = trimmed !== '' && initialVerdict?.verdict !== verdict;
+    const result = await onSubmit({ verdict, body: bodyChanged || carryBody ? trimmed : undefined });
     setBusy(false);
     if (!result.ok) setFailure(result.message);
-  }, [body, onSubmit, verdict]);
+  }, [blockedReason, body, initialVerdict, onSubmit, verdict]);
   return (
     <ItemGroup
       testID="review-submit"
@@ -105,7 +106,7 @@ export function ReviewSubmitPanel(
           growWithText
           placeholder={t('reviewWalkthrough.detail.summaryPlaceholder')}
           accessibilityLabel={t('reviewWalkthrough.detail.summaryPlaceholder')}
-          error={failure}
+          error={blockedReason ?? failure}
         />
         <View style={styles.foot}>
           {props.caption ? (
@@ -129,7 +130,7 @@ export function ReviewSubmitPanel(
             size="small"
             title={t('reviewWalkthrough.detail.submitReview')}
             loading={busy}
-            disabled={busy}
+            disabled={busy || Boolean(blockedReason)}
             onPress={() => {
               void submit();
             }}

@@ -48,7 +48,7 @@ it('requests the selected Team and submits the authenticated person’s verdict 
             ok: true, result: { verdicts: [{ accountId: 'alice', roundOrdinal: 2, verdict: 'request_changes' }] },
         });
         expect(homes.requestsFor(requestPath).map(request => request.input)).toEqual([{ roundOrdinal: 2, reviewers }]);
-        expect(homes.requestsFor(verdictPath).map(request => request.input)).toEqual([{ roundOrdinal: 2, verdict: 'request_changes' }]);
+        expect(homes.requestsFor(verdictPath).map(request => request.input)).toEqual([{ roundOrdinal: 2, verdict: 'request_changes', expectedRevision: 0 }]);
     } finally {
         await hook.unmount();
     }

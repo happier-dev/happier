@@ -38,6 +38,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useReviewDetail } from '../useReviewDetail';
 import { openedReviewDetailContent } from '@/sync/engine/reviews/detail';
+import { getReviewDetailSnapshot, reviewDetailKey } from '@/sync/store/domains/reviews/detail';
 import { closeReviewRound } from '@/sync/ops/reviews/closeReviewRound';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import type { OpenedArtifactViewContent } from '@/sync/engine/artifacts/syncArtifacts';
@@ -105,7 +106,7 @@ import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEnti
 import { useDeviceType } from '@/utils/platform/responsive';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useWorkflowRun } from '@/sync/store/hooks';
 import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflowRun';
@@ -595,10 +596,18 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const embedded = props.presentation === 'embedded';
   const [openFinding, setOpenFinding] = React.useState<string | null>(props.focusThreadId ?? null);
   const [changesView, setChangesView] = React.useState<'files' | 'walkthrough'>('files');
-  const [submitOpen, setSubmitOpen] = React.useState(false);
+  const [openedSubmit, setOpenedSubmit] = React.useState<Readonly<{ scope: ServerAccountScope; human: ReviewHumanActionStateV1 }> | null>(null);
+  const submitDraft = openedSubmit?.human.reviewId === artifact.id && areServerAccountScopesEqual(openedSubmit.scope, scope)
+    ? openedSubmit : null;
+  const openSubmit = () => {
+    if (scope && human && !submitDraft) setOpenedSubmit({ scope, human });
+  };
   const [peopleOpen, setPeopleOpen] = React.useState(false);
   const selectionKey = JSON.stringify([scope?.serverId, scope?.accountId, artifact.id, selectedRound]);
   const canEdit = readArtifactAccessCapabilities(artifact).canEdit;
+  const draftRound = submitDraft?.human.roundOrdinal;
+  const canSendDraft = human && human.roundOrdinal === draftRound && lastOrdinal <= human.roundOrdinal
+    && (canEdit || human.needsYou.canSubmitVerdict);
   const [changesReviewer, setChangesReviewer] = React.useState<Readonly<{ key: string; engineId: string | null }>>({ key: selectionKey, engineId: null });
   const selectedChangesReviewer = changesReviewer.key === selectionKey ? changesReviewer.engineId : null;
   const selectionStore = useListMultiSelectionController({ scopeKey: selectionKey, rows: 'collection', enabled: canEdit && !embedded });
@@ -903,11 +912,23 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   React.useEffect(() => { setOpenFinding(props.focusThreadId ?? null); }, [artifact.id, props.focusThreadId]);
   const submitVerdict = humanActions.submitVerdict;
   const submit = React.useCallback(async (input: Readonly<{ verdict: ReviewVerdictKindV1; body: string | undefined }>) => {
-    if (!submitVerdict) return { ok: false as const, message: t('common.error') };
-    const result = await submitVerdict(input.verdict, input.body);
-    if (result.ok) { setSubmitOpen(false); return { ok: true as const }; }
-    return { ok: false as const, message: resolveActionExecutionErrorMessage(result, t('common.error')) };
-  }, [submitVerdict]);
+    if (!submitDraft || !canSendDraft || !submitVerdict) return { ok: false as const, message: t('common.unavailable') };
+    const result = await submitVerdict(input.verdict, input.body, submitDraft.human);
+    if (result.ok) {
+      setOpenedSubmit(current => current === submitDraft ? null : current);
+      return { ok: true as const };
+    }
+    const conflict = result.errorCode === 'review_verdict_revision_mismatch';
+    if (conflict) {
+      const refreshed = getReviewDetailSnapshot(reviewDetailKey(submitDraft.scope, submitDraft.human.reviewId));
+      if (refreshed.status === 'ready' && refreshed.data?.human.roundOrdinal === draftRound) {
+        const human = refreshed.data.human;
+        setOpenedSubmit(current => current === submitDraft ? { scope: submitDraft.scope, human } : current);
+      }
+    }
+    return { ok: false as const, message: resolveActionExecutionErrorMessage(result,
+      conflict ? t('approvals.databaseConflictFailure') : t('common.error')) };
+  }, [canSendDraft, draftRound, submitDraft, submitVerdict]);
   const setReviewers = humanActions.setReviewers;
   const savePeople = React.useCallback(async (reviewers: Parameters<NonNullable<typeof setReviewers>>[0]) => {
     if (!setReviewers) return { ok: false as const, message: t('common.error') };
@@ -1025,7 +1046,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     waitingReviewer.runId ? null : runningWorkflowRunId) : null;
   const answerAction = openWaitingRun ? { title: t('inbox.work.detail.openApproval'), testID: 'review-detail:waiting-run',
     onPress: openWaitingRun } : null;
-  const primaryAction = submitLeads ? { title: t('reviewWalkthrough.detail.submitReview'), onPress: () => setSubmitOpen(true) }
+  const primaryAction = submitLeads ? { title: t('reviewWalkthrough.detail.submitReview'), onPress: openSubmit }
     : answerAction ? answerAction
     : stopAction ? stopAction
     : personPending || !findingsKnown ? null
@@ -1231,8 +1252,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     <ReviewArtifactPageContent artifact={artifact} addressedScope={props.addressedScope} onDeleted={props.onDeleted}
       reviewId={artifact.id} serverId={artifact.sourceServerId ?? scope?.serverId ?? null}
       accountLifetime={detail.lifetime} selection={props.pluginPageSelection}>{(menu, operations) => {
-    const headerMenu: readonly PageHeaderMenuAction[] = [...(canSubmit && !submitLeads ? [{ id: 'submit', testID: 'review-detail:submit-menu',
-        title: t('reviewWalkthrough.detail.submitReview'), onSelect: () => setSubmitOpen(true) }] : []),
+    const headerMenu: readonly PageHeaderMenuAction[] = [...(canSubmit && !submitLeads && !submitDraft ? [{ id: 'submit', testID: 'review-detail:submit-menu',
+        title: t('reviewWalkthrough.detail.submitReview'), onSelect: openSubmit }] : []),
         ...(submitLeads && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
         disabled: implementAction.disabled, onSelect: implementFindings }] : []),
         ...(answerAction && stopAction ? [{ id: 'stop', testID: stopAction.testID, title: stopAction.title,
@@ -1310,8 +1331,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       rounds={shownRounds}
       selectedRound={selectedRound}
       onSelectRound={ordinal => { void viewCommands.invoke('review.detail.round', { ordinal }); }}
-      submit={canSubmit && submitOpen ? (
-        <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewSubmitPanel roundOrdinal={selectedRound} onCancel={() => setSubmitOpen(false)} onSubmit={submit} /></React.Suspense>
+      submit={submitDraft ? (
+        <React.Suspense fallback={<ReviewFindingsLoading />}><ReviewSubmitPanel roundOrdinal={submitDraft.human.roundOrdinal}
+          initialVerdict={submitDraft.human.verdicts.find(item => item.roundOrdinal === submitDraft.human.roundOrdinal && item.accountId === viewerAccountId)}
+          blockedReason={canSendDraft ? undefined : t('common.unavailable')}
+          onCancel={() => setOpenedSubmit(null)} onSubmit={submit} /></React.Suspense>
       ) : null}
       editor={peopleEditor}
       changes={<React.Suspense fallback={<SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}>
