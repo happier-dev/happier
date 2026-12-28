@@ -50,6 +50,7 @@ let host: HTMLElement | null = null;
 afterEach(async () => {
     await act(async () => root?.unmount());
     host?.remove();
+    document.getElementById('larger-text')?.remove();
     root = host = null;
     if (clientWidth) Object.defineProperty(document.documentElement, 'clientWidth', clientWidth);
     else Reflect.deleteProperty(document.documentElement, 'clientWidth');
@@ -67,7 +68,11 @@ async function measureBar(bar: React.ReactElement, width: number, name: string, 
         </InboxSummaryProvider></InjectedAuthProvider>,
     ));
     return measureWebLayout(host, {
-        viewport: { width, height: 160 }, texts: labels, settle: (replay) => act(replay),
+        viewport: { width, height: 160 }, texts: labels, settle: (replay) => act(async () => {
+            await replay();
+            // A browser tells a scroller that it moved; jsdom only stores the offset, and the track's edge fade would stand at its start.
+            for (const element of host!.querySelectorAll('*')) if (element.scrollLeft > 0) element.dispatchEvent(new Event('scroll'));
+        }),
         ...(shots ? { screenshotPath: `${shots}/${name}-${width}.png` } : {}),
     });
 }
@@ -125,4 +130,71 @@ it.each([390, 360])("keeps a detail page's labelled tabs off its More, each name
         for (const other of rects.slice(index + 1)) expect(overlap(rect, other), targets[index]).toBe(false);
     }
     expectNames(layout, labels);
+});
+
+const ENGLISH_MAIN = [
+    ['sessions', 'My work', 'chats-circle'], ['projects', 'Projects', 'folder'], ['inbox', 'Inbox', 'tray'],
+    ['workflows', 'Workflows', 'tree-structure'], ['settings', 'Settings', 'gear'],
+] as const;
+const sessionTabs = (files: string, companion: string) => [
+    ['chat', 'Custom ACP Agent', 'chats-circle'], ['files', files, 'folder'], ['git', 'Git', 'tree-structure'],
+    ['companion', companion, 'stack'], ['terminal', 'Terminal', 'terminal'],
+] as const;
+type TabNames = readonly (readonly [id: string, label: string, icon: string])[];
+const LANGUAGES: readonly (readonly [language: string, main: TabNames, session: TabNames, more: string])[] = [
+    ['de', GERMAN_MAIN, sessionTabs('Dateien', 'Begleiter'), 'Mehr'],
+    ['en', ENGLISH_MAIN, sessionTabs('Files', 'Companion'), 'More'],
+];
+/** On web the app's text size lives in its stylesheet (`useWebUiFontScale`), which this renderer has no classes for. */
+function setTextScale(scale: number) {
+    const sheet = document.createElement('style');
+    sheet.id = 'larger-text';
+    sheet.textContent = `[dir="auto"] { font-size: ${11 * scale}px !important; line-height: ${14 / 11} !important; }`;
+    document.head.append(sheet);
+}
+
+// Live App, German, 390 px, last tab open: the names' unshortened text measured wider than their tabs (Posteingang by
+// 16 px, Custom ACP Agent by 18 px). What a person reads is the name's own box: it ends in "…" inside its tab.
+it.each([430, 390, 360].flatMap((width) => LANGUAGES.flatMap(([language, main, session, moreName]) =>
+    [1, 1.7].flatMap((text) => (['main', 'fit', 'scroll'] as const).map((bar) => ({ width, language, main, session, moreName, text, bar }))),
+)))('shortens a name inside its own tab ($bar, $language, $width px, text × $text)', async ({ width, language, main, session, moreName, text, bar }) => {
+    const names = bar === 'main' ? main : session;
+    const prefix = bar === 'main' ? 'tabbar-tab-' : 'detail-tab-';
+    const barId = bar === 'main' ? 'main-app-tabbar' : 'detail-bar';
+    const moreTab = <CockpitTabBarActionView testID="more" label={moreName} icon="dots-three" onPress={() => {}} metrics={resolveTabBarMetrics('regular', true)} />;
+    if (text !== 1) setTextScale(text);
+    const active = bar === 'main' ? 'settings' : 'chat';
+    const layout = await measureBar(bar === 'main'
+        ? <MainAppTabBar activeTab="settings" selectedDestinationId="settings" onTabPress={() => {}} trailingAccessory={plus} more={() => moreTab}
+            destinations={{ tabs: tabsOf(names), mainTabKeys: [], onPress: () => {} }} />
+        : <CockpitTabBar activeSurface={active} barTestId={barId} tabs={tabsOf(names)} tabTestIdPrefix={prefix} layout={bar}
+            opaqueBand={false} onSurfacePress={() => {}} metrics={resolveTabBarMetrics('regular', true)} trailing={moreTab} />,
+    width, `${bar}-${language}-${text}`, [...names.map(([, label]) => label), moreName]);
+    const more = layout.rect('more');
+    const open = layout.rect(`${prefix}${active}`);
+    // A scrolling bar draws its track only between the first tab and the track's end.
+    const trackEnd = layout.rects.get(`${barId}:track-end`)?.[0]?.left;
+    const trackStart = layout.rect(`${prefix}${names[0]![0]}`).right;
+    let previous: Readonly<{ label: string; right: number }> | null = null;
+    for (const [index, [id, label]] of [...names.map(([id, label]) => [`${prefix}${id}`, label] as const), ['more', moreName] as const].entries()) {
+        const name = layout.textRects(label)[0]!;
+        const tab = layout.rect(id);
+        expect(lines([name]), label).toBe(1);
+        expect(name.left, `${label} starts in its tab`).toBeGreaterThanOrEqual(tab.left);
+        expect(name.right, `${label} ends in its tab`).toBeLessThanOrEqual(tab.right);
+        const element = Array.from(host!.querySelectorAll<HTMLElement>('*')).find((node) => node.childElementCount === 0 && node.textContent === label)!;
+        expect(getComputedStyle(element).textOverflow, label).toBe('ellipsis');
+        const inTrack = trackEnd !== undefined && index > 0 && index < names.length;
+        const left = inTrack ? Math.max(name.left, trackStart) : name.left;
+        const right = inTrack ? Math.min(name.right, trackEnd) : name.right;
+        if (right <= left) continue;
+        if (previous) expect(left, `${previous.label} into ${label}`).toBeGreaterThanOrEqual(previous.right);
+        previous = { label, right };
+    }
+    // The open tab stands whole on the bar, clear of More, and takes its touch; More stays on the screen.
+    expect(open.receivesPointer).toBe(true);
+    expect(open.left).toBeGreaterThanOrEqual(0);
+    expect(open.right).toBeLessThanOrEqual(more.left);
+    expect(more.right).toBeLessThanOrEqual(width);
+    expect(more.receivesPointer).toBe(true);
 });
