@@ -65,6 +65,7 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
         onAgentSelection?: VoiceAgentSelectionObserver;
         requestedTargetSessionId?: string | null;
         requestedTargetServerId?: string | null;
+        continueAtRequestedRoot?: boolean;
         signal?: AbortSignal;
     }>) => Promise<(VoiceConversationBindingResolution & { carrierPreparation?: VoiceCarrierPreparation }) | null>;
     resolveExistingBindingByConversationSessionId?: (
@@ -119,6 +120,7 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
         onAgentSelection?: VoiceAgentSelectionObserver;
         requestedTargetSessionId?: string | null;
         requestedTargetServerId?: string | null;
+        continueAtRequestedRoot?: boolean;
         signal?: AbortSignal;
         deferPersistence?: boolean;
     }>): Promise<(VoiceSessionBinding & {
@@ -137,6 +139,7 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
             controlSessionId,
             requestedTargetSessionId,
             requestedTargetServerId: params.requestedTargetServerId,
+            ...(params.continueAtRequestedRoot ? { continueAtRequestedRoot: true } : {}),
             signal: params.signal,
             conversationSelection: params.conversationSelection,
             onConversationSelection: params.onConversationSelection,

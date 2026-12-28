@@ -3572,7 +3572,7 @@ export type ActionExecutorDeps = Readonly<{
 
   // Global voice controls
   resetGlobalVoiceAgent?: () => Promise<void> | void;
-  teleportVoiceAgentToSessionRoot?: (args: Readonly<{ sessionId: string }>) => Promise<unknown>;
+  teleportVoiceAgentToSessionRoot?: (args: Readonly<{ sessionId: string; serverId?: string }>) => Promise<unknown>;
 
   // Daemon-local memory (machine-scoped RPC)
   daemonMemorySettingsGet?: (args: Readonly<{ machineId: string; context: ActionExecutorContext; serverId?: string | null; signal?: AbortSignal }>) => Promise<MemorySettingsV1>;

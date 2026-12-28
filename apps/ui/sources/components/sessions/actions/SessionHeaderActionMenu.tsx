@@ -1241,10 +1241,9 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
       return;
     }
     if (actionId === 'voice.teleport') {
-      fireAndForget(teleportVoiceAgentToSessionRoot({ sessionId: props.sessionId }), {
-        tag: 'SessionHeaderActionMenu.execute.voiceTeleport',
-      });
-      return;
+      return teleportVoiceAgentToSessionRoot({ sessionId: props.sessionId, serverId: sessionServerId }).then(result => {
+        if (!result.ok) Modal.alert(t('voiceSurface.a11y.teleport'), t('settingsVoice.local.machineErrors.session_unavailable'));
+      }).catch(handleActionError);
     }
     const manualReadState = resolveManualReadStateFromSessionActionId(actionId);
     const handledSessionActionIds: ReadonlySet<string> = new Set(listVisibleSessionActionIds({

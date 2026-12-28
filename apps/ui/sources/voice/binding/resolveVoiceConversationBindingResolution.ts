@@ -106,6 +106,7 @@ export async function ensureVoiceConversationBindingResolution(params: Readonly<
     controlSessionId: string;
     requestedTargetSessionId?: string | null;
     requestedTargetServerId?: string | null;
+    continueAtRequestedRoot?: boolean;
     settings: any;
     signal?: AbortSignal;
     conversationSelection?: VoiceConversationSelection;
@@ -171,6 +172,7 @@ export async function ensureVoiceConversationBindingResolution(params: Readonly<
         settings: params.settings ?? {},
         conversationSelection: params.conversationSelection,
         requestedConversationSessionAddress: requestedCarrierAddress,
+        requestedSessionRootAddress: params.continueAtRequestedRoot ? targetSessionAddress : null,
         signal: params.signal,
     });
     params.onConversationSelection?.(conversationSelection);

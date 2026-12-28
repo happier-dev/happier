@@ -2263,6 +2263,7 @@ describe('SessionHeaderActionMenu handoff', () => {
   });
 
   it('adds teleport only for the exact retained global binding, not a shared carrier alone', async () => {
+    preferredServerIdState.current = 'destination-home';
     const { voiceSettingsParse, readLocalConversationVoiceSettings, writeVoiceProviderSettingsConfig } = await import('@/sync/domains/settings/voiceSettings');
     const voice = voiceSettingsParse({ providerId: 'local_conversation', ui: { scopeDefault: 'global' } });
     const config = readLocalConversationVoiceSettings(voice);
@@ -2328,6 +2329,10 @@ describe('SessionHeaderActionMenu handoff', () => {
         }),
       ]),
     );
+    teleportVoiceAgentToSessionRootMock.mockResolvedValue({ ok: false, code: 'VOICE_TELEPORT_UNAVAILABLE' });
+    await act(async () => { screen.findByType('DropdownMenu' as any).props.onSelect('voice.teleport'); });
+    expect(teleportVoiceAgentToSessionRootMock).toHaveBeenCalledWith({ sessionId: 'sess_1', serverId: 'destination-home' });
+    expect(modalAlertMock).toHaveBeenCalledWith('voiceSurface.a11y.teleport', expect.stringContaining('settingsVoice.local.machineErrors.session_unavailable'));
   });
 
   it('does not surface background follow for a linked session without an explicit projected source opt-in', async () => {

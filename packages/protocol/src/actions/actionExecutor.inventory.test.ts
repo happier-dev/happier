@@ -3017,14 +3017,14 @@ describe('createActionExecutor (inventory/discovery)', () => {
     expect((unsurfaced as any).result.actionSpecs.some((spec: any) => spec.id === 'ui.voice_global.reset')).toBe(false);
   });
 
-  it('routes ui.voice_agent.teleport to deps.teleportVoiceAgentToSessionRoot using the default session fallback', async () => {
+  it.each([undefined, 'destination-home'])('routes ui.voice_agent.teleport using the default Session and Home %s', async (serverId) => {
     const deps = createDeps();
     const executor = createActionExecutor(deps);
 
-    const res = await executor.execute('ui.voice_agent.teleport', {}, { defaultSessionId: 's1' });
+    const res = await executor.execute('ui.voice_agent.teleport', {}, { defaultSessionId: 's1', serverId });
 
     expect(res.ok).toBe(true);
-    expect(deps.teleportVoiceAgentToSessionRoot).toHaveBeenCalledWith({ sessionId: 's1' });
+    expect(deps.teleportVoiceAgentToSessionRoot).toHaveBeenCalledWith({ sessionId: 's1', ...(serverId ? { serverId } : {}) });
   });
 
   it('resolves action options for dynamic option sources through action.options.resolve', async () => {

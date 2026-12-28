@@ -12,12 +12,13 @@ import { voiceConversationBindingResolver } from './VoiceConversationBindingReso
 import { writeVoiceConversationBindingMetadata } from './voiceConversationBindingMetadata';
 
 export const voiceSessionBindingManager = createVoiceSessionBindingManager({
-    resolveBinding: ({ adapterId, controlSessionId, requestedTargetSessionId, requestedTargetServerId, signal, conversationSelection, onConversationSelection, onAgentSelection }) =>
+    resolveBinding: ({ adapterId, controlSessionId, requestedTargetSessionId, requestedTargetServerId, continueAtRequestedRoot, signal, conversationSelection, onConversationSelection, onAgentSelection }) =>
         ensureVoiceConversationBindingResolution({
             providerId: adapterId,
             controlSessionId,
             requestedTargetSessionId,
             requestedTargetServerId,
+            continueAtRequestedRoot,
             settings: storage.getState().settings,
             signal,
             conversationSelection,

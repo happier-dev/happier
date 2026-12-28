@@ -1188,7 +1188,7 @@ export async function ensureVoiceConversationSessionForSessionRoot(params: Reado
     // has mounted. Two Homes can hold the same Session id, so an unmounted Home would silently
     // attach the conversation to a different Session instead of the requested root.
     if (!areServerProfileIdentifiersEquivalent(rootAddress.serverId, getActiveServerSnapshot().serverId)) {
-        throw new Error('voice_conversation_session_home_not_mounted');
+        throw Object.assign(new Error('voice_conversation_session_home_not_mounted'), { code: 'session_unavailable' });
     }
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     if (!accountLifetime) {

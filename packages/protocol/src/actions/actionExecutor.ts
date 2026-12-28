@@ -9837,7 +9837,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
           const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
           if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
-          const result = await deps.teleportVoiceAgentToSessionRoot({ sessionId });
+          const serverId = normalizeId(ctx.serverId);
+          const result = await deps.teleportVoiceAgentToSessionRoot({ sessionId, ...(serverId ? { serverId } : {}) });
           const resultRecord = readRecord(result);
           if (resultRecord.ok === false) {
             const errorCode = typeof resultRecord.code === 'string'

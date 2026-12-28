@@ -6658,7 +6658,7 @@ function deferActionPort<T>(create: () => T): () => T {
         stop: async () => await voiceSessionManager.stop(VOICE_AGENT_GLOBAL_SESSION_ID),
       });
     },
-    teleportVoiceAgentToSessionRoot: async ({ sessionId }) => await teleportVoiceAgentToSessionRoot({ sessionId }),
+    teleportVoiceAgentToSessionRoot,
 
     searchConversations: async ({ input: { retryUnreachableMachines, ...input }, context }) => {
       if (!accountContext) throw new Error('Exact Account context is unavailable');
