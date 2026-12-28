@@ -1,3 +1,4 @@
+import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { useSessionArchivePending } from '@/hooks/session/useSessionArchivePending';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -72,7 +73,9 @@ function selectSessionRuntimeStatusFields(
         hasPendingUserActionRequests: pendingFlags.hasPendingUserActionRequests,
         // The Home's own time of its counts: with a derived one, counts from before the answer look newer than it.
         pendingRequestObservedAt: session.pendingRequestObservedAt ?? null,
-        pendingCount: pendingMessages.length,
+        pendingCount: pendingMessages.reduce((count, message) => isPendingTerminalTeamRefusal(
+            message.pendingDeliveryStatus, message.pendingDeliveryBlockedReason,
+        ) ? count : count + 1, 0),
     };
 }
 

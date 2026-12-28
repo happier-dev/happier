@@ -1,6 +1,6 @@
 import type { RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
 import { blockUnprovenPendingClaimsInTx, moveWaitingInputsToMachineInTx, readInheritedUndispatchedPendingInTx, settleEndedRunnerPendingClaims } from '@/app/session/pending/retainedPendingContext';
-import { ordinaryPendingMessageWhere } from '@/app/session/pending/pendingQueueVisibility';
+import { readPendingQueueCountsInTx } from '@/app/session/pending/pendingQueueVisibility';
 import { retirePendingNativeAnswersForPublisherInTx } from '@/app/session/pending/retainedPendingNativeAnswer';
 import type { Prisma } from '@prisma/client';
 import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON, type HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
@@ -1034,17 +1034,9 @@ export function createSessionPublisherPresence(options: Readonly<{
             pendingVersion: number;
         }> | undefined;
         if (inheritedCount > 0 || undispatched.count > 0) {
-            const pendingCounts = await tx.sessionPendingMessage.groupBy({
-                by: ["deliveryState"],
-                where: { sessionId: binding.sessionId, targetExecutionRunId: null, status: "queued", ...ordinaryPendingMessageWhere() },
-                _count: { _all: true },
+            const { pendingCount, pendingBlockedCount } = await readPendingQueueCountsInTx(tx, {
+                sessionId: binding.sessionId, targetExecutionRunId: null,
             });
-            let pendingCount = 0;
-            let pendingBlockedCount = 0;
-            for (const row of pendingCounts) {
-                pendingCount += row._count._all;
-                if (row.deliveryState === "blocked") pendingBlockedCount += row._count._all;
-            }
             pendingState = await tx.session.update({
                 where: { id: binding.sessionId },
                 data: { pendingCount, pendingBlockedCount, pendingVersion: { increment: 1 } },

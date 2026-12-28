@@ -7721,6 +7721,29 @@ describe('SessionView (direct sessions)', () => {
     }
   });
 
+  it('leaves a retained Team refusal out of the composer queue after a later turn', async () => {
+    installBlockedProviderBindingFixture('failed');
+    const session = storageState.sessions.s1;
+    storageState.sessions.s1 = { ...session, latestTurnStatus: 'completed', lastRuntimeIssue: null,
+      pendingCount: 0, pendingBlockedCount: 0, viewer: createSessionViewerFixture() };
+    storageState.sessionPending.s1 = { messages: [], discarded: [] };
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1',
+      pendingRowsBySessionId: { s1: [{
+        localId: 'refused-input', messageRole: 'user',
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Refused input' } } },
+        status: 'queued', deliveryStatus: { status: 'blocked', reason: 'team_access_removed' },
+        position: 0, createdAt: 1, updatedAt: 2,
+      }] },
+    });
+    await act(async () => { await sync.fetchPendingMessages('s1'); });
+    expect(storage.getState().sessionPending.s1?.messages).toMatchObject([
+      { localId: 'refused-input', pendingDeliveryBlockedReason: 'team_access_removed' },
+    ]);
+    await settleDirectSessionView();
+    const { t } = await import('@/text');
+    expect(findAgentInput(screen).props.connectionStatus?.text ?? '').not.toContain(t('session.pendingMessages.indicator', { count: 1 }));
+  });
+
   it('rechecks a mounted current Provider binding after a pushed binding refusal without a catalog change', async () => {
     const connectionId = installBlockedProviderBindingFixture('failed');
     const failedSession = createSessionFixture(storageState.sessions.s1);

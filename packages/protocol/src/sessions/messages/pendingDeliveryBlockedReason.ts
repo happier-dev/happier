@@ -4,6 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import type { PendingProviderAction } from '../pending/pendingProviderAction.js';
 import type { PendingRequestedActionV1 } from '../pending/pendingRequestedActionV1.js';
 
+export const TEAM_ACCESS_REMOVED = 'team_access_removed';
 export const PROVIDER_REJECTED_BEFORE_ACCEPTANCE = 'provider_rejected_before_acceptance';
 /** An Agent's cause for that rejection when the person stopped the turn before it read the message. */
 export const INPUT_STOPPED_BEFORE_READ = 'input_stopped_before_read';
@@ -32,7 +33,7 @@ export const PENDING_DELIVERY_BLOCKED_REASONS = [
   'manual_user_handled',
   'attempt_expired_before_write',
   PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
-  'team_access_removed',
+  TEAM_ACCESS_REMOVED,
   'steering_unavailable',
   // Settlement-only signal. Current servers atomically requeue the same conditional-steer row;
   // this value is never persisted as a durable blocked reason.
@@ -41,6 +42,11 @@ export const PENDING_DELIVERY_BLOCKED_REASONS = [
   'payload_too_large',
   'unknown',
 ] as const;
+
+/** The refusal remains recoverable, but it no longer holds a place in the delivery queue. */
+export function isPendingTerminalTeamRefusal(state: string | null | undefined, reason: string | null | undefined): boolean {
+  return state === 'blocked' && reason === TEAM_ACCESS_REMOVED;
+}
 
 export const PendingDeliveryBlockedReasonSchema = lazyZodSchema(() => z.enum(PENDING_DELIVERY_BLOCKED_REASONS));
 

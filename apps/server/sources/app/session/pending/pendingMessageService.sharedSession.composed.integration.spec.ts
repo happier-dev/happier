@@ -10273,6 +10273,10 @@ describe("pendingMessageService (shared sessions)", () => {
             });
             expect(block.statusCode, block.body).toBe(200);
             expect(block.json()).toMatchObject({ ok: true });
+            expect.soft(await db.session.findUniqueOrThrow({ where: { id: session.id } }))
+                .toMatchObject({ pendingCount: 0, pendingBlockedCount: 0 });
+            expect.soft(await inTx(tx => reconcileSessionPendingQueueStateInTx(tx, session.id)))
+                .toMatchObject({ pendingCount: 0, pendingBlockedCount: 0 });
             const refused = await read();
             expect(refused.statusCode, refused.body).toBe(200);
             expect(refused.json()).toMatchObject({ message: { inputDeliveryIssue: typed ? runtimeIssueV1 : {
@@ -10300,6 +10304,8 @@ describe("pendingMessageService (shared sessions)", () => {
             const { newLocalId } = resent.json<{ newLocalId: string }>();
             expect(newLocalId).not.toBe(localId);
             expect((await recover()).json()).toMatchObject({ ok: true, newLocalId });
+            expect(await db.session.findUniqueOrThrow({ where: { id: session.id } }))
+                .toMatchObject({ pendingCount: 1, pendingBlockedCount: 0 });
             expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: originalKey })).toMatchObject({
                 status: 'discarded', discardedReason: 'resent_as_new', replyProgress: original.replyProgress,
             });
@@ -10362,6 +10368,9 @@ describe("pendingMessageService (shared sessions)", () => {
                 : { ok: true, didMaterialize: false, deferredReason: 'waiting_for_predecessor' });
         expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }))
             .toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: reason });
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id } }))
+            .toMatchObject(typed ? { pendingCount: 1, pendingBlockedCount: 0 }
+                : { pendingCount: 2, pendingBlockedCount: 1 });
 
         await withAuthenticatedTestApp(app => {
             registerSessionMessageRoutes(app);

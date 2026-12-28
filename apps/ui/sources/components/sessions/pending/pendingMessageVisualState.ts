@@ -11,7 +11,7 @@ import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1
 import { isHostSentLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, resolvePendingPriorityInvocation, type PendingForegroundState, type PendingMessageRequestedActionV1, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { normalizePendingDeliveryBlockedReason, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { isPendingTerminalTeamRefusal, normalizePendingDeliveryBlockedReason, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readSessionInputAuthority, type SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { followInputNeedsYou, isAgentSentInput, isHostAuthoredInputMeta, isHostOnboardingInputMeta, isNextTurnReturnedAnswer, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
@@ -73,7 +73,7 @@ export type PendingMessageVisualState = Readonly<{
 
 export type PendingMessageQueuedStateOptions = Readonly<{
     session?: Pick<Session, 'activeAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails'>
-        & Partial<Pick<Session, 'acceptedTeamCredentialBinding' | 'active' | 'lastRuntimeIssue' | 'ownerMetadataView' | 'metadataLayoutVersion'>>
+        & Partial<Pick<Session, 'acceptedTeamCredentialBinding' | 'active' | 'lastRuntimeIssue' | 'ownerMetadataView' | 'metadataLayoutVersion' | 'access' | 'accessLevel'>>
         & Readonly<{ metadata?: object | null }> | null;
     machineAccessRemoved?: boolean;
     startupDiagnosticText?: string;
@@ -241,7 +241,9 @@ export function resolvePendingMessagesPresentation(
     });
     const groups = groupFollowNoticesBySource(inputs.map(row => ({ id: row.message.id, followInput: row.followInput,
         foldable: row.visualState.kind === 'queued' || row.visualState.kind === 'delivering' })));
-    const blockedIndex = inputs.findIndex((row) => row.visualState.kind === 'blocked' && !isPendingNativeAnswer(row.message));
+    const isQueuePredecessor = (row: typeof inputs[number]) => !isPendingNativeAnswer(row.message)
+        && !isPendingTerminalTeamRefusal(row.message.pendingDeliveryStatus, row.message.pendingDeliveryBlockedReason);
+    const blockedIndex = inputs.findIndex(row => row.visualState.kind === 'blocked' && isQueuePredecessor(row));
     let hasEarlierRow = false;
     const rows = inputs.map(row => {
         const group = groups.get(row.message.id);
@@ -259,7 +261,7 @@ export function resolvePendingMessagesPresentation(
             canMutate: !folded && !aggregate && !isPendingNativeAnswer(row.message),
             canReorder: !folded && !aggregate && row.visualState.deliveryMutationPolicy !== 'effect_possible'
                 && !isLaunchOwnedPendingMessage(row.message) && !isPendingNativeAnswer(row.message) };
-        hasEarlierRow ||= !isUnacknowledgedLocalPendingMessage(row.message) && !isPendingNativeAnswer(row.message);
+        hasEarlierRow ||= !isUnacknowledgedLocalPendingMessage(row.message) && isQueuePredecessor(row);
         return presentation;
     });
     const visibleRows = options?.visibleMessageIds ? rows.filter(row => options.visibleMessageIds!.has(row.message.id)) : rows;
@@ -417,7 +419,9 @@ export function getPendingDeliveryBlockedReasonPresentation(
     const lostInitialCloudReceipt = reason === 'delivery_outcome_uncertain'
         && message.pendingDeliveryRuntimeIssue?.code === 'cloud_initial_receipt_unknown';
     return {
-        labelKey: lostInitialCloudReceipt ? 'session.pendingMessages.deliveryBlockedReasons.initialCloudDeliveryUncertain'
+        labelKey: reason === 'team_access_removed' && session && isSessionAccessOwner(session.access, session.accessLevel) && !isEmbedWindowContext()
+            ? 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'
+            : lostInitialCloudReceipt ? 'session.pendingMessages.deliveryBlockedReasons.initialCloudDeliveryUncertain'
             // Only opened, never run by Happier: there is nothing to resume, taking it over helps.
             : reason === 'session_input_target_unavailable' && session
                 && isExternalSessionTakeoverRequiredV1(readSessionOwnerMetadataView(session))

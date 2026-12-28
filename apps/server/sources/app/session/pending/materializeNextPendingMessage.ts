@@ -7,7 +7,7 @@ import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
 import type { SessionRecipientCursor, SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
-import { ordinaryPendingMessageWhere, readPendingCustodyDeliveryStatusesInTx } from "./pendingQueueVisibility";
+import { activePendingMessageWhere, ordinaryPendingMessageWhere, readPendingCustodyDeliveryStatusesInTx, readPendingQueueCountsInTx } from "./pendingQueueVisibility";
 import { doesUsageLimitWaitHoldMessagesV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
@@ -56,39 +56,6 @@ import { readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForP
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
 import { isRetainedPendingContextForPublisherInTx, readPendingFollowWakeCoalescingSource } from './retainedPendingContext';
-
-/**
- * Computes both queued and blocked pending counts for one target in a single
- * `GROUP BY` query so both counts come from the exact same transaction snapshot.
- */
-export async function readPendingQueueCountsInTx(
-    tx: Tx,
-    params: Readonly<{
-        sessionId: string;
-        targetExecutionRunId: string | null;
-    }>,
-): Promise<Readonly<{ pendingCount: number; pendingBlockedCount: number }>> {
-    const groups = await tx.sessionPendingMessage.groupBy({
-        by: ["deliveryState"],
-        where: {
-            sessionId: params.sessionId,
-            targetExecutionRunId: params.targetExecutionRunId,
-            status: "queued",
-            AND: ordinaryPendingMessageWhere(),
-        },
-        _count: { _all: true },
-    });
-    let pendingCount = 0;
-    let pendingBlockedCount = 0;
-    for (const group of groups) {
-        const count = group._count._all;
-        pendingCount += count;
-        if (group.deliveryState === "blocked") {
-            pendingBlockedCount += count;
-        }
-    }
-    return { pendingCount, pendingBlockedCount };
-}
 
 type RecipientCursor = SessionRecipientCursor;
 class PublisherAuthorityLostError extends Error {}
@@ -305,7 +272,7 @@ async function holdWithdrawnPublisherPendingInputInTx(params: {
         await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx: params.tx, sessionId: params.sessionId, requestId: localId });
     }
     const pendingBlockedCount = await params.tx.sessionPendingMessage.count({
-        where: { sessionId: params.sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked", AND: ordinaryPendingMessageWhere() },
+        where: { sessionId: params.sessionId, targetExecutionRunId: null, ...activePendingMessageWhere(), deliveryState: "blocked" },
     });
     const publisherFence = await params.tx.session.updateMany({
         where: { id: params.sessionId, active: true, archivedAt: null, lastActiveAt: params.authority.committedFence },
@@ -371,8 +338,7 @@ async function resolvePendingProviderRejoinInTx(params: {
             },
         });
         const pendingBlockedCount = await params.tx.sessionPendingMessage.count({
-            where: { sessionId: params.sessionId, targetExecutionRunId: null, status: "queued", deliveryState: "blocked",
-                AND: ordinaryPendingMessageWhere() },
+            where: { sessionId: params.sessionId, targetExecutionRunId: null, ...activePendingMessageWhere(), deliveryState: "blocked" },
         });
         const publisherFence = await params.tx.session.updateMany({
             where: {

@@ -18,6 +18,7 @@ import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readPendingManagedWakeTargetInTx } from '@/app/machines/managed/managedWake';
 import { PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { ordinaryPendingMessageWhere } from './pendingQueueVisibility';
 
 export function buildPendingActivationRequestHint(
@@ -137,7 +138,7 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
             pendingMessages: {
                 where: { status: 'queued', AND: ordinaryPendingMessageWhere(), OR: [{ targetExecutionRunId: { not: null } }, { authorAccountId: { not: null } }] },
                 orderBy: [{ position: 'asc' }],
-                select: { targetExecutionRunId: true, authorAccountId: true },
+                select: { targetExecutionRunId: true, authorAccountId: true, deliveryState: true, deliveryBlockedReason: true },
             },
         }),
     }).then(decodeSessionStoredContent), {
@@ -156,7 +157,8 @@ async function publishPendingChanged(params: PendingChangedPublication): Promise
     const pendingExecutionRunIds: string[] = [];
     let pendingFromOthersCount = 0;
     for (const row of session.pendingMessages ?? []) {
-        if (row.targetExecutionRunId === null && row.authorAccountId !== null && row.authorAccountId !== session.accountId) pendingFromOthersCount += 1;
+        if (row.targetExecutionRunId === null && row.authorAccountId !== null && row.authorAccountId !== session.accountId
+            && !isPendingTerminalTeamRefusal(row.deliveryState, row.deliveryBlockedReason)) pendingFromOthersCount += 1;
         const parsed = ExecutionRunIdSchema.safeParse(row.targetExecutionRunId);
         if (!parsed.success || seenRunIds.has(parsed.data)) continue;
         seenRunIds.add(parsed.data);

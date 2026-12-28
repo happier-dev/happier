@@ -431,14 +431,18 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     // queue, in order, with its own delivery; a folded row just paints nothing of its own.
     const pendingActivationActiveAt = session?.activeAt;
     const sessionActive = session?.active;
+    const sessionAccess = session?.access;
+    const sessionAccessLevel = session?.accessLevel;
     const sessionLastRuntimeIssue = session?.lastRuntimeIssue;
     const pendingActivationAuthorization = session?.pendingActivationAuthorization;
     const pendingActivationFailureDetails = session?.pendingActivationFailureDetails;
     const pendingPresentation = React.useMemo(() => resolvePendingMessagesPresentation(pendingMessages, { materializingLocalIds, machineAccessRemoved, visibleMessageIds: visiblePendingMessageIds, queueContext,
         // The failed start's issue lets a row the start-failure banner states keep only its state (one voice).
         session: pendingActivationActiveAt === undefined ? null : { activeAt: pendingActivationActiveAt,
-            pendingActivationAuthorization, pendingActivationFailureDetails, active: sessionActive, lastRuntimeIssue: sessionLastRuntimeIssue } }),
-        [materializingLocalIds, pendingMessages, pendingActivationActiveAt, pendingActivationAuthorization, pendingActivationFailureDetails, sessionActive, sessionLastRuntimeIssue, machineAccessRemoved, visiblePendingMessageIds, queueContext]);
+            pendingActivationAuthorization, pendingActivationFailureDetails, active: sessionActive, lastRuntimeIssue: sessionLastRuntimeIssue,
+            access: sessionAccess, accessLevel: sessionAccessLevel } }),
+        [materializingLocalIds, pendingMessages, pendingActivationActiveAt, pendingActivationAuthorization, pendingActivationFailureDetails,
+            sessionActive, sessionLastRuntimeIssue, sessionAccess, sessionAccessLevel, machineAccessRemoved, visiblePendingMessageIds, queueContext]);
     // The Session's wait for a usage limit holds its own queue, never an execution run's.
     const sessionMetadata = session?.metadata;
     const usageLimitWait = React.useMemo(() => {

@@ -419,6 +419,7 @@ import { formatSessionFailureLine } from "@/components/sessions/presentation/ses
 import { listPermissionRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { resolvePermissionRequestWait, resolveSessionComposerNotice, resolveSessionViewConnectionStatus, type SessionViewPendingQueueAction, type SessionViewPendingQueueLine, type SessionViewProviderBindingLine } from "@/components/sessions/shell/view/resolveSessionViewConnectionStatus";
 import { isPendingMessageForRecipient } from "@/sync/domains/pending/pendingMessageRecipient";
+import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { resolveSessionGuardComposerState } from "@/components/sessions/shell/view/resolveSessionGuardComposerState";
 import { readSessionListGuardState } from "@/sync/domains/session/listing/sessionListRenderable";
 import { keepMachineGuardWorkRunningViaAction } from "@/sync/domains/machines/guard/machineGuardRpc";
@@ -6373,6 +6374,7 @@ export function useSessionComposerController({
         const mainQueuedMessages = React.useMemo(
             () => pendingMessages.filter((message) => isPendingMessageForRecipient(message, undefined)
                 && !isUnacknowledgedLocalPendingMessage(message)
+                && !isPendingTerminalTeamRefusal(message.pendingDeliveryStatus, message.pendingDeliveryBlockedReason)
                 && !isLaunchOwnedPendingMessage(message) && !isPendingMessageInDelivery(message)),
             [pendingMessages],
         );

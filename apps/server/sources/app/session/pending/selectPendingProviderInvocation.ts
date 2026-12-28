@@ -1,3 +1,4 @@
+import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import {
     normalizePendingRequestedActionV1,
     resolvePendingPriorityInvocation,
@@ -114,14 +115,13 @@ function isAutonomousCheckInHold(row: PendingInvocationCandidate): boolean {
 
 export function holdsPendingQueuePosition(row: PendingInvocationCandidate): boolean {
     return row.deliveryState === 'blocked'
-        && row.deliveryBlockedReason !== 'team_access_removed'
+        && !isPendingTerminalTeamRefusal(row.deliveryState, row.deliveryBlockedReason)
         && !isAutonomousCheckInHold(row);
 }
 
 function orderedPendingCandidates(rows: readonly PendingInvocationCandidate[]): PendingInvocationCandidate[] {
     // A final Team refusal stays visible for the original input without fencing fresh input after regrant.
-    return rows.filter(row => row.deliveryState !== 'blocked'
-        || row.deliveryBlockedReason !== 'team_access_removed').sort(compareRows);
+    return rows.filter(row => !isPendingTerminalTeamRefusal(row.deliveryState, row.deliveryBlockedReason)).sort(compareRows);
 }
 
 export function pendingFifoNeedsSuccessors(rows: readonly PendingInvocationCandidate[]): boolean {

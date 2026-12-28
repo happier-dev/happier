@@ -30,9 +30,8 @@ import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sess
 import { isRefusedPendingInput, isUnavailablePendingProviderPredecessor, RETURNED_CONDITIONAL_STEER_REASON, wasRefusedInputSentAgain } from './selectPendingProviderInvocation';
 import { resolveSessionAccountChangePublications, type SessionAccountChangePublication } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/reconcileSessionPendingQueueState";
-import { readPendingQueueCountsInTx } from "@/app/session/pending/materializeNextPendingMessage";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
-import { buildVisiblePendingDiscardedWhere, ordinaryPendingMessageWhere } from './pendingQueueVisibility';
+import { buildVisiblePendingDiscardedWhere, ordinaryPendingMessageWhere, pendingQueueCountChange, readPendingQueueCountsInTx } from './pendingQueueVisibility';
 import { mapPendingMessageRow, projectPendingDeliveryRecovery, readEndedPersonalWait } from "@/app/session/pending/mapPendingMessageRow";
 import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx, type MachineDriveCaller, type VerifiedMachineDriveReach } from '@/app/machines/machineDriveReach';
@@ -65,7 +64,7 @@ import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv"
 import { isPendingDeliveryArchivedUncertaintyReasonV1, isPendingDeliveryProviderEffectPossibleV1, isPendingDeliveryRetainedResolutionV1, isPendingDeliveryStatusTransitionAllowedV1, normalizePendingDeliveryStatusV1, type PendingDeliveryStatusTransitionTargetV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { pendingDeliveryStatusToPersistence } from './pendingDeliveryPersistence';
 import { isStoredContentKindAllowedForSessionByStoragePolicy, type SessionStoredContentKind } from '@happier-dev/protocol/encryption/storagePolicyDecisions';
-import { isConditionalPendingSteerClaim, normalizePendingDeliveryBlockedReason, type PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { isConditionalPendingSteerClaim, isPendingTerminalTeamRefusal, normalizePendingDeliveryBlockedReason, type PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { isSessionReactionWakeLocalIdV1, SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { normalizePendingRequestedActionV1, PendingMessageRequestedActionV1Schema, PendingRequestedActionV1StoredSchema,
@@ -704,7 +703,7 @@ const PENDING_DISCARDED_ORDER_BY = [
 ];
 
 const PENDING_MESSAGE_LOCAL_ID_SELECT = { localId: true } as const;
-const PENDING_MESSAGE_EXECUTION_RUN_LOCAL_ID_SELECT = { localId: true, deliveryState: true } as const;
+const PENDING_MESSAGE_EXECUTION_RUN_LOCAL_ID_SELECT = { localId: true, deliveryState: true, deliveryBlockedReason: true } as const;
 
 export async function listPendingMessages(
     params: ListPendingMessagesParams & { projection: "localIds" },
@@ -760,12 +759,10 @@ export async function listPendingMessages(
                         select: localIdsOnly ? PENDING_MESSAGE_LOCAL_ID_SELECT : PENDING_MESSAGE_ROW_SELECT,
                     })
                     : [];
-                let pendingBlockedCount = 0;
-                for (const row of queued) {
-                    if (row.deliveryState === "blocked") pendingBlockedCount += 1;
-                }
+                const counted = queued.filter(row => !isPendingTerminalTeamRefusal(row.deliveryState, row.deliveryBlockedReason));
+                const pendingBlockedCount = counted.filter(row => row.deliveryState === "blocked").length;
                 const targetPendingState: TargetPendingState = {
-                    pendingCount: queued.length,
+                    pendingCount: counted.length,
                     pendingBlockedCount,
                     pendingVersion: session.pendingVersion,
                 };
@@ -2927,6 +2924,7 @@ type QueuedPendingInputForRejection = Readonly<{
     turnStartWitnessId?: string | null;
     status: string;
     deliveryState: string | null;
+    deliveryBlockedReason?: string | null;
     content: unknown;
     requestedAction: unknown;
     requestEqualityEvidenceV1: unknown;
@@ -3002,8 +3000,8 @@ async function rejectQueuedPendingInputInTx(params: Readonly<{
     return applyPendingSessionStateChange({
         tx: params.tx,
         sessionId: params.sessionId,
-        pendingCountDelta: params.existing.targetExecutionRunId == null ? -1 : 0,
-        pendingBlockedCountDelta: params.existing.targetExecutionRunId == null && params.existing.deliveryState === "blocked" ? -1 : 0,
+        ...pendingQueueCountChange(params.existing.targetExecutionRunId, readPendingDeliveryStatus(params.existing),
+            { status: "discarded", reason: params.code }),
     });
 }
 
@@ -3066,6 +3064,7 @@ export async function retireAutomationPendingInputInTx(params: Readonly<{
         select: {
             status: true,
             deliveryState: true,
+            deliveryBlockedReason: true,
             content: true,
             requestedAction: true,
             requestEqualityEvidenceV1: true,
@@ -4445,8 +4444,7 @@ async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExec
     const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
         tx,
         sessionId,
-        pendingCountDelta: targetExecutionRunId === null && existing.status === "queued" ? -1 : 0,
-        pendingBlockedCountDelta: targetExecutionRunId === null && existing.status === "queued" && existing.deliveryState === "blocked" ? -1 : 0,
+        ...pendingQueueCountChange(targetExecutionRunId, readPendingDeliveryStatus(existing), { status: "discarded", reason: null }),
     });
     return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged,
         ...(withdraw ? { outcome: 'removed' as const } : {}) };
@@ -4709,7 +4707,7 @@ async function markPendingDeliveryRowsBlocked(
         rows: readonly PendingDeliveryBlockRowInput[];
         reason: PendingDeliveryBlockedReason;
     }>,
-): Promise<Readonly<{ updatedCount: number; pendingBlockedCountDelta: number }>> {
+): Promise<Readonly<{ updatedCount: number; pendingCountDelta: number; pendingBlockedCountDelta: number }>> {
     const target = { status: "blocked", reason: params.reason } as const;
     const rowsToBlock = params.rows.filter((row) => {
         if (!isPendingLocalId(row.localId) || !canTransitionPendingDeliveryStatus(row, target)) return false;
@@ -4720,11 +4718,15 @@ async function markPendingDeliveryRowsBlocked(
         return current.status !== "blocked" || current.reason !== target.reason;
     });
     const localIds = [...new Set(rowsToBlock.map((row) => row.localId))];
-    if (localIds.length === 0) return { updatedCount: 0, pendingBlockedCountDelta: 0 };
+    if (localIds.length === 0) return { updatedCount: 0, pendingCountDelta: 0, pendingBlockedCountDelta: 0 };
 
-    const pendingBlockedCountDelta = rowsToBlock.filter((row) =>
-        readPendingDeliveryStatus(row).status !== "blocked",
-    ).length;
+    let pendingCountDelta = 0;
+    let pendingBlockedCountDelta = 0;
+    for (const row of rowsToBlock) {
+        const change = pendingQueueCountChange(null, readPendingDeliveryStatus(row), target);
+        pendingCountDelta += change.pendingCountDelta ?? 0;
+        pendingBlockedCountDelta += change.pendingBlockedCountDelta ?? 0;
+    }
     const persisted = pendingDeliveryStatusToPersistence(target);
     const updated = await tx.sessionPendingMessage.updateMany({
         where: {
@@ -4737,6 +4739,7 @@ async function markPendingDeliveryRowsBlocked(
 
     return {
         updatedCount: updated.count,
+        pendingCountDelta,
         pendingBlockedCountDelta,
     };
 }
@@ -4895,7 +4898,8 @@ async function commitResolvedPendingDelivery(
         const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
             tx,
             sessionId: params.sessionId,
-            pendingBlockedCountDelta: params.existing.targetExecutionRunId == null ? blocked.pendingBlockedCountDelta : 0,
+            ...(params.existing.targetExecutionRunId == null
+                ? { pendingCountDelta: blocked.pendingCountDelta, pendingBlockedCountDelta: blocked.pendingBlockedCountDelta } : {}),
         });
         return {
             ok: false,
@@ -4979,8 +4983,7 @@ async function commitResolvedPendingDelivery(
     const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
         tx,
         sessionId: params.sessionId,
-        pendingCountDelta: params.existing.targetExecutionRunId != null || previousDeliveryStatus.status === "discarded" ? 0 : -1,
-        pendingBlockedCountDelta: params.existing.targetExecutionRunId == null && previousDeliveryStatus.status === "blocked" ? -1 : 0,
+        ...pendingQueueCountChange(params.existing.targetExecutionRunId, previousDeliveryStatus, { status: "discarded", reason: params.target.reason }),
         meaningfulActivityAt: committed.didWrite ? committed.message.createdAt : undefined,
     });
     const recipientCursorsMessage = committed.message && (committed.didWrite || committed.didUpdate)
@@ -5395,10 +5398,7 @@ export async function blockPendingDelivery(params: {
                 const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
                     tx,
                     sessionId,
-                    pendingCountDelta: targetExecutionRunId === null && target.status === "discarded" ? -1 : 0,
-                    pendingBlockedCountDelta: targetExecutionRunId === null
-                        ? Number(target.status === "blocked") - Number(current.status === "blocked")
-                        : 0,
+                    ...pendingQueueCountChange(targetExecutionRunId, current, target),
                 });
                 return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged, didUpdate: true };
             })();
@@ -5558,7 +5558,7 @@ export async function sendPendingDeliveryAsNew(params: {
                 tx,
                 sessionId,
                 activationTarget,
-                pendingBlockedCountDelta: targetExecutionRunId === null ? -1 : 0,
+                ...pendingQueueCountChange(targetExecutionRunId, existingStatus, { status: "queued" }),
             });
             return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged, didWrite: true, newLocalId,
                 ...(activationTarget ? { activationTarget } : {}) };
@@ -5712,8 +5712,7 @@ export async function dismissPendingDelivery(params: {
             const state = await applyPendingSessionStateChange({
                 tx,
                 sessionId,
-                pendingCountDelta: targetExecutionRunId === null ? -1 : 0,
-                pendingBlockedCountDelta: targetExecutionRunId === null && status.status === "blocked" ? -1 : 0,
+                ...pendingQueueCountChange(targetExecutionRunId, status, { status: "discarded", reason: "dismissed_uncertain" }),
             });
             return { ok: true, didDismiss: true, ...state } as const;
         })));
@@ -5806,8 +5805,7 @@ export async function discardPendingMessage(params: {
             const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
                 tx,
                 sessionId,
-                pendingCountDelta: targetExecutionRunId === null ? -1 : 0,
-                pendingBlockedCountDelta: targetExecutionRunId === null && readPendingDeliveryStatus(existing).status === "blocked" ? -1 : 0,
+                ...pendingQueueCountChange(targetExecutionRunId, readPendingDeliveryStatus(existing), target),
             });
             return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged };
         }));

@@ -2118,6 +2118,26 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(sessionRpcRequests.filter(request => request.method.endsWith(':abort'))).toEqual([]);
     });
 
+    it.each(['owner', 'edit'] as const)('gives the %s the appropriate recovery for withdrawn Team access', async level => {
+        sessionValue = createSessionFixture({ id: 's1', serverId: homeA, active: true, access: createSessionAccessFixture(level) });
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const blocked: PendingMessage = {
+            id: 'withdrawn', localId: 'withdrawn', text: 'Original request', createdAt: 0, updatedAt: 0,
+            rawRecord: {}, source: 'server_pending', pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'team_access_removed',
+            pendingRecovery: { canSendAsNew: true },
+        };
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1', serverId: homeA, pendingMessages: [blocked], discardedMessages: [],
+        }));
+        await hoverPendingMessageRow(screen, blocked.id);
+        const reason = screen.findByTestId('pendingMessages.blockedDeliveryReason:withdrawn')?.props.children;
+        expect(reason).toBe(level === 'owner'
+            ? t('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain')
+            : t('session.pendingMessages.deliveryBlockedReasons.teamAccessRemoved'));
+        expect(screen.findByTestId('pendingMessages.sendAsNew:withdrawn')).toBeTruthy();
+        expect(screen.findByTestId('pendingMessages.retryDelivery:withdrawn')).toBeNull();
+    });
+
     it.each([true, false])('uses projected Send as new eligibility on the uncertain row and its menu (%s)', async canSendAsNew => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const pendingMessage: PendingMessage = {

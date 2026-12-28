@@ -1,4 +1,5 @@
-import { PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { isPendingTerminalTeamRefusal, TEAM_ACCESS_REMOVED } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
 import { getActivePrismaRuntime } from '@/storage/db';
@@ -23,6 +24,73 @@ export function ordinaryPendingMessageSql(row: string, provider = getDbProviderF
     const column = provider === 'mysql' ? `${row}.\`requestedAction\`` : `${row}."requestedAction"`;
     const path = provider === 'mysql' || provider === 'sqlite' ? '$.kind' : 'kind';
     return `COALESCE(${column} ->> '${path}', '') <> '${PENDING_NATIVE_ANSWER_REQUESTED_ACTION.kind}'`;
+}
+
+/** Queue attention excludes settled refusals; history and custody reads keep them. */
+export function activePendingMessageWhere() {
+    return { status: 'queued' as const, AND: [
+        ordinaryPendingMessageWhere(),
+        { OR: [
+            { deliveryState: null },
+            { deliveryState: { not: 'blocked' } },
+            { deliveryBlockedReason: null },
+            { deliveryBlockedReason: { not: TEAM_ACCESS_REMOVED } },
+        ] },
+    ] };
+}
+
+export function activePendingMessageSql(row: string, provider = getDbProviderFromEnv(process.env, 'postgres')): string {
+    const quote = provider === 'mysql' ? '`' : '"';
+    return `${ordinaryPendingMessageSql(row, provider)} AND (COALESCE(${row}.${quote}deliveryState${quote}, '') <> 'blocked'
+        OR COALESCE(${row}.${quote}deliveryBlockedReason${quote}, '') <> '${TEAM_ACCESS_REMOVED}')`;
+}
+
+export function pendingQueueCountChange(
+    targetExecutionRunId: string | null | undefined,
+    before: PendingDeliveryStatusV1,
+    after: PendingDeliveryStatusV1,
+) {
+    if (targetExecutionRunId != null) return {};
+    const counts = (status: PendingDeliveryStatusV1) => status.status !== 'discarded'
+        && !isPendingTerminalTeamRefusal(status.status, status.status === 'blocked' ? status.reason : null);
+    const countedBefore = counts(before);
+    const countedAfter = counts(after);
+    return {
+        pendingCountDelta: Number(countedAfter) - Number(countedBefore),
+        pendingBlockedCountDelta: Number(countedAfter && after.status === 'blocked') - Number(countedBefore && before.status === 'blocked'),
+    };
+}
+
+/**
+ * Computes both queued and blocked pending counts for one target in a single
+ * `GROUP BY` query so both counts come from the exact same transaction snapshot.
+ */
+export async function readPendingQueueCountsInTx(
+    tx: Tx,
+    params: Readonly<{
+        sessionId: string;
+        targetExecutionRunId: string | null;
+    }>,
+): Promise<Readonly<{ pendingCount: number; pendingBlockedCount: number }>> {
+    const groups = await tx.sessionPendingMessage.groupBy({
+        by: ["deliveryState"],
+        where: {
+            sessionId: params.sessionId,
+            targetExecutionRunId: params.targetExecutionRunId,
+            ...activePendingMessageWhere(),
+        },
+        _count: { _all: true },
+    });
+    let pendingCount = 0;
+    let pendingBlockedCount = 0;
+    for (const group of groups) {
+        const count = group._count._all;
+        pendingCount += count;
+        if (group.deliveryState === "blocked") {
+            pendingBlockedCount += count;
+        }
+    }
+    return { pendingCount, pendingBlockedCount };
 }
 
 export function buildVisiblePendingDiscardedWhere(sessionId: string, targetExecutionRunId: string | null) {

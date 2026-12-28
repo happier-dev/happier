@@ -8,6 +8,7 @@ import { areServerAccountScopesEqual, type ServerAccountScope } from '../../doma
 import type { StoreGet, StoreSet } from './_shared';
 import { markChangedStorageKeys } from '../../domains/state/storageSubscriptions';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 
 export type SessionPending = {
     messages: PendingMessage[];
@@ -416,6 +417,8 @@ export function createPendingDomain<S extends PendingDomain & PendingDomainDepen
                 // (`sync/engine/socket/socket.ts` pending-changed → `fetchPendingMessages(…, recipient)`),
                 // never this main-queue count, so rows addressed to a Run are left alone here.
                 if (!isPendingMessageForRecipient(message, undefined)) return true;
+                // A settled refusal stays visible for recovery until a snapshot removes it.
+                if (isPendingTerminalTeamRefusal(message.pendingDeliveryStatus, message.pendingDeliveryBlockedReason)) return true;
                 if (message.source === 'server_pending') return false;
                 // The server pending queue never spoke for this row, so a queue-empty notice is not
                 // a receipt for it. Retiring it here is the "neither row" frame.

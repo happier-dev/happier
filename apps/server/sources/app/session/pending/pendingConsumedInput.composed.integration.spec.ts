@@ -530,7 +530,7 @@ describe('consumed ACP input → host turn → Pending', () => {
                         code: 'session_team_credential_binding_rejected', occurredAt: Date.now(),
                         failureCause: { phase: 'turn_start', failureReason: 'permission_denied',
                             providerErrorCode: 'team_access_removed', retryable: false } },
-                })).toMatchObject({ pendingQueueState: { pendingBlockedCount: 1 } });
+                })).toMatchObject({ pendingQueueState: { pendingCount: 0, pendingBlockedCount: 0 } });
                 expect.soft(await result).toMatchObject({ ok: true, result: { kind: 'failed' } });
             } finally { reads.mockRestore(); }
         });
@@ -592,6 +592,8 @@ describe('consumed ACP input → host turn → Pending', () => {
             return turnId;
         };
         const freshTurn = await acceptAndComplete(freshId);
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { pendingCount: true, pendingBlockedCount: true } }))
+            .toEqual({ pendingCount: 0, pendingBlockedCount: 0 });
         expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } }))
             .toMatchObject({ deliveryState: 'blocked', deliveryBlockedReason: 'team_access_removed' });
         const replacementInput = consumer.waitForNextInput({ abortSignal: AbortSignal.timeout(5_000) });

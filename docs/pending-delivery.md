@@ -388,6 +388,8 @@ settlement without that optional failure projection.
 In 0.3 development, a typed Team publication refusal during prompt startup also
 uses that terminal path when the prompt-loop owner emits `rejected_before_effect`.
 A publication refusal after native acceptance retains Pending effect uncertainty.
+A terminal Team access refusal stays visible with its recovery actions and is
+excluded from the Home's queued and blocked totals, including after later turns.
 Both paths carry the existing safe `runtimeIssueV1` metadata projection into the
 original failed reply; exact committed-input observation reads that same cause.
 Private diagnostic prose and credential context do not enter reply custody.

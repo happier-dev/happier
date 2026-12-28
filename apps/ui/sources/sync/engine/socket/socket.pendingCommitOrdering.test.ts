@@ -487,6 +487,28 @@ describe('socket pending-changed receipt scope', () => {
         projectManager.clear();
     });
 
+    it('keeps a retained Team refusal when a later message clears the main queue', async () => {
+        storage.getState().applySessions([buildSession(SESSION_ID)]);
+        storage.getState().upsertPendingMessage(SESSION_ID, {
+            ...durableServerPendingRow(),
+            id: 'refused-input',
+            localId: 'refused-input',
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'team_access_removed',
+        });
+        storage.getState().upsertPendingMessage(SESSION_ID, durableServerPendingRow());
+        const params = buildBaseParams();
+
+        await handleUpdateContainer({
+            ...params,
+            updateData: buildCommittedTwinUpdate({ id: 'later-input', seq: 2, localId: LOCAL_ID }),
+        });
+        await handleUpdateContainer({ ...params, updateData: buildEmptyQueueUpdate(3) });
+
+        expect(storage.getState().sessionPending[SESSION_ID]?.messages)
+            .toMatchObject([{ localId: 'refused-input', pendingDeliveryBlockedReason: 'team_access_removed' }]);
+    });
+
     it('keeps an exact Run-target row when a Run-scoped body reports the main queue empty', async () => {
         storage.getState().applySessions([buildSession(SESSION_ID)]);
         storage.getState().upsertPendingMessage(SESSION_ID, durableServerPendingRow());

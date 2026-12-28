@@ -507,6 +507,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                         sessionId: session.id, localId: `p2-${randomUUID()}`, position: 2, status: 'queued',
                         deliveryState: 'blocked', content: { t: 'plain', v: {} }, requestedAction: { v: 1, kind: 'enqueue' },
                     },
+                    {
+                        sessionId: session.id, localId: `p3-${randomUUID()}`, position: 3, status: 'queued',
+                        deliveryState: 'blocked', deliveryBlockedReason: 'team_access_removed',
+                        content: { t: 'plain', v: {} }, requestedAction: { v: 1, kind: 'enqueue' },
+                    },
                 ],
             });
 
