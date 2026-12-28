@@ -32,7 +32,7 @@ import { InsightsSetup } from './InsightsSetup.js';
 import { MountedNativeFindingBrief, type FindingBriefMenuEntry } from './FindingBrief.js';
 import { formatCount, formatDuration, formatMoment, formatPercent, ratio } from './format.js';
 import { useCopyText } from './CopyText.js';
-import { STATEMENTS_BY_TOTAL_TIME } from './statements.js';
+import { STATEMENTS_BY_TOTAL_TIME, statementExplainHint } from './statements.js';
 import { InsightsSchemaSelection } from './TablesView.js';
 import { CataloguePagination } from '../CataloguePagination.js';
 
@@ -376,6 +376,7 @@ function NativeFinding({ target, request, recordKey, isPage, onOpenConsole, onDe
           {total ? <Metric size="stat" showLabel label={t('plugins.database.insights.totalTime', 'Total time')} value={total} /> : null}
           {mean ? <Metric size="stat" showLabel label={t('plugins.database.insights.mean', 'Mean')} value={mean} /> : null}
         </Row> : null}
+        {shape && onOpenConsole ? <Text tone="secondary" variant="meta" value={statementExplainHint(t)} /> : null}
         <MountedNativeFindingBrief target={target} recordKey={recordKey} request={selectedRequest} finding={finding} more={more}
           lead={shape && onOpenConsole ? <Button variant="primary" title={t('plugins.database.insights.openConsole', 'Open in Console')}
             onPress={() => onOpenConsole(shape)} /> : null} />

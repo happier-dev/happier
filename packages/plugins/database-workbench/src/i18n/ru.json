@@ -518,7 +518,7 @@
   "plugins.database.insights.comparedWith": "сравнение с прошлым просмотром ({time})",
   "plugins.database.insights.comparisonUnavailable": "сравнение для этой выборки недоступно",
   "plugins.database.insights.deadRows": "Мёртвые строки",
-  "plugins.database.insights.explainHint": "Статистика инструкции показывает, сколько времени она занимает. Откройте её в Консоли и посмотрите план, чтобы узнать, как она читает строки.",
+  "plugins.database.insights.explainHint": "Перед тем как выбрать «Показать план», замените в консоли замаскированные значения, обозначенные знаком ?.",
   "plugins.database.insights.failed": "Не удалось прочитать статистику инструкций",
   "plugins.database.insights.findings": "Результаты анализа",
   "plugins.database.insights.firstLook": "первый просмотр · изменения будут видны в следующий раз",

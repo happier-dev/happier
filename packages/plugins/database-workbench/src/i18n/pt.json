@@ -518,7 +518,7 @@
   "plugins.database.insights.comparedWith": "em comparação com a última consulta às estatísticas, em {time}",
   "plugins.database.insights.comparisonUnavailable": "comparação indisponível para esta amostra",
   "plugins.database.insights.deadRows": "Linhas mortas",
-  "plugins.database.insights.explainHint": "As estatísticas mostram quanto tempo a instrução leva. Para entender por quê, abra a instrução no Console e use Explicar para ver como ela lê as linhas.",
+  "plugins.database.insights.explainHint": "Na consola, substitua os valores mascarados apresentados como ? antes de escolher Explicar.",
   "plugins.database.insights.failed": "Não foi possível ler as estatísticas das instruções",
   "plugins.database.insights.findings": "Constatações",
   "plugins.database.insights.firstLook": "primeira consulta às estatísticas · as alterações aparecem na próxima vez",

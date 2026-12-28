@@ -518,7 +518,7 @@
   "plugins.database.insights.comparedWith": "w porównaniu z ostatnim sprawdzeniem ({time})",
   "plugins.database.insights.comparisonUnavailable": "brak porównania dla tej próbki",
   "plugins.database.insights.deadRows": "Martwe wiersze",
-  "plugins.database.insights.explainHint": "Statystyki instrukcji pokazują czas jej wykonania. Aby sprawdzić, jak odczytuje wiersze, otwórz ją w konsoli i wybierz „Pokaż plan”.",
+  "plugins.database.insights.explainHint": "Przed wybraniem opcji „Pokaż plan” zastąp w konsoli zamaskowane wartości oznaczone znakiem ?.",
   "plugins.database.insights.failed": "Nie udało się odczytać statystyk instrukcji",
   "plugins.database.insights.findings": "Ustalenia",
   "plugins.database.insights.firstLook": "To pierwsze sprawdzenie. Zmiany zobaczysz następnym razem.",

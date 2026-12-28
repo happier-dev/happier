@@ -518,7 +518,7 @@
   "plugins.database.insights.comparedWith": "im Vergleich zu deinem letzten Besuch ({time})",
   "plugins.database.insights.comparisonUnavailable": "Für diese Stichprobe ist kein Vergleich verfügbar",
   "plugins.database.insights.deadRows": "Tote Zeilen",
-  "plugins.database.insights.explainHint": "Die Statistik misst die Ausführungszeit einer Anweisung. Um zu verstehen, wie sie Zeilen liest, öffne sie in der Konsole und wähle „Plan anzeigen“.",
+  "plugins.database.insights.explainHint": "Ersetze in der Konsole die als ? maskierten Werte, bevor du „Plan anzeigen“ wählst.",
   "plugins.database.insights.failed": "Die Anweisungsstatistik konnte nicht gelesen werden",
   "plugins.database.insights.findings": "Befunde",
   "plugins.database.insights.firstLook": "Erster Besuch. Änderungen siehst du beim nächsten Mal.",

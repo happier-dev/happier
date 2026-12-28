@@ -16,7 +16,7 @@ import {
   formatDuration,
   formatPercent,
 } from './format.js';
-import type { StatementView } from './statements.js';
+import { statementExplainHint, type StatementView } from './statements.js';
 import { projectDatabaseStatementMetrics } from '../../../insights/presentation.js';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
 import { databaseStatementBaseline } from '../../../insights/brief.js';
@@ -146,10 +146,7 @@ function StatementDetailBody(props: StatementDetailProps) {
             <Text
               tone="secondary"
               variant="meta"
-              value={translate(
-                'plugins.database.insights.explainHint',
-                'Statement statistics show how long it takes. Open the statement in the Console and choose Explain to see how it reads rows.',
-              )}
+              value={statementExplainHint(translate)}
             />
           ) : null}
           <MountedNativeFindingBrief

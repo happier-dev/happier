@@ -271,6 +271,10 @@ needs full statement statistics visibility to compare observations. If the
 comparison reports restricted visibility, ask your database administrator about
 a login with `pg_read_all_stats`.
 
+When you open a statement from **Statements** or **Findings** in the Console,
+replace any masked values shown as `?` before choosing **Explain**. Leave SQL
+operators intact.
+
 For PostgreSQL on your own server with Compose stored in Happier, a manager of
 the database Machine can choose **Enable statistics** in **Insights** even
 when database editing is off. If PostgreSQL needs to load `pg_stat_statements`

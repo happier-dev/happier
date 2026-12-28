@@ -3,6 +3,7 @@ import type {
     DatabaseStatsObservationV1,
     DatabaseStatsReadV1,
 } from '@happier-dev/plugin-sdk/database';
+import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import { WORKBENCH_DISPLAY_PAGE_ROWS } from '../pageSize.js';
 import { databaseMeanTimeMs, projectDatabaseStatementMetrics, selectDatabaseStatement } from '../../../insights/presentation.js';
 
@@ -34,6 +35,10 @@ export function statementByKey(
   statementKey: string,
 ): Extract<DatabaseStatsReadV1, { group: 'statements' }> {
   return selectDatabaseStatement(STATEMENTS_BY_TOTAL_TIME, statementKey);
+}
+
+export function statementExplainHint(t: PluginTranslate) {
+  return t('plugins.database.insights.explainHint', 'In the Console, replace masked values shown as ? before choosing Explain.');
 }
 
 export type StatementView = Readonly<{

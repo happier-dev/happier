@@ -1608,6 +1608,7 @@ describe('Database Insights surfaces', () => {
       if (entry === 'workbench') {
         await page.press(await page.getByRole('button', { name: slow.replace('41.2', '41.4') }));
         await settle();
+        expect(await page.getByText('In the Console, replace masked values shown as ? before choosing Explain.')).toBeTruthy();
         await act(async () => { await page.press(await page.getByRole('button', { name: 'Open in Console' })); });
         await settle();
         expect(await page.queryByRole('heading', { name: 'Console' })).toBeTruthy();
@@ -2712,6 +2713,69 @@ describe('Database Insights surfaces', () => {
     }
   });
 
+  it.each(['Statements', 'Findings'] as const)('opens a masked %s draft and explains it after the value is bound', async tab => {
+    const shape = 'SELECT * FROM public.invoices WHERE attributes ? ?';
+    const sql = 'SELECT * FROM public.invoices WHERE attributes ? $1';
+    const sample = () => ({ ...statements(), data: [{ ...statements().data[0]!, shape }] });
+    const nativeRead = daemon(sample);
+    const listId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
+    const readId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
+    const observation = {
+      v: 1, sourceRef: { pluginId: 'happier.database', localId: listId },
+      sourceScope: { serverId: scope.workspace.serverId, machineId: scope.workspace.machineId },
+      evidenceIdentity: 'explain-draft', kind: 'statements', observedWindow: { fromMs: 1, toMs: 1 },
+      coverage: { status: 'complete' }, summary: { records: 1, calls: '10', totalTimeMs: 1000 },
+    };
+    const plan = 'Seq Scan on public.invoices';
+    const explain = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
+      ok: true, result: { ok: true, operation: 'statement.explain', format: 'text', plan, completeness: { complete: true } },
+    }));
+    const control = createPluginUiActionControlTestHost(explain);
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'masked-draft', mountNonce: 'masked-draft' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)}
+        presentationHost={{ ...findingActionPresentation, renderCodeBlock: ({ code }) => <pre>{code}</pre> }}>
+        {renderPage(context)}
+      </PluginUiHostPresentationScope>,
+      subPath: 'insights', launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      surfaceContext: pageContext(), adapter: createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: control.commit } }),
+      handlers: { ...resourceHandlers(), actionControl: control.handler, replacePageLocation: async ({ subPath }) => subPath,
+        executeAction: call => call.action === listId ? projectNativeJsonValueForTransport({ ok: true, observation,
+          findings: [{ recordKey: sample().data[0]!.key, reason: 'slow', normalizedShape: shape, summary: observation.summary }],
+          completeness: { complete: true } })
+          : call.action === readId ? projectNativeJsonValueForTransport({ ok: true, finding: { ...observation, target: descriptor.target,
+            normalizedShape: shape, verification: { read: statementByKey(sample().data[0]!.key), basis } } }) : nativeRead(call),
+      },
+    });
+    try {
+      await page.press(await page.getByRole('tab', { name: tab }));
+      const row = (await page.getAllByRole('button')).find(button => button.name?.includes(shape));
+      expect(row).toBeDefined();
+      await page.press(row!);
+      await settle();
+      expect(await page.getByText('In the Console, replace masked values shown as ? before choosing Explain.')).toBeTruthy();
+      await page.press(await page.getByRole('button', { name: 'Open in Console' }));
+      await settle();
+      const editor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')!;
+      expect(editor.value).toBe(shape);
+      async function editField(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, value);
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      }
+      await editField(editor, sql);
+      const value = document.querySelector<HTMLInputElement>('input[aria-label="Value of $1"]')!;
+      await editField(value, 'paid');
+      await act(async () => control.press('Explain'));
+      expect(explain.mock.lastCall?.[0].input).toMatchObject({
+        operation: 'statement.explain', statement: { sql, parameters: [{ type: 'text', value: 'paid' }] },
+      });
+      expect(await page.getByText(plan)).toBeTruthy();
+    } finally { await page.dispose(); }
+  });
+
   it.each([
     { shared: true, name: 'with its text' },
     { shared: false, name: 'without its text' },
@@ -2746,7 +2810,7 @@ describe('Database Insights surfaces', () => {
     });
     try {
       await settle();
-      const hint = 'Statement statistics show how long it takes. Open the statement in the Console and choose Explain to see how it reads rows.';
+      const hint = 'In the Console, replace masked values shown as ? before choosing Explain.';
       const names = (await details.getAllByRole('button')).map(button => button.name);
       if (shared) {
         expect(await details.queryByText(hint)).toBeTruthy();

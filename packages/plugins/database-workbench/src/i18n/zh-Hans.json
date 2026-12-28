@@ -518,7 +518,7 @@
   "plugins.database.insights.comparedWith": "与上次查看时（{time}）相比",
   "plugins.database.insights.comparisonUnavailable": "无法比较此样本",
   "plugins.database.insights.deadRows": "死行",
-  "plugins.database.insights.explainHint": "语句统计信息只显示耗时。请在控制台中打开语句并查看执行计划，了解它如何读取行。",
+  "plugins.database.insights.explainHint": "在控制台中，先替换以 ? 显示的脱敏值，再选择“查看执行计划”。",
   "plugins.database.insights.failed": "无法读取语句统计信息",
   "plugins.database.insights.findings": "发现",
   "plugins.database.insights.firstLook": "首次查看，下次会显示变化",

@@ -518,7 +518,7 @@
   "plugins.database.insights.comparedWith": "rispetto alla tua ultima consultazione ({time})",
   "plugins.database.insights.comparisonUnavailable": "confronto non disponibile per questo campione",
   "plugins.database.insights.deadRows": "Righe morte",
-  "plugins.database.insights.explainHint": "Le statistiche indicano quanto tempo impiega un’istruzione. Per capire perché, aprila nella Console e seleziona «Spiega» per vedere come legge le righe.",
+  "plugins.database.insights.explainHint": "Nella console, sostituisci i valori mascherati visualizzati come ? prima di scegliere Spiega.",
   "plugins.database.insights.failed": "Impossibile leggere le statistiche delle istruzioni",
   "plugins.database.insights.findings": "Risultati",
   "plugins.database.insights.firstLook": "prima consultazione, le variazioni compariranno la prossima volta",

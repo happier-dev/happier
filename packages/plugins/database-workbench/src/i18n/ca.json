@@ -518,7 +518,7 @@
   "plugins.database.insights.comparedWith": "en comparació amb l’última vegada que ho vas consultar ({time})",
   "plugins.database.insights.comparisonUnavailable": "no es pot fer la comparació amb aquesta mostra",
   "plugins.database.insights.deadRows": "Files mortes",
-  "plugins.database.insights.explainHint": "Les estadístiques indiquen quant triga una sentència. Obre-la a la consola i tria «Explica» per veure com llegeix les files.",
+  "plugins.database.insights.explainHint": "A la consola, substitueix els valors emmascarats que apareixen com a ? abans de triar Explica.",
   "plugins.database.insights.failed": "No s’han pogut llegir les estadístiques de les sentències",
   "plugins.database.insights.findings": "Troballes",
   "plugins.database.insights.firstLook": "és la primera vegada que ho consultes. Els canvis apareixeran en la propera consulta.",

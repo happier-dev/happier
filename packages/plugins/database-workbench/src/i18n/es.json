@@ -518,7 +518,7 @@
   "plugins.database.insights.comparedWith": "en comparación con tu última visita, {time}",
   "plugins.database.insights.comparisonUnavailable": "comparación no disponible para esta muestra",
   "plugins.database.insights.deadRows": "Filas muertas",
-  "plugins.database.insights.explainHint": "Las estadísticas de una sentencia muestran cuánto tarda. Ábrela en la Consola y elige «Explicar» para ver cómo lee las filas.",
+  "plugins.database.insights.explainHint": "En la consola, sustituye los valores enmascarados que aparecen como ? antes de elegir Explicar.",
   "plugins.database.insights.failed": "No se pudieron leer las estadísticas de sentencias",
   "plugins.database.insights.findings": "Hallazgos",
   "plugins.database.insights.firstLook": "es tu primera visita, verás los cambios la próxima vez",

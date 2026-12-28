@@ -524,7 +524,7 @@
   "plugins.database.insights.comparisonUnavailable": "comparison unavailable for this sample",
   "plugins.database.insights.comparisonVisibilityRestricted": "Last look needs permission to read all statement statistics.",
   "plugins.database.insights.deadRows": "Dead rows",
-  "plugins.database.insights.explainHint": "Statement statistics show how long it takes. Open the statement in the Console and choose Explain to see how it reads rows.",
+  "plugins.database.insights.explainHint": "In the Console, replace masked values shown as ? before choosing Explain.",
   "plugins.database.insights.failed": "Statement statistics could not be read",
   "plugins.database.insights.findings": "Findings",
   "plugins.database.insights.firstLook": "your first look; changes show next time",
