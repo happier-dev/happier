@@ -2783,12 +2783,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const readExactTurn = React.useCallback((sourceSessionId: string) => (
         readExactActiveParentTurn(storage.getState().sessions[sourceSessionId])
     ), []);
-    // The shared Automation editor handoff is built further down, from the live
-    // composer and authoring draft; the draft owner reaches it after render.
-    const openAutomationEditorRef = React.useRef<((automation: NewSessionAutomationDraft) => boolean) | null>(null);
-    const handOffLegacyAutomation = React.useCallback((automation: NewSessionAutomationDraft) => {
-        return openAutomationEditorRef.current?.(automation) ?? false;
-    }, []);
     const {
         promptStore,
         setSessionPrompt,
@@ -2806,7 +2800,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         initialTriggersDraftKey: `${draftScope?.serverId ?? ''}:${draftScope?.accountId ?? ''}:${draftId ?? ''}`,
         exactTurnRetargetRequest: input?.automationExactTurnRetarget ?? null,
         readExactTurn,
-        handOffLegacyAutomation: automationFeatureEnabled && temporaryComputerTargetBinding ? handOffLegacyAutomation : null,
     });
     const temporaryComputerAvailability = useTemporaryComputerAvailability({
         serverId: targetServerId,
@@ -4109,6 +4102,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const newSessionAutomation = useNewSessionAutomationCreation({
         placementUnavailableReason,
         availability: automationAvailability,
+        legacyAutomationRequested: automationFeatureEnabled && temporaryComputerTargetBinding ? automationRequestedByRoute : undefined,
         draft: automationDraft,
         setDraft: setAutomationDraft,
         accountLifetime: temporaryComputerTargetBinding,
@@ -4119,7 +4113,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         composerDocument: newSessionComposerDocument,
         router,
     });
-    openAutomationEditorRef.current = (automation) => newSessionAutomation.handoff(automation) === null;
     const onLaunchUserAttemptIdChange = React.useCallback((nextUserAttemptId: string | null) => {
         const normalized = typeof nextUserAttemptId === 'string' && nextUserAttemptId.trim().length > 0
             ? nextUserAttemptId.trim()

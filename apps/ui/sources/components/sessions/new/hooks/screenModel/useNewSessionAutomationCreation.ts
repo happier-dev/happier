@@ -94,6 +94,7 @@ type CreatedAutomation = Readonly<{
 
 export function useNewSessionAutomationCreation(params: Readonly<{
     availability: Availability;
+    legacyAutomationRequested?: boolean;
     draft: NewSessionAutomationDraft;
     setDraft: React.Dispatch<React.SetStateAction<NewSessionAutomationDraft>>;
     accountLifetime: ServerAccountScopeLifetime | null;
@@ -107,7 +108,8 @@ export function useNewSessionAutomationCreation(params: Readonly<{
     composerDocument: NewSessionComposerDocument;
     router: Pick<ReturnType<typeof useRouter>, 'push'>;
 }>) {
-    const { availability, draft, setDraft, accountLifetime, buildAuthoringDraft, placementUnavailableReason, preset, startsFromYourDevices, readComposer, composerDocument, router } = params;
+    const { availability, legacyAutomationRequested, draft, setDraft, accountLifetime, buildAuthoringDraft, placementUnavailableReason,
+        preset, startsFromYourDevices, readComposer, composerDocument, router } = params;
     const { isCurrent: isComposerCurrent, captureSubmissionSnapshot, clearAcceptedSnapshot, scopeSignal } = composerDocument;
     const buildSeed = React.useCallback((automation: NewSessionAutomationDraft, snapshot: NewSessionAutomationComposerCapture | null) => {
         if (placementUnavailableReason) {
@@ -152,8 +154,12 @@ export function useNewSessionAutomationCreation(params: Readonly<{
 
     // Read from the same draft Create builds, so the composer says what's missing before the press.
     const composerAutomation = draft.creationMode === 'composer' && draft.triggers.length > 0;
-    const missing = React.useMemo(() => composerAutomation ? readNewSessionAutomationPrerequisite(buildAuthoringDraft(draft), preset) : null,
-        [buildAuthoringDraft, composerAutomation, draft, preset]);
+    const legacyAutomationHandedOff = React.useRef(false);
+    const legacyAutomationEntry = !legacyAutomationHandedOff.current && legacyAutomationRequested !== undefined
+        && (legacyAutomationRequested || (draft.enabled && draft.creationMode !== 'composer'));
+    const missing = React.useMemo(() => composerAutomation || legacyAutomationEntry
+        ? readNewSessionAutomationPrerequisite(buildAuthoringDraft(draft), preset) : null,
+    [buildAuthoringDraft, composerAutomation, legacyAutomationEntry, draft, preset]);
     // Who would start it while the person is away, read as the trigger page reads it, so what is missing is said before the press.
     const unsaved = React.useMemo(() => composerAutomation && preset && missing === null ? buildSeed(draft, null) : null,
         [buildSeed, composerAutomation, draft, missing, preset]);
@@ -166,6 +172,18 @@ export function useNewSessionAutomationCreation(params: Readonly<{
         lifetime: ServerAccountScopeLifetime;
     }> | null>(null);
     const [failure, setFailure] = React.useState<string | null>(null);
+    React.useEffect(() => {
+        if (!legacyAutomationEntry || legacyAutomationHandedOff.current || missing !== null) return;
+        const result = handoff({ ...draft, enabled: true });
+        if (result !== null) {
+            if (result.reason === 'organization_unavailable') setFailure(result.message);
+            if (result.reason === 'selection_unrepresentable') setFailure(t('workflows.triggers.composerSentence.editorCannotOpen'));
+            return;
+        }
+        legacyAutomationHandedOff.current = true;
+        setFailure(null);
+        setDraft(current => ({ ...current, enabled: false }));
+    }, [draft, handoff, legacyAutomationEntry, missing, setDraft]);
     const [pending, setPending] = React.useState(false);
     const inFlight = React.useRef(false);
     const lastAcceptedId = React.useRef<string | null>(null);
@@ -285,11 +303,11 @@ export function useNewSessionAutomationCreation(params: Readonly<{
             confirmation.triggers.map(({ definition }) => definition), { form: 'clause' })),
             ...(confirmation.startsFromYourDevices ? { startsFromYourDevices: true as const } : {}) }
         : recovery && failure ? { kind: 'failed' as const, message: failure, savedDefinition: true }
-            : composerAutomation && missing && missing !== 'preset_loading' ? { kind: 'needs' as const, missing }
+            : missing && missing !== 'preset_loading' ? { kind: 'needs' as const, missing }
                 : unattended ? { kind: 'unattended' as const, custody: unattended }
-                : composerAutomation && failure ? { kind: 'failed' as const, message: failure }
+                : (composerAutomation || legacyAutomationEntry) && failure ? { kind: 'failed' as const, message: failure }
                     : composerAutomation && !missing && startsFromYourDevices ? { kind: 'startsFromYourDevices' as const } : null,
-    [composerAutomation, confirmation, failure, missing, recovery, startsFromYourDevices, unattended]);
+    [composerAutomation, confirmation, failure, legacyAutomationEntry, missing, recovery, startsFromYourDevices, unattended]);
     const dismissStatus = React.useCallback(() => { setCreated(null); setSavedWithoutSchedule(null); setFailure(null); }, []);
     return { controls, handoff, automationSubmit, status, openCreated, runCreated, runPending: pendingRunId !== null && isPending(pendingRunId),
         runRejoin: retainedRequest?.unresolved === true,

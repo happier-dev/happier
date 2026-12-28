@@ -62,79 +62,8 @@ describe('useNewSessionPromptAutomationState', () => {
 
         await flushHookEffects({ cycles: 2, turns: 1 });
 
+        expect(hook.getCurrent().automationRequestedByRoute).toBe(true);
         expect(hook.getCurrent().automationDraft.enabled).toBe(false);
-    });
-
-    /**
-     * New Session does not write Automations. A draft saved before creation
-     * moved to the shared Automation editor still hydrates with an enabled
-     * inline Automation; that work is handed, once, to the shared editor, and
-     * New Session keeps the prompt as an ordinary draft.
-     */
-    it('hands a hydrated pre-change Automation draft to the shared editor once', async () => {
-        const { useNewSessionPromptAutomationState } = await import('./useNewSessionPromptAutomationState');
-        const trigger = {
-            clientId: 'nightly-schedule',
-            definition: {
-                kind: 'schedule' as const,
-                enabled: true,
-                schedule: { kind: 'interval' as const, everyMs: 3_600_000, scheduleExpr: null, timezone: null },
-            },
-        };
-        const handOffLegacyAutomation = vi.fn();
-
-        const hook = await renderHook(() => useNewSessionPromptAutomationState({
-            dataId: undefined,
-            automationParam: undefined,
-            persistedDraftEntryIntent: 'session',
-            hydratedTempAuthoringDraft: null,
-            hydratedPersistedAuthoringDraft: {
-                automation: { enabled: true, name: 'Nightly notes', description: 'Every night', triggers: [trigger] },
-            },
-            handOffLegacyAutomation,
-        }));
-        await flushHookEffects({ cycles: 2, turns: 1 });
-
-        expect(handOffLegacyAutomation).toHaveBeenCalledTimes(1);
-        expect(handOffLegacyAutomation).toHaveBeenCalledWith(expect.objectContaining({
-            enabled: true,
-            name: 'Nightly notes',
-            description: 'Every night',
-            triggers: [trigger],
-        }));
-        expect(hook.getCurrent().automationDraft.enabled).toBe(false);
-
-        await hook.rerender();
-        await flushHookEffects({ cycles: 2, turns: 1 });
-        expect(handOffLegacyAutomation).toHaveBeenCalledTimes(1);
-    });
-
-    it('sends an old /new?automation=1 link to the shared editor, and leaves ordinary drafts alone', async () => {
-        const { useNewSessionPromptAutomationState } = await import('./useNewSessionPromptAutomationState');
-        const routeHandOff = vi.fn();
-        await renderHook(() => useNewSessionPromptAutomationState({
-            dataId: undefined,
-            automationParam: '1',
-            persistedDraftEntryIntent: null,
-            hydratedTempAuthoringDraft: null,
-            hydratedPersistedAuthoringDraft: null,
-            handOffLegacyAutomation: routeHandOff,
-        }));
-        await flushHookEffects({ cycles: 2, turns: 1 });
-        expect(routeHandOff).toHaveBeenCalledTimes(1);
-        expect(routeHandOff).toHaveBeenCalledWith(expect.objectContaining({ enabled: true }));
-
-        const ordinaryHandOff = vi.fn();
-        await renderHook(() => useNewSessionPromptAutomationState({
-            dataId: undefined,
-            automationParam: undefined,
-            persistedDraftEntryIntent: null,
-            hydratedTempAuthoringDraft: null,
-            hydratedPersistedAuthoringDraft: null,
-            handOffLegacyAutomation: ordinaryHandOff,
-        }));
-        await flushHookEffects({ cycles: 2, turns: 1 });
-        expect(ordinaryHandOff).not.toHaveBeenCalled();
     });
 
     it('still hydrates a genuinely persisted pre-change Automation draft', async () => {

@@ -40,12 +40,6 @@ export function useNewSessionPromptAutomationState(params: Readonly<{
     exactTurnRetargetRequest?: ExactTurnAutomationPrefill | null;
     /** Live current parent-turn reader, injected by the owning screen model. */
     readExactTurn?: (sourceSessionId: string) => ExactTurnAutomationPrefill | null;
-    /**
-     * Opens the shared Automation editor with this screen's composed draft.
-     * Absent while Automations are unavailable, in which case a legacy draft
-     * is kept as-is until it can move.
-     */
-    handOffLegacyAutomation?: ((automation: NewSessionAutomationDraft) => boolean | void) | null;
 }>): Readonly<{
     promptStore: NewSessionPromptStore;
     setSessionPrompt: React.Dispatch<React.SetStateAction<string>>;
@@ -157,19 +151,6 @@ export function useNewSessionPromptAutomationState(params: Readonly<{
             return replacement.changed ? replacement.automation : current;
         });
     }, [params.exactTurnRetargetRequest, setAutomationDraft]);
-
-    // Older inline drafts and /new?automation=1 links still open the shared editor.
-    const handOffLegacyAutomationRef = React.useRef(params.handOffLegacyAutomation);
-    handOffLegacyAutomationRef.current = params.handOffLegacyAutomation;
-    const legacyAutomationHandedOffRef = React.useRef(false);
-    const legacyAutomationEntry = params.handOffLegacyAutomation != null
-        && (automationRequestedByRoute || (automationDraft.enabled && automationDraft.creationMode !== 'composer'));
-    React.useEffect(() => {
-        if (!legacyAutomationEntry || legacyAutomationHandedOffRef.current) return;
-        legacyAutomationHandedOffRef.current = true;
-        if (handOffLegacyAutomationRef.current?.({ ...automationDraft, enabled: true }) === false) return;
-        setAutomationDraft((current) => ({ ...current, enabled: false }));
-    }, [automationDraft, legacyAutomationEntry, setAutomationDraft]);
 
     return {
         promptStore,
