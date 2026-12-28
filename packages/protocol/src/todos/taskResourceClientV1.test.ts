@@ -235,7 +235,7 @@ describe('resource-aware task operations', () => {
         mutate: async () => { throw new Error('Read cannot write'); },
       } });
     expect(InternalTaskReadOutputSchema.parse(result)).toEqual({ status: 'applied', scope: { serverId: 'home', accountId: 'peer' }, todo: {
-      ...state.todo, version: row.version, state: 'unstarted', ownerAccountId: 'owner', access: 'view', sharedByName: true, labelColors: [],
+      ...state.todo, version: row.version, state: 'unstarted', ownerAccountId: 'owner', access: 'view', sharedByName: true, labelColors: [], readiness: { ready: true },
       ...(ownerDisplayName === undefined ? {} : { ownerDisplayName }),
     } });
     expect(requests).toEqual(['/v1/tasks/owner/task']);

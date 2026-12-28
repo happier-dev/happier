@@ -183,6 +183,23 @@ describe('Internal Task Action revisions', () => {
     expect(readSpy).toHaveBeenCalledTimes(0);
   });
 
+  it('answers the same blocked fact for one Task as for the list', async () => {
+    const rows = [
+      { key: 'todo.task', value: createTodoItemV1({ id: 'task', title: 'Waits', blockedBy: ['blocker'] }, 1), version: 1 },
+      { key: 'todo.blocker', value: createTodoItemV1({ id: 'blocker', title: 'Open' }, 1), version: 1 },
+    ];
+    const base = { scope: { serverId: 'home', accountId: 'account' }, requireCurrent() {}, createId: () => 'unused', port: {
+      read: async (key: string) => rows.find(row => row.key === key) ?? { value: null, version: 0 },
+      list: async () => rows,
+      mutate: async () => { throw new Error('A read must not write'); },
+    } };
+    const listed = await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.list', input: {} });
+    const readiness = { ready: false, reason: 'blocker_not_terminal' };
+    expect(listed).toMatchObject({ todos: expect.arrayContaining([expect.objectContaining({ id: 'task', readiness })]) });
+    expect(await executeInternalTaskAction({ ...base, actionId: 'tasks.internal.read', input: { taskId: 'task' } }))
+      .toMatchObject({ status: 'applied', todo: { id: 'task', readiness } });
+  });
+
   it('excludes unreadable blockers and keeps result-back bound to the exact attempt', async () => {
     let todo = { ...createTodoItemV1({ id: 'task', title: 'Dependency', blockedBy: ['hidden'] }, 1),
       report: 'Prior check passed', branch: 'worker/prior-task' };

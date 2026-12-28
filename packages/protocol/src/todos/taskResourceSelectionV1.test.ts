@@ -89,4 +89,40 @@ describe('Task resource selected reads', () => {
     expect((await oldServer.list()).tasks).toHaveLength(1_000);
     expect(opened).toHaveLength(1_001);
   });
+
+  it.each([true, false])('reads only the blockers of an exact Task to say whether it is blocked (readable=%s)', async readable => {
+    const todos = new Map([
+      ['task', createTodoItemV1({ id: 'task', title: 'Waits', blockedBy: ['blocker'] }, 1)],
+      ['blocker', createTodoItemV1({ id: 'blocker', title: 'Open' }, 1)],
+    ]);
+    const resource = (taskId: string) => ({ ownerAccountId: 'owner', taskId, content: { t: 'encrypted', c: taskId },
+      version: 1, access: 'owner', encryptionMode: 'e2ee', encryptedDataKey: null });
+    const opened: string[] = [];
+    const result = await executeInternalTaskAction({
+      actionId: 'tasks.internal.read', input: { taskId: 'task' }, scope: { serverId: 'home', accountId: 'owner' },
+      createId: () => 'unused', requireCurrent() {},
+      port: {
+        read: async () => ({ value: null, version: 0 }),
+        list: async () => { throw new Error('The resource Action owns this inventory'); },
+        mutate: async () => { throw new Error('A read must not write'); },
+      },
+      resources: {
+        accountId: 'owner', requireCurrent() {},
+        request: async request => new URL(request.path, 'http://home').searchParams.has('selection')
+          ? readable ? { status: 200, body: { tasks: [resource('blocker')], selectionApplied: true } } : { status: 503, body: null }
+          : { status: 200, body: resource('task') },
+        crypto: {
+          randomBytes: () => new Uint8Array(32), openKey: async () => null,
+          open: async () => { throw new Error('Account ciphertext uses Account crypto'); },
+          openAccount: async ciphertext => { opened.push(ciphertext); return { value: todos.get(ciphertext) }; },
+          seal: async () => { throw new Error('A read must not seal'); },
+          sealAccount: async () => { throw new Error('A read must not seal'); },
+        },
+      },
+    });
+    expect(result).toMatchObject({ status: 'applied', todo: { id: 'task',
+      ...(readable ? { readiness: { ready: false, reason: 'blocker_not_terminal' } } : {}) } });
+    if (!readable) expect(result).not.toHaveProperty('todo.readiness');
+    expect(opened).toEqual(readable ? ['task', 'blocker'] : ['task']);
+  });
 });
