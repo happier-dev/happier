@@ -1340,11 +1340,14 @@ export async function startDaemon(
     // The Roles catalog: plugin role declarations this Machine admitted, published once per real
     // change (and once per Machine connection) for the Account-side `machines.roles.list`.
     let publishedPluginMachineRoles: Readonly<{ target: ApiMachineClient; key: string }> | null = null;
+    const readPluginMachineRoles = () => projectPublishedMachineRolesV1(
+      (pluginReloadController.getState().activeRegistry?.contributes.machineRoles ?? [])
+        .map(entry => ({ pluginId: entry.pluginId, declaration: entry.definition })),
+    );
     const publishPluginMachineRoles = (): void => {
       const target = apiMachine;
       if (!target || admissionDrain.isPublicationQuiescing()) return;
-      const machineRolesPublication = projectPublishedMachineRolesV1((pluginReloadController.getState().activeRegistry?.contributes.machineRoles ?? [])
-        .map(entry => ({ pluginId: entry.pluginId, declaration: entry.definition })));
+      const machineRolesPublication = readPluginMachineRoles();
       const key = JSON.stringify(machineRolesPublication);
       if (publishedPluginMachineRoles?.target === target && publishedPluginMachineRoles.key === key) return;
       publishedPluginMachineRoles = { target, key };
@@ -4700,6 +4703,10 @@ export async function startDaemon(
               },
             }
           : {}),
+        projectPluginDaemonState: state => ({
+          ...pluginRegistryProjectionInvalidation.projectDaemonState(state),
+          machineRoles: readPluginMachineRoles(),
+        }),
         createWorkspaceSyncRuntime: async ({
           machineId: registeredMachineId,
           onReadinessPublished,

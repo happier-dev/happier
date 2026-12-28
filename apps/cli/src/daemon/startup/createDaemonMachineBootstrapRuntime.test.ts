@@ -37,6 +37,8 @@ import { logger } from '@/ui/logger';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer } from 'node:http';
+import { Server as SocketServer } from 'socket.io';
+import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import axios from 'axios';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -60,6 +62,8 @@ import { createMachineRoleActivationRuntime } from '../roles/machineRoleActivati
 import { readVoiceInferencePaths } from '../voiceInference/voiceInferencePaths';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { activateSessionsRoleForMachineClient } from '@/daemon/testkit/sessionsRole.testkit';
 import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { writeExecutionRunMarker, removeExecutionRunMarker } from '../executionRunRegistry';
 import * as processCensus from '@/processes/census/processCensus';
@@ -1557,6 +1561,124 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       },
     });
   });
+
+  it('publishes running state with current workspace readiness once on each Home connection', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-workspace-readiness-'));
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL',
+      'HAPPIER_PUBLIC_SERVER_URL', 'HAPPY_ENABLE_V2_CHANGES']);
+    let io: SocketServer | undefined;
+    let client: ApiMachineClient | undefined;
+    let roleActivation: Awaited<ReturnType<typeof activateSessionsRoleForMachineClient>> | undefined;
+    let probesWhileDown = 0;
+    const servingHome = () => createServer((request, response) => {
+      if (!io) {
+        probesWhileDown += 1;
+        response.writeHead(503).end();
+        return;
+      }
+      response.setHeader('content-type', 'application/json');
+      response.end(request.url === '/v1/features'
+        ? JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_workspace_test' } } })
+        : '{}');
+    });
+    let http = servingHome();
+    const writes: DaemonState[][] = [];
+    let stateVersion = 0;
+    const serveSocket = () => {
+      const server = new SocketServer(http, { path: '/v1/updates' });
+      server.on('connection', socket => {
+        const connectionWrites: DaemonState[] = [];
+        writes.push(connectionWrites);
+        socket.on(SOCKET_RPC_EVENTS.REGISTER, (registration: { method: string; batch?: { remainingMethods: string[] } }) => {
+          if (registration.batch) {
+            socket.emit(SOCKET_RPC_EVENTS.REGISTERED_BATCH, {
+              v: 1, registered: [registration.method, ...registration.batch.remainingMethods], rejected: [],
+            });
+          } else {
+            socket.emit(SOCKET_RPC_EVENTS.REGISTERED, { method: registration.method });
+          }
+        });
+        socket.on('machine-update-state', (request: { daemonState: string; expectedVersion: number }, acknowledge) => {
+          expect(request.expectedVersion).toBe(stateVersion);
+          connectionWrites.push(decodePlainMachineStoredContent(request.daemonState) as DaemonState);
+          acknowledge({ result: 'success', version: ++stateVersion });
+        });
+        socket.on('machine-update-operation-protocol-capabilities', (_request, acknowledge) => {
+          acknowledge({ v: 1, result: 'success', revision: 1 });
+        });
+      });
+      return server;
+    };
+    try {
+      await new Promise<void>(resolve => http.listen(0, '127.0.0.1', resolve));
+      const address = http.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP Home address');
+      const serverUrl = `http://127.0.0.1:${address.port}`;
+      env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_SERVER_URL: serverUrl, HAPPIER_LOCAL_SERVER_URL: serverUrl,
+        HAPPIER_PUBLIC_SERVER_URL: serverUrl, HAPPY_ENABLE_V2_CHANGES: 'false' });
+      reloadConfiguration();
+      const machine = { id: 'workspace-machine', encryptionMode: 'plain' as const, metadata: null, metadataVersion: 0,
+        daemonState: null, daemonStateVersion: 0 };
+      const controlReady = vi.fn<(ready: boolean) => void>();
+      let publishReadiness: ((value: WorkspaceSyncRuntimeReadinessV1) => void) | undefined;
+      const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
+        api: { machineSyncClient: (machine: ConstructorParameters<typeof ApiMachineClient>[1], ownership: ConstructorParameters<typeof ApiMachineClient>[2], lifecycle: ConstructorParameters<typeof ApiMachineClient>[3]) =>
+          new ApiMachineClient('fixture-token', machine, ownership, lifecycle) } as never,
+        onMachineControlReadinessChange: controlReady,
+        createWorkspaceSyncRuntime: async ({ onReadinessPublished }) => {
+          publishReadiness = onReadinessPublished;
+          onReadinessPublished({ engine: { state: 'starting' },
+            carrier: { state: 'unavailable', errorCode: 'machine_carrier_unavailable' } });
+          return { handoffAdapter: createBaseRuntimeParams().workspaceSyncHandoffAdapter, workspaceSync: {} as never };
+        },
+      }));
+      client = await runtime.createConnectedApiMachine(machine);
+      roleActivation = await activateSessionsRoleForMachineClient(client, client.setRPCHandlers({
+        spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+        sessionSpawnV1OutcomeRequired: true,
+        resolveSpawnSessionByNonce: async () => ({ status: 'success', sessionId: 'unused' }),
+        stopSession: async () => true,
+        requestShutdown() {},
+      }));
+      const attempted = vi.spyOn(client, 'updateDaemonState');
+      const initialReadiness = { engine: { state: 'ready' }, carrier: { state: 'ready' } } as const;
+      const restartReadiness = { engine: { state: 'unavailable', errorCode: 'engine_unavailable' },
+        carrier: { state: 'ready' } } as const;
+      const publishWhileDisconnected = async (readiness: WorkspaceSyncRuntimeReadinessV1) => {
+        attempted.mockClear();
+        publishReadiness?.(readiness);
+        expect(attempted).toHaveBeenCalledOnce();
+        await expect(attempted.mock.results[0]?.value).rejects.toThrow('Machine socket is not connected');
+      };
+      await publishWhileDisconnected(initialReadiness);
+
+      client.connect();
+      await vi.waitFor(() => expect(probesWhileDown).toBeGreaterThan(0));
+      io = serveSocket();
+      await vi.waitFor(() => expect(controlReady.mock.calls).toEqual([[true]]), { timeout: 10_000 });
+
+      await io.close();
+      io = undefined;
+      await vi.waitFor(() => expect(controlReady.mock.calls).toEqual([[true], [false]]));
+      await publishWhileDisconnected(restartReadiness);
+      http = servingHome();
+      io = serveSocket();
+      await new Promise<void>(resolve => http.listen(address.port, '127.0.0.1', resolve));
+      await vi.waitFor(() => expect(controlReady.mock.calls).toEqual([[true], [false], [true]]), { timeout: 10_000 });
+
+      expect(writes).toEqual([initialReadiness, restartReadiness].map(readiness => [
+        expect.objectContaining({ status: 'running', pid: process.pid, workspaceSync: { v: 1, readiness } }),
+      ]));
+    } finally {
+      await client?.shutdown();
+      await roleActivation?.stop();
+      if (io) await io.close();
+      else if (http.listening) await new Promise<void>(resolve => http.close(() => resolve()));
+      env.restore();
+      reloadConfiguration();
+      await rm(home, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it('forwards the daemon-owned inventory snapshot reader without creating a second scanner', () => {
     const readLocalServiceInventorySnapshot = vi.fn();

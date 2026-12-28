@@ -1,5 +1,6 @@
 import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
 import type { ApiClient } from '@/api/api';
+import type { DaemonState } from '@/api/types';
 import { randomUUID } from 'node:crypto';
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import type {
@@ -217,6 +218,7 @@ export function createDaemonMachineBootstrapRuntime(
     deviceLocalSecretStorage?: DeviceLocalSecretStorage;
     workspaceSyncHandoffAdapter?: WorkspaceSyncHandoffAdapter;
     workspaceSync?: ApiMachineClientLifecycleDependencies['workspaceSync'];
+    projectPluginDaemonState?: ApiMachineClientLifecycleDependencies['projectDaemonStateOnConnect'];
     openManagedProjectWorkspace?: ApiMachineClientLifecycleDependencies['openManagedProjectWorkspace'];
     withSessionAccountContext?: ApiMachineClientLifecycleDependencies['withSessionAccountContext'];
     onMachineMetadataChanged?: ApiMachineClientLifecycleDependencies['onMachineMetadataChanged'];
@@ -458,21 +460,13 @@ export function createDaemonMachineBootstrapRuntime(
     }).finally(() => { homeCreation = undefined; });
   };
   let workspaceSyncReadiness: WorkspaceSyncRuntimeReadinessV1 | null = null;
-  let workspaceSyncPublicationTail = Promise.resolve();
+  const projectWorkspaceSync = (state: DaemonState): DaemonState => workspaceSyncReadiness
+    ? { ...state, workspaceSync: { v: 1, readiness: workspaceSyncReadiness } }
+    : state;
   const publishWorkspaceSyncEvent = (): void => {
-    workspaceSyncPublicationTail = workspaceSyncPublicationTail.catch(() => undefined).then(async () => {
-      const apiMachine = connectedApiMachine;
-      const readiness = workspaceSyncReadiness;
-      if (!apiMachine || !readiness || (params.isPublicationQuiescing ?? params.isShuttingDown)()) return;
-      await apiMachine.updateDaemonState((state) => ({
-        ...(state ?? { status: 'running' as const }),
-        workspaceSync: {
-          v: 1 as const,
-          readiness,
-        },
-      }));
-    });
-    void workspaceSyncPublicationTail.catch(() => undefined);
+    const apiMachine = connectedApiMachine;
+    if (!apiMachine || !workspaceSyncReadiness || (params.isPublicationQuiescing ?? params.isShuttingDown)()) return;
+    void apiMachine.updateDaemonState(state => projectWorkspaceSync(state ?? { status: 'running' })).catch(() => undefined);
   };
   const publishWorkspaceSyncStatus = (): void => {
     // A daemon-state version advance invalidates demanded private reads. The
@@ -628,6 +622,11 @@ export function createDaemonMachineBootstrapRuntime(
               ? { projectOpenReceiptPersistence: params.projectOpenReceiptPersistence } : {}),
             controlPort: params.controlPort,
             predecessorDaemonPid: params.predecessorDaemonPid,
+            ...(workspaceRuntime || params.projectPluginDaemonState ? {
+              projectDaemonStateOnConnect: (state: DaemonState) => projectWorkspaceSync(
+                params.projectPluginDaemonState?.(state) ?? state,
+              ),
+            } : {}),
             acquireServiceExportForward: params.acquireServiceExportForward,
             onMachineControlReadinessChange: ready => {
               params.onMachineControlReadinessChange?.(ready);

@@ -689,6 +689,8 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
         PluginReloadController,
         'applyResourceSessionAccessWitness'
     >;
+    /** Projects current daemon-owned facts into the acknowledged running state. */
+    projectDaemonStateOnConnect?: (state: DaemonState) => DaemonState;
     /** Daemon-owned workspace-sync adapter shared with the canonical handoff coordinator. */
     workspaceSyncHandoffAdapter?: WorkspaceSyncHandoffAdapter;
     /** Daemon-owned workspace-sync controller and target-local RPC authority. */
@@ -1826,12 +1828,15 @@ export class ApiMachineClient {
             ) {
                 return false;
             }
-            await timeWebLatencyPhase('machine.startup.publishRunning', () => this.updateDaemonState((state) => ({
-                ...projectMachineDaemonRunningState(state, this.ownershipMetadata.runtimeId, this.getAgentIsolationSnapshot().enabled),
-                ...(this.ownershipMetadata.cliVersion !== undefined ? { cliVersion: this.ownershipMetadata.cliVersion } : {}),
-                contributionRegistryProjectionRevision: state?.contributionRegistryProjectionRevision ?? 0,
-                ...(this.lifecycleDependencies.controlPort !== undefined ? { httpPort: this.lifecycleDependencies.controlPort } : {}),
-            })));
+            await timeWebLatencyPhase('machine.startup.publishRunning', () => this.updateDaemonState((state) => {
+                const runningState: DaemonState = {
+                    ...projectMachineDaemonRunningState(state, this.ownershipMetadata.runtimeId, this.getAgentIsolationSnapshot().enabled),
+                    ...(this.ownershipMetadata.cliVersion !== undefined ? { cliVersion: this.ownershipMetadata.cliVersion } : {}),
+                    contributionRegistryProjectionRevision: state?.contributionRegistryProjectionRevision ?? 0,
+                    ...(this.lifecycleDependencies.controlPort !== undefined ? { httpPort: this.lifecycleDependencies.controlPort } : {}),
+                };
+                return this.lifecycleDependencies.projectDaemonStateOnConnect?.(runningState) ?? runningState;
+            }));
             const recoveredSetup = this.actionOperationRuntime.store.hasRecoveredSetupRestarts();
             const groupsRefreshed = recoveredSetup && this.rpcHandlerManager.hasHandler(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)
                 ? await readRefreshedUserServiceGroups().catch(() => false) : false;
