@@ -843,9 +843,9 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       expect(await row()).toBeUndefined();
 
       writePolicy({ required: [pluginId] });
-      expect(await readMissingRequiredPluginIds(configuration.organizationPolicy, happyHomeDir)).toEqual([pluginId]);
+      expect(await readMissingRequiredPluginIds([pluginId], happyHomeDir)).toEqual([pluginId]);
       await Promise.all([ensureRequired(), ensureRequired()]);
-      expect(await readMissingRequiredPluginIds(configuration.organizationPolicy, happyHomeDir)).toEqual([]);
+      expect(await readMissingRequiredPluginIds([pluginId], happyHomeDir)).toEqual([]);
       expect(await row()).toMatchObject({ enabled: true, organizationPolicy: { rule: 'required', organization: 'Example' } });
       // The same fact reaches `happier plugins list` and an Agent's list.
       expect(projectPluginListDisplay([(await row())!], 'summary')).toMatchObject([{ organizationPolicy: { rule: 'required' } }]);

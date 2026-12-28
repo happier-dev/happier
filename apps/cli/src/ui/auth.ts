@@ -366,6 +366,8 @@ export async function doAuth(options: Readonly<{
                     if (options.signal?.aborted) return cancelAuthentication();
                     throw error;
                 });
+        const certificateAddressUnavailable = 'Certificate sign-in needs a verified HTTPS address for this Home. Choose another way to continue.';
+        if (offered.unavailable === 'destination_unavailable') console.log(certificateAddressUnavailable);
         const selectedApiUrl = configuration.apiServerUrl;
         const current = () => configuration.activeServerId === serverId && configuration.apiServerUrl === selectedApiUrl;
         let automatic = !options.requireManualSignIn && offered.automatic && !await hasDeliberateHomeSignOut(serverId)
@@ -416,7 +418,7 @@ export async function doAuth(options: Readonly<{
                 console.log(result.kind === 'restore'
                     ? 'This certificate already has an encrypted account. Approve this computer from another device or a browser below, or stop here and use your recovery key with `happier auth recovery-key login`.'
                     : result.kind === 'destination_unavailable'
-                        ? 'Certificate sign-in needs a verified HTTPS address for this Home.'
+                        ? certificateAddressUnavailable
                         : result.kind === 'connection_unavailable'
                             ? 'Can’t reach the Home for certificate sign-in. Try again or choose another way to continue.'
                             : 'This certificate can’t sign you in. Try again or choose another way to continue.');

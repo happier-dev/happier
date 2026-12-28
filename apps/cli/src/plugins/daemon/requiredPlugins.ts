@@ -1,5 +1,5 @@
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace/marketplaceSourceRegistryV1';
-import { getOrganizationPolicyPluginCatalog, getOrganizationPolicyPlugins, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { getOrganizationPolicyPluginCatalog, getOrganizationPolicyPlugins } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import { configuration } from '@/configuration';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
@@ -18,8 +18,8 @@ export function readRequiredPluginRefusals(happyHomeDir: string): ReadonlyMap<st
 }
 
 /** The plugins the organization requires that Happier doesn't bring itself, and what this computer has installed. */
-async function readRequiredPlugins(policy: OrganizationPolicyLoadResult, happyHomeDir: string) {
-  const required = (getOrganizationPolicyPlugins(policy)?.required ?? [])
+async function readRequiredPlugins(requiredPluginIds: readonly string[], happyHomeDir: string) {
+  const required = requiredPluginIds
     .filter(pluginId => !BUNDLED_FIRST_PARTY_PLUGIN_METADATA.some(plugin => plugin.pluginId === pluginId));
   const installed: Readonly<Record<string, PluginStateRecord>> = required.length === 0 ? {}
     : (await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins;
@@ -27,8 +27,8 @@ async function readRequiredPlugins(policy: OrganizationPolicyLoadResult, happyHo
 }
 
 /** For the administrator's own look at this computer: which required plugins aren't in use on it. */
-export async function readMissingRequiredPluginIds(policy: OrganizationPolicyLoadResult, happyHomeDir: string): Promise<string[]> {
-  const { required, installed } = await readRequiredPlugins(policy, happyHomeDir);
+export async function readMissingRequiredPluginIds(requiredPluginIds: readonly string[], happyHomeDir: string): Promise<string[]> {
+  const { required, installed } = await readRequiredPlugins(requiredPluginIds, happyHomeDir);
   return required.filter(pluginId => !installed[pluginId]?.state.enabled);
 }
 
@@ -65,7 +65,7 @@ export function createRequiredPluginInstaller(params: Readonly<{
 
   const run = async (): Promise<void> => {
     const policy = configuration.organizationPolicy;
-    const { required, installed } = await readRequiredPlugins(policy, params.happyHomeDir);
+    const { required, installed } = await readRequiredPlugins(getOrganizationPolicyPlugins(policy)?.required ?? [], params.happyHomeDir);
     if (lastRefusals?.happyHomeDir !== params.happyHomeDir) {
       lastRefusals = { happyHomeDir: params.happyHomeDir, byPluginId: new Map() };
     }

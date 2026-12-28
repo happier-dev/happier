@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
-import { fetchWithCredentialRedirectRefusal, resolveHomeCertificateTarget, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, resolveHomeCertificateTarget, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import {
   createKeyChallengeProofSigningInputV3,
@@ -32,16 +32,24 @@ export async function readCliHomeCertificateMethods(input: Readonly<{
   target: ResolvedHomeTarget;
   runtime: TerminalAuthEnrollmentRuntime;
   signal?: AbortSignal;
-}>): Promise<Readonly<{ methods: readonly CliHomeCertificateMethod[]; automatic: CliHomeCertificateMethod | null }>> {
+}>): Promise<Readonly<{
+  methods: readonly CliHomeCertificateMethod[];
+  automatic: CliHomeCertificateMethod | null;
+  unavailable?: 'destination_unavailable';
+}>> {
   const ordinary = { methods: [], automatic: null };
   const gateway = resolveHomeCertificateTarget({
     applicationUrl: input.target.applicationUrl,
     descriptor: input.target.descriptor,
     credentialDestination: input.target.credentialDestination,
   });
-  if (gateway.status !== 'ready') return ordinary;
-  const entry = await fetchCliHomeAuthEntry({ serverUrl: input.runtime.runtimeOrigin, purpose: 'home', signal: input.signal });
-  if (entry.kind !== 'ready' || entry.projection.state !== 'ready') return ordinary;
+  const entry = await fetchCliHomeAuthEntry({ serverUrl: input.runtime.runtimeOrigin, purpose: 'home', signal: input.signal })
+    .catch(error => {
+      // The catalog read is optional for pairing when this Home has no certificate destination.
+      if (gateway.status !== 'ready' && error instanceof CredentialRequestRedirectError) return null;
+      throw error;
+    });
+  if (entry?.kind !== 'ready' || entry.projection.state !== 'ready') return ordinary;
   const { actions, autoRedirect } = entry.projection;
   const methods = new Set<CliHomeCertificateMethod>();
   let automatic: CliHomeCertificateMethod | null = null;
@@ -52,10 +60,15 @@ export async function readCliHomeCertificateMethods(input: Readonly<{
     else if (action.action === 'login' || (action.action === 'provision' && action.mode === 'keyless')) method = 'certificate';
     else continue;
     methods.add(method);
-    if (autoRedirect?.methodId === action.methodId && autoRedirect.action === action.action && autoRedirect.mode === action.mode
-        && hasConfiguredHomeCertificateForUrl(gateway.applicationUrl)) automatic = method;
+    if (autoRedirect?.methodId === action.methodId && autoRedirect.action === action.action && autoRedirect.mode === action.mode) {
+      automatic = method;
+    }
   }
-  return { methods: Array.from(methods), automatic };
+  if (gateway.status !== 'ready') return methods.size ? { ...ordinary, unavailable: 'destination_unavailable' } : ordinary;
+  return {
+    methods: Array.from(methods),
+    automatic: automatic && hasConfiguredHomeCertificateForUrl(gateway.applicationUrl) ? automatic : null,
+  };
 }
 
 type CertificateResponse = Readonly<{
@@ -160,21 +173,22 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal, redirect: 'error',
     }, fetchWithConfiguredHomeTransport);
 
+  const postBeforeClaim = (base: string, path: string, body: object) =>
+    post(base, path, body, input.signal).catch(error => {
+      input.signal?.throwIfAborted();
+      const { kind } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
+      if (kind === 'network' || kind === 'timeout') return null;
+      throw error;
+    });
+
   const keyed = input.method === 'certificate-enroll';
   const proof = keyed ? createExternalAuthProof() : undefined;
   const credentialKind = 'terminal';
   input.signal?.throwIfAborted();
-  let started: Response;
-  try {
-    started = await post(gateway, '/v1/auth/mtls', proof
-      ? { purpose: 'mtls_account_enrollment', proofHash: proof.proofHash, credentialKind }
-      : { credentialKind }, input.signal);
-  } catch (error) {
-    input.signal?.throwIfAborted();
-    const { kind } = classifyServerEndpointError(error, { allowMessageHeuristics: false });
-    if (kind === 'network' || kind === 'timeout') return { kind: 'connection_unavailable' };
-    throw error;
-  }
+  const started = await postBeforeClaim(gateway, '/v1/auth/mtls', proof
+    ? { purpose: 'mtls_account_enrollment', proofHash: proof.proofHash, credentialKind }
+    : { credentialKind });
+  if (!started) return { kind: 'connection_unavailable' };
   const pending = await readPayload(started);
   if (!started.ok) return readRefusal(started, pending);
   const existingToken = readToken(pending);
@@ -198,10 +212,13 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
   if (!input.current()) return { kind: 'cancelled' };
   const code = pending.pending;
   const operation = createMtlsAccountEnrollmentContinuationV1(code);
-  const issued = await post(input.runtime.runtimeOrigin, '/v1/auth/challenge', { continuation: operation }, input.signal);
+  const issued = await postBeforeClaim(input.runtime.runtimeOrigin, '/v1/auth/challenge', { continuation: operation });
+  if (!issued) return { kind: 'connection_unavailable' };
   if (!issued.ok) return { kind: 'refused' };
-  const challenge = KeyChallengeV2IssueResponseSchema.safeParse(await issued.json());
-  if (!challenge.success || await readKeyChallengeRefusal({
+  const challenge = KeyChallengeV2IssueResponseSchema.safeParse(await readPayload(issued));
+  input.signal?.throwIfAborted();
+  if (!challenge.success) return { kind: 'refused' };
+  if (await readKeyChallengeRefusal({
     challenge: challenge.data, serverIdentityId: input.serverIdentityId,
     serverUrl: input.canonicalServerUrl, endpointUrl: input.runtime.runtimeOrigin, signal: input.signal,
   })) return { kind: 'destination_unavailable' };

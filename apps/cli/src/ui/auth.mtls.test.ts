@@ -209,6 +209,7 @@ it('accepts the exact keyed automatic instruction only when the approved Home ha
 it.each([
   'keyed', 'keyed, key setup refused', 'keyed, computer not confirmed', 'returning encrypted account', 'returning after enrollment closes', 'wrong challenge Home', 'keyless', 'certificate retries after refusal',
   'keyed, Home without an address', 'challenge hides the address',
+  'HTTP-only Home offers certificate sign-in', 'first challenge disconnected', 'first challenge response malformed',
   'untrusted gateway', 'redirected gateway', 'unreachable gateway', 'without a TTY',
   'keyed, answer lost', 'keyed, answer lost and claim sent twice', 'keyed, answer lost and Home away once', 'keyed, answer lost and given up', 'keyed, request lost',
 ] as const)(
@@ -288,7 +289,10 @@ it.each([
       enrolled = AccountPqEnrollmentV1Schema.parse(enrollment);
       return answer(200, { status: 'enrolled', enrollment });
     });
-    const fakeOrigin = 'https://certificate-entry.example.test';
+    const noCertificateAddress = scenario === 'HTTP-only Home offers certificate sign-in';
+    const challengeLost = scenario === 'first challenge disconnected';
+    const challengeMalformed = scenario === 'first challenge response malformed';
+    const fakeOrigin = noCertificateAddress ? 'http://127.0.0.1:38384' : 'https://certificate-entry.example.test';
     const identity = 'srv_certificate_entry';
     const certificateToken = (credentialKind: 'account' | 'terminal') => `e30.${Buffer.from(JSON.stringify({
       sub: 'certificate-account',
@@ -314,7 +318,7 @@ it.each([
       if (url.pathname === '/v1/features') return Response.json({
         features: {},
         capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity },
-          server: withoutAddress ? {} : { canonicalServerUrl: fakeOrigin } },
+          server: withoutAddress || noCertificateAddress ? {} : { canonicalServerUrl: fakeOrigin } },
       });
       if (url.pathname === '/v1/auth/entry') return Response.json({
         v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
@@ -359,6 +363,10 @@ it.each([
       if (url.pathname === '/v1/auth/challenge') {
         terminal.choice = 'web';
         expect(JSON.parse(String(init?.body))).toEqual({ continuation: operation });
+        if (challengeLost) {
+          throw new TypeError('fetch failed', { cause: Object.assign(new Error(), { code: 'ECONNRESET' }) });
+        }
+        if (challengeMalformed) return new Response('Home restarting');
         return Response.json(challenge);
       }
       if (url.pathname === '/v1/auth/mtls/claim') {
@@ -432,6 +440,19 @@ it.each([
         await expect(readStoredCredentials()).resolves.toBeNull();
         expect(requests).not.toContain('/v1/auth/mtls/claim');
         if (scenario === 'without a TTY') expect(requests).not.toContain('/v1/auth/mtls');
+        else if (noCertificateAddress || challengeLost || challengeMalformed) {
+          if (noCertificateAddress) {
+            expect(terminal.offered).toEqual([]);
+            expect(requests).toContain('/v1/auth/entry');
+            expect(requests).not.toContain('/v1/auth/mtls');
+            expect(log).toHaveBeenCalledWith(expect.stringMatching(/verified HTTPS address/u));
+          } else {
+            expect(requests).toContain('/v1/auth/challenge');
+          }
+          expect(log).toHaveBeenCalledWith(expect.stringMatching(/choose another way/iu));
+          expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/v1/auth/request'), expect.anything(), expect.anything());
+          expect(keysShown()).toHaveLength(0);
+        }
         else if (scenario === 'returning encrypted account' || restoreOnly) {
           expect(log).toHaveBeenCalledWith(expect.stringMatching(/happier auth recovery-key login/u));
           expect(requests).not.toContain('/v1/auth/challenge');
