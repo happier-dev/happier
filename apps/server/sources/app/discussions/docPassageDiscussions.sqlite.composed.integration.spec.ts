@@ -6,7 +6,7 @@ import Fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -123,6 +123,12 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             request.authTokenKind = 'account';
             request.authTokenLegacy = false;
         });
+        const submittedReplies: Array<ReturnType<typeof DiscussionPostRequestV1Schema.parse>> = [];
+        app.addHook('preHandler', async request => {
+            if (request.method === 'POST' && request.routeOptions.url === DISCUSSION_HTTP_PATHS_V1.messages) {
+                submittedReplies.push(DiscussionPostRequestV1Schema.parse(request.body));
+            }
+        });
         registerDiscussionRoutes(app);
         registerAccountEncryptionRoutes(app);
         artifactsRoutes(app);
@@ -218,12 +224,24 @@ describe('Doc passage Discussions through the canonical writer and client codec 
                 db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } }),
                 db.artifact.update({ where: { id: artifactId }, data: { dataEncryptionKey: Uint8Array.of(2, 1) } }),
             ]);
-            expect(await reply(randomUUID())).toMatchObject({ ok: false, errorCode: 'discussion_encryption_mode_mismatch' });
+            // The converted source can no longer prove this plaintext exception to the CLI.
+            expect(await reply(randomUUID())).toMatchObject({ ok: false, errorCode: 'account_mode_downgrade_unverified' });
+            expect(await reply(firstReply)).toMatchObject({ ok: false, errorCode: 'account_mode_downgrade_unverified' });
+            expect(submittedReplies).toHaveLength(1);
+            const original = submittedReplies[0]!;
+            const path = DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', encodeURIComponent(discussionId));
+            const submit = (payload: typeof original) => app.inject({ method: 'POST', url: path,
+                headers: { authorization: `Bearer ${token(writer.id)}` }, payload });
+            const newReply = await submit({ ...original, localId: randomUUID() });
+            expect(newReply.statusCode).toBe(400);
+            expect(newReply.json()).toMatchObject({ error: 'discussion_encryption_mode_mismatch' });
+            const replay = await submit(original);
+            expect(replay.statusCode).toBe(200);
+            expect(replay.json()).toMatchObject({ message: { localId: firstReply, content: { t: 'plain', v: text('A follow-up') } } });
             const plainContent = text('A follow-up from the plaintext Account');
             expect(await executor(plainWriter.id, null).execute('discussion.post', {
                 discussionId, localId: randomUUID(), content: plainContent,
             }, context)).toMatchObject({ ok: true, result: { message: { content: plainContent } } });
-            expect(await reply(firstReply)).toMatchObject({ ok: true, result: { message: { content: text('A follow-up') } } });
         } finally {
             await app.close();
         }
