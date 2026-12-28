@@ -46,6 +46,7 @@ import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authori
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
@@ -613,6 +614,8 @@ describe('/session/[id]/info', () => {
                 const homeId = routeHomeIds.find(id => `https://${id}.example` === url.origin) ?? resolvedServerId;
                 return Response.json({ pools: machinePoolListByServerIdState.current[homeId] ?? [] });
             }
+            // The Home always answers which cloud computers the Account has; Archive and Delete name the ones they end.
+            if (url.pathname === managedMachineActionEndpointPathV1('machines.managed.list')) return Response.json({ machines: [] });
             if (url.pathname === '/v1/machines') return Response.json(machineCensusByServerId[fixtureHomeId] ?? []);
             if (url.pathname === '/v1/machines/read-batch' && method === 'POST') return createMachineReadBatchResponseFixture(body,
                 machineId => exactOnlyMachine?.homeId === fixtureHomeId && exactOnlyMachine.row.id === machineId
@@ -806,7 +809,7 @@ describe('/session/[id]/info', () => {
         }))]));
         const store = getStorage();
         store.setState({
-            sessions: sessionRecord ? { [normalizeSessionId(mockSessionId)]: sessionRecord } : {},
+            sessions: {},
             sessionListRowsByServerId: {},
             sessionListIndexByServerId: {},
             concurrentSessionListCacheByServerId: {},
@@ -821,6 +824,8 @@ describe('/session/[id]/info', () => {
                 backendEnabledByTargetKey: backendEnabledByTargetKey ?? settingsDefaults.backendEnabledByTargetKey },
             localSettings: { ...localSettingsDefaults, devModeEnabled: localDevModeEnabled },
         });
+        // The App opens a Session through this owner, which writes its list row beside it.
+        if (sessionRecord) store.getState().applySessions([sessionRecord]);
         // Restoring a Home can adopt its portable identity. Publish fixtures
         // through that same inventory owner so an earlier canonical snapshot
         // cannot outrank this alias's current Machine rows.
@@ -928,8 +933,8 @@ describe('/session/[id]/info', () => {
             return <SessionInfoScreen />;
         }
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
-        // The mounted detail also reads the route Session with other projections.
-        const budget = { '/v2/sessions/read-batch': 2, '/v1/kv/bulk': 1, '/v2/session-organization': 1 };
+        // Only the surrounding workspace reads: the route Session and its list row are already held.
+        const budget = { '/v2/sessions/read-batch': 1, '/v1/kv/bulk': 1, '/v2/session-organization': 1 };
         const destinations = new Set(Object.keys(budget));
         const mountDeepLink = async (target: Awaited<ReturnType<typeof renderScreen>>) => {
             mockSection = undefined;
@@ -964,7 +969,7 @@ describe('/session/[id]/info', () => {
                 settled: mounted => expect(mounted.findAllByProps({ testID: 'session-automations-editor' }).length).toBeGreaterThan(0),
                 checkIdleTimers: false,
                 cold: budget,
-                returning: { ...budget, '/v2/sessions/read-batch': 1 },
+                returning: budget,
             });
         } finally { await screen?.unmount(); }
     });
@@ -2627,11 +2632,10 @@ describe('/session/[id]/info', () => {
                     updatedAt: 100,
                     modeId: 'plan',
                 },
+                modelOverrideV1: { v: 1, modelId: 'gpt-5', updatedAt: 102 },
             },
             permissionMode: 'acceptEdits',
             permissionModeUpdatedAt: 101,
-            modelMode: 'gpt-5',
-            modelModeUpdatedAt: 102,
         };
         // This consumer still reads the supported layout0 transcript-storage
         // carrier; do not reinterpret it as a new layout1 owner publication.
