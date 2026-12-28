@@ -166,11 +166,11 @@ describe('TeamMemberAddScreen search', () => {
 
 describe('Leaving after someone was added', () => {
     it.each([
-        { opened: 'from the member list', canGoBack: true, outcome: 'added' },
-        { opened: 'by its address', canGoBack: false, outcome: 'added' },
-        { opened: 'from the member list', canGoBack: true, outcome: 'seat requested' },
-        { opened: 'by its address', canGoBack: false, outcome: 'seat requested' },
-    ] as const)('returns to the member list when the page was opened $opened ($outcome)', async ({ canGoBack, outcome }) => {
+        { opened: 'from the member list', canGoBack: true, outcome: 'added', leavesTo: 'the new member' },
+        { opened: 'by its address', canGoBack: false, outcome: 'added', leavesTo: 'the new member' },
+        { opened: 'from the member list', canGoBack: true, outcome: 'seat requested', leavesTo: 'the member list' },
+        { opened: 'by its address', canGoBack: false, outcome: 'seat requested', leavesTo: 'the member list' },
+    ] as const)('leaves to $leavesTo when the page was opened $opened ($outcome)', async ({ canGoBack, outcome }) => {
         history.canGoBack = canGoBack;
         const serverId = await harness.addHome({
             name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada', teamsEnabled: true,
@@ -195,10 +195,12 @@ describe('Leaving after someone was added', () => {
             await screen.pressByTestIdAsync('team-member-add-done');
         }
 
-        await vi.waitFor(() => expect(canGoBack ? routerBack : routerReplace).toHaveBeenCalledOnce());
-        if (canGoBack) expect(routerReplace).not.toHaveBeenCalled();
+        const goesBack = canGoBack && outcome === 'seat requested';
+        await vi.waitFor(() => expect(goesBack ? routerBack : routerReplace).toHaveBeenCalledOnce());
+        if (goesBack) expect(routerReplace).not.toHaveBeenCalled();
         else {
-            expect(routerReplace).toHaveBeenCalledWith(`/settings/teams/${encodeURIComponent(serverId)}/team-1/members`);
+            expect(routerReplace).toHaveBeenCalledWith(`/settings/teams/${encodeURIComponent(serverId)}/team-1/members${
+                outcome === 'added' ? '/membership-grace' : ''}`);
             expect(routerBack).not.toHaveBeenCalled();
         }
         await screen.unmount();

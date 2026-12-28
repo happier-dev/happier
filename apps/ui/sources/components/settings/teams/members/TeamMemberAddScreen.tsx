@@ -145,10 +145,12 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
     /**
      * One settlement for the immediate admission and the approved one.
      *
+     * Both continue at the created member: beside its open person the member
+     * list has no page of its own, so going back would show somebody else.
      * Including existing history is an instruction, not just a stored policy:
-     * the journey continues at the created member, where the one preparation
-     * operation starts. Replacing this screen keeps Back pointing at the member
-     * list instead of at a form that has already been submitted. An admission
+     * the one preparation operation starts there. Replacing this screen keeps
+     * Back pointing at the member list instead of at a form that has already
+     * been submitted. An admission
      * granted through approval is the same admission and carries the same
      * instruction, so it must not be reduced to "somebody joined, reload".
      */
@@ -161,10 +163,8 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
             leaveTeamMemberHistoryPreparation(teamMemberHistoryArrivalKey(
                 context.scope, context.address.teamId, membership.id, membership.accountId,
             ));
-            router.replace(teamMemberDetailPath(context.address, membership.id));
-            return;
         }
-        safeRouterBack({ router, fallbackHref: teamMembersPath(context.address) });
+        router.replace(teamMemberDetailPath(context.address, membership.id));
     }, [context, router]);
 
     const submit = React.useCallback(async () => {
