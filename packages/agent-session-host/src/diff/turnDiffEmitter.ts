@@ -6,6 +6,7 @@ type TurnDiffOutput = {
     oldText?: string;
     newText?: string;
     description?: string;
+    confidence?: 'best_effort';
   }>;
 };
 
@@ -14,6 +15,7 @@ type TextDiffSignal = Readonly<{
   oldText: string;
   newText: string;
   unifiedDiff?: string;
+  textIsFragment?: boolean;
   description?: string;
 }>;
 
@@ -34,6 +36,7 @@ type Entry =
       oldText: string;
       newText: string;
       unifiedDiff?: string;
+      textIsFragment?: boolean;
       description?: string;
       order: number;
     }>
@@ -43,7 +46,22 @@ type Entry =
       unifiedDiff: string;
       description?: string;
       order: number;
+    }>
+  | Readonly<{
+      kind: 'fragments';
+      filePath: string;
+      fragments: string[];
+      description?: string;
+      order: number;
     }>;
+
+function readObservedFragment(signal: Pick<TextDiffSignal, 'oldText' | 'newText' | 'unifiedDiff'>): string {
+  return signal.unifiedDiff ?? [
+    '@@',
+    ...signal.oldText.split('\n').map(line => `-${line}`),
+    ...signal.newText.split('\n').map(line => `+${line}`),
+  ].join('\n');
+}
 
 export type TurnDiffEmitterOptions = Readonly<{
   /**
@@ -60,7 +78,7 @@ export type TurnDiffEmitterOptions = Readonly<{
  *
  * Goal: emit a reliable per-turn representation of file changes:
  * - Prefer net text diffs (old/new full text pairs) when available.
- * - Otherwise keep the latest unified diff per file (best-effort).
+ * - Retain separate observations as best effort when a net edit cannot be established.
  * - Optionally keep a single turn-level unified diff snapshot for snapshot providers.
  */
 export class TurnDiffEmitter {
@@ -84,43 +102,29 @@ export class TurnDiffEmitter {
     if (!filePath) return;
 
     const existing = this.byFilePath.get(filePath);
-    if (!existing) {
-      this.byFilePath.set(filePath, {
-        kind: 'text',
-        filePath,
-        oldText: signal.oldText,
-        newText: signal.newText,
-        unifiedDiff: signal.unifiedDiff,
-        description: signal.description,
-        order: this.orderCounter++,
-      });
+    const order = existing?.order ?? this.orderCounter++;
+    const description = signal.description ?? existing?.description;
+    if (existing?.kind === 'text') {
+      if (existing.oldText === signal.oldText && existing.newText === signal.newText
+        && existing.unifiedDiff === signal.unifiedDiff && existing.textIsFragment === signal.textIsFragment) return;
+
+      if (!existing.textIsFragment && !signal.textIsFragment && existing.newText === signal.oldText) {
+        this.byFilePath.set(filePath, {
+          kind: 'text', filePath, order, description, oldText: existing.oldText, newText: signal.newText,
+        });
+        return;
+      }
+    }
+
+    if (existing?.kind === 'text' || existing?.kind === 'fragments') {
+      const fragments = existing.kind === 'text' ? [readObservedFragment(existing)] : existing.fragments;
+      fragments.push(readObservedFragment(signal));
+      this.byFilePath.set(filePath, { kind: 'fragments', filePath, order, description, fragments });
       return;
     }
 
-    if (existing.kind === 'text') {
-      if (existing.newText === signal.newText) return;
-      this.byFilePath.set(filePath, {
-        kind: 'text',
-        filePath,
-        oldText: existing.oldText,
-        newText: signal.newText,
-        unifiedDiff: signal.unifiedDiff ?? existing.unifiedDiff,
-        description: signal.description ?? existing.description,
-        order: existing.order,
-      });
-      return;
-    }
-
-    // Override unified diffs with net text diffs when available.
-    this.byFilePath.set(filePath, {
-      kind: 'text',
-      filePath,
-      oldText: signal.oldText,
-      newText: signal.newText,
-      unifiedDiff: signal.unifiedDiff,
-      description: signal.description ?? existing.description,
-      order: existing.order,
-    });
+    // A real text observation supersedes a unified-only placeholder.
+    this.byFilePath.set(filePath, { ...signal, kind: 'text', filePath, order, description });
   }
 
   observeUnifiedDiff(signal: UnifiedDiffSignal): void {
@@ -129,8 +133,8 @@ export class TurnDiffEmitter {
     if (!filePath) return;
 
     const existing = this.byFilePath.get(filePath);
-    // Do not overwrite net text diffs.
-    if (existing && existing.kind === 'text') return;
+    // Preserve text observations and accumulated fragments over unified-only fallback.
+    if (existing && existing.kind !== 'unified') return;
 
     if (!existing) {
       this.byFilePath.set(filePath, {
@@ -180,7 +184,12 @@ export class TurnDiffEmitter {
           }
           return {
             file_path: entry.filePath,
-            unified_diff: entry.unifiedDiff,
+            ...(entry.kind === 'fragments'
+              ? {
+                  unified_diff: entry.fragments.map(fragment => fragment.endsWith('\n') ? fragment : `${fragment}\n`).join(''),
+                  confidence: 'best_effort' as const,
+                }
+              : { unified_diff: entry.unifiedDiff }),
             ...(entry.description ? { description: entry.description } : {}),
           };
         }),

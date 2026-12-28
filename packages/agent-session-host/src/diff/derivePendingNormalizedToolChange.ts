@@ -211,7 +211,8 @@ export function derivePendingNormalizedToolChange(
         if (files.length === 0) return null;
         return {
             kind: 'canonical-diff',
-            files,
+            // Text extracted from patch hunks cannot establish whole-file continuity.
+            files: files.map(file => file.unifiedDiff ? { ...file, textIsFragment: true } : file),
         };
     }
 

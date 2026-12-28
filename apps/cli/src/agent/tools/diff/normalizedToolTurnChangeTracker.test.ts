@@ -358,6 +358,54 @@ describe('NormalizedToolTurnChangeTracker', () => {
         ]);
     });
 
+    it('publishes both observed Codex patch fragments for one file without inventing a net comparison', () => {
+        const tracker = new NormalizedToolTurnChangeTracker({ provider: 'codex', turnIdPrefix: 'codex-turn' });
+        for (const [index, [before, after]] of [['heading', 'new heading'], ['footer', 'new footer']].entries()) {
+            const callId = `patch-${index}`;
+            const [call] = mapCodexRolloutEventToActions({
+                type: 'response_item',
+                payload: {
+                    type: 'custom_tool_call',
+                    name: 'apply_patch',
+                    call_id: callId,
+                    input: ['*** Begin Patch', '*** Update File: notes.md', '@@',
+                        `-${before}`, `+${after}`, '*** End Patch'].join('\n'),
+                },
+            }, { debug: false });
+            if (call?.type !== 'tool-call') throw new Error('Expected canonical Patch tool call');
+            tracker.observeToolCall({
+                callId: call.callId, toolName: call.name, args: call.input as Record<string, unknown>, parentToolUseId: null,
+            });
+            tracker.observeToolResult({ callId, isError: false });
+        }
+        const turnChangeSet = tracker.completeTurn({ sessionId: 'without-git', status: 'completed' })!;
+        expect(turnChangeSet.files).toHaveLength(1);
+        const [file] = turnChangeSet.files;
+        expect(file).toMatchObject({ filePath: 'notes.md', confidence: 'best_effort' });
+        expect(file?.oldText).toBeUndefined();
+        expect(file?.newText).toBeUndefined();
+        expect(file?.unifiedDiff).toBe('@@\n-heading\n+new heading\n@@\n-footer\n+new footer\n');
+    });
+
+    it('publishes the whole net comparison when adjacent file snapshots agree', () => {
+        const tracker = new NormalizedToolTurnChangeTracker({ provider: 'claude', turnIdPrefix: 'claude-turn' });
+        for (const [index, [oldText, newText, oldLine, newLine]] of [
+            ['heading\nfooter', 'new heading\nfooter', 'heading', 'new heading'],
+            ['new heading\nfooter', 'new heading\nnew footer', 'footer', 'new footer'],
+        ].entries()) {
+            const callId = `diff-${index}`;
+            tracker.observeToolCall({
+                callId, toolName: 'Diff', parentToolUseId: null,
+                args: { files: [{ file_path: 'notes.md', oldText, newText,
+                    unified_diff: `@@ -${index + 1} +${index + 1} @@\n-${oldLine}\n+${newLine}` }] },
+            });
+            tracker.observeToolResult({ callId, isError: false });
+        }
+        const [file] = tracker.completeTurn({ sessionId: 'full-snapshots', status: 'completed' })!.files;
+        expect(file).toMatchObject({ oldText: 'heading\nfooter', newText: 'new heading\nnew footer', confidence: 'exact' });
+        expect(file?.unifiedDiff).toBeUndefined();
+    });
+
     it('reads camel-case MultiEdit edit pairs from normalized tool inputs', () => {
         const tracker = new NormalizedToolTurnChangeTracker({
             provider: 'claude',
