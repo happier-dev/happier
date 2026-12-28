@@ -80,6 +80,7 @@ import {
 import {
   deleteConversationConnectionForInvocation,
   retryConversationConnectionPollForInvocation,
+  retestConversationConnectionForInvocation,
   reportConversationTransportFactForInvocation,
   updateConversationConnectionForInvocation,
   createConversationThreadBindingForInvocation,
@@ -95,7 +96,7 @@ import {
 import { isChannelStateJsonRecord, readConversationConnectionUpdateRow, readConversationBindingUpdateRow, withConversationConnectionPayload } from './accountLocalBindingPolicy.js';
 import { getConversationConnectionExecutionRouting, getConversationConnectionTransportOrigin } from './connectionLifecycle.js';
 import type { ConversationConnectionTransportOriginV1 } from './connectionLifecycle.js';
-import { deliverTelegramMessage, pollTelegramObservations } from '../../channel-telegram/src/channelActions.js';
+import { deliverTelegramMessage, pollTelegramObservations, setupTelegramChannels, testTelegramConnection } from '../../channel-telegram/src/channelActions.js';
 import { parseDiscordMessageDispatch } from '../../channel-discord/src/discordMessage.js';
 import { mapDiscordMessageToSocketIngress } from '../../channel-discord/src/discordObservation.js';
 import { createDiscordIngressScheduler } from '../../channel-discord/src/discordIngressScheduler.js';
@@ -547,6 +548,7 @@ type IngressHarnessOptions = Readonly<{
   getPollResult?: () => JsonValue | Promise<JsonValue>;
   pollExecution?: (input: JsonValue, signal: AbortSignal) => JsonValue | Promise<JsonValue>;
   pollExecutionError?: unknown;
+  retestExecution?: (operation: unknown, input: JsonValue, signal: AbortSignal) => Promise<JsonValue> | undefined;
   automationEventAdmitResults?: readonly JsonValue[];
   automationEventAdmitResult?: JsonValue;
   getAutomationEventAdmitResult?: (input: JsonValue) => JsonValue | Promise<JsonValue>;
@@ -963,6 +965,23 @@ function markIngressObligationAttempting(rows: Map<string, StoredStateRow>): voi
   }, existing.revision + 1));
 }
 
+async function readSessionConversationPollState(harness: ReturnType<typeof createIngressHarness>) {
+  const options = createTestResourceInvocationContext({
+    signal: harness.context.signal,
+    context: { kind: 'session', sessionId: 'session-1' },
+    accountStorage: harness.context.services.storage.account,
+  });
+    const session = JSON.parse(resourceText(await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(options))) as {
+      attention: ConversationSessionBindingAttentionV1[];
+    };
+    return {
+      attention: session.attention,
+      group: classifySessionConversation(channelBinding().payload, session.attention[0]),
+      attentionChip: JSON.parse(resourceText(await SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME.read(options))),
+      connectedChip: JSON.parse(resourceText(await SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME.read(options))),
+    };
+}
+
 function createIngressHarness(options: IngressHarnessOptions = {}) {
   const initialConnection = options.connection ?? channelConnection();
   const rows = new Map<string, StoredStateRow>([
@@ -1006,6 +1025,8 @@ function createIngressHarness(options: IngressHarnessOptions = {}) {
         executionOrigin,
       };
     }
+    const retest = options.retestExecution?.(operation, input, executionOptions.signal);
+    if (retest !== undefined) return { result: await retest, executionOrigin };
     if (options.pollExecutionError !== undefined) throw options.pollExecutionError;
     const scriptedPollResult = options.pollExecution === undefined
       ? await options.getPollResult?.()
@@ -12514,78 +12535,93 @@ describe('Conversation checkpointed-poll ingress', () => {
   });
 
   it.each([
+    { status: 401, providerReason: 'credentialInvalid', sessionReason: 'providerCredentialInvalid' },
     { status: 403, providerReason: 'permissionMissing', sessionReason: 'providerPermissionMissing' },
     { status: 400, providerReason: 'invalidConfiguration', sessionReason: 'providerConfigurationInvalid' },
   ])('shows Telegram $status in the Session until the existing Retry succeeds', async ({
     status, providerReason, sessionReason,
   }) => {
     let providerRecovered = false;
-    const harness: ReturnType<typeof createIngressHarness> = createIngressHarness({
-      pollExecution: (input, signal) => pollTelegramObservations(input, {
-        ...harness.context,
-        signal,
-        plugin: { id: telegramProviderPluginId, version: '0.0.0' },
-        contribution: { id: 'telegram/poll-updates', qualifiedId: `${telegramProviderPluginId}/actions/telegram/poll-updates` },
-        caller: { kind: 'plugin', pluginId: 'happier.channels',
-          contribution: { id: 'ingress-supervisor', qualifiedId: 'happier.channels/background/ingress-supervisor' },
-          occurrenceId: 'blocked-poll-fixture', sourceCustody: { kind: 'development', registeredRootId: 'poll-fixture' },
-          materialization: telegramExecutionOrigin.materializationRef },
-        services: {
-          ...harness.context.services,
-          connectedAccounts: {
-            ...harness.context.services.connectedAccounts,
-            materialize: async () => ({ kind: 'environment', env: { TELEGRAM_BOT_TOKEN: '12345:fixture-token' } }),
-          },
-          http: { ...harness.context.services.http, request: async request => {
-            const identity = request.url.endsWith('/getMe');
-            if (!identity && !request.url.endsWith('/getUpdates')) throw new Error('Unexpected Telegram request');
-            const success = identity || providerRecovered;
-            const result = identity ? { id: 12345, is_bot: true, first_name: 'Happier', username: 'happier_bot' } : [];
-            const body = success ? { ok: true, result } : { ok: false, error_code: status, description: 'Provider refusal' };
-            return { status: success ? 200 : status, finalUrl: request.url, headers: {},
-              body: new TextEncoder().encode(JSON.stringify(body)) };
-          } },
+    const setup = { identity: { ...telegramPollAction.identity, role: 'setup' } };
+    const connectionTest = { identity: { ...telegramPollAction.identity, role: 'connectionTest' } };
+    const providerContext = (signal: AbortSignal): PluginInvocationContext => ({
+      ...harness.context,
+      signal,
+      plugin: { id: telegramProviderPluginId, version: '0.0.0' },
+      contribution: { id: 'telegram/poll-updates', qualifiedId: `${telegramProviderPluginId}/actions/telegram/poll-updates` },
+      caller: { kind: 'plugin', pluginId: 'happier.channels',
+        contribution: { id: 'ingress-supervisor', qualifiedId: 'happier.channels/background/ingress-supervisor' },
+        occurrenceId: 'blocked-poll-fixture', sourceCustody: { kind: 'development', registeredRootId: 'poll-fixture' },
+        materialization: telegramExecutionOrigin.materializationRef },
+      services: {
+        ...harness.context.services,
+        connectedAccounts: {
+          ...harness.context.services.connectedAccounts,
+          materialize: async () => ({ kind: 'environment', env: { TELEGRAM_BOT_TOKEN: '12345:fixture-token' } }),
         },
-      }),
+        http: { ...harness.context.services.http, request: async request => {
+          const method = new URL(request.url).pathname.split('/').at(-1);
+          const responses = {
+            getMe: { id: 12345, is_bot: true, first_name: 'Happier', username: 'happier_bot', can_read_all_group_messages: true },
+            getUpdates: [],
+            getWebhookInfo: { url: '', pending_update_count: 0 },
+          };
+          if (method !== 'getMe' && method !== 'getUpdates' && method !== 'getWebhookInfo') {
+            throw new Error('Unexpected Telegram request');
+          }
+          const success = providerRecovered || (method === 'getMe' && status !== 401);
+          const result = responses[method];
+          const body = success ? { ok: true, result } : { ok: false, error_code: status, description: 'Provider refusal' };
+          return { status: success ? 200 : status, finalUrl: request.url, headers: {},
+            body: new TextEncoder().encode(JSON.stringify(body)) };
+        } },
+      },
     });
-    replaceConnectionPayload(harness.rows, { providerConfig: { botUsername: 'happier_bot', canReadAllGroupMessages: true } });
-    const options = createTestResourceInvocationContext({
-      signal: harness.context.signal,
-      context: { kind: 'session', sessionId: 'session-1' },
-      accountStorage: harness.context.services.storage.account,
+    const harness: ReturnType<typeof createIngressHarness> = createIngressHarness({
+      readAdmittedProviderContributions: () => [{
+        ...admittedTelegramProviderContribution,
+        operations: { ...admittedTelegramProviderContribution.operations, setup, connectionTest },
+      }],
+      pollExecution: (input, signal) => pollTelegramObservations(input, providerContext(signal)),
+      retestExecution: (operation, input, signal) => {
+        if (operation === setup) return setupTelegramChannels(input, providerContext(signal));
+        if (operation === connectionTest) return testTelegramConnection(input, providerContext(signal));
+      },
     });
-    const readState = async () => {
-      const session = JSON.parse(resourceText(await SESSION_CONVERSATIONS_RESOURCE_RUNTIME.read(options))) as {
-        attention: ConversationSessionBindingAttentionV1[];
-      };
-      return {
-        attention: session.attention,
-        group: classifySessionConversation(channelBinding().payload, session.attention[0]),
-        attentionChip: JSON.parse(resourceText(await SESSION_CONVERSATIONS_ATTENTION_CONTROL_STATE_RESOURCE_RUNTIME.read(options))),
-        connectedChip: JSON.parse(resourceText(await SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME.read(options))),
-      };
-    };
+    replaceConnectionPayload(harness.rows, {
+      providerConfig: { botUsername: 'happier_bot', canReadAllGroupMessages: true },
+      integrationPrincipal: { id: '12345', label: 'Happier' },
+      providerSetupInput: { credentialRef: telegramConnectionAuthority.credentialRef, transport: 'checkpointedPull' },
+    });
+    const readState = () => readSessionConversationPollState(harness);
     const poll = () => runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
     await expect(poll()).resolves.toEqual({ kind: 'blocked' });
-    const [connection] = (await listConversationConnectionsForInvocation({ limit: 10 }, harness.context)).connections;
-    const retry = connection?.recommendedRecovery;
+    const listConnection = async () => (await listConversationConnectionsForInvocation({ limit: 10 }, harness.context)).connections[0];
+    const connection = await listConnection();
     expect(connection?.attention.pollFailure).toMatchObject({
       phase: 'blocked', evidence: { kind: 'provider', reason: providerReason },
     });
-    expect(retry).toMatchObject({ action: { localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPollRetry } });
-    const blocked = await readState();
-
-    providerRecovered = true;
-    await retryConversationConnectionPollForInvocation(retry!.input, harness.context);
-    await expect(poll()).resolves.toMatchObject({ kind: 'committed' });
-    const recovered = await readState();
-
-    expect(blocked).toEqual({
-      attention: [{ bindingId: 'binding-1', reason: sessionReason }],
+    const blockedState = (reason: string) => ({
+      attention: [{ bindingId: 'binding-1', reason }],
       group: 'need',
       attentionChip: { visible: true, count: 1 },
       connectedChip: { visible: false, count: 1 },
     });
+    expect(await readState()).toEqual(blockedState(sessionReason));
+
+    providerRecovered = true;
+    if (status === 401) {
+      await expect(retestConversationConnectionForInvocation({ connectionId: 'connection-1' }, harness.context))
+        .resolves.toMatchObject({ kind: 'ready' });
+      await expect(poll()).resolves.toEqual({ kind: 'ineligible' });
+      expect(await readState()).toEqual(blockedState('pollBlocked'));
+    }
+    const retry = (await listConnection())?.recommendedRecovery;
+    expect(retry).toMatchObject({ action: { localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPollRetry } });
+    await retryConversationConnectionPollForInvocation(retry!.input, harness.context);
+    await expect(poll()).resolves.toMatchObject({ kind: 'committed' });
+    const recovered = await readState();
+
     expect(recovered).toEqual({
       attention: [],
       group: 'live',
@@ -12637,6 +12673,12 @@ describe('Conversation checkpointed-poll ingress', () => {
         message: 'The provider transport failed with an internal detail that must not be retained.',
       },
     });
+    expect(await readSessionConversationPollState(harness)).toEqual({
+      attention: retryable ? [] : [{ bindingId: 'binding-1', reason: 'pollBlocked' }],
+      group: retryable ? 'live' : 'need',
+      attentionChip: { visible: !retryable, count: retryable ? 0 : 1 },
+      connectedChip: { visible: retryable, count: 1 },
+    });
   });
 
   it('durably blocks an invalid contributed poll result without checkpointing it', async () => {
@@ -12660,6 +12702,12 @@ describe('Conversation checkpointed-poll ingress', () => {
       },
     });
     expect(currentCheckpoint(harness.rows)).toBeUndefined();
+    expect(await readSessionConversationPollState(harness)).toEqual({
+      attention: [{ bindingId: 'binding-1', reason: 'pollBlocked' }],
+      group: 'need',
+      attentionChip: { visible: true, count: 1 },
+      connectedChip: { visible: false, count: 1 },
+    });
   });
 
   it('deduplicates cross-variant occurrences through the same ingress owner and checkpoints the page', async () => {

@@ -891,10 +891,11 @@ per-message text ceiling. GitHub's declared limit is 65,536 Unicode code points
 per comment, with the core splitting described above. Happier does not add a
 generic body-size or chunk-count cap.
 
-In 0.3 development, if missing permissions or invalid configuration stop
-polling, the linked conversation appears under **Needs you** in its Session.
-Correct the issue, then open the connection in **Channels** and choose
-**Retry**. A successful poll clears the Session's attention for that issue.
+In 0.3 development, if polling is blocked, the linked conversation appears
+under **Needs you** in its Session. Correct the issue, then open the connection
+in **Channels** and choose **Retry**. A successful **Retest** verifies the
+connection. Choose **Retry** to resume blocked polling after a Retest. A
+successful poll clears the Session's attention for that issue.
 
 ### Manage through Actions
 

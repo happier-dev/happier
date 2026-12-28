@@ -15043,6 +15043,8 @@ function sessionBindingAttentionTitle(
         'plugins.channels.surface.providerConfigurationInvalid',
         'Provider configuration needs attention',
       );
+    case 'pollBlocked':
+      return t('plugins.channels.surface.pollBlocked', 'Connection needs attention');
     case 'connectionDeleting':
       return t(
         'plugins.channels.session.attentionConnectionDeleting',

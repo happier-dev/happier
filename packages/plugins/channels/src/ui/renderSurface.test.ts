@@ -11016,7 +11016,10 @@ describe('Channels Session destination', () => {
     }
   });
 
-  it('names the affected conversation and its reason, and opens that conversation in Channels', async () => {
+  it.each([
+    { reason: 'providerCredentialInvalid', title: 'Sign-in needed' },
+    { reason: 'pollBlocked', title: 'Connection needs attention' },
+  ])('names the affected conversation and $reason, and opens that conversation in Channels', async ({ reason, title }) => {
     // Before this the Composer warning opened an ordinary metadata list: the
     // person could see that something was wrong and had no way to learn what
     // or to reach the control that fixes it.
@@ -11033,13 +11036,13 @@ describe('Channels Session destination', () => {
         enabled: true,
         deletionState: 'none',
       }],
-      attention: [{ bindingId: 'binding-session-1', reason: 'providerCredentialInvalid' }],
+      attention: [{ bindingId: 'binding-session-1', reason }],
     }, '6');
     const openSurface = vi.fn(async () => undefined);
     const mount = await mountSessionDestination(attentionResource, openSurface);
     try {
       await vi.waitFor(() => {
-        expect(mount.container.textContent).toContain('Sign-in needed');
+        expect(mount.container.textContent).toContain(title);
       });
       expect(mount.container.querySelector(
         '[data-testid="channels-session-conversation-attention:binding-session-1"]',
