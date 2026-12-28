@@ -2,27 +2,35 @@
 // (../scenes/deployments); the real screenshots, details and facts follow it. "Describe your app" is one chapter, for people without code.
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
-import { journeyHTML, mountJourney, SHIP_STOPS } from '../engines/ship-journey.js';
+import { journeyHTML, journeyShot, mountJourney, SHIP_STOPS } from '../engines/ship-journey.js';
 import { reserveHTML } from '../engines/reserve.js';
 import * as agents from '../scenes/deployments/agents.js';
 import * as cloud from '../scenes/deployments/cloud.js';
 import * as data from '../scenes/deployments/data.js';
+import * as describe from '../scenes/deployments/describe.js';
+import * as job from '../scenes/deployments/job.js';
 import * as previews from '../scenes/deployments/previews.js';
 import * as road from '../scenes/deployments/road.js';
 import * as watch from '../scenes/deployments/watch.js';
 import { BACKUPS, CODE_HOSTS, DATABASES, DEPLOY_TARGETS, wallOf } from '../engines/works-with.js';
 
-const AUTO_QUESTIONS = { r11: 'deployments/auto-questions', size: [1440, 900] };
 const PLATFORM_ENV = { r11: 'deployments/platform-env', size: [2880, 1880] };
 const DOMAINS_TLS = { r11: 'deployments/domains-tls', size: [2880, 1880] };
-const SECRETS_BIND = { r11: 'deployments/secrets-bind', size: [2880, 1880] };
-const DATA_BACKUPS = { r11: 'deployments/data-backups', size: [2882, 1880] };
-const TELEMETRY_PANEL = { r11: 'deployments/telemetry-panel', size: [2880, 2000] };
-const PREPARE_AGENT = { r11: 'deployments/prepare-agent', size: [2880, 1880] };
 
 const D5D_PR = { lab: 'deployments/d5d-pr', size: [2880, 1880] };
 const ADDAPP_CATALOG = { lab: 'deployments/addapp-catalog', size: [2880, 1880] };
 const D2D_HISTORY = { lab: 'deployments/d2d-history', size: [2880, 1880] };
+
+/** The shared journey's real screens, cropped to one shape (1.59) for this page: the part each step is about, at a size you can read. */
+const JOURNEY_PICS = {
+  describe: { lab: 'deployments/newapp-describe', size: [2880, 1880], crop: [1156, 438, 1264, 796], alt: 'Describe your app: an order page for a bakery, Rye & Co., with pickup tomorrow, online payment and an email confirmation; the code lives in a private GitHub repository and Claude builds it on a MacBook Pro.' },
+  setup: { real: 'deploy-suggested-setups', size: [1600, 1000], density: 1, crop: [358, 292, 936, 589], mcrop: [376, 300, 530, 590], alt: 'Three setups for a bakery website with a seasonal menu and a preorder form: Simple preorder site, recommended and selected, starts from a static website on Vercel with no database; Managed ordering app, Next.js on Railway with Postgres; Self-hosted ordering app, Node.js on your own server with SQLite.' },
+  build: { lab: 'deployments/newapp-building', size: [2880, 1880], crop: [716, 584, 1296, 816], mcrop: [720, 1104, 656, 296], alt: 'Claude builds the bakery’s order page from the starter: it reads happier.json, edits and creates the pages, writes the confirmation email and runs pnpm dev, ready on localhost:3000.' },
+  preview: { ...D5D_PR, crop: [1144, 284, 1488, 936], mcrop: [1148, 738, 812, 274], alt: 'Pull request #142: all 5 checks passed, and its preview at pr-142.preview.happier.dev on vps-1 is passing its health check; every push redeploys it, and it is removed when #142 closes.' },
+  production: { lab: 'deployments/agent-deploy-noid', size: [2880, 1880], crop: [972, 916, 1531, 964], mcrop: [1005, 960, 1460, 600], alt: 'Publish main to Production: code main at 4c1e9a2, to rye-orders Production, secrets STRIPE_SECRET_KEY and RESEND_API_KEY by name only, address rye-orders.vercel.app, no downtime; Deny or Allow once.' },
+  live: { lab: 'deployments/agent-live-noid', size: [2880, 1880], crop: [950, 578, 1587, 998], mcrop: [1010, 770, 1470, 640], alt: 'Publish main to Production, allowed by you; then It is live, the bakery order page at rye-orders.vercel.app with Copy and Open, and an offer to set up orders.ryeandco.com.' },
+};
+const JOURNEY = SHIP_STOPS.map((stop) => ({ ...stop, vis: () => journeyShot(JOURNEY_PICS[stop.id]) }));
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const paintIcons = (root) => root.querySelectorAll('canvas[data-dot-icon]').forEach((c) => {
@@ -186,20 +194,18 @@ function railpackGradeHTML() {
       <div class="dpl-rg__repo">
         <span class="dpl-rg__reponame">bakery-menu <small>main</small></span>
         <span class="dpl-rg__chips"><span>No Dockerfile</span><span>No compose file</span></span>
+        <button type="button" class="dpl-rg__btn dpl-rg__btn--primary" data-rg-run>Build and open</button>
       </div>
-      <dl class="dpl-rg__hints">${hints}</dl>
-      <ol class="dpl-rg__steps" aria-label="Build progress">${steps}</ol>
-      <div class="dpl-rg__addrs" role="radiogroup" aria-label="Temporary address">${addrs}</div>
       <div class="dpl-rg__url" data-rg-url data-state="idle" aria-live="polite">
         <span class="dpl-rg__lock">${rgLock}</span>
         <span class="dpl-rg__urltxt" data-rg-urltxt>https://${esc(first.url)}</span>
         <span class="dpl-rg__pill" data-rg-pill>Not built yet</span>
       </div>
+      <div class="dpl-rg__addrs" role="radiogroup" aria-label="Temporary address">${addrs}</div>
       <p class="dpl-rg__note" data-rg-note>${esc(first.note)}</p>
-      <div class="dpl-rg__actions">
-        <button type="button" class="dpl-rg__btn dpl-rg__btn--primary" data-rg-run>Build and open</button>
-        <span class="dpl-rg__hintline">Wrong guess? Override any hint before you deploy.</span>
-      </div>
+      <dl class="dpl-rg__hints">${hints}</dl>
+      <ol class="dpl-rg__steps" aria-label="Build progress">${steps}</ol>
+      <p class="dpl-rg__hintline">Wrong guess? Override any hint before you deploy.</p>
     </article>
 
     <article class="dpl-rg__panel" aria-labelledby="rg-grade-h">
@@ -453,8 +459,8 @@ export default {
           ],
           pic: {
             ...PLATFORM_ENV,
-            crop: [712, 78, 2168, 1480],
-            mcrop: [727, 266, 1300, 1034],
+            crop: [716, 254, 2056, 1050],
+            mcrop: [716, 254, 616, 674],
             alt: 'Six-tab Environment screen showing Vercel Production, own-server Docker Compose Production API and Staging, Cloudflare Docs, and PR Previews in one workspace.',
           },
         },
@@ -488,8 +494,9 @@ export default {
           ],
           pic: {
             ...ADDAPP_CATALOG,
-            crop: [809, 161, 1959, 1290],
-            alt: 'Self-hosted App Catalog showing built-in picks, community catalog templates, Paste a Compose file, and Run a Docker image.',
+            crop: [828, 410, 1300, 1042],
+            mcrop: [828, 410, 660, 520],
+            alt: 'The app catalog: Happier picks such as Uptime Kuma, Plausible Analytics, n8n and Postgres 17, and community templates such as Listmonk, Vaultwarden, Gitea and Metabase, each with a line on what it does.',
           },
         },
       ],
@@ -541,7 +548,8 @@ export default {
           ],
           pic: {
             ...D5D_PR,
-            crop: [1166, 230, 1440, 965],
+            crop: [1144, 284, 1488, 936],
+            mcrop: [1148, 738, 812, 274],
             alt: 'Pull request #142 with a live preview URL (pr-142.preview.happier.dev), passing health check, and automatic cleanup on close, alongside a fork PR awaiting approval.',
           },
         },
@@ -569,82 +577,35 @@ export default {
     },
 
     {
-      type: 'tabs',
+      type: 'custom',
       id: 'ops-tabs',
       title: 'And the parts nobody likes setting up.',
       lede: 'Your own address with HTTPS, secrets agents never read, backups you can restore, and an agent that writes the deploy setup for you.',
-      railLabel: 'Deployment operations',
+      html: job.html,
+      mount: job.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'ops-proof',
+      label: 'It says exactly what to change',
       items: [
         {
           id: 'domains',
-          icon: 'browser',
-          label: 'Domains and HTTPS',
-          title: 'Your own address, with HTTPS set up for you',
-          text: 'Add your own domain and Happier sets up HTTPS: Caddy on your server when ports 80 and 443 are open, or a Cloudflare Tunnel with no open ports at all. It checks your DNS records and says exactly what to change. When a platform like Vercel asks for DNS records, Happier can add them for you in Cloudflare or Amazon Route 53. Redirects, path routing, password protection and wildcards are built in. Custom domains need a Linux server.',
+          flip: true,
+          title: 'It says exactly what to change.',
+          text: 'Happier checks your DNS records and tells you which one is wrong, where it points and what to put there instead. When a platform like Vercel asks for DNS records, Happier can add them for you in Cloudflare or Amazon Route 53.',
+          points: [
+            '<strong>Three checks for every address</strong>: how traffic gets to your app, what DNS says, and whether the certificate is there.',
+            '<strong>Built in</strong>: redirects, path routing, password protection and wildcards.',
+            '<strong>Careful with what’s there</strong>: if another record already uses the name, Happier leaves it alone and tells you what to change.',
+          ],
           pic: {
             ...DOMAINS_TLS,
-            crop: [1330, 250, 1410, 1630],
-            alt: 'Domains tab showing Caddy automatic TLS routes, a Cloudflare Tunnel hostname, and DNS record checks.',
-          },
-        },
-        {
-          id: 'secrets',
-          icon: 'key',
-          label: 'Secrets',
-          title: 'Secrets your agents never read',
-          text: 'Choose which saved secrets an app gets at build time, at runtime, or both. Agents see each secret’s name, never its value. Only people can reveal or copy a value in the app, and every reveal is recorded on the device.',
-          pic: {
-            ...SECRETS_BIND,
-            crop: [1330, 250, 1410, 1090],
-            alt: 'Variables and Saved Secrets tab binding E2EE secrets to Build, Runtime, or Both phases without exposing raw values.',
-          },
-        },
-        {
-          id: 'databases',
-          icon: 'database',
-          label: 'Databases and backups',
-          title: 'Databases with backups you can restore',
-          text: 'Deploy PostgreSQL, MySQL, MariaDB, MongoDB or Redis on your server, or link Neon, Supabase (pooled + direct URLs) or Railway. For databases running on your Machine, schedule encrypted, verified restic backups to R2, B2, Wasabi, Hetzner Object Storage, MinIO, SFTP or another Machine, or to Happier Backup Vault with a Machine-local password and recovery phrase. When an Environment manager schedules a nightly backup, people with access can see its schedule on the Environment. PostgreSQL restores in two phases, MySQL and MariaDB into a new private database, and volume backups cover the rest.',
-          pic: {
-            ...DATA_BACKUPS,
-            crop: [1330, 250, 1410, 1630],
-            alt: 'PostgreSQL Backups view with restic schedule, retention policy, restore verification drill, and recent backup history.',
-          },
-        },
-        {
-          id: 'telemetry',
-          icon: 'pulse',
-          label: 'Telemetry',
-          title: 'See how it behaves after a deploy',
-          text: 'Opt-in OpenTelemetry collector on Linux Docker captures traces, application logs, HTTP/heap/GC metrics, backend and browser exceptions (routed into PRs &amp; Issues with Regressed tracking), Canary Key Flow checks, and App LLM spend, with one-click Automate into a scheduled regression Workflow. See <a href="/features/telemetry">Telemetry</a> and <a href="/features/monitoring#otlp-collector">Monitoring</a>. For search, <a href="/features/growth">Growth</a> crawls the site after each deploy and flags new <code>noindex</code> tags, 404s and broken canonicals. Every deployment receipt also feeds <a href="/features/insights#deploy-impact">Insights deploy comparisons</a> and <a href="/features/growth#deploy-crawls">Growth post-deploy SEO crawls</a>.',
-          pic: {
-            ...TELEMETRY_PANEL,
-            crop: [930, 100, 1790, 1470],
-            alt: 'Production Telemetry panel showing Endpoints, Traces, Logs, Queries, LLM calls, and Metrics with HTTP request duration, requests in flight, and heap usage.',
-          },
-        },
-        {
-          id: 'prepare',
-          icon: 'file',
-          label: 'Prepare with an agent',
-          title: 'No Dockerfile yet? An agent writes it',
-          text: 'Point Claude Code, Codex or Antigravity at a repository with no deploy setup. It writes the Dockerfile, a compose file, a health check and the list of variables the app reads, then opens a pull request. Nothing deploys until you merge it.',
-          pic: {
-            ...PREPARE_AGENT,
-            crop: [1104, 209, 1280, 1191],
-            alt: 'Prepare with an Agent modal listing the Dockerfile, compose.yaml, health check, and happier.json the agent will open in a pull request.',
-          },
-        },
-        {
-          id: 'logs',
-          icon: 'terminal',
-          label: 'Logs and history',
-          title: 'Every release, its logs, and Investigate',
-          text: 'Every deploy is kept with its commit, who started it, how long it took and its logs. Roll back to any kept release in one step, follow live logs, and press Investigate on a failed deploy to open an agent session with the failure already attached.',
-          pic: {
-            ...D2D_HISTORY,
-            crop: [1330, 274, 1392, 1310],
-            alt: 'Deployment History tab with immutable release receipts, health-check failure rollback record, and actor trail.',
+            crop: [1404, 816, 1304, 860],
+            mcrop: [1464, 1158, 1244, 518],
+            alt: 'Domains of the Production API: api.happier.dev through Caddy with a valid certificate, status.happier.dev through a Cloudflare Tunnel, and shop.happier.dev, whose DNS points to an old address, with the exact A and AAAA records to set.',
           },
         },
       ],
@@ -655,36 +616,20 @@ export default {
       id: 'journey',
       title: 'No code yet?<br>Start with a sentence.',
       lede: 'Say what you want to build. Happier suggests setups it has checked, an agent builds the app in front of you, and nothing goes live until you say so.',
-      html: journeyHTML('journey', SHIP_STOPS, 'From idea to live app'),
-      mount: (sec) => mountJourney(sec, SHIP_STOPS, {
+      html: journeyHTML('journey', JOURNEY, 'From idea to live app'),
+      mount: (sec) => mountJourney(sec, JOURNEY, {
         gate: 'Paused at Production: it waits for your approval.',
         end: 'Live. Previews ship on every push; Production waited for you.',
       }),
     },
 
     {
-      type: 'spotlights',
+      type: 'custom',
       id: 'describe-app-more',
       label: 'It asks before it guesses',
-      items: [
-        {
-          id: 'describe-app',
-          flip: false,
-          title: 'It asks before it guesses.',
-          text: 'Tell Happier what you want in plain words. It looks at your starters, the app catalog, the platforms you connected and the computers that are online, asks what it needs to know, and gives you up to three setups it has checked, with real plan facts and their dates.',
-          points: [
-            '<strong>From words to code</strong>: choose a setup, and an agent creates the repository, builds the app, tests it and shows you a preview.',
-            '<strong>Already have the code?</strong> A repository, a Docker image, a Compose file or a catalog app goes straight to deploy.',
-            '<strong>Works in any session</strong>: ask the agent you’re talking to. It knows how to deploy, and how to find out why a release failed.',
-          ],
-          pic: {
-            ...AUTO_QUESTIONS,
-            crop: [400, 54, 640, 552],
-            density: 1,
-            alt: 'Describe your app asking an inline clarifying question with selectable options before suggesting validated setup cards.',
-          },
-        },
-      ],
+      html: `<article class="ed-spot" id="describe-app"><div class="ed-spot__text"><h3>It asks before it guesses.</h3><p>Tell Happier what you want in plain words. It looks at your starters, the app catalog, the platforms you connected and the computers that are online, asks what it needs to know, and gives you up to three setups it has checked, with real plan facts and their dates.</p>
+        <ul class="ed-spot__pts"><li><strong>From words to code</strong>: choose a setup, and an agent creates the repository, builds the app, tests it and shows you a preview.</li><li><strong>Already have the code?</strong> A repository, a Docker image, a Compose file or a catalog app goes straight to deploy.</li><li><strong>Works in any session</strong>: ask the agent you’re talking to. It knows how to deploy, and how to find out why a release failed.</li></ul></div>${describe.html}</article>`,
+      mount: describe.mount,
     },
 
     {
@@ -777,6 +722,8 @@ export default {
           ],
           pic: {
             ...D2D_HISTORY,
+            crop: [1372, 612, 1368, 600],
+            mcrop: [1372, 612, 770, 600],
             alt: 'Immutable deployment History receipts recording commit SHA, actor, duration, and health-check rollback.',
           },
           cap: 'Every release writes an immutable receipt with logs and one-step Rollback.',

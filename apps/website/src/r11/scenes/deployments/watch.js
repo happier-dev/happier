@@ -8,8 +8,8 @@ const DONE = { fix: ['Fixed, and there’s a test for it.', 'Orders work again. 
 /** The check a bar shows, `t` seconds in: two checks a second, the newest on the right. */
 const checkOf = (t, bar) => Math.floor(t * 2) - (BARS - 1 - bar);
 
-export const html = `<div class="wt"><div class="wt__b" aria-hidden="true">${Array.from({ length: BARS }, (_, i) => `<i style="--h:${(0.42 + hash(i, 3) * 0.3).toFixed(3)}"${checkOf(SETTLED, i) >= FIRST_BAD ? ' data-bad' : ''}></i>`).join('')}</div><div class="wt__f"><span>An hour ago</span><span>Now</span></div>
-  <div class="wt__h" data-s="bad"><p><i></i><b>Orders fail on rye.example.com</b></p><span class="tnum">Version 43</span></div>
+export const html = `<div class="wt"><div class="wt__h" data-s="bad"><p><i></i><b>Orders fail on rye.example.com</b></p><span class="tnum">Version 43</span></div>
+  <div class="wt__b" aria-hidden="true">${Array.from({ length: BARS }, (_, i) => `<i style="--h:${(0.42 + hash(i, 3) * 0.3).toFixed(3)}"${checkOf(SETTLED, i) >= FIRST_BAD ? ' data-bad' : ''}></i>`).join('')}</div><div class="wt__f"><span>An hour ago</span><span>Now</span></div>
   <div class="wt__c card"><p class="ag__w">${mark('codex')}<b>Codex</b><em data-s="you">Needs you</em></p><h3>${NEEDS[0]}</h3><p class="wt__d">${NEEDS[1]}</p><div><button type="button" class="go">Ship the fix</button><button type="button">Go back to version 42</button></div></div></div>`;
 
 export function mount(host) {

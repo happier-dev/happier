@@ -15,6 +15,21 @@ it('has every chapter a jump link or a saved link points to', () => {
 
 it('reads completely before a script runs', () => {
     document.body.innerHTML = renderEditorialHtml('deployments', deployments);
-    for (const text of ['Put it live?', 'An empty note stops the order.', 'Back to Sun, 3:00.', 'A dark look for the evening', 'rye.example.com']) expect(document.body.textContent).toContain(text);
+    for (const text of ['Put it live?', 'An empty note stops the order.', 'Back to Sun, 3:00.', 'A dark look for the evening', 'rye.example.com', 'Your own address, with HTTPS set up for you', 'Every release, its logs, and Investigate', 'Path routing']) expect(document.body.textContent).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
+});
+
+it('shows the part of the job you press, and never shows an agent a secret', () => {
+    vi.stubGlobal('IntersectionObserver', class { observe() {} });
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {} }));
+    document.body.innerHTML = renderEditorialHtml('deployments', deployments);
+    const section = document.getElementById('ops-tabs')!;
+    deployments.sections.find((s: { id: string }) => s.id === 'ops-tabs').mount(section);
+    section.querySelector<HTMLButtonElement>('[aria-controls="job-secrets"]')!.click();
+    expect([...section.querySelectorAll('.jb__p[data-on]')].map((e) => e.id)).toEqual(['job-secrets']);
+    const secrets = document.getElementById('job-secrets')!, value = 'flour-water-salt';
+    secrets.querySelector<HTMLButtonElement>('[aria-label="Reveal STRIPE_SECRET_KEY"]')!.click();
+    expect(secrets.textContent).toContain(value);
+    [...secrets.querySelectorAll('button')].find((b) => b.textContent === 'What agents see')!.click();
+    expect(secrets.textContent).not.toContain(value);
 });
