@@ -81,6 +81,8 @@ import { getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionSto
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { getVoiceContextFormatterPrefs, selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
 import { formatUserActionRequest } from '@/voice/context/contextFormatters';
+import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
+import { t } from '@/text';
 
 export { serializeVoiceActionExecuteResult } from './voiceActionResult';
 export { admitVoiceVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
@@ -412,6 +414,9 @@ export function createVoiceToolHandlers(
     };
   };
 
+  const readSendRecipientTitle = (target: SessionAddress) => resolveVoiceSessionLabel(target,
+    getVoiceContextFormatterPrefs({ settings: storage.getState().settings }), { fallbackLabel: '' });
+  const playHostText = deps.playHostText;
   const actionExecuteOptions = {
     admittedVoiceBinding: {
       sessionAddress: deps.resolveCurrentSessionAddress ?? deps.currentSessionAddress ?? null,
@@ -421,7 +426,8 @@ export function createVoiceToolHandlers(
     },
     ...(deps.playHostText ? { onBlockingApprovalPending: ({ voiceApprovalGuidance, signal }) =>
       announceVoiceApprovalTap(voiceApprovalGuidance, deps.playHostText, signal) } : {}),
-    onSessionReplyAwaited: signal => announceVoiceReplyAwaited(deps.playHostText, signal),
+    ...(playHostText ? { onSessionReplyAwaited: (target: SessionAddress, signal?: AbortSignal) =>
+      announceVoiceReplyAwaited(playHostText, readSendRecipientTitle(target), signal) } : {}),
     trackSessionMessageSend: voiceHooks.trackSessionMessageSend,
     admitSessionMessageTarget: ({ serverId, sessionId }) => {
       return areSessionAddressesEqual(
@@ -614,7 +620,9 @@ export function createVoiceToolHandlers(
           code: 'custom', path: ['returnToSessionId'],
         }));
       }
-      if (!boundAddress) return jsonError('session_not_selected', 'session_not_selected');
+      if (!boundAddress) return jsonError('session_not_selected', 'session_not_selected', {
+        details: { explanation: t('voiceSurface.returnWithoutSession') },
+      });
       if (ctx?.serverId && !areServerProfileIdentifiersEquivalent(ctx.serverId, boundAddress.serverId)) {
         return jsonError('server_target_mismatch', 'server_target_mismatch');
       }
@@ -821,14 +829,26 @@ export function createVoiceToolHandlers(
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
       throw error;
     }
-    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && res.ok && ctx?.stopFurtherEffects) {
+    let executedPayload: Record<string, unknown> | undefined;
+    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && res.ok) {
       const delivery = SessionMessageSendActionResultV1Schema.safeParse(res.result);
       const arrived = ({ status }: SessionMessageSendResultV1) => status === 'accepted' || status === 'alreadyAccepted'
         || status === 'held' || status === 'replied';
-      if (delivery.success && !('kind' in delivery.data
-        ? delivery.data.results.every(({ result }) => result.ok && arrived(result.result))
-        : arrived(delivery.data))) {
-        ctx.stopFurtherEffects();
+      if (delivery.success && 'kind' in delivery.data) {
+        if (!delivery.data.results.every(({ result }) => result.ok && arrived(result.result))) ctx?.stopFurtherEffects?.();
+      } else if (delivery.success) {
+        if (!arrived(delivery.data)) ctx?.stopFurtherEffects?.();
+        else if (delivery.data.status !== 'held') {
+          const receipt = delivery.data.status === 'replied' ? delivery.data.inputMessageRef?.session : undefined;
+          const sessionId = receipt?.sessionId ?? (normalizeId(asPlainObject(actionInput)?.sessionId) || defaultSessionId);
+          const target = sessionId
+            ? normalizeSessionAddress(serverId ?? receipt?.serverId ?? actionExecuteOptions.resolveServerIdForSessionId(sessionId), sessionId)
+            : null;
+          if (target) {
+            const title = readSendRecipientTitle(target);
+            if (title) executedPayload = { ...delivery.data, title };
+          }
+        }
       }
     }
     res = await includeBrowserReview(actionId, actionInput, res);
@@ -893,7 +913,7 @@ export function createVoiceToolHandlers(
     const spawnFailure = actionId === 'session.spawn_new' ? readSessionSpawnNewFailure(res) : null;
     const alternativeAgent = spawnFailure?.code === 'spawn_failed' && spawnSelection
       ? await readVoiceSpawnAlternative(spawnSelection, actionExecute, ctx?.signal) : undefined;
-    const resultOptions = { canonicalResult, agentTarget: spawnAgentTarget, alternativeAgent, spawnFailure, spawnObservedSession };
+    const resultOptions = { canonicalResult, executedPayload, agentTarget: spawnAgentTarget, alternativeAgent, spawnFailure, spawnObservedSession };
     if (canonicalResult) return serializeVoiceActionExecuteResult(actionId, res, resultOptions);
     if (awareness) {
       return jsonOk({

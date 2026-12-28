@@ -14,7 +14,7 @@ conversation.
 and the assistant can act on real sessions through typed actions rather than by
 guessing at free-form speech.
 
-In 0.3 development, ask Voice to notify you when a specific Session or Run finishes or needs you, and ask it to hang up after saving that one-time notification.
+In 0.3 development, ask Voice to notify you when a specific Session or Run finishes or needs you, and ask it to hang up after saving that one-time notification. If you have no phone set up for alerts or alerts are off, Voice can stay on the call and tell you when the work finishes.
 
 **Settings → Voice** opens onto four groups matching that split — **Dictation**,
 **Voice conversations**, **Privacy & data**, and **Advanced**. This page uses those
@@ -117,6 +117,8 @@ In **Settings → Background tasks**, you can opt into **Dictation cleanup** and
 ### Session messages in development
 
 In 0.3 development builds, Voice Action tools use the same session-messaging schemas and approval rules as the CLI and app. Send shares information; Ask can wait inline on that send operation, while asking to get back later requests approval before sending and returns the answer to the session bound to that Voice conversation (switching the visible session does not change that destination). **Voice agent can approve requests** is on by default in Local Voice and realtime modes that expose host approval tools; turning it off during a call requires a tap for any pending request not yet decided. While a coding session waits for a permission decision, Voice can still answer unrelated questions and read Inbox for a briefing.
+
+From a Home call with no bound Session to receive the answer, ask Voice to wait for the answer in the call. When Session titles are shared with Voice, it names the recipient as it passes along a message it will wait for.
 
 When a tap is required, Voice points you to the request card. Starting Voice audio through an Action requires a connected app to answer the request.
 

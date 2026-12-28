@@ -994,8 +994,8 @@ function deferActionPort<T>(create: () => T): () => T {
   /** Mounted presentation only; the existing blocking executor retains input and decision custody. */
   onBlockingApprovalPending?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope;
     signal?: AbortSignal; voiceApprovalGuidance?: VoiceApprovalGuidance }>) => void;
-  /** A sent message whose answer this call now waits for. */
-  onSessionReplyAwaited?: (signal?: AbortSignal) => void;
+  /** Presentation of the resolved Session when the wait request goes out. */
+  onSessionReplyAwaited?: (target: SessionAddress, signal?: AbortSignal) => void;
   trackSessionMessageSend?: (address: SessionAddress, account: LazyActionAccountContext['accountOnlyLifetime']) => (result: unknown) => void;
   onMachinePoolCreatePrepared?: (input: MachinePoolCreateInputV1, lifetime: LazyActionAccountContext['accountOnlyLifetime']) => void;
   /** Exact mounted invocation whose intent must remain live through shared approval. */

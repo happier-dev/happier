@@ -141,6 +141,33 @@ describe('default realtime tool barrier integration', () => {
     } finally { barrier.dispose(); }
   });
 
+  it.each([
+    { status: 'accepted', finalText: 'Sent to Canal', continues: true },
+    { status: 'rejected', finalText: 'Not sent', continues: undefined },
+  ])('reads an accepted send and then a $status send in call order', async ({ status, finalText, continues }) => {
+    const continueResponse = vi.fn(async () => {});
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: { sendSessionMessage: async input => {
+        const { sessionId } = input as { sessionId: string };
+        return JSON.stringify(sessionId === 'Canal' && status === 'rejected'
+          ? { ok: true, status, code: 'session_input_target_unavailable' }
+          : { ok: true, status: 'accepted', localId: sessionId, title: sessionId });
+      } },
+      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: true, sharePermissionRequests: false }),
+      submitResults: async () => {}, continueResponse,
+    });
+    try {
+      await barrier.run({ responseId: 'response-1', calls: [
+        call({ callId: 'second', order: 1, toolName: 'sendSessionMessage', arguments: { sessionId: 'Canal', message: 'Test' } }),
+        call({ callId: 'first', toolName: 'sendSessionMessage', arguments: { sessionId: 'Ridge', message: 'Test' } }),
+      ] });
+      expect(continueResponse.mock.calls).toEqual([[
+        'response-1', expect.any(AbortSignal), expect.anything(), undefined, `Sent to Ridge\n${finalText}`,
+        ...(continues ? [continues] : []),
+      ]]);
+    } finally { barrier.dispose(); }
+  });
+
   it('refuses generic execution on an attached Agent current-UI-only surface', async () => {
     const handler = vi.fn(async () => JSON.stringify({ ok: true, result: {} }));
     const barrier = createRealtimeToolBarrierForVoiceHandlers({

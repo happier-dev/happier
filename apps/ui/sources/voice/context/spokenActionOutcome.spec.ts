@@ -97,6 +97,15 @@ describe('spoken Action owner outcomes', () => {
         result: { ok: false, errorCode: 'target_unavailable', details: { reason: 'held_item_unavailable', explanation } } })).toBe(explanation);
     }
   });
+  it('leaves a waited answer in the Action result without also summarizing it as a tool outcome', () => {
+    const answer = 'The tests passed.\n\n1. Run `pnpm test`.\n2. See the attached logs.';
+    const params = { toolName: 'sendSessionMessage', toolInput: { sessionId: 'session-1', message: 'Run the tests', reply: 'wait' },
+      toolResult: { ok: true, status: 'replied', localId: 'message-1', title: 'Ridge', outcome: { kind: 'answer', text: answer,
+        messageRef: { kind: 'session', session: { serverId: 'home-1', sessionId: 'session-1' }, messageId: 'answer-1' } } },
+      shareFilePaths: true, shareSessionSummary: true };
+    expect(resolveVoiceToolResultHumanSummary(params)).toBeNull();
+    expect(resolveVoiceToolResultHumanSummary({ ...params, outcomeOnly: true })).toBeNull();
+  });
   it('speaks the disabled Memory write separately from a pending approval', () => {
     const entry = { t: 'action_execute', args: { actionId: 'memory.remember', input: {} } };
     const refusal = { ok: false, errorCode: 'action_disabled', error: 'action_disabled',

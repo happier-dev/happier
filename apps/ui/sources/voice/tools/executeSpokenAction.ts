@@ -61,8 +61,8 @@ export function announceVoiceApprovalTap(
 }
 
 /** A Session may answer only after minutes. This doesn't say "sent": the message can still be refused. */
-export function announceVoiceReplyAwaited(playHostText: VoiceHostTextPlayback | undefined, signal?: AbortSignal): void {
-  announceWhileToolWaits(t('voiceSurface.sessionReplyAwaited'), playHostText, signal);
+export function announceVoiceReplyAwaited(playHostText: VoiceHostTextPlayback, title: string, signal?: AbortSignal): void {
+  announceWhileToolWaits(t('voiceSurface.sessionReplyAwaited', { title }), playHostText, signal);
 }
 
 /** A no only takes back, so it counts whether or not the question was read out. */
@@ -166,16 +166,17 @@ export async function executeSpokenAction(
     if (actionId === VOICE_WATCH_START_ACTION_ID_V1 && result.ok && playHostText) {
       const body = readRecord(result.result);
       const target = readRecord(readRecord(input).target);
-      if (body.notification === 'armed' && target.hangUp === true) {
+      const hangUp = body.notification === 'armed' && target.hangUp === true;
+      if (hangUp || body.notification === 'notifications_off' || body.notification === 'no_device') {
         const { voiceSessionManager } = await import('@/voice/session/voiceSession');
         const { readVoiceAfterCallFollowText } = await import('@/voice/context/spokenActionOutcome');
         const attemptId = readRecord(body.voice).attemptId;
         const { sessionId } = getVoiceSessionSnapshot();
-        const text = readVoiceAfterCallFollowText(body.notification, target.afterCall);
+        const text = readVoiceAfterCallFollowText(body.notification, target.afterCall, body.watchingInCall);
         if (text && typeof attemptId === 'string' && sessionId && voiceSessionManager.matchesAttempt(attemptId) && !context.signal?.aborted) {
           const played = await playHostText({ text, signal: context.signal ?? new AbortController().signal }).catch(() => null);
           if (played?.status === 'completed') {
-            if (voiceSessionManager.matchesAttempt(attemptId) && !context.signal?.aborted) {
+            if (hangUp && voiceSessionManager.matchesAttempt(attemptId) && !context.signal?.aborted) {
               fireAndForget(voiceSessionManager.stop(sessionId), { tag: 'voice.followHangUp' });
             }
             return { ...result, result: { ...body, notificationTold: true } };

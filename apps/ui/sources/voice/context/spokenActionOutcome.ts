@@ -55,12 +55,13 @@ export function readSpokenActionOutcomeOwner(toolName: string, input: unknown) {
   return owner;
 }
 
-export function readVoiceAfterCallFollowText(notification: unknown, event: unknown): string | null {
+export function readVoiceAfterCallFollowText(notification: unknown, event: unknown, watchingInCall?: unknown): string | null {
+  const followInCall = (reason: string) => watchingInCall === true ? `${reason} ${t('voiceSurface.followInCall')}` : reason;
   switch (VoiceAfterCallNotificationSchema.safeParse(notification).data) {
     case 'armed': return event === 'needs_you' ? t('voiceSurface.followAfterCallNeedsYou') : t('voiceSurface.followAfterCallFinished');
     case 'already_finished': return t('voiceSurface.followAfterCallAlreadyFinished');
-    case 'notifications_off': return t('voiceSurface.followAfterCallOff');
-    case 'no_device': return t('voiceSurface.followAfterCallNoDevice');
+    case 'notifications_off': return followInCall(t('voiceSurface.followAfterCallOff'));
+    case 'no_device': return followInCall(t('voiceSurface.followAfterCallNoDevice'));
     case 'notifications_unavailable': return t('voiceSurface.followAfterCallUnavailable');
     default: return null;
   }
@@ -73,12 +74,17 @@ function readOwnerOutput(envelope: Record<string, unknown>) {
   return { body, ask: ask.voiceApprovalGuidance ? ask : splitVoiceApprovalAsk(envelope).ask };
 }
 
+function readSendPresentation(body: Record<string, unknown>) {
+  const { title, ...delivery } = body;
+  return { title: typeof title === 'string' ? title : undefined, delivery };
+}
+
 export function readDeliveredAnswerSessionId(result: unknown): string | undefined {
   const envelope = record(result);
   if (envelope?.ok !== true) return undefined;
   const { body } = readOwnerOutput(envelope);
   if (body.status !== 'replied') return undefined;
-  const reply = SessionMessageSendResultV1Schema.safeParse(body).data;
+  const reply = SessionMessageSendResultV1Schema.safeParse(readSendPresentation(body).delivery).data;
   if (reply?.status !== 'replied' || reply.outcome.kind !== 'answer'
     || !('text' in reply.outcome) || !reply.outcome.text.trim()) return undefined;
   const messageRef = 'messageRef' in reply.outcome ? reply.outcome.messageRef : reply.inputMessageRef;
@@ -98,12 +104,13 @@ export function resolveOpenRequestOutcome(result: unknown, browserOnly = false):
   return [ask.voiceApprovalQuestion, browserForm && summarizeReviewedForm(browserForm), t('voiceSurface.approvalAnswerRequired')].filter(Boolean).join(' ');
 }
 
-/** A completed Git Action or a single queued send can be read out before the request continues. */
+/** Use the existing exact readout for outcomes that Voice can say directly. */
 export function readActionReadoutDisposition(result: unknown): 'told' | 'end' | undefined {
   const envelope = record(result);
   if (envelope?.ok !== true) return;
   const { body } = readOwnerOutput(envelope);
-  const sent = SessionMessageSendActionResultV1Schema.safeParse(record(body.execution)?.result ?? body);
+  const { title, delivery } = readSendPresentation(body);
+  const sent = SessionMessageSendActionResultV1Schema.safeParse(record(body.execution)?.result ?? delivery);
   if (!sent.success) return readGitReport(result)?.worked === true ? 'told' : undefined;
   if ('kind' in sent.data) {
     if (sent.data.results.some(({ result }) => !result.ok || isWaitingOrRefused(result.result.status))) return 'end';
@@ -111,6 +118,7 @@ export function readActionReadoutDisposition(result: unknown): 'told' | 'end' | 
   }
   if (sent.data.status === 'held') return 'told';
   if (isWaitingOrRefused(sent.data.status)) return 'end';
+  if (title && (sent.data.status === 'accepted' || sent.data.status === 'alreadyAccepted')) return 'told';
 }
 const isWaitingOrRefused = (status: string) => status === 'held' || status === 'rejected' || status === 'outcomeUnknown';
 
@@ -134,9 +142,7 @@ function describeUnsentMessage(errorCode: unknown): string {
 }
 
 /** Present the saved value/decision disposition; an accepted or pending call is not completion. */
-export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry, options?: Readonly<{
-  resolveSentToLabel?: (input: Readonly<Record<string, unknown>> | null) => string | null;
-}>): SpokenActionOutcome | null {
+export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry): SpokenActionOutcome | null {
   if (isHeldApprovalToolResult(entry.result)) return t('voiceSurface.approvalResultHeld');
   const memoryOff = resolveSessionMemoryOffSpokenOutcome(entry.result);
   if (memoryOff) return memoryOff;
@@ -205,7 +211,7 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
   if (owner === VOICE_WATCH_START_ACTION_ID_V1) {
     if (body.notificationTold === true) return { kind: 'delegated_reply' };
     const args = record(entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME ? record(entry.args)?.input : entry.args);
-    return readVoiceAfterCallFollowText(body.notification, record(args?.target)?.afterCall);
+    return readVoiceAfterCallFollowText(body.notification, record(args?.target)?.afterCall, body.watchingInCall);
   }
   if (owner === VOICE_BRIEF_REQUEST_ACTION_ID_V1) {
     // Home may still be mounting Inbox. Its admitted delivery owns the answer;
@@ -228,7 +234,8 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     return null;
   }
   if (owner === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-    const parsed = SessionMessageSendActionResultV1Schema.safeParse(body);
+    const { title, delivery } = readSendPresentation(body);
+    const parsed = SessionMessageSendActionResultV1Schema.safeParse(delivery);
     if (!parsed.success) return unknown;
     if ('kind' in parsed.data) {
       return parsed.data.results.every(({ result }) => result.ok
@@ -237,13 +244,8 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     }
     switch (parsed.data.status) {
       case 'accepted':
-      case 'alreadyAccepted': {
-        // Provider summaries call without presentation context and receive no
-        // private target label. Local speech uses the existing disclosure owner.
-        const args = record(entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME ? record(entry.args)?.input : entry.args);
-        const label = options?.resolveSentToLabel?.(args);
-        return label ? `${t('session.askRecord.sentTo')} ${label}` : t('session.askRecord.sent');
-      }
+      case 'alreadyAccepted':
+        return title ? `${t('session.askRecord.sentTo')} ${title}` : t('session.askRecord.sent');
       case 'rejected': return describeUnsentMessage(parsed.data.code);
       case 'failed':
       case 'cancelled': return t('session.askRecord.notSent');

@@ -1368,6 +1368,23 @@ describe('voice tool handlers', () => {
 
   });
 
+  it('carries the stored recipient title to the Local Voice confirmation', async () => {
+    const { resolveVoiceToolResultHumanSummary } = await import('@/voice/context/resolveVoiceToolResultHumanSummary');
+    const voice = storage.getState().settings.voice;
+    account.replaceVoice({ ...voice, privacy: { ...voice.privacy, shareSessionSummary: true } });
+    storage.getState().applyServerScopedSessionListRows(homeA, [createSessionListRenderableSessionFixture({
+      id: 's2', metadata: { summaryText: 'S2 summary', path: '/tmp/s2' },
+    })], { source: 'ordinary', mode: 'append' });
+    retainVoiceSessionReferenceCorpus({ addresses: [{ serverId: homeA, sessionId: 's2' }], complete: true });
+    const input = { sessionTitle: 's2 summary', message: 'Please run the checks.', reply: 'none' };
+    const { execution } = await executeReverseVoiceAction(SESSION_MESSAGE_SEND_ACTION_ID_V1, input, 'voice-title-send');
+    expect(execution, JSON.stringify(execution)).toMatchObject({ ok: true, result: { status: 'accepted', title: 'S2 summary' } });
+    expectVoicePendingInput('s2', input.message);
+    expect(resolveVoiceToolResultHumanSummary({ toolName: 'action_execute',
+      toolInput: { actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input }, toolResult: execution,
+      shareSessionSummary: true, shareFilePaths: false, outcomeOnly: true })).toContain('S2 summary');
+  });
+
   it.each(['Local', 'Hosted'] as const)('carries the person’s Voice authority and the stopped Send outcome (%s)', async route => {
     const { createDefaultRealtimeToolBarrier } = await import('./defaultRealtimeToolBarrier');
     const { resolveVoiceToolResultHumanSummary } = await import('@/voice/context/resolveVoiceToolResultHumanSummary');
@@ -1677,6 +1694,13 @@ describe('voice tool handlers', () => {
     }));
     expect(result).toMatchObject({ ok: false, errorCode: scenario === 'unbound' ? 'session_not_selected'
       : scenario === 'different-home' ? 'server_target_mismatch' : 'tool_cancelled' });
+    if (scenario === 'unbound') {
+      const { redactVoiceToolResultForProvider } = await import('@/voice/context/redactVoiceToolResult');
+      const projected = redactVoiceToolResultForProvider('sendSessionMessage', result, {
+        shareSessionSummary: false, shareFilePaths: false, sharePermissionRequests: false,
+      });
+      expect(projected).toMatchObject({ details: { explanation: expect.any(String) } });
+    }
     expect(account.artifacts.list()).toEqual([]);
     expect(pendingEnqueue).not.toHaveBeenCalled();
   });
@@ -2441,7 +2465,7 @@ describe('voice tool handlers', () => {
             surface: 'ui', includeOutputSchema: true,
           }) };
           if (!inputAllowed) return { status: 'rejected', code: 'session_input_unauthorized' };
-          delivered.push({ input, invocation: context.invocation, saidByApp: [...saidByApp] });
+          delivered.push({ input, invocation: context.invocation });
           return { status: 'replied', localId: 'voice-maple-followup', outcome: { kind: 'answer', text: 'MAPLE READY',
             messageRef: { kind: 'session', session: { serverId: homeA, sessionId: child.id }, messageId: 'maple-answer' } } };
         },
@@ -2473,10 +2497,9 @@ describe('voice tool handlers', () => {
       : followupTools[followup.t]!(followup.args, { effectId: 'voice-maple-followup' })));
     expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true, status: 'replied', outcome: { text: 'MAPLE READY' } });
     expect(delivered).toEqual([{ input: expect.objectContaining({ sessionId: child.id, message: 'Reply MAPLE READY.', reply: 'wait' }),
-      invocation: expect.objectContaining({ authority: 'account_automation', surface: 'voice', caller: { kind: 'host' } }),
-      // The answer can take minutes, so the person hears once that it is awaited, before it is there.
-      saidByApp: [(await import('@/text')).t('voiceSurface.sessionReplyAwaited')] }]);
-    expect(saidByApp).toHaveLength(1);
+      invocation: expect.objectContaining({ authority: 'account_automation', surface: 'voice', caller: { kind: 'host' } }) }]);
+    expect(saidByApp).toEqual([(await import('@/text')).t('voiceSurface.sessionReplyAwaited',
+      reply.title ? { title: reply.title } : {})]);
     inputAllowed = false;
     const refused = JSON.parse(await (realtime ? invokeRealtime('voice-maple-refused', followup.t, followup.args)
       : followupTools[followup.t]!(followup.args, { effectId: 'voice-maple-refused' })));

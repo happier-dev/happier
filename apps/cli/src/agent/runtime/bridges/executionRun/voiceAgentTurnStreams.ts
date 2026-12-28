@@ -256,6 +256,9 @@ export async function startVoiceAgentTurnStream(args: Readonly<{
       ...(args.params.userTranscript?.localId
         ? { durableUserTranscriptLocalId: args.params.userTranscript.localId }
         : {}),
+      ...(args.params.userTranscript?.mode === 'suppress' && args.params.userTranscript.personInput
+        ? { personInput: true }
+        : {}),
       ...(args.params.causalPermissionAuthority
         ? { causalPermissionAuthority: args.params.causalPermissionAuthority }
         : {}),

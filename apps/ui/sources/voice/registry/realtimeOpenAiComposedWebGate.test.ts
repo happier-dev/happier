@@ -489,13 +489,14 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   let allowedTranscriptMessageUrls: Set<string>;
   let accountConnection: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>['accountConnection'];
   let purposes: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>['purposes'];
-  const voiceRequest = vi.fn<(path: string) => Response | undefined | Promise<undefined>>();
+  const voiceRequest = vi.fn<(path: string, init?: RequestInit) => Response | undefined | Promise<Response | undefined>>();
   // Connected Account credential tests live in the nested suite below; every other
   // case composes the approved SavedSecret source.
   beforeEach(async context => {
     voiceRequest.mockReset();
     environment = await createOpenAiVoiceRuntimeEnvironment({
       credentialSource: context.task.suite?.name === CONNECTED_ACCOUNT_CREDENTIAL_SUITE ? 'connectedAccount' : 'savedSecret',
+      ...(context.task.name.startsWith('admits Session sends') ? { serverIdentityId: 'srv_realtime_send' } : {}),
       ...(context.task.name === LINKED_PROVIDER_CASE || context.task.name === ACCOUNT_RETIREMENT_CASE ? {
         serverFeatures: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }),
       } : {}),
@@ -2517,6 +2518,25 @@ describe('realtime_openai source-composed WebRTC gate', () => {
   ] as const)('admits Session sends only after person input during a $billingMode $opening opening', async ({ billingMode, opening }) => {
     const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
+    const recipientId = 'coding-realtime-checks';
+    const title = 'Realtime checks';
+    const { serverId, serverUrl } = getActiveServerSnapshot();
+    const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { SessionSendMessageInputSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const execute = vi.fn((input: unknown) => {
+      expect(SessionSendMessageInputSchema.parse(input)).toMatchObject({ sessionId: recipientId, message: 'Hello' });
+      return { status: 'accepted', localId: 'realtime-checks-send' };
+    });
+    const delivery = await createExternalActionAccountHttpBoundary({
+      serverUrl, serverIdentityId: 'srv_realtime_send', accountId: 'openai-composed-account',
+      machineId: OPENAI_CREDENTIAL_MACHINE_ID, tokenEpoch: 0, actionId: 'session.message.send', execute,
+    });
+    const metadata = { path: '/tmp/checks', machineId: OPENAI_CREDENTIAL_MACHINE_ID, summary: { text: title, updatedAt: 1 } };
+    sessionHttp.replaceSession(recipientId, createPlainSessionCurrentProjectionRecordFixture({
+      id: recipientId, active: true, activeAt: Date.now(), metadata,
+    }));
+    storage.getState().applySessions([createSessionFixture({ id: recipientId, serverId, active: true, presence: 'online',
+      encryptionMode: 'plain', metadata })]);
     if (billingMode === 'happier') {
       vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
       voiceRequest.mockImplementation(path => {
@@ -2526,10 +2546,17 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
       });
     }
+    const answerVoiceRequest = voiceRequest.getMockImplementation();
+    voiceRequest.mockImplementation(async (path, init) => {
+      if (path === '/v1/machines') return Response.json([delivery.machine]);
+      if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === delivery.machine.id ? delivery.machine : null);
+      if (path === `/v1/machines/${delivery.machine.id}`) return Response.json({ machine: delivery.machine });
+      return await delivery.handle(new URL(path, serverUrl), init) ?? await answerVoiceRequest?.(path, init);
+    });
     const providerId = openAiEntry().providerId;
     const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
     const provider = voice.providers[providerId]!;
-    await environment.configureVoice({ ...voice, welcome: { ...voice.welcome, enabled: true, mode: 'immediate' },
+    await environment.configureVoice({ ...voice, privacy: { ...voice.privacy, shareSessionSummary: true }, welcome: { ...voice.welcome, enabled: true, mode: 'immediate' },
       providers: { ...voice.providers, [providerId]: {
         ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, billingMode },
       } } });
@@ -2585,10 +2612,13 @@ describe('realtime_openai source-composed WebRTC gate', () => {
 
       emit({ type: 'input_audio_buffer.committed', event_id: 'person_committed', item_id: 'person_input' });
       emit({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'person_final', item_id: 'person_input',
-        transcript: 'Send a message to the missing Session' });
+        transcript: 'Send a message to Realtime checks' });
       responseCreated('reply');
-      toolCall('reply', 'person-write', 'sendSessionMessage', { sessionId: 'missing-session', message: 'Hello' });
-      expect(await result('person-write')).toMatchObject({ ok: false, errorCode: 'session_not_found' });
+      toolCall('reply', 'person-write', 'sendSessionMessage', { sessionId: recipientId, message: 'Hello' });
+      const sent = await result('person-write');
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, status: 'accepted', title,
+        summary: expect.stringContaining(title) });
+      expect(execute).toHaveBeenCalledOnce();
       if (opening === 'listen') expect(responseRequestsAtOpen).toBe(0);
     } finally {
       await composed.runtime.dispose();

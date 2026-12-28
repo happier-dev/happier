@@ -204,7 +204,7 @@ const composerSendFields = { structuredInput: true, messageMeta: true, forgeEvid
 const sessionSendMessageVoiceInputFieldsSchema = lazyZodSchema(() => z.extend(z.omit(SessionSendUserTextInputFieldsSchema, { ...pluginOnlySendFields, ...composerSendFields }), {
   heldItem: z.optional(VoiceHeldItemV1Schema).check(z.describe(VOICE_HELD_ITEM_DESCRIPTION)),
   sessionTitle: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
-    'The Session name as spoken. Keep it even with sessionId. Check spelling with listSessions.',
+    'The Session name as spoken. When using this field, omit sessionId.',
   )),
   serverId: z.optional(z.string().check(z.trim(), z.minLength(1))).check(z.describe(
     'With sessionTitle, the ID of the Home the person named.',
@@ -354,7 +354,7 @@ function createSessionMessageActionSpecs(): readonly [
       agent: { inputSchema: sessionSendMessageToolInputSchema },
       mcp: { inputSchema: sessionSendMessageToolInputSchema },
       voice: { inputSchema: sessionSendMessageVoiceInputSchema, toolInputSchema: sessionSendMessageVoiceToolInputSchema,
-        toolDescription: 'Send or ask with {"message":"…","sessionTitle":"…","reply":"none"}. The name goes in sessionTitle. Omit the target for unnamed follow-ups. Use reply wait to listen or return for a later answer. Open the Session to show it.',
+        toolDescription: 'Send to the named Session: put its name in sessionTitle, without sessionId. Use the open Session only if unnamed. reply: none to send, wait to hear now, return for a later answer to the source Session. From Home offer wait. Say the result title when confirming or introducing the answer.',
         inputHints: { fields: [...sessionSendInputHintFields,
         { path: 'heldItem', title: 'Shared recording or picture (optional)', description: VOICE_HELD_ITEM_DESCRIPTION, widget: 'json' },
       ] } },

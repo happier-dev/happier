@@ -98,13 +98,16 @@ describe('inline Voice tool schema', () => {
       id: 'session.user_action.answer',
       valid: [
         { ...sessionRequest, answers: [{ question: 'Continue?', values: ['Yes'] }, { question: 'Notes?', freeText: 'Proceed' }] },
-        { ...sessionRequest, answers: [{ answer: 'Yes' }] },
         ...['approve', 'reject', 'request_changes'].map(decision => ({ ...sessionRequest, decision, reason: 'Reviewed' })),
         { ...sessionRequest, disposition: 'pass_up' },
       ],
       invalid: [
         { ...sessionRequest, answers: ['Yes'] }, { ...sessionRequest, answers: [{ values: 'Yes' }] },
         { ...sessionRequest, answers: [] }, { ...sessionRequest, decision: 'allow' },
+      ],
+      legacyOnly: [
+        { ...sessionRequest, answers: [{ answer: 'Yes' }] },
+        { ...sessionRequest, requestCreatedAt: 1741129531000, answers: [{ values: ['Yes'] }] },
       ],
       literals: ['approve', 'reject', 'request_changes', 'pass_up'],
     },
@@ -133,6 +136,15 @@ describe('inline Voice tool schema', () => {
         expect([schema.safeParse(input).success, acceptsOriginal(input), acceptsProjected(input)], JSON.stringify(input))
           .toEqual([expected, expected, expected]);
       }
+    }
+    if ('legacyOnly' in example) {
+      for (const input of example.legacyOnly) {
+        expect(schema.safeParse(input).success, JSON.stringify(input)).toBe(true);
+        expect(acceptsProjected(input), JSON.stringify(input)).toBe(false);
+      }
+      const mixed = { ...sessionRequest, answers: [{ question: 'Continue?', values: ['Yes'], answer: 'Yes' }] };
+      expect(schema.safeParse(mixed).success).toBe(false);
+      expect(acceptsProjected(mixed)).toBe(false);
     }
     const advertised = JSON.stringify(projected);
     for (const literal of literals) expect(advertised).toContain(JSON.stringify(literal));

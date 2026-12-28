@@ -129,16 +129,18 @@ function readHostText(
   results: readonly RetainedToolResult[],
   readSuccessReadoutDisposition: RealtimeToolBarrierDeps['readSuccessReadoutDisposition'],
 ): [text?: string, continueAfterReadout?: true] {
-  let toldText: string | undefined;
+  const toldTexts: string[] = [];
   for (const { result, awaitingApproval } of results) {
     if (!result.summary) continue;
-    if (awaitingApproval || (result.status !== 'success' && PERSON_NEEDED_CODES.has(result.errorCode))) return [result.summary];
+    if (awaitingApproval || (result.status !== 'success' && PERSON_NEEDED_CODES.has(result.errorCode))) {
+      return [[...toldTexts, result.summary].join('\n')];
+    }
     if (result.status !== 'success') continue;
     const disposition = readSuccessReadoutDisposition?.(result.output);
-    if (disposition === 'end') return [result.summary];
-    if (disposition === 'told') toldText ??= result.summary;
+    if (disposition === 'end') return [[...toldTexts, result.summary].join('\n')];
+    if (disposition === 'told') toldTexts.push(result.summary);
   }
-  return toldText ? [toldText, true] : [undefined];
+  return toldTexts.length > 0 ? [toldTexts.join('\n'), true] : [undefined];
 }
 
 function effectFingerprint(call: VoiceRealtimeToolCallV1): string {

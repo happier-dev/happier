@@ -707,7 +707,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
         expect([received, sentences()]).toEqual([[], []]);
         return;
       }
-      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(sentences()).toEqual([t('voiceSurface.sessionReplyAwaited')]));
+      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(sentences()).toEqual([t('voiceSurface.sessionReplyAwaited', {})]));
       await waitForTestEvent(environment.subscribeNetwork, () => expect(received).toHaveLength(1));
       expect(output('first')).toBeUndefined();
       const asked = requests();
@@ -732,7 +732,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(output('second')).not.toContain('voice_tool_requires_user_input');
       expect(received).toHaveLength(2);
       // Nothing is awaited here, so the promise is not made again.
-      expect(sentences().filter(text => text === t('voiceSurface.sessionReplyAwaited'))).toHaveLength(1);
+      expect(sentences().filter(text => text === t('voiceSurface.sessionReplyAwaited', {}))).toHaveLength(1);
     } finally {
       settled.resolve({ status: 'rejected', code: 'session_input_unauthorized' });
       await composed.dispose();

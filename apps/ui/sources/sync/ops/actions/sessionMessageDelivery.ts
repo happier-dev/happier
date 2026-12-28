@@ -25,6 +25,7 @@ import { isMachineAwayUntilOwnDeviceStartsIt, isMachineStartedByWaitingInput } f
 import type { HomeResumeIntent } from '@/sync/domains/session/input/types';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
@@ -122,8 +123,8 @@ export function createSessionMessageDelivery(params: Readonly<{
   /** Starts a stopped Session and waits until it answers; what it returns says why it didn't. */
   startStoppedSession: (account: LazyActionAccountContext, stopped: Awaited<ReturnType<typeof readMachineControlTargetForSessionAuthority>>,
     context: ActionExecutorContext) => Promise<ActionExecuteFailure | null>;
-  /** The message goes out now, and this call then lasts until the Session answers it. */
-  onReplyAwaited?: (signal?: AbortSignal) => void;
+  /** The transport issues the message to this Session and the call waits for its result. */
+  onReplyAwaited?: (target: SessionAddress, signal?: AbortSignal) => void;
 }>): SessionMessageDelivery {
   const accountContext = params.account;
   const composerSubmission = params.composerSubmission;
@@ -547,10 +548,18 @@ export function createSessionMessageDelivery(params: Readonly<{
         await observeComposerSubmissionCleanup(preparedAttachments?.releaseOnRejection);
         return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
       }
-      if (args.reply === 'wait') params.onReplyAwaited?.(signal);
+      const onReplyAwaited = args.reply === 'wait' ? params.onReplyAwaited : undefined;
+      const executionContext = onReplyAwaited ? {
+        ...context,
+        onTransportIssued: () => {
+          context.onTransportIssued?.();
+          // Let physical dispatch proceed before starting playback. Acceptance is still pending.
+          queueMicrotask(() => onReplyAwaited({ serverId: account.serverId, sessionId }, signal));
+        },
+      } : context;
       let result: Awaited<ReturnType<typeof execute>>;
       try {
-        result = await execute({ actionId: 'session.message.send', input, context, ...(signal ? { signal } : {}) });
+        result = await execute({ actionId: 'session.message.send', input, context: executionContext, ...(signal ? { signal } : {}) });
       } catch (error) {
         const queued = isApprovalResult ? await queueIfAway(normalizeActionExecutorThrownError(error).errorCode) : null;
         if (queued) return queued;

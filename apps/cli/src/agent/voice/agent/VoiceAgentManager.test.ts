@@ -654,6 +654,39 @@ describe('VoiceAgentManager', () => {
     } finally { await manager.dispose(); }
   });
 
+  it.each(['sendTurn', 'startTurnStream'] as const)('adds the action reminder only to a warm person input via %s', async entryPoint => {
+    const backend = createPromptCaptureBackend([{ responseText: 'Ready.' }]);
+    const manager = new VoiceAgentManager({ createRuntime: () => backend });
+    try {
+      const { voiceAgentId } = await manager.start({
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'chat', commitModelId: 'commit', permissionIntent: 'read-only',
+        idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'ready_handshake',
+      });
+      const reminder = 'call its Action now, even if it already ran';
+      const cases = [
+        { userText: 'Discard the changes again.', personInput: true, expectsReminder: true },
+        { userText: formatVoiceToolResultsFollowUp({ toolResults: [{ toolName: 'sendSessionMessage', result: { ok: true } }] }), expectsReminder: false },
+        { userText: 'It may have been done. Do not do it again.', durableUserTranscriptLocalId: 'approval-report', expectsReminder: false },
+        { userText: 'Hello from an older App.', expectsReminder: false },
+      ] as const;
+      const observed = [];
+      for (const { expectsReminder, ...input } of cases) {
+        const turn = { voiceAgentId, ...input };
+        if (entryPoint === 'sendTurn') {
+          await manager.sendTurn(turn);
+        } else {
+          const { streamId } = await manager.startTurnStream(turn);
+          await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId, streamId });
+        }
+        const prompt = backend.prompts.at(-1);
+        expect(prompt).toContain(input.userText);
+        observed.push({ expectsReminder, hasReminder: prompt?.includes(reminder) });
+      }
+      expect(observed).toEqual(cases.map(({ expectsReminder }) => ({ expectsReminder, hasReminder: expectsReminder })));
+    } finally { await manager.dispose(); }
+  });
+
   it.each([73, Number.NaN])('retires at the chosen or canonical idle deadline without a sweep (%s)', async ttl => {
     const { VoiceLocalConversationSchema } = await import('@happier-dev/protocol/voice/settings/localConversation');
     const expectedTtlMs = (Number.isFinite(ttl) ? ttl : VoiceLocalConversationSchema.parse({}).agent.idleTtlSeconds) * 1000;

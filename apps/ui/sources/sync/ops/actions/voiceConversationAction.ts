@@ -218,7 +218,7 @@ export async function executeVoiceConversationAction(
         run?: Readonly<{ scope: ServerAccountScope; sessionId: string | null }>;
         /** The person's controls decide whether to offer a hold, including a configured desktop shortcut. */
         presentUser?: boolean }>,
-): Promise<Readonly<{ status: 'completed'; voice: VoiceConversationStatus; permission?: MicrophonePermissionState; notification?: VoiceAfterCallNotification }>
+): Promise<Readonly<{ status: 'completed'; voice: VoiceConversationStatus; permission?: MicrophonePermissionState; notification?: VoiceAfterCallNotification; watchingInCall?: true }>
     | Readonly<{ status: 'unavailable'; code: string; voice: VoiceConversationStatus; permission?: MicrophonePermissionState; failure?: ActionExecuteFailure }>> {
     const parsed = VoiceConversationActionInputSchemas[actionId].safeParse(input);
     const requested = parsed.success && 'target' in parsed.data ? parsed.data.target : undefined;
@@ -267,6 +267,7 @@ export async function executeVoiceConversationAction(
         if (!('target' in value) || !value.target || !('kind' in value.target)) return unavailable('invalid_voice_action_input');
         const target = value.target;
         const { attemptId } = current.voice;
+        let notification: VoiceAfterCallNotification | undefined;
         if ('afterCall' in target && target.afterCall) {
             if (!attemptId || current.voice.status !== 'connected' || !voiceSessionManager.matchesAttempt(attemptId)) return unavailable('voice_watch_unavailable');
             const sessionId = target.sessionId ?? deps.run?.sessionId;
@@ -274,11 +275,16 @@ export async function executeVoiceConversationAction(
             const { armVoiceAfterCallFollow } = await import('@/voice/context/armVoiceAfterCallFollow');
             const outcome = await armVoiceAfterCallFollow({ scope: deps.run.scope, sessionId,
                 runId: target.kind === 'run' ? target.runId : undefined, event: target.afterCall, signal: deps.signal });
-            return 'notification' in outcome ? { status: 'completed', voice: current.voice, notification: outcome.notification }
-                : { ...unavailable(outcome.errorCode), failure: outcome };
+            if (!('notification' in outcome)) return { ...unavailable(outcome.errorCode), failure: outcome };
+            notification = outcome.notification;
+            if (target.afterCall !== 'finished' || (notification !== 'notifications_off' && notification !== 'no_device')) {
+                return { status: 'completed', voice: current.voice, notification };
+            }
         }
         const feature = attemptId && current.voice.status === 'connected' ? await getRegisteredVoiceVisualFeature(attemptId) : null;
-        if (!voiceSessionManager.matchesAttempt(attemptId) || !feature?.available) return unavailable('voice_watch_unavailable');
+        if (!voiceSessionManager.matchesAttempt(attemptId) || !feature?.available) {
+            return notification ? { status: 'completed', voice: current.voice, notification } : unavailable('voice_watch_unavailable');
+        }
         let refused: string | null = 'invalid_voice_action_input';
         if (target.kind === 'marked_region') refused = feature.regionWatch.startShared(target.mode === 'continuous');
         else if (target.kind === 'browser') refused = await feature.browserWatch.startShared(target.locator, target.mode === 'continuous');
@@ -289,6 +295,7 @@ export async function executeVoiceConversationAction(
             refused = target.kind === 'session' ? await startNamedSessionWatch(feature.runWatch, deps.run.scope, sessionId, deps.signal)
                 : await startNamedRunWatch(feature.runWatch, { scope: deps.run.scope, sessionId, runId: target.runId }, deps.signal);
         }
+        if (notification) return { status: 'completed', voice: current.voice, notification, ...(!refused ? { watchingInCall: true as const } : {}) };
         return refused ? unavailable(refused) : { status: 'completed', voice: current.voice };
     }
     const openCompanion = async () => {

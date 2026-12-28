@@ -153,7 +153,7 @@ export const VoiceAfterCallNotificationSchema = z.enum([
 export type VoiceAfterCallNotification = z.infer<typeof VoiceAfterCallNotificationSchema>;
 const VoiceWatchResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('completed'), voice: VoiceConversationStatusSchema,
-    notification: z.optional(VoiceAfterCallNotificationSchema) }),
+    notification: z.optional(VoiceAfterCallNotificationSchema), watchingInCall: z.optional(z.literal(true)) }),
   z.strictObject({ status: z.literal('unavailable'), code: IdSchema, voice: VoiceConversationStatusSchema }),
 ]));
 export const VoiceSetupMicrophonePermissionActionResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
@@ -327,7 +327,7 @@ function createVoiceConversationActionSpecs() {
     prompting: { voiceHotPath: true },
     surfaceBindings: { voice: {
       inputSchema: VoiceConversationActionInputSchemas[id],
-      toolDescription: 'Call before promising to watch or hang up. Put all fields in target. “When it changes” uses once; “keep telling me” uses continuous. {"target":{"kind":"marked_region","mode":"continuous"}} or {"target":{"kind":"browser","locator":"<selector>","mode":"once"}}. {"target":{"kind":"session","sessionId":"…","afterCall":"needs_you","hangUp":true}} watches a Session. Never locate by the changing text. For a Run use kind run and runId. Set afterCall (finished or needs_you) and hangUp only when asked.',
+      toolDescription: 'Wait for the result before promising delivery. In target use session/sessionId or run/sessionId/runId. Omit afterCall and hangUp for in-call updates. For later alerts set afterCall (finished or needs_you); set hangUp only if asked. Only armed allows a later alert or hangup. If watchingInCall, say you’ll stay and tell them here, and explain the alert setting. For marked_region or browser, mode once means “when it changes” and continuous means “keep telling me”; use a stable browser locator.',
     } },
   } : {}),
   surfaces: { ui: true, voice: id === VOICE_BRIEF_REQUEST_ACTION_ID_V1 || id === 'ui.voice_global.watch.start' || id === 'ui.voice_global.new_conversation' || id === 'ui.voice_global.continue_conversation'

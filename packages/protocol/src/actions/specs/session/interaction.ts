@@ -170,6 +170,16 @@ const SessionUserActionAnswerVoiceInputSchema = lazyZodSchema(() => {
   }));
 });
 
+const SessionUserActionAnswerVoiceToolInputSchema = lazyZodSchema(() => {
+  const { answer: _legacy, ...shape } = userActionAnswerItemShape();
+  const { requestCreatedAt: _createdAt, turnId: _turnId, ...voiceShape } = SessionUserActionAnswerVoiceInputSchema.shape;
+  const item = z.strictObject({ ...shape, question: z.optional(shape.question) });
+  return z.strictObject({
+    ...voiceShape,
+    answers: z.optional(z.array(item).check(z.minLength(1))),
+  });
+});
+
 export const SessionUserActionAnswerPluginInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.optional(SessionTargetV1Schema),
   requestId: z.string().check(z.minLength(1)),
@@ -569,7 +579,11 @@ function createSessionInteractionActionSpecs() {
       },
     },
     surfaceBindings: {
-      voice: { inputSchema: SessionUserActionAnswerVoiceInputSchema },
+      voice: {
+        inputSchema: SessionUserActionAnswerVoiceInputSchema,
+        toolInputSchema: SessionUserActionAnswerVoiceToolInputSchema,
+        toolDescription: 'Respond on the original asking Session. For a question, use answers with values for choices or freeText for written input and omit decision. For a review, use decision.',
+      },
       plugin: {
         inputSchema: SessionUserActionAnswerPluginInputSchema,
         bindInput: bindPluginSessionInteractionInput,

@@ -1,7 +1,5 @@
 import { readSpokenActionOutcomeOwner } from '@/voice/context/spokenActionOutcome';
 import { resolveVoiceToolResultHumanSummary } from '@/voice/context/resolveVoiceToolResultHumanSummary';
-import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs';
-import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
 import { isVoiceActionApprovalPending, readLocalVoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
@@ -360,7 +358,8 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
             // under the same localId has different metadata/sidechain and makes
             // Pending's exact-envelope settlement conflict. Keep the id for
             // provider correlation; the acceptance callback settles the sole row.
-            ? { mode: 'suppress' as const, localId: params.durableLocalId }
+            ? { mode: 'suppress' as const, localId: params.durableLocalId,
+                ...(effectiveTurnOrigin === 'person' ? { personInput: true as const } : {}) }
             : { mode: 'suppress' as const },
         },
       );
@@ -392,15 +391,6 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
         toolName: entry.t, toolInput: entry.args, toolResult: entry.result,
         shareFilePaths: summaryPrefs.shareFilePaths, shareSessionSummary: summaryPrefs.shareSessionSummary,
         outcomeOnly: true,
-        resolveSentToLabel: input => {
-          const sessionId = input?.sessionId ?? params.currentToolSessionAddress?.sessionId;
-          const serverId = input?.serverId ?? params.currentToolSessionAddress?.serverId;
-          if (typeof sessionId !== 'string' || typeof serverId !== 'string') return null;
-          const target = { serverId, sessionId };
-          const prefs = getVoiceContextFormatterPrefs({ settings: storage.getState().settings,
-            sessionId, sessionAddress: target });
-          return resolveVoiceSessionLabel(target, prefs, { fallbackLabel: 'the session' });
-        },
       })).filter(outcome => outcome !== null);
       if (outcomes.length > 0) {
         ownerPresentsOutcome = true;

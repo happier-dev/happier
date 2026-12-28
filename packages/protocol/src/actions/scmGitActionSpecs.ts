@@ -497,7 +497,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     sideEffectClass: 'danger', changesAccount: false, localRepository: 'write', memberFolderWrite: true,
     approvalPresentation: { summary: describeScmChangeDiscardApprovalSummary, scmRepository: 'named', technicalInputPaths: ['unchangedSince'] },
     surfaceBindings: { voice: { inputSchema: ScmChangeDiscardActionInputSchema,
-      toolDescription: 'Discard Git changes. Use scope {"kind":"all-pending"}, new files included, or entries with paths from Git status. For part of a file use comparison and changeKeys from scm.diff.file, or changeRefs with its comparisonId; without them the whole file is restored. “Ask it to discard” sends a message.',
+      toolDescription: 'Discard Git changes. For a file, use entries like {"entries":[{"path":"file.txt","kind":"modified"}]} with path and kind from Git status. For all changes use scope {"kind":"all-pending"}, new files included. For part of a file use comparison and changeKeys from scm.diff.file, or changeRefs with its comparisonId; without them the whole file is restored. “Ask it to discard” sends a message.',
     } },
     inputSchema: ScmChangeDiscardActionInputSchema,
     outputSchema: scm.ScmChangeDiscardResponseSchema,

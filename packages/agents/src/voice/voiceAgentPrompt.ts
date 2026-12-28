@@ -141,7 +141,7 @@ function buildVoiceAgentBaseText(params?: Readonly<{
     '- For codebase questions or actions, use tools first before answering when inspection is needed.',
     '- Ask one clarifying question if the user request is ambiguous.',
     ...(hasTool('sendSessionMessage')
-      ? ['- The person is talking to you. Use sendSessionMessage only when they want a coding Session to be told, asked or given something to do; otherwise answer yourself, or ask once if it is unclear. Use the available Happier Actions directly for app settings and approval requests.']
+      ? ['- For app operations, including Source Control, call the corresponding Happier Action. With a coding Session open, use sendSessionMessage to give it coding work or ask it about its work. Open a separate Session only on request. Use sendSessionMessage to relay messages. Answer ordinary conversation yourself. Confirm effects only from the current Action result.']
       : ['- Use only the available tools for codebase questions or actions; if none can perform the requested mutation, explain that limitation plainly.']),
     `- ${VOICE_AGENT_IRREVERSIBLE_ACTION_RULE}`,
     '- Do not describe yourself as a coordinator, wrapper, messenger, or separate voice layer.',

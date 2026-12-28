@@ -97,9 +97,12 @@ export function buildVoiceAgentBootstrapPrompt(params: Readonly<{
   return renderPromptPlanV1(buildPromptPlanV1({ modality: 'voice', blocks }));
 }
 
-export function buildVoiceAgentUserTurnPrompt(params: Readonly<{ userText: string }>): string {
+export function buildVoiceAgentUserTurnPrompt(params: Readonly<{ userText: string; personInput?: true }>): string {
   const userText = String(params.userText ?? '').trim();
-  return `User: ${userText}\nVoice agent:`;
+  const reminder = params.personInput
+    ? '\nFor coding work, continue in the open Session if there is one. If this asks for an effect, call its Action now, even if it already ran.'
+    : '';
+  return `User: ${userText}${reminder}\nVoice agent:`;
 }
 
 export function buildVoiceAgentSeededUserTurnPrompt(params: Readonly<{

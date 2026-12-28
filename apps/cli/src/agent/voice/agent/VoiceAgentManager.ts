@@ -422,10 +422,7 @@ export class VoiceAgentManager {
     return fitVoiceAgentHistoryPrompt({ history, contextWindowTokens, render });
   }
 
-  private async buildChatTurnPrompt(voiceAgent: VoiceAgentInstance, userText: string, stream?: VoiceAgentTurnStreamState) {
-    if (voiceAgent.chatSessionSeeded && !voiceAgent.chatInstructionsDirty) {
-      return { prompt: buildVoiceAgentUserTurnPrompt({ userText }), omittedTurns: 0 };
-    }
+  private async buildSeededChatTurnPrompt(voiceAgent: VoiceAgentInstance, userText: string, stream?: VoiceAgentTurnStreamState) {
     const history = voiceAgent.chatSessionSeeded ? [] : voiceAgent.history;
     const render = (history: readonly VoiceAgentTurn[]) => buildVoiceAgentSeededUserTurnPrompt({
       actionTransport: voiceAgent.chatBackend.streamDirectVoiceTurn ? 'direct' : voiceAgent.actionTransport,
@@ -447,7 +444,7 @@ export class VoiceAgentManager {
 
   private async prepareChatTurn(
     voiceAgent: VoiceAgentInstance,
-    userText: string,
+    input: Readonly<{ userText: string; personInput?: true }>,
     stream?: VoiceAgentTurnStreamState,
     durableUserTranscriptLocalId?: string,
     executionRunId?: string,
@@ -458,19 +455,21 @@ export class VoiceAgentManager {
         : voiceAgent.chatBackend.getRuntimeLifetimeSignal(),
     );
     if (voiceAgent.chatSessionSeeded && !voiceAgent.chatInstructionsDirty) {
-      const basePrompt = buildVoiceAgentUserTurnPrompt({ userText });
+      const warmPrompt = buildVoiceAgentUserTurnPrompt(input);
       const [preparation, baseFollowContext] = await Promise.all([
         this.prepareSystemAppendBlocks(voiceAgent, stream),
-        prepareFollow(basePrompt),
+        prepareFollow(warmPrompt),
       ]);
-      const turn = await this.buildChatTurnPrompt(voiceAgent, userText, stream);
+      if (voiceAgent.chatSessionSeeded && !voiceAgent.chatInstructionsDirty) {
+        return { ...preparation, prompt: warmPrompt, omittedTurns: 0, followContext: baseFollowContext };
+      }
       // A changed instruction stack enlarges the prompt and changes Follow's
-      // available context allowance. Only that case requires another preparation.
-      const followContext = turn.prompt === basePrompt ? baseFollowContext : await prepareFollow(turn.prompt);
-      return { ...preparation, ...turn, followContext };
+      // available context allowance, so prepare again with the seeded prompt.
+      const turn = await this.buildSeededChatTurnPrompt(voiceAgent, input.userText, stream);
+      return { ...preparation, ...turn, followContext: await prepareFollow(turn.prompt) };
     }
     const preparation = await this.prepareSystemAppendBlocks(voiceAgent, stream);
-    const turn = await this.buildChatTurnPrompt(voiceAgent, userText, stream);
+    const turn = await this.buildSeededChatTurnPrompt(voiceAgent, input.userText, stream);
     return { ...preparation, ...turn, followContext: await prepareFollow(turn.prompt) };
   }
 
@@ -1183,13 +1182,13 @@ export class VoiceAgentManager {
     );
   }
 
-  async sendTurn(params: Readonly<{ voiceAgentId: string; userText: string }>): Promise<VoiceAgentSendTurnResult> {
+  async sendTurn(params: Readonly<{ voiceAgentId: string; userText: string; personInput?: true }>): Promise<VoiceAgentSendTurnResult> {
     const voiceAgent = this.voiceAgents.get(params.voiceAgentId);
     if (!voiceAgent) throw new VoiceAgentError('VOICE_AGENT_NOT_FOUND', 'Voice agent not found');
     if (voiceAgent.lifecycleInFlight || voiceAgent.inFlight) throw new VoiceAgentError('VOICE_AGENT_BUSY', 'Voice agent busy');
 
     const run = (async () => {
-      const { ensureCurrent, prompt, followContext } = await this.prepareChatTurn(voiceAgent, params.userText);
+      const { ensureCurrent, prompt, followContext } = await this.prepareChatTurn(voiceAgent, params);
       voiceAgent.clearChatBuffer();
       ensureCurrent();
       const direct = await voiceAgent.chatBackend.streamDirectVoiceTurn?.({
@@ -1273,6 +1272,7 @@ export class VoiceAgentManager {
   async startTurnStream(params: Readonly<{
     voiceAgentId: string;
     userText: string;
+    personInput?: true;
     images?: readonly import('@happier-dev/protocol/execution/runs/streaming').ExecutionRunVoiceTurnImage[];
     speechSegmentTargetChars?: number;
     durableUserTranscriptLocalId?: string;
@@ -1334,7 +1334,7 @@ export class VoiceAgentManager {
     const run = (async () => {
       try {
         const { ensureCurrent, preparedInstructionsFor, prompt, omittedTurns, followContext } = await this.prepareChatTurn(
-          voiceAgent, params.userText, stream, params.durableUserTranscriptLocalId, params.voiceAgentId,
+          voiceAgent, params, stream, params.durableUserTranscriptLocalId, params.voiceAgentId,
         );
         // Follow hydration is an awaited network read, so a barge-in or explicit
         // cancel can land while it is pending. Delivery is the provider effect

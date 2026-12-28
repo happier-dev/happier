@@ -1685,7 +1685,7 @@ export function createBundledRealtimeProviderRuntime(
         if (hostText && config.playHostText) {
           const { status } = await config.playHostText({ text: hostText, signal });
           if (status !== 'unavailable') {
-            if (status === 'completed' && continueAfterReadout && turnOrigin === 'person' && personTurnSeq !== undefined) {
+            if (status === 'completed' && continueAfterReadout && personTurnSeq !== undefined) {
               requestFollowUp({ responseId, turnOrigin, personTurnSeq, toolNames, result, afterReadout: true },
                 () => decisionLedger.currentPersonTurnSeq() === personTurnSeq && !runtime!.isResponseStopped(responseId));
             } else {
