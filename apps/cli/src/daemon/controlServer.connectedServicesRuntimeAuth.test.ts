@@ -334,17 +334,20 @@ describe('registered runtime-auth failure recovery', () => {
       expect(scheduler.readForSession(tracked.happySessionId)).toEqual([]);
     } finally { scheduler.dispose(); await app.close(); }
   });
-  it('recovers an unattributed provider-started pool turn without assigning its failure to a member', async () => {
+  it.each([false, true])('settles an unattributed pool failure with both members exhausted: %s', async (bothExhausted) => {
     const serviceId = 'happier.agent.codex/openai-codex';
     const tracked = { trackingKey: legacyPidSessionTrackingKey(223), startedBy: 'daemon' as const, pid: 223, happySessionId: 'provider-started-pool', spawnOptions: { directory: '/project' } };
     const sourceBinding = { serviceId, groupId: 'pool', profileId: 'primary', generation: 1,
       credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa' };
+    const resetsAtMs = Date.now() + 60_000;
+    const projectionStarted = Promise.withResolvers<'projection'>();
+    const homeCommitted = Promise.withResolvers<void>();
     let state: ConnectedServiceAuthGroupSwitchState = { serviceId, groupId: 'pool', activeProfileId: 'primary',
       generation: 1, runtimeStateRevision: 0,
       policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
       members: [{ profileId: 'primary', priority: 1, createdAtMs: 1, enabled: true },
         { profileId: 'backup', priority: 2, createdAtMs: 2, enabled: true }],
-      memberStatesByProfileId: new Map([['primary', { exhaustedUntilMs: Date.now() + 60_000 }]]),
+      memberStatesByProfileId: new Map((bothExhausted ? ['primary', 'backup'] : ['primary']).map(id => [id, { exhaustedUntilMs: resetsAtMs }])),
     };
     const observedMembers: Array<string | null | undefined> = [];
     const applied: Array<string | null> = [];
@@ -368,14 +371,31 @@ describe('registered runtime-auth failure recovery', () => {
       spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {}, runtimeAuthRecoveryScheduler: scheduler,
       authorizeConnectedServiceRuntimeAuthFailure: authorize,
+      commitRuntimeAuthUsageLimitWait: async intent => {
+        expect(intent).toMatchObject({ status: 'waiting', nextRetryAtMs: resetsAtMs });
+        projectionStarted.resolve('projection');
+        await homeCommitted.promise;
+      },
       handleConnectedServiceRuntimeAuthFailure: input => recover({ ...input, getChildren: () => [tracked], switchCoordinator: coordinator }),
     });
     try {
-      const response = await app.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
+      const report = app.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
         headers: { 'x-happier-daemon-token': 'token' }, payload: { reportId: 'runtime-auth-report:provider-goal',
           sessionId: tracked.happySessionId, classification: { kind: 'usage_limit', serviceId, profileId: null, groupId: null,
             quotaScope: 'account', resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' } } });
+      if (bothExhausted) {
+        expect(await Promise.race([projectionStarted.promise, report.then(() => 'response')])).toBe('projection');
+      }
+      homeCommitted.resolve();
+      const response = await report;
       expect(response.statusCode).toBe(200);
+      if (bothExhausted) {
+        expect(response.json()).toMatchObject({ ok: true, recoveryReceipt: { reportId: 'runtime-auth-report:provider-goal' } });
+        expect(state.activeProfileId).toBe('primary');
+        expect(applied).toEqual([]);
+        expect(scheduler.readForSession(tracked.happySessionId)[0]).toMatchObject({ status: 'waiting', nextRetryAtMs: resetsAtMs });
+        return;
+      }
       expect(response.json()).toMatchObject({ ok: true, result: { status: 'switch_attempted', result: { status: 'switched' } },
         recoveryReceipt: { reportId: 'runtime-auth-report:provider-goal' } });
       expect(state.activeProfileId).toBe('backup');
@@ -384,7 +404,7 @@ describe('registered runtime-auth failure recovery', () => {
       expect(scheduler.readForSession(tracked.happySessionId)).toEqual([expect.objectContaining({
         profileId: null, classification: expect.objectContaining({ profileId: null, groupId: 'pool' }),
       })]);
-    } finally { scheduler.dispose(); await app.close(); }
+    } finally { homeCommitted.resolve(); scheduler.dispose(); await app.close(); }
   });
   it('resolves group continuation policy after evidence-only Session failure receives its current binding', async () => {
     const serviceId = 'happier.agent.claude/claude-subscription';

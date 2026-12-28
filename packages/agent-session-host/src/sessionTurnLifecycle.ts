@@ -45,6 +45,10 @@ export type SessionTurnLifecycleParams = Readonly<{
     readCurrentTurnInput?: () => Readonly<{ inputId: string; turnId: string }> | null;
     onTurnFactsChanged?: (input: Readonly<{ turnId: string; facts: SessionTurnFactsV1 | null }>) => void;
     onTurnProgressChanged?: (input: Readonly<{ progress: SessionTurnProgressV1 | null; observedAt: number }>) => void;
+    prepareTurnFailure?: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, issue: SessionRuntimeIssueV1) => Readonly<{
+        accepted: (issue: SessionRuntimeIssueV1) => void | Promise<void>;
+        rejected: () => void;
+    }>;
     onAcceptedTurnFailure?: (event: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, issue: SessionRuntimeIssueV1) => Promise<void>;
     onTurnAdmissionRejected?: (input: Readonly<{ turnId: string; error: SessionTurnPublicationRejectedError }>) => void;
     onAcceptedTurnLifecycle?: (input: Readonly<{
@@ -204,6 +208,15 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         const enqueue = params.session.enqueueSessionTurnMutation;
         if (!enqueue) return;
         const sendRequestId = mutation.action === 'fail' ? activeSendRequestId : undefined;
+        // Reserve any local recovery admission before the next provider input can be taken.
+        let preparedFailure: ReturnType<NonNullable<SessionTurnLifecycleParams['prepareTurnFailure']>> | undefined;
+        if (failedEvent && mutation.action === 'fail') {
+            try {
+                preparedFailure = params.prepareTurnFailure?.(failedEvent, mutation.issue);
+            } catch {
+                // Optional recovery preparation cannot prevent publication of the failed turn.
+            }
+        }
         const enqueueResolvedMutation = async () => {
             if (mutation.action === 'fail' && params.enrichTurnFailure) {
                 // Refusal evidence belongs to the turn the daemon has already recorded.
@@ -246,6 +259,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 turnsWithoutAcceptedBegin.add(acceptedLifecycle.turnId);
                 enqueueMarker(acceptedLifecycle);
             } else if (mutationTurnId && turnsWithoutAcceptedBegin.has(mutationTurnId)) {
+                preparedFailure?.rejected();
                 return;
             }
             let admission: void | Readonly<{ terminalStatusOverride: 'failed' }>;
@@ -254,6 +268,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             } catch (error) {
                 recordPublicationFailure(mutation, 'mutation_failed');
                 reportRejectedBegin(mutation, error);
+                preparedFailure?.rejected();
                 return;
             }
             if (begin) {
@@ -264,14 +279,20 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     ? { ...acceptedLifecycle, terminalStatus: 'failed' }
                     : acceptedLifecycle);
             }
-            if (notifyMarker && !acceptedLifecycle) return;
-            if (failedEvent && mutation.action === 'fail' && params.onAcceptedTurnFailure) {
-                const reportFailure = params.onAcceptedTurnFailure;
+            if (notifyMarker && !acceptedLifecycle) {
+                preparedFailure?.rejected();
+                return;
+            }
+            if (failedEvent && mutation.action === 'fail' && (preparedFailure || params.onAcceptedTurnFailure)) {
                 const issue = mutation.issue;
+                const reportFailure = async () => {
+                    await preparedFailure?.accepted(issue);
+                    await params.onAcceptedTurnFailure?.(failedEvent, issue);
+                };
                 if (notifyMarker) {
-                    void markerLifecycleTail.then(() => reportFailure(failedEvent, issue)).catch(() => undefined);
+                    void markerLifecycleTail.then(reportFailure).catch(() => undefined);
                 } else {
-                    await reportFailure(failedEvent, issue);
+                    await reportFailure();
                 }
             }
         });

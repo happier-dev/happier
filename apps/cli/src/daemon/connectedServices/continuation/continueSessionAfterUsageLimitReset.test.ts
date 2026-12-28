@@ -369,7 +369,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
     expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
     expect(http.post).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/${sessionId}/pending`),
       expect.objectContaining({ localId: expect.stringMatching(/^connected-service-continuation:/),
-        deliveryMode: 'continuation_if_no_queued_user_input', requestedAction: { v: 1, kind: 'send_now' },
+        requestedAction: { v: 1, kind: 'send_now' },
         content: { t: 'plain', v: expect.objectContaining({ role: 'user', content: {
           type: 'text', text: 'Usage limits are lifted. Continue where you left off.',
         } }) },
@@ -514,15 +514,25 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect(admitted).not.toHaveBeenCalled();
     });
 
-    it('leaves another person\u2019s turn to the message already waiting', async () => {
-      const input = fixture({}, [storedInput(guestAccountId)]);
+    it('admits another person\u2019s continuation before the message already waiting', async () => {
+      const stopped = admittedInput(guestAccountId, 'plan', sharedModes);
+      const input = fixture({}, [stopped]);
       const read = http.get.getMockImplementation()!;
       http.get.mockImplementation(async (url: string) => url.endsWith('/pending')
-        ? { status: 200, data: { pending: [{ localId: 'newer', status: 'queued' }] } } : read(url));
-      http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
-      expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
-      expect(admitted).not.toHaveBeenCalled();
-      expect(postedModes()).toEqual(['queued_user_input_only']);
+        ? { status: 200, data: { pending: [{ localId: 'newer', status: 'queued', requestedAction: { v: 1, kind: 'enqueue' } }] } } : read(url));
+
+      expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+      expect(admitted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId, requestedAction: { v: 1, kind: 'send_now' },
+        localId: expect.stringMatching(/^connected-service-continuation:/),
+      }), expect.anything());
+      const { record } = sentOn();
+      expect(readSessionInputRequest(record.meta, 'stored')).toMatchObject({
+        actionRequestAttributionV1: { requester: { accountId: guestAccountId }, requestRef: stopped.localId },
+        permission: { requestedPermissionCeiling: 'plan' },
+      });
+      // Only the priority continuation was admitted. The existing message was never started or rewritten.
+      expect(http.post).not.toHaveBeenCalled();
     });
 
     it('continues another person\u2019s turn in their name while the queued message waits for helpers', async () => {
@@ -707,7 +717,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
     })).toEqual({ status: 'continued' });
     expect(http.post).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining(`/v2/sessions/${sessionId}/pending`),
-      expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' }, deliveryMode: 'continuation_if_no_queued_user_input' }),
+      expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } }),
       expect.anything(),
     );
   });
@@ -905,7 +915,8 @@ describe('continueSessionAfterUsageLimitReset', () => {
       input.rawSession.metadata = JSON.stringify(input.metadata);
       now = 250;
       await scheduler.wake({ sessionId, reason: 'timer' });
-      expect(postedModes()).toEqual(goesOn ? ['continuation_if_no_queued_user_input'] : []);
+      expect(http.post.mock.calls.map(([, body]) => [body.deliveryMode, body.requestedAction]))
+        .toEqual(goesOn ? [[undefined, { v: 1, kind: 'send_now' }]] : []);
       expect(scheduler.readForSession(sessionId).some(intent => intent.status === 'resumed_awaiting_proof')).toBe(goesOn);
     } finally { scheduler.dispose(); }
   });
@@ -1015,7 +1026,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
     expect(http.post.mock.calls[1]?.[1]).toEqual(http.post.mock.calls[0]?.[1]);
   });
 
-  it('honors atomic Pending suppression when user input is queued', async () => {
+  it('honors Home suppression when the failed turn is cancelled during Pending admission', async () => {
     const input = fixture();
     http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
     expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
@@ -1047,9 +1058,27 @@ describe('continueSessionAfterUsageLimitReset', () => {
       ['the message may join the helpers\u2019 work', helpersWork, [queued('steer_if_active')], 'after_runtime_idle'],
       ['the Session is stopped', { ...helpersWork, active: false }, [queued('enqueue')], 'after_runtime_idle'],
       ['nothing is queued', helpersWork, [], 'after_runtime_idle'],
-    ] as const)('leaves the start to the Home when %s', async (_case, session, pending, pendingQueueDeliveryTiming) => {
-      await continueSessionAfterUsageLimitReset({ ...withQueue(session, pending), pendingQueueDeliveryTiming });
-      expect(postedModes()).toEqual(['continuation_if_no_queued_user_input']);
+    ] as const)('asks Home for the continuation first and leaves any queued message in place when %s', async (_case, session, pending, pendingQueueDeliveryTiming) => {
+      const input = withQueue(session, pending);
+      // A conditional continuation would lose to the queued row at Home. The
+      // exact send-now asks Home to start only the continuation, leaving the row under its existing policy.
+      http.post.mockImplementation(async (_url, body) => {
+        const suppressed = pending.length > 0 && body.deliveryMode !== undefined;
+        return { status: 200, data: { didWrite: !suppressed, terminal: false, suppressed } };
+      });
+      expect(await continueSessionAfterUsageLimitReset({ ...input, pendingQueueDeliveryTiming })).toEqual({ status: 'continued' });
+      expect(http.post).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('/pending'),
+        expect.objectContaining({
+          localId: expect.stringMatching(/^connected-service-continuation:/),
+          requestedAction: { v: 1, kind: 'send_now' },
+          content: { t: 'plain', v: expect.objectContaining({
+            role: 'user', content: { type: 'text', text: USAGE_LIMIT_CONTINUATION_RESUME_PROMPT },
+          }) },
+        }),
+        expect.anything(),
+      );
+      expect(postedModes()).toEqual([undefined]);
     });
 
     it('goes on after an account switch, too', async () => {

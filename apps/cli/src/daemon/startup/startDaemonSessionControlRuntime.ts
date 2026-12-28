@@ -786,6 +786,7 @@ import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from 
 import type { QualifiedConnectedAccountV4Support } from '../connectedServices/qualifiedConnectedAccountV4Support';
 import {
   authorizeConnectedServiceRuntimeAuthFailureSource,
+  buildRuntimeGroupSwitchContinuation,
   handleConnectedServiceRuntimeAuthFailureForSession,
   type RuntimeAuthFailureSourceAuthorization,
 } from '../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
@@ -1220,6 +1221,26 @@ export async function commitConnectedServiceHotApplyRuntimeTarget(
     if (registeredTarget) input.registry.unregisterTarget(registeredTarget);
     throw error;
   }
+}
+
+export async function continueRuntimeAuthBeforeReplacementLaunch(input: Readonly<{
+  sessionId: string;
+  signal?: AbortSignal;
+  hasForegroundStop: () => boolean;
+  enqueueContinuation: () => Promise<void>;
+}>): Promise<boolean> {
+  if (input.signal?.aborted) return false;
+  if (!input.hasForegroundStop()) {
+    try {
+      await input.enqueueContinuation();
+    } catch (error) {
+      logger.warn('[connected-services] Could not queue the continuation before replacing the Session runner', {
+        sessionId: input.sessionId,
+        error: serializeAxiosErrorForLog(error),
+      });
+    }
+  }
+  return !input.signal?.aborted;
 }
 
 export async function startDaemonSessionControlRuntime(
@@ -6861,7 +6882,12 @@ export async function startDaemonSessionControlRuntime(
         restartReason: string | null;
         commitAccountSwitchEvents: boolean;
         terminalPoolAccountChanged?: true;
-        beforeReplacementLaunch?: (target: Readonly<{ activeProfileId: string | null }>) => Promise<boolean>;
+        beforeReplacementLaunch?: (target: Readonly<{
+          serviceId: ConnectedAccountServiceKey;
+          groupId: string | null;
+          activeProfileId: string | null;
+          generation: number | null;
+        }>) => Promise<boolean>;
         allowRestart?: boolean;
         executionAuthority?: ConnectedServiceGenerationExecutionAuthority;
         dryRun?: boolean;
@@ -9609,6 +9635,31 @@ export async function startDaemonSessionControlRuntime(
           }
           return isCurrent();
         };
+        let replacementContinuationAttemptId: string | undefined;
+        const continueBeforeReplacementLaunch = async (target: Readonly<{
+          serviceId: ConnectedAccountServiceKey;
+          groupId: string | null;
+          activeProfileId: string | null;
+          generation: number | null;
+        }>): Promise<boolean> => continueRuntimeAuthBeforeReplacementLaunch({
+          sessionId: input.sessionId,
+          signal: input.signal,
+          hasForegroundStop: () => connectedServiceTurnDeferralQueue.hasForegroundStop(input.sessionId),
+          enqueueContinuation: async () => {
+            if (!target.groupId || !target.activeProfileId || target.generation === null) return;
+            // The predecessor has retired. Commit the priority input before the successor can drain Pending.
+            const continuation = buildRuntimeGroupSwitchContinuation({
+              tracked: trackedRecoverySession, sessionId: input.sessionId,
+              ...target, groupId: target.groupId, activeProfileId: target.activeProfileId,
+              generation: target.generation, action: 'restart_requested',
+            });
+            await continueAfterRuntimeAuthSwitch(continuation);
+            replacementContinuationAttemptId = continuation.attemptId;
+          },
+        });
+        const beforeReplacementLaunch = rejectedInput ? releaseRefusedInput
+          : input.classification.kind === 'usage_limit' && interruptedOriginId ? continueBeforeReplacementLaunch
+          : undefined;
         const buildRuntimeAuthApplication = (
           options: Readonly<{
             commitAccountSwitchEvents: boolean;
@@ -9619,7 +9670,7 @@ export async function startDaemonSessionControlRuntime(
             sessionId: input.sessionId,
             restartReason: input.classification.kind,
             commitAccountSwitchEvents: options.commitAccountSwitchEvents,
-            ...(rejectedInput && !options.dryRun ? { beforeReplacementLaunch: releaseRefusedInput } : {}),
+            ...(beforeReplacementLaunch && !options.dryRun ? { beforeReplacementLaunch } : {}),
             ...(options.dryRun ? { dryRun: true } : {}),
           });
         const qualifiedCoordinator =
@@ -9787,6 +9838,7 @@ export async function startDaemonSessionControlRuntime(
               }),
           });
         const continueAfterRuntimeAuthSwitch: typeof sendContinuation = async continuation => {
+          if (continuation.attemptId === replacementContinuationAttemptId) return;
           if (!modelSourceRefusal) return await sendContinuation(continuation);
           // The next turn repeats the same message. It can start before this send returns.
           const { turnId, classification, triedProfileIds, resetsAtMs, usedUp } = modelSourceRefusal;
@@ -10092,24 +10144,24 @@ export async function startDaemonSessionControlRuntime(
       });
     }, admittedSource?.tracked?.requesterWorkAttributionV1 ?? admittedSource?.tracked?.spawnOptions?.requesterWorkAttributionV1);
   };
+  const stageRuntimeAuthRecoveryPresentation = async (
+    presentation: Parameters<DaemonSessionMutationCustody['stageTranscriptEvent']>[0],
+  ): Promise<void> => {
+    await withSessionAccountContext(presentation.sessionId, async (accountContext) => {
+      await withSessionAccountHome(accountContext, () =>
+        (accountContext?.daemonSessionMutationCustody ?? params.daemonSessionMutationCustody).stageTranscriptEvent(presentation),
+      );
+    });
+  };
   const deliverRuntimeAuthRecoveryVisibleEvent = async (
     delivery: RuntimeAuthRecoveryVisibleEventDelivery,
   ): Promise<void> => {
-    await withSessionAccountContext(delivery.sessionId, async (accountContext) => {
-      const usageLimitRecovery = buildRuntimeAuthUsageLimitRecoveryProjection(
-        delivery.recoveryIntent,
-      );
-      await withSessionAccountHome(accountContext, () =>
-        (
-          accountContext?.daemonSessionMutationCustody ??
-          params.daemonSessionMutationCustody
-        ).stageTranscriptEvent({
-          sessionId: delivery.sessionId,
-          eventId: buildRuntimeAuthRecoveryAttemptTransitionLocalId(delivery),
-          data: readRuntimeAuthRecoveryTranscriptLine(delivery),
-          ...(usageLimitRecovery ? { usageLimitRecovery } : {}),
-        }),
-      );
+    const usageLimitRecovery = buildRuntimeAuthUsageLimitRecoveryProjection(delivery.recoveryIntent);
+    await stageRuntimeAuthRecoveryPresentation({
+      sessionId: delivery.sessionId,
+      eventId: buildRuntimeAuthRecoveryAttemptTransitionLocalId(delivery),
+      data: readRuntimeAuthRecoveryTranscriptLine(delivery),
+      ...(usageLimitRecovery ? { usageLimitRecovery } : {}),
     });
   };
   const runtimeAuthRecoveryScheduler: RuntimeAuthRecoveryScheduler =
@@ -17591,6 +17643,14 @@ export async function startDaemonSessionControlRuntime(
         });
       },
       runtimeAuthRecoveryScheduler,
+      commitRuntimeAuthUsageLimitWait: async intent => {
+        const usageLimitRecovery = buildRuntimeAuthUsageLimitRecoveryProjection(intent);
+        if (!usageLimitRecovery || !intent.attemptId) throw new Error('runtime_auth_usage_limit_wait_unavailable');
+        await stageRuntimeAuthRecoveryPresentation({
+          sessionId: intent.sessionId, eventId: intent.attemptId, data: null, usageLimitRecovery,
+          awaitUsageLimitDeliverySignal: shutdownCancellationDomains.daemonWorkSignal,
+        });
+      },
       handleConnectedServiceTurnLifecycle: async (input) => {
         if (input.event === 'foreground_stop_requested') {
           connectedServiceTurnDeferralQueue.recordForegroundStop(input.sessionId);

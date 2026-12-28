@@ -230,7 +230,7 @@ import {
   type HostSessionRuntimeFactoryResult as SharedHostSessionRuntimeFactoryResult,
 } from '@/agent/runtime/session/loop/factoryResult';
 import { createSwapAwareRpcHandlerRegistrar } from '@/agent/runtime/session/loop/createSwapAwareRpcHandlerRegistrar';
-import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import { createSessionProviderInputConsumer, holdProviderInputForRecovery } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { createSessionIdleCompactionScheduler } from '@/agent/runtime/session/createSessionIdleCompactionScheduler';
 import { resolveSessionIdleCompactionSeed } from '@/settings/agents/idleCompactionSeed';
 import {
@@ -2599,13 +2599,10 @@ async function runHostedSessionRuntime(
         || classification.connectedServiceRecovery === 'unavailable') return;
       const admission = { serviceId: classification.serviceId, groupId: classification.groupId,
         epochId: `${outcome.localId}:${outcome.occurredAt}` };
-      const consumer = inputConsumer;
-      // Arm the existing admission gate before Home may expose the next queued input.
-      void consumer?.enforceProviderInputAdmission({ kind: 'action_required', reason: 'generation_pending', ...admission });
-      const clear = () => { void consumer?.clearProviderInputAdmission(admission); };
+      const clear = inputConsumer && holdProviderInputForRecovery(inputConsumer, admission);
       return retired => {
         if (!retired) {
-          clear();
+          clear?.();
           return;
         }
         // The daemon may await this runner's retirement.
@@ -2617,7 +2614,7 @@ async function runHostedSessionRuntime(
             resumePromptMode: 'off',
             classification: { ...classification, rejectedInput: { localId: outcome.localId, occurredAt: outcome.occurredAt } },
           });
-        })().catch(() => logger.warn('[connected-services] Refused-input recovery reporting could not complete')).finally(clear);
+        })().catch(() => logger.warn('[connected-services] Refused-input recovery reporting could not complete')).finally(() => clear?.());
       };
     },
   });
@@ -5084,7 +5081,9 @@ async function runHostedSessionRuntime(
             : {}),
           ...(source === 'prompt' && restartRuntime ? { restartRuntime } : {}),
         }),
+      inputConsumer: inputConsumer ?? undefined,
       readActiveModelSelection: () => modelTransitionCoordinator!.readEffectiveModelSelection(),
+      isActiveModelAccountPooled: () => modelTransitionCoordinator?.readActiveTarget().connectedAccountBinding?.target.kind === 'group',
       readArmedModelSelection: () => modelTransitionCoordinator!.readArmedSelection(),
       commitRouteModelTransitionDivider: (localId, change, signal) =>
         currentLifecycleSession.commitRouteModelTransitionDivider(localId, {
@@ -5116,7 +5115,6 @@ async function runHostedSessionRuntime(
           void publishStartupSkillNotices?.().catch(reportTeardownFailure);
           await (deps.runPermissionModePromptLoopFn ?? runPermissionModePromptLoop)({
             ...loopParams,
-            inputConsumer,
             uploadWorkspace,
             prepareHostContext: effectivePrepareHostContext,
           });

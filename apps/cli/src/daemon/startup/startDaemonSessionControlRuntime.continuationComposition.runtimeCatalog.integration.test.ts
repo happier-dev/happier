@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ConnectedServiceAuthGroupGenerationConsumer } from '../connectedServices/accountGroups/generation/ConnectedServiceAuthGroupGenerationConsumer';
 import {
+  continueRuntimeAuthBeforeReplacementLaunch,
   isSupersededRuntimeAuthFailure,
   resolveConnectedServiceContinuationInterruptionForSwitch,
   settleSupersedingRuntimeAuthGenerationForSource,
@@ -21,6 +22,26 @@ function createConsumer(adopt = true) {
 }
 
 describe('runtime-v2 connected-service continuation composition', () => {
+  it('lets the replacement launch after Stop without queuing a continuation', async () => {
+    const enqueueContinuation = vi.fn(async () => {});
+    await expect(continueRuntimeAuthBeforeReplacementLaunch({
+      sessionId: 'stopped-session',
+      hasForegroundStop: () => true,
+      enqueueContinuation,
+    })).resolves.toBe(true);
+    expect(enqueueContinuation).not.toHaveBeenCalled();
+  });
+
+  it('lets the replacement launch when the continuation write fails', async () => {
+    const enqueueContinuation = vi.fn(async () => { throw new Error('continuation write failed'); });
+    await expect(continueRuntimeAuthBeforeReplacementLaunch({
+      sessionId: 'interrupted-session',
+      hasForegroundStop: () => false,
+      enqueueContinuation,
+    })).resolves.toBe(true);
+    expect(enqueueContinuation).toHaveBeenCalledOnce();
+  });
+
   it('classifies only the interrupted origin session as continuation-eligible', () => {
     expect(resolveConnectedServiceContinuationInterruptionForSwitch({
       sessionId: 'session-1',

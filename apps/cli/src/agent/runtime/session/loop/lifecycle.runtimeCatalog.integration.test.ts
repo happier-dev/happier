@@ -4309,7 +4309,10 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: false },
-  ])('reports valid quota evidence only after the host accepts its failed turn (%j)', async ({ connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway }) => {
+    { connected: true, acceptsFailure: true, recoveryUnavailable: false, waiting: true },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, gateway: true, waiting: true },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true },
+  ])('reports valid quota evidence only after the host accepts its failed turn (%j)', async ({ connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting }) => {
     const outboxRoot = await mkdtemp(join(tmpdir(), 'agy-host-recovery-'));
     recoveryBoundary.outboxRoot = outboxRoot;
     try {
@@ -4328,6 +4331,10 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           (mode) => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts },
         );
         queue.push({ text: 'Continue', localId: 'quota-input', userMessageSeq: 1 }, { permissionMode: 'default' });
+        const reportStarted = createDeferred();
+        const finishReport = createDeferred();
+        const deliveredWaitingInputs: string[] = [];
+        const lastWaitingInputDelivered = createDeferred();
         let failedTurnAccepted = false;
         vi.mocked(base.session.enqueueSessionTurnMutation!).mockImplementation(async (mutation) => {
           if (mutation.action === 'fail') {
@@ -4340,6 +4347,20 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         // The native Agent SDK session is the provider boundary; host composition stays real.
         const provider: AgentSessionRuntime = {
           async send(request) {
+            if (waiting && !request.inputIds.includes('quota-input')) {
+              deliveredWaitingInputs.push(...request.inputIds);
+              for (const event of [
+                { kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery },
+                { kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' },
+                { kind: 'turn-complete', turnId: request.delivery.turnId },
+              ]) listener?.(canonicalRuntimeEvent({ ...event, sessionId: 'session-1', emittedAtMs: 1 }));
+              if (request.inputIds.includes('waiting-4')) lastWaitingInputDelivered.resolve();
+              return { status: 'admitted' };
+            }
+            if (waiting) {
+              queue.pushIsolate({ text: 'Question 3', localId: 'waiting-3', userMessageSeq: 2 }, { permissionMode: 'default' });
+              queue.pushIsolate({ text: 'Question 4', localId: 'waiting-4', userMessageSeq: 3 }, { permissionMode: 'default' });
+            }
             for (const event of [
               { kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery },
               { kind: 'turn-start', turnId: request.delivery.turnId, startedBy: 'host' },
@@ -4359,7 +4380,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                   source: 'stable_provider_message', resetsAtMs: null, retryAfterMs: null, quotaScope: 'account', rateLimits: null,
                 } }) },
               } },
-              { kind: 'runtime-ended', cause: 'providerEnded', retryable: false },
+              ...(!waiting ? [{ kind: 'runtime-ended', cause: 'providerEnded', retryable: false }] : []),
             ]) listener?.(canonicalRuntimeEvent({ ...event, sessionId: 'session-1', emittedAtMs: 1 }));
             return { status: 'admitted' };
           },
@@ -4386,12 +4407,14 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(mutation.issue),
           } });
           reports.push(body);
+          reportStarted.resolve();
+          if (waiting) await finishReport.promise;
           return { ok: true, result: { status: 'recovery_superseded', reason: 'source_tuple_mismatch', serviceId: 'happier.agent.antigravity/antigravity-account' } };
         });
         let terminate: ((event: RunnerTerminationEvent) => void) | undefined;
         const run = runSessionLoopLifecycle({
           ...base, runtime, hookRuntime: runtime,
-          ...(gateway ? { readActiveModelSelection: () => ({
+          ...(gateway ? { isActiveModelAccountPooled: () => true, readActiveModelSelection: () => ({
             source: 'connected_account' as const, agentTargetKey: 'happier.agent.claude/claude', modelId: 'fixture-model',
             purpose: { consumer: { pluginId: 'acme.provider', localId: 'gateway' }, purpose: 'upstream' },
             endpointTemplateId: 'api',
@@ -4406,7 +4429,30 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
             return handlers;
           } },
         });
-        try { await run; } finally { terminate?.({ kind: 'killSession' }); await run; }
+        try {
+          if (!waiting) {
+            await run;
+          } else {
+            if (connected || gateway) {
+              await reportStarted.promise;
+              // Give the idle loop a chance to claim the queued inputs while the daemon
+              // transport is still waiting for its recovery decision.
+              await new Promise<void>(resolve => setImmediate(resolve));
+              expect(deliveredWaitingInputs).toEqual([]);
+              expect(Array.from(queue.readDispatchableMessages(), message => message.localId))
+                .toEqual(['waiting-3', 'waiting-4']);
+            } else {
+              await lastWaitingInputDelivered.promise;
+            }
+            finishReport.resolve();
+            await lastWaitingInputDelivered.promise;
+            expect(deliveredWaitingInputs).toEqual(['waiting-3', 'waiting-4']);
+          }
+        } finally {
+          finishReport.resolve();
+          terminate?.({ kind: 'killSession' });
+          await run;
+        }
         expect(vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls.some(([mutation]) => mutation.action === 'fail')).toBe(true);
         expect(failedTurnAccepted).toBe(acceptsFailure);
         // The daemon's request-auth owner can have evidence even when the Agent has no named Account.

@@ -1320,7 +1320,10 @@ export type ExactDaemonSessionTurnEndMutationV1 = ExactSessionTurnEndMutationV1;
 
 export type DaemonSessionClientDurableMutationOutbox = Readonly<{
     enqueueExactTurnEnd(mutation: ExactDaemonSessionTurnEndMutationV1): Promise<void>;
-    enqueueUsageLimitRecovery(mutation: DaemonUsageLimitRecoveryFieldMutation): Promise<void>;
+    enqueueUsageLimitRecovery(
+        mutation: DaemonUsageLimitRecoveryFieldMutation,
+        awaitDeliverySignal?: AbortSignal,
+    ): Promise<void>;
     enqueueWorkState(mutation: DaemonWorkStateFieldMutation, opts?: Readonly<{ signal?: AbortSignal }>): Promise<void>;
     enqueueTranscriptMessage(
         mutation: TranscriptMessageAppendMutationV1,
@@ -1410,12 +1413,22 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
             }
             await journal.enqueueSessionTurnMutation(mutation as SessionTurnMutationV1);
         },
-        async enqueueUsageLimitRecovery(mutation) {
+        async enqueueUsageLimitRecovery(mutation, awaitDeliverySignal) {
             const queued = createQueuedRegisteredSessionStateFieldMutation(mutation);
             if (parseDaemonSessionClientDurableMutation(queued, params.sessionId).mutations.length !== 1) {
                 throw new Error('Daemon mutation custody accepts only daemon-authored usage-limit recovery fields');
             }
-            await journal.enqueueRegisteredSessionStateFieldMutation(mutation);
+            if (awaitDeliverySignal) {
+                const result = await journal.enqueueRegisteredSessionStateFieldMutationAndWaitForDelivery(
+                    mutation, { signal: awaitDeliverySignal },
+                );
+                awaitDeliverySignal.throwIfAborted();
+                if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'superseded') {
+                    throw new Error(`daemon_usage_limit_recovery_delivery_${result.status}`);
+                }
+            } else {
+                await journal.enqueueRegisteredSessionStateFieldMutation(mutation);
+            }
         },
         async enqueueWorkState(mutation, opts) {
             const queued = createQueuedRegisteredSessionStateFieldMutation(mutation);

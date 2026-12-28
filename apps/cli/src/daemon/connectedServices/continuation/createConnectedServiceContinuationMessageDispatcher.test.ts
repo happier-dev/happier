@@ -226,6 +226,8 @@ describe('createConnectedServiceContinuationMessageDispatcher', () => {
 
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       message: 'Continue where you left off',
+      pendingAdmissionMode: undefined,
+      requestedAction: { v: 1, kind: 'send_now' },
     }));
   });
 

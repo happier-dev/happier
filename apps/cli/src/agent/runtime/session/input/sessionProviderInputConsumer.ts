@@ -195,6 +195,15 @@ async function materializeWithRuntimeActivityTail(
   return first;
 }
 
+export function holdProviderInputForRecovery<Mode, Message>(
+  consumer: SessionProviderInputConsumer<Mode, Message>,
+  scope: Readonly<{ serviceId: string; groupId: string; epochId: string }>,
+): () => void {
+  // The admission write is synchronous even when existing dispatches still have to settle.
+  void consumer.enforceProviderInputAdmission({ kind: 'action_required', reason: 'generation_pending', ...scope });
+  return () => { void consumer.clearProviderInputAdmission(scope); };
+}
+
 export function createSessionProviderInputConsumer<Mode, Message>(
   opts: SessionProviderInputConsumerOptions<Mode, Message>,
 ): SessionProviderInputConsumer<Mode, Message> {

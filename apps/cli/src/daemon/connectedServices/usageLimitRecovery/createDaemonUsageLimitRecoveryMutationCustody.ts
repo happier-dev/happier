@@ -53,6 +53,7 @@ export type DaemonSessionMutationCustody = Readonly<{
     /** `null` adds no line and only updates the Session's usage-limit wait. */
     data: Readonly<Record<string, unknown>> | null;
     usageLimitRecovery?: SessionUsageLimitRecoveryV1;
+    awaitUsageLimitDeliverySignal?: AbortSignal;
     observedAt?: number;
   }>): Promise<Readonly<{ persisted: true; delivered: boolean }>>;
   stageTranscriptMessage(input: Readonly<{
@@ -130,7 +131,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
           rawSession: custody.rawSession,
           updater: (metadata) => applyDaemonUsageLimitRecoveryMutation(metadata, mutation),
         });
-        return true;
+        return { delivered: true, settlement: 'applied' as const };
       },
       deliverWorkState: async (mutation) => {
         const rawSession = custody.rawSession;
@@ -217,13 +218,14 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
     return { persisted: true, delivered: result.delivered };
   }
 
-  async function stageTranscriptMessage({ sessionId: rawSessionId, localId: rawLocalId, payload, messageRole, observedAt, usageLimitRecovery }: Readonly<{
+  async function stageTranscriptMessage({ sessionId: rawSessionId, localId: rawLocalId, payload, messageRole, observedAt, usageLimitRecovery, awaitUsageLimitDeliverySignal }: Readonly<{
     sessionId: string;
     localId: string;
     payload: Readonly<Record<string, unknown>> | null;
     messageRole: 'user' | 'agent' | 'event';
     observedAt?: number;
     usageLimitRecovery?: SessionUsageLimitRecoveryV1;
+    awaitUsageLimitDeliverySignal?: AbortSignal;
   }>): Promise<StagedTranscriptMessage> {
       if (closed) throw new Error('daemon_session_mutation_custody_closed');
       const sessionId = rawSessionId.trim();
@@ -258,7 +260,8 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
           sessionId,
           currentMetadata: {},
           nextMetadata: { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: usageLimitRecovery },
-          stageUsageLimitRecoveryMutation: (mutation) => custody.outbox.enqueueUsageLimitRecovery(mutation),
+          stageUsageLimitRecoveryMutation: (mutation) =>
+            custody.outbox.enqueueUsageLimitRecovery(mutation, awaitUsageLimitDeliverySignal),
         });
       }
       if (!content) return { persisted: true, delivered: true };
@@ -285,7 +288,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
       await (await resolveSessionCustody(sessionId, rawSession)).outbox.enqueueWorkState(mutation, { signal });
     },
     stageTranscriptMessage,
-    async stageTranscriptEvent({ sessionId, eventId, data, observedAt, usageLimitRecovery }) {
+    async stageTranscriptEvent({ sessionId, eventId, data, observedAt, usageLimitRecovery, awaitUsageLimitDeliverySignal }) {
       const result = await stageTranscriptMessage({
         sessionId,
         localId: eventId,
@@ -293,6 +296,7 @@ export function createDaemonSessionMutationCustody(params: Readonly<{
         payload: data && { role: 'agent', content: { type: 'event', id: eventId.trim(), data } },
         observedAt,
         usageLimitRecovery,
+        awaitUsageLimitDeliverySignal,
       });
       return 'skipped' in result ? { persisted: true, delivered: true } : result;
     },

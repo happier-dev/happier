@@ -30,6 +30,29 @@ function canonicalRuntimeEvent(input: Readonly<Record<string, unknown>>): AgentS
 }
 
 describe('createSessionTurnLifecycle', () => {
+    it('publishes the failed turn when recovery preparation throws', async () => {
+        const sessionId = 'failed-preparation-session';
+        const turnId = 'failed-turn';
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(SessionTurnMutationV1Schema.parse(mutation)); } },
+            prepareTurnFailure: () => { throw new Error('recovery preparation failed'); },
+        });
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ kind: 'turn-start', sessionId, turnId, emittedAtMs: 100 }));
+        lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({
+            kind: 'turn-failed', sessionId, turnId, emittedAtMs: 200,
+            diagnostic: { code: 'provider_error', severity: 'error' },
+        }));
+        await lifecycle.drainHomeLifecycle();
+
+        expect(lifecycle.hasActiveTurn()).toBe(false);
+        expect(mutations).toEqual([
+            expect.objectContaining({ action: 'begin', turnId }),
+            expect.objectContaining({ action: 'fail', turnId }),
+        ]);
+        lifecycle.dispose();
+    });
+
     it('stops an active turn when Home refuses concurrent run admission', async () => {
         const onTurnAdmissionRejected = vi.fn();
         const lifecycle = createSessionTurnLifecycle({

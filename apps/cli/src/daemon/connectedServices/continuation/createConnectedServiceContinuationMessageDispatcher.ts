@@ -39,6 +39,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
       isCurrent?: Parameters<typeof sendSessionMessage>[0]['canAdmitPendingInput'];
       /** Resume prompts are off: only a message that is already queued goes on. */
       queuedInputOnly?: boolean;
+      continueBeforeQueuedInput?: boolean;
       pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
     }>): Promise<Readonly<{ suppressed: boolean }>> {
       const sent = await sendMessage({
@@ -46,7 +47,8 @@ export function createConnectedServiceContinuationMessageDispatcher(
         idOrPrefix: input.sessionId,
         message: input.prompt,
         localId: input.localId,
-        pendingAdmissionMode: input.queuedInputOnly ? 'queued_user_input_only' : 'continuation_if_no_queued_user_input',
+        pendingAdmissionMode: input.queuedInputOnly ? 'queued_user_input_only'
+          : input.continueBeforeQueuedInput ? undefined : 'continuation_if_no_queued_user_input',
         ...(input.isCurrent ? { canAdmitPendingInput: input.isCurrent } : {}),
         ...(input.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: input.pendingQueueDeliveryTiming } : {}),
         requestedAction: { v: 1, kind: 'send_now' },
@@ -101,6 +103,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
         } : input.isCurrent;
         const sent = await this.sendContinuationPrompt({ sessionId: input.sessionId, prompt, localId, isCurrent,
           ...(queuedInputOnly ? { queuedInputOnly } : {}),
+          continueBeforeQueuedInput: input.recoveryKind === 'usage_limit' && input.interruption === 'provider_failed_turn',
           ...(input.pendingQueueDeliveryTiming ? { pendingQueueDeliveryTiming: input.pendingQueueDeliveryTiming } : {}) });
         return sent.suppressed ? { status: 'suppressed_newer_user_input' as const } : { status: 'enqueued' as const, localId };
       };

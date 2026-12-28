@@ -275,6 +275,7 @@ type AgentRuntimeDaemonServiceAdmission = Readonly<{
   userMessageSeqs: readonly number[];
 }>;
 import type {
+  RuntimeAuthRecoveryIntent,
   RuntimeAuthRecoveryScheduleResult,
   RuntimeAuthRecoverySchedulerLike,
 } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
@@ -809,6 +810,7 @@ export function createDaemonControlApp({
   completeModelSourceRuntimeAuthFailure,
   resolveConnectedServiceRuntimeAuthResumePromptMode,
   runtimeAuthRecoveryScheduler,
+  commitRuntimeAuthUsageLimitWait,
   handleSessionConnectedServiceAuthSwitch,
   handleSessionConnectedServiceRuntimeAuthRefresh,
   handleSessionRunnerRestart,
@@ -943,6 +945,7 @@ export function createDaemonControlApp({
     explicit?: SessionUsageLimitRecoveryResumePromptModeV1;
   }>) => Promise<SessionUsageLimitRecoveryResumePromptModeV1>;
   runtimeAuthRecoveryScheduler?: RuntimeAuthRecoverySchedulerLike | null;
+  commitRuntimeAuthUsageLimitWait?: (intent: RuntimeAuthRecoveryIntent) => Promise<void>;
   handleConnectedServiceTurnLifecycle?: (
     input: ConnectedServiceTurnLifecycleRequestBody,
   ) => Promise<ConnectedServiceTurnLifecycleResult>;
@@ -2495,10 +2498,8 @@ export function createDaemonControlApp({
   });
 
   const intakeRuntimeAuthFailureReport: RuntimeAuthFailureReportIntake = async (body) => {
-    return await claimRuntimeAuthReport({
-      reportId: body.reportId,
-      retainSettled: result => result.ok === true,
-      execute: async () => {
+    let recoveryAttemptId: string | null = null;
+    const execute: () => ReturnType<RuntimeAuthFailureReportIntake> = async () => {
     if (!handleConnectedServiceRuntimeAuthFailure) {
 
       return {
@@ -2644,7 +2645,7 @@ export function createDaemonControlApp({
     if (intake.created) {
       resumePromptMode = readRuntimeAuthRecoveryResumePromptMode(intake.recovery);
     }
-    const recoveryAttemptId = readRuntimeAuthRecoveryAttemptId(intake.recovery);
+    recoveryAttemptId = readRuntimeAuthRecoveryAttemptId(intake.recovery);
     const recoveryReceipt = body.reportId && recoveryAttemptId
       ? {
           reportId: body.reportId,
@@ -2781,6 +2782,29 @@ export function createDaemonControlApp({
           errorCode: 'unexpected_error' as const,
       });
     }
+    };
+    return await claimRuntimeAuthReport({
+      reportId: body.reportId,
+      retainSettled: result => result.ok === true,
+      execute: async () => {
+          let outcome = await execute();
+          if (outcome.ok && recoveryAttemptId && commitRuntimeAuthUsageLimitWait) {
+            const waiting = runtimeAuthRecoveryScheduler?.readForSession(body.sessionId).find(intent =>
+              intent.attemptId === recoveryAttemptId && intent.classification.kind === 'usage_limit'
+              && (intent.status === 'waiting' || intent.status === 'checking') && intent.nextRetryAtMs !== null);
+            if (waiting) {
+              // The reporter can release its in-process gate once Home holds ordinary Pending input.
+              try {
+                await commitRuntimeAuthUsageLimitWait(waiting);
+              } catch (error) {
+                logger.warn('[CONTROL SERVER] Connected-service quota wait handoff failed', {
+                  sessionId: body.sessionId, error: readSafeDaemonControlErrorDiagnostic(error),
+                });
+                outcome = { ok: false, errorCode: 'connected_service_runtime_auth_recovery_intake_failed' };
+              }
+            }
+          }
+          return outcome;
       },
     });
   };
@@ -4942,6 +4966,7 @@ export function startDaemonControlServer({
   completeModelSourceRuntimeAuthFailure,
   resolveConnectedServiceRuntimeAuthResumePromptMode,
   runtimeAuthRecoveryScheduler,
+  commitRuntimeAuthUsageLimitWait,
   handleSessionConnectedServiceAuthSwitch,
   handleSessionConnectedServiceRuntimeAuthRefresh,
   handleSessionRunnerRestart,
@@ -5077,6 +5102,7 @@ export function startDaemonControlServer({
     explicit?: SessionUsageLimitRecoveryResumePromptModeV1;
   }>) => Promise<SessionUsageLimitRecoveryResumePromptModeV1>;
   runtimeAuthRecoveryScheduler?: RuntimeAuthRecoverySchedulerLike | null;
+  commitRuntimeAuthUsageLimitWait?: (intent: RuntimeAuthRecoveryIntent) => Promise<void>;
   handleConnectedServiceTurnLifecycle?: (
     input: ConnectedServiceTurnLifecycleRequestBody,
   ) => Promise<ConnectedServiceTurnLifecycleResult>;
@@ -5175,6 +5201,7 @@ export function startDaemonControlServer({
       completeModelSourceRuntimeAuthFailure,
       resolveConnectedServiceRuntimeAuthResumePromptMode,
       runtimeAuthRecoveryScheduler,
+      commitRuntimeAuthUsageLimitWait,
       handleSessionConnectedServiceAuthSwitch,
       handleSessionConnectedServiceRuntimeAuthRefresh,
       handleSessionRunnerRestart,

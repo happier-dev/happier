@@ -16,7 +16,7 @@ import { SessionCompactRequestV1Schema } from '@happier-dev/protocol/sessions/co
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { ManualCompactionQueue } from '@/agent/runtime/queueSpecialCommands';
-import type { AgentSessionRuntimeEvent, SessionTurnFactsV1, SessionRolePromptContextV1 } from '@happier-dev/protocol';
+import type { AgentSessionRuntimeEvent, SessionTurnFactsV1, SessionRolePromptContextV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import type { render } from 'ink';
 import type React from 'react';
 
@@ -87,6 +87,9 @@ import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '@/daemon/conne
 import { projectConnectedServiceRuntimeAuthRecoveryReport } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoverySessionEvent';
 import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY, HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { createSessionProviderInputConsumer, holdProviderInputForRecovery, type SessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
+import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
+import { isConnectedServiceAccountRecoveryApplicable } from '@/daemon/connectedServices/runtimeAuth/ConnectedServiceRecoveryPolicy';
 import type {
   PermissionModeQueuedPrompt,
   PermissionModeQueuedPromptMode,
@@ -269,7 +272,9 @@ export type SessionLoopLifecycleParams = Readonly<{
     runWithActiveSelection?: RunPromptWithActiveModelSelection,
     restartRuntime?: SessionModelTransitionRestart,
   ) => Promise<HostedSessionModelTransitionResult>;
+  inputConsumer?: SessionProviderInputConsumer<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
   readActiveModelSelection?: () => SessionModelRef;
+  isActiveModelAccountPooled?: () => boolean;
   readArmedModelSelection?: () => SessionModelRef | null;
   commitRouteModelTransitionDivider?: (
     localId: string,
@@ -737,6 +742,14 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   let capabilityOverrideSync: RuntimeOverrideSynchronizers | null = null;
   const readCapabilityOverrideSync = (): RuntimeOverrideSynchronizers | null => capabilityOverrideSync;
   let lastCapabilitySettledTurnId: string | undefined;
+  const pendingQueueDeliveryTiming = resolveSessionPendingQueueDeliveryTiming(params.opts.accountSettingsContext?.settings ?? null);
+  const inputConsumer = params.inputConsumer ?? createSessionProviderInputConsumer({
+    messageQueue: params.permissionModeState.messageQueue,
+    session: createSessionProviderInputConsumerSessionAdapter(params.session),
+    reconcileWhenEmpty: 'skip',
+    pendingQueueDeliveryTiming,
+    refreshBeforeQueuedBatch: false,
+  });
   const sessionTurnLifecycle = createSessionTurnLifecycle({
     session: {
       get sessionId() {
@@ -804,33 +817,51 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         logger.infoFile('[session-turn] Could not publish concurrent-run refusal');
       });
     },
-    onAcceptedTurnFailure: async (event, issue) => {
-      // A recovery reply can wait for a replacement runner. The retiring runner
-      // must drain the accepted turn write without joining that reply.
-      void (async () => {
+    prepareTurnFailure: (event, initialIssue) => {
+      const activeModel = params.readActiveModelSelection?.()
+        ?? (params.opts.modelSelection?.v === 2 ? params.opts.modelSelection.ref : undefined);
+      const connectedModel = activeModel !== undefined && 'source' in activeModel && activeModel.source === 'connected_account';
+      const catalogEntry = params.agentCatalogEntry !== undefined ? params.agentCatalogEntry
+        : params.sessionAgentCatalog ? params.sessionAgentCatalog.agentDefinitionsById.get(params.policyAgentId)?.catalogEntry
+        : findCatalogEntry(params.policyAgentId);
+      const declaredServiceIds = readDeclaredCatalogConnectedAccountServiceIds(catalogEntry);
+      const selections = readConnectedServiceChildSelectionsFromEnv(environment);
+      const parsed = connectedModel ? null : classifySelectedConnectedServiceRuntimeFailure(
+        event.diagnostic,
+        selections?.values() ?? [],
+        declaredServiceIds,
+      );
+      const isRequestAuthFailure = (issue: SessionRuntimeIssueV1): boolean => {
+        const cause = issue.failureCause;
+        return issue.source === 'usage_limit' || cause?.failureReason === 'usage_limit'
+          || cause?.failureReason === 'unclassified_provider_error'
+          || (cause?.phase === 'turn' && cause.failureReason === 'unknown')
+          || cause?.failureReason === 'rate_limit' || cause?.httpStatus === 402;
+      };
+      const pooledFailure = parsed
+        ? parsed.kind === 'usage_limit' && !!parsed.groupId && parsed.connectedServiceRecovery !== 'unavailable'
+          && isConnectedServiceAccountRecoveryApplicable(parsed)
+        : isRequestAuthFailure(initialIssue) && (connectedModel
+          ? params.isActiveModelAccountPooled?.() === true
+          : declaredServiceIds.some(serviceId => selections?.get(serviceId)?.kind === 'group'));
+      const signal = abortController.signal;
+      const release = pooledFailure && !signal.aborted
+        // Report custody and any later generation transition can overlap.
+        ? holdProviderInputForRecovery(inputConsumer, {
+            serviceId: 'host-runtime', groupId: 'usage-limit-recovery', epochId: event.turnId,
+          })
+        : undefined;
+      const clear = () => {
+        signal.removeEventListener('abort', clear);
+        release?.();
+      };
+      if (release) signal.addEventListener('abort', clear, { once: true });
+      const reportFailure = async (issue: SessionRuntimeIssueV1) => {
         const runtimeIssueFingerprint = buildUsageLimitIssueFingerprint(issue);
         const usageLimitContinuation = isContinuationLocalId(runtimeForPromptLoop.readTurnStartingInputId?.(event.turnId));
-        const activeModel = params.readActiveModelSelection?.()
-          ?? (params.opts.modelSelection?.v === 2 ? params.opts.modelSelection.ref : undefined);
-        const connectedModel = activeModel !== undefined && 'source' in activeModel && activeModel.source === 'connected_account';
-        const providerFailure = issue.failureCause;
-        // The request-auth owner keeps the original refusal when the Agent's
-        // terminal diagnostic omits the HTTP status and structured error.
-        const requestAuthFailure = issue.source === 'usage_limit' || providerFailure?.failureReason === 'usage_limit'
-          || providerFailure?.failureReason === 'unclassified_provider_error'
-          || (providerFailure?.phase === 'turn' && providerFailure.failureReason === 'unknown')
-          || providerFailure?.failureReason === 'rate_limit' || providerFailure?.httpStatus === 402;
+        // Request-auth evidence can identify an otherwise unclassified terminal failure.
+        const requestAuthFailure = isRequestAuthFailure(issue);
         if (connectedModel && !requestAuthFailure) return;
-        const parsed = connectedModel ? null : (() => {
-          const catalogEntry = params.agentCatalogEntry !== undefined ? params.agentCatalogEntry
-            : params.sessionAgentCatalog ? params.sessionAgentCatalog.agentDefinitionsById.get(params.policyAgentId)?.catalogEntry
-            : findCatalogEntry(params.policyAgentId);
-          return classifySelectedConnectedServiceRuntimeFailure(
-            event.diagnostic,
-            readConnectedServiceChildSelectionsFromEnv(environment)?.values() ?? [],
-            readDeclaredCatalogConnectedAccountServiceIds(catalogEntry),
-          );
-        })();
         if (connectedModel || (!parsed && requestAuthFailure)) {
           try {
             await notifyDaemonConnectedServiceRuntimeAuthFailure({
@@ -867,9 +898,16 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         } catch {
           logger.warn('[connected-services] Failed-turn recovery reporting could not complete');
         }
-      })().catch(() => {
-        logger.warn('[connected-services] Could not report accepted turn failure');
-      });
+      };
+      return {
+        accepted: issue => {
+          // A recovery reply can wait for a replacement runner to finish opening.
+          void reportFailure(issue).catch(() => {
+            logger.warn('[connected-services] Could not report accepted turn failure');
+          }).finally(clear);
+        },
+        rejected: clear,
+      };
     },
     ...(params.opts.startedBy === 'daemon'
       ? {
@@ -2108,7 +2146,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       },
       startRuntimeBeforeFirstPrompt: params.config.startRuntimeBeforeFirstPrompt === true,
       shouldWaitForIdleOverrides: () => activeTerminalRemoteMode !== 'terminal' || terminalTopology !== 'exclusive',
-      pendingQueueDeliveryTiming: resolveSessionPendingQueueDeliveryTiming(params.opts.accountSettingsContext?.settings ?? null),
+      pendingQueueDeliveryTiming,
+      inputConsumer,
       setActiveAgentCompositionToolSelection: params.setActiveAgentCompositionToolSelection,
       readReferenceAction: params.readReferenceAction,
       readWidgetMentions: params.readWidgetMentions,

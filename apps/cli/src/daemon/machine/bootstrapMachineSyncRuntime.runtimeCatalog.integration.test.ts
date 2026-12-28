@@ -2551,12 +2551,12 @@ describe('bootstrapMachineSyncRuntime', () => {
         })).resolves.toEqual({ status: 'continued' });
         expect(pendingSubmissions).toEqual([expect.objectContaining({
             localId: expect.stringMatching(/^connected-service-continuation:/),
-            deliveryMode: 'continuation_if_no_queued_user_input',
             requestedAction: { v: 1, kind: 'send_now' },
             content: { t: 'plain', v: expect.objectContaining({ role: 'user', content: {
                 type: 'text', text: expect.any(String),
             } }) },
         })]);
+        expect(pendingSubmissions[0]).not.toHaveProperty('deliveryMode');
         expect(spawnSession).not.toHaveBeenCalled();
     });
 

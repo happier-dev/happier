@@ -808,6 +808,22 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
     });
   }
 
+  await input.continueAfterRuntimeAuthSwitch(buildRuntimeGroupSwitchContinuation({
+    tracked: input.tracked, sessionId: input.sessionId, serviceId: input.serviceId, groupId: input.groupId,
+    activeProfileId, generation: input.result.generation,
+    action: doesRuntimeGroupSwitchRequirePredecessorRestart(input.result) ? 'restart_requested' : 'hot_applied',
+  }));
+}
+
+export function buildRuntimeGroupSwitchContinuation(input: Readonly<{
+  tracked: TrackedSession | null;
+  sessionId: string;
+  serviceId: ConnectedAccountServiceKey;
+  groupId: string;
+  activeProfileId: string;
+  generation: number;
+  action: 'hot_applied' | 'restart_requested';
+}>): Parameters<RuntimeAuthSwitchContinuation>[0] {
   const normalizedBindings = {
     v: 2,
     bindingsByServiceId: {
@@ -820,10 +836,10 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
   } satisfies ConnectedServiceBindingsV2;
   const serviceIds = new Set<ConnectedAccountServiceKey>([input.serviceId]);
 
-  await input.continueAfterRuntimeAuthSwitch({
+  return {
     tracked: input.tracked,
     sessionId: input.sessionId,
-    activeProfileId,
+    activeProfileId: input.activeProfileId,
     attemptId: buildConnectedServiceSwitchContinuationAttemptId({
       action: 'hot_applied',
       serviceIds,
@@ -834,19 +850,19 @@ async function maybeContinueAfterRuntimeGroupGeneration(input: Readonly<{
             source: 'connected',
             selection: 'group',
             groupId: input.groupId,
-            profileId: activeProfileId,
+            profileId: input.activeProfileId,
           },
         },
       },
       expectedGroupGenerationByServiceId: {
-        [input.serviceId]: input.result.generation,
+        [input.serviceId]: input.generation,
       },
     }),
     normalizedBindings,
     serviceIds,
-    action: doesRuntimeGroupSwitchRequirePredecessorRestart(input.result) ? 'restart_requested' : 'hot_applied',
+    action: input.action,
     switchReason: 'automatic_runtime_failure',
-  });
+  };
 }
 
 async function continueAfterRuntimeAuthTargetAdoption(input: Readonly<{

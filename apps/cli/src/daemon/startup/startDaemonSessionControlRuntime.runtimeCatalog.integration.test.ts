@@ -9496,7 +9496,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             .toMatchObject({ requests: ['first'], active: 'first' });
                     }, { timeout: 5000 });
                     await refreshPoolQuota('second', false);
-                    expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(continuation));
+                    expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(priorityUsageLimitContinuation));
                 } else {
                     expect(readRecoveryStatus()).toBe('cancelled');
                     expect(readActive()).toBe('second');
@@ -9732,7 +9732,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(readActive()).toBe('second');
                     if (scenario.waiting) expect(await reachReset()).toEqual({ status: 'inactive' });
                     expect(sendSessionMessageMock.mock.calls.map(([message]) => message.pendingAdmissionMode)).toEqual([
-                        scenario.sendsPrompt ? 'continuation_if_no_queued_user_input' : 'queued_user_input_only',
+                        scenario.sendsPrompt ? undefined : 'queued_user_input_only',
                     ]);
                 }, false);
             } finally {
@@ -9814,7 +9814,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (recovered) {
                 expect(readActive()).toBe(recovered);
                 expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-                    idOrPrefix: 'pool-session', pendingAdmissionMode: 'continuation_if_no_queued_user_input',
+                    idOrPrefix: 'pool-session', pendingAdmissionMode: undefined,
                 }));
             } else {
                 expect(readRecoveryStatus()).toBe('waiting');
@@ -9841,6 +9841,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
     const continuation = { idOrPrefix: 'pool-session', message: 'Continue where you left off',
         pendingAdmissionMode: 'continuation_if_no_queued_user_input' };
+    const priorityUsageLimitContinuation = { ...continuation, pendingAdmissionMode: undefined };
 
     it.each([
         { agent: 'claude', road: 'gateway', recoveredAccount: 'second', queuedInput: null },
@@ -9862,14 +9863,14 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(readActive()).toBe('second');
             sendSessionMessageMock.mockClear();
 
-            // The message transport honors the normal admission preference for pending user input.
-            const sent: string[] = [];
+            // The Daemon sends only the continuation. The Home owns the later FIFO drain.
+            const pending = queuedInput === null ? [] : [queuedInput];
             sendSessionMessageMock.mockImplementation(async (input) => {
                 expect(readActive()).toBe(recoveredAccount);
-                const pending = input.pendingAdmissionMode === 'continuation_if_no_queued_user_input' ? queuedInput : null;
-                sent.push(pending ?? input.message);
+                const takesQueuedMessage = input.pendingAdmissionMode !== undefined && pending.length > 0;
+                if (takesQueuedMessage) pending.shift();
                 return { ok: true, sessionId: input.idOrPrefix, localId: input.localId, waited: false,
-                    ...(pending === null ? {} : { suppressed: true }) };
+                    ...(takesQueuedMessage ? { suppressed: true } : {}) };
             });
 
             await vi.waitFor(() => expect({ projection: readLimitWait(), scheduler: readRecoveryStatus(), staged }).toMatchObject({
@@ -9885,11 +9886,15 @@ describe('startDaemonSessionControlRuntime', () => {
             const switchesBeforeWake = switches();
             advancePastPoolCooldown();
             await refreshPoolQuota(recoveredAccount, false);
-            await vi.waitFor(() => expect({ sent, recovery: readRecoveryStatus(), wait: readLimitWait() })
-                .toMatchObject({ sent: [queuedInput ?? continuation.message] }), { timeout: 5000 });
-            expect(readActive()).toBe(recoveredAccount);
+            await vi.waitFor(() => expect({
+                active: readActive(), requests: sendSessionMessageMock.mock.calls.map(([input]) => input),
+                recovery: readRecoveryStatus(),
+            }).toMatchObject({
+                active: recoveredAccount, requests: [priorityUsageLimitContinuation], recovery: 'resumed_awaiting_proof',
+            }), { timeout: 5000 });
             await refreshPoolQuota(recoveredAccount === 'first' ? 'second' : 'first', false);
-            expect(sent).toEqual([queuedInput ?? continuation.message]);
+            expect(sendSessionMessageMock).toHaveBeenCalledOnce();
+            expect(pending).toEqual(queuedInput === null ? [] : [queuedInput]);
             expect(switches()).toEqual(recoveredAccount === 'second' ? switchesBeforeWake : [
                 ...switchesBeforeWake, { sessionId: 'pool-session', data: expect.objectContaining({
                     type: 'connected-service-account-switch', groupId: 'two-keys',
@@ -9924,7 +9929,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
             advancePastPoolCooldown();
             await refreshPoolQuota('second', false);
-            await vi.waitFor(() => expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(continuation)), { timeout: 5000 });
+            await vi.waitFor(() => expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(priorityUsageLimitContinuation)), { timeout: 5000 });
             // Deliver the admitted continuation to the App Session. The vendor still refuses it.
             const dispatched = sendSessionMessageMock.mock.lastCall?.[0];
             if (!dispatched?.localId) throw new Error('Expected the admitted continuation');
@@ -9948,7 +9953,7 @@ describe('startDaemonSessionControlRuntime', () => {
         await withSessionOnPool(false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
             await refuseCurrentAccount();
             expect(await reportFailedTurn()).toMatchObject({ status: 'switch_attempted' });
-            expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(continuation));
+            expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(priorityUsageLimitContinuation));
             // The turn's other reports find nothing new to recover.
             expect(await reportFailedTurn()).toMatchObject({ status: 'not_applicable' });
 
@@ -10018,7 +10023,7 @@ describe('startDaemonSessionControlRuntime', () => {
 
     it.each([
         ['off', 'queued_user_input_only'],
-        ['standard', 'continuation_if_no_queued_user_input'],
+        ['standard', undefined],
     ] as const)('uses the owner’s %s prompt mode when checking a pool recovery', async (resumePromptMode, admissionMode) => {
         await withSessionsOnPool('direct', true, async ({ parkOnUsedUpPool, readRecoveryStatus, checkLimitNow, endRunner }) => {
             const attemptId = await parkOnUsedUpPool(Date.now() + 60 * 60_000);
@@ -10051,8 +10056,7 @@ describe('startDaemonSessionControlRuntime', () => {
             await refuseCurrentAccount();
             await reportFailedTurn();
             expect(readActive()).toBe('second');
-            expect(sendSessionMessageMock).not.toHaveBeenCalledWith(expect.objectContaining({
-                pendingAdmissionMode: 'continuation_if_no_queued_user_input' }));
+            expect(sendSessionMessageMock.mock.calls.every(([message]) => message.pendingAdmissionMode === 'queued_user_input_only')).toBe(true);
         });
     });
 
@@ -10090,8 +10094,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 await refuseCurrentAccount();
                 await reportFailedTurn();
                 expect(readActive()).toBe('second');
-                expect(sendSessionMessageMock).not.toHaveBeenCalledWith(expect.objectContaining({
-                    pendingAdmissionMode: 'continuation_if_no_queued_user_input' }));
+                expect(sendSessionMessageMock.mock.calls.every(([message]) => message.pendingAdmissionMode === 'queued_user_input_only')).toBe(true);
             });
         } finally {
             getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
@@ -10120,7 +10123,8 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(poolReads).toBeGreaterThan(1);
             // Turned off, the daemon may still ask for a message that is already queued.
             expect(sendSessionMessageMock.mock.calls.filter(([message]) =>
-                (message as { pendingAdmissionMode?: string }).pendingAdmissionMode === 'continuation_if_no_queued_user_input')).toHaveLength(continues ? 1 : 0);
+                message.message === priorityUsageLimitContinuation.message && message.pendingAdmissionMode === undefined))
+                .toHaveLength(continues ? 1 : 0);
         });
     });
 

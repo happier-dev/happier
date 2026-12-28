@@ -17565,9 +17565,8 @@ describe('runHostSessionRuntime', () => {
         localIds: ['local-direct-steer'],
       });
     };
-    harness.deps.runSessionLoopLifecycleFn = async (params: any) => {
-      await params.deps.runPermissionModePromptLoopFn({ runtime: params.runtime });
-    };
+    const { runSessionLoopLifecycle } = await import('./lifecycle');
+    harness.deps.runSessionLoopLifecycleFn = runSessionLoopLifecycle;
 
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
     expect(steerCallsWhileAdmitted).toBe(0);
