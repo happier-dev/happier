@@ -5,6 +5,7 @@ import { ArtifactHtmlBundleV1Schema } from '@happier-dev/protocol/artifacts/arti
 import { buildArtifactHtmlDocumentV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 
 import { readDocumentPreview, type DocumentFormat, type PreparePreview, type PreviewPage } from '../src/preview.js';
+import { DocumentArchive } from '../src/archive.js';
 import { previewZip } from '../src/formats/zip.js';
 import { previewEpub } from '../src/formats/epub.js';
 import { previewOffice } from '../src/formats/office.js';
@@ -193,6 +194,33 @@ describe('mounted document preview', () => {
         expect(result.status).toBe('ready');
         if (result.status !== 'ready') return;
         expect(await result.preview.select(result.preview.parts[0].id)).toEqual({ kind: 'unsupported', truncated: true });
+    });
+
+    it.each(['oversized', 'cached'] as const)('opens independent sheets when the shared string table is %s', async (table) => {
+        const sharedPath = 'xl/sharedStrings.xml';
+        const bytes = zip([
+            ['xl/workbook.xml', '<workbook xmlns:r="urn:rel"><sheets><sheet name="Labels" r:id="rId1"/><sheet name="Data" r:id="rId2"/><sheet name="Inline" r:id="rId3"/></sheets></workbook>'],
+            ['xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Target="worksheets/sheet3.xml"/></Relationships>'],
+            ['xl/worksheets/sheet1.xml', '<worksheet><sheetData><row><c t="s"><v>0</v></c></row></sheetData></worksheet>'],
+            ['xl/worksheets/sheet2.xml', '<worksheet><sheetData><row><c><v>42</v></c></row></sheetData></worksheet>'],
+            ['xl/worksheets/sheet3.xml', `<worksheet><!--${'x'.repeat(512)}--><sheetData><row><c t="inlineStr"><is><t>Inline label</t></is></c></row></sheetData></worksheet>`],
+            [sharedPath, `<sst><si><t>Shared label</t></si><!--${'x'.repeat(table === 'oversized' ? cap : cap - 256)}--></sst>`],
+        ]);
+        const archive = new DocumentArchive(bytes);
+        const read = vi.spyOn(archive, 'read');
+        const preview = await previewOffice('xlsx', archive);
+        const readsOfSharedTable = () => read.mock.calls.filter(([entry]) => entry.name === sharedPath);
+
+        if (table === 'oversized') {
+            const numeric = await preview.select('2');
+            expect(readsOfSharedTable()).toHaveLength(0);
+            expect(html(numeric)).toContain('<td>42</td>');
+            expect(await preview.select('1')).toEqual({ kind: 'unsupported' });
+        } else {
+            expect(html(await preview.select('1'))).toContain('<td>Shared label</td>');
+            expect(html(await preview.select('3'))).toContain('<td>Inline label</td>');
+            expect(readsOfSharedTable()).toHaveLength(1);
+        }
     });
 
     it('uses the PPTX presentation to order slides and projects slide text', async () => {

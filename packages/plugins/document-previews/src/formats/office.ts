@@ -205,11 +205,12 @@ function column(cell: XmlElement, fallback: number): number {
     return value;
 }
 
-function* sheetTable(node: XmlElement, sharedStrings: readonly string[]): Generator<string> {
-    const data = element(node, 'sheetData');
-    if (!data) return;
+const sharedStringCellType = 's';
+
+function* sheetTable(rows: readonly XmlElement[] | undefined, sharedStrings: readonly string[]): Generator<string> {
+    if (!rows) return;
     yield '<table><tbody>';
-    for (const row of elements(data, 'row')) {
+    for (const row of rows) {
         yield '<tr>';
         let next = 1;
         for (const cell of elements(row, 'c')) {
@@ -220,7 +221,7 @@ function* sheetTable(node: XmlElement, sharedStrings: readonly string[]): Genera
             const cached = element(cell, 'v');
             const value = cached ? textContent(cached) : '';
             const type = attribute(cell, 't');
-            const label = type === 's' ? sharedStrings[Number(value)] ?? ''
+            const label = type === sharedStringCellType ? sharedStrings[Number(value)] ?? ''
                 : type === 'inlineStr' ? descendantText(cell, 't')
                     : type === 'b' ? value === '1' ? 'TRUE' : 'FALSE' : value;
             yield `<td>${escapeHtml(label)}</td>`;
@@ -289,7 +290,11 @@ export async function previewOffice(
                 }
                 const sharedPath = 'xl/sharedStrings.xml';
                 let shared: readonly string[] = [];
-                if (archive.find(sharedPath)) {
+                const data = element(current, 'sheetData');
+                const rows = data ? elements(data, 'row') : undefined;
+                const needsSharedStrings = rows?.some(row => elements(row, 'c')
+                    .some(cell => attribute(cell, 't') === sharedStringCellType));
+                if (needsSharedStrings && archive.find(sharedPath)) {
                     if (cachedSharedStrings !== undefined) {
                         budget.remaining -= cachedSharedStrings.decodedBytes;
                         if (budget.remaining < 0) throw new UnsupportedDocument();
@@ -302,7 +307,7 @@ export async function previewOffice(
                         shared = parsed;
                     }
                 }
-                return officeDocument(sheetTable(current, shared));
+                return officeDocument(sheetTable(rows, shared));
             } catch {
                 return { kind: 'unsupported' };
             }
