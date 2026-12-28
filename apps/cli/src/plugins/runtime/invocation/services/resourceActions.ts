@@ -5,16 +5,26 @@ import type { InvokeContributedAction, ContributedActionInvocationResult } from 
 import { resolvePluginActionCaller } from './actionCaller';
 import type { BindDynamicResourceActions } from './resources';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/failureAuthorPayload';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
 function projectReadResult(result: ContributedActionInvocationResult): ActionExecuteResult {
     if (result.status === 'executed') return { ok: true, result: result.value };
-    const details = {
+    const author = readPluginActionFailureAuthorPayload(result.data);
+    const hostDetails = {
         ...(result.actionHandlerInvocation ? { actionHandlerInvocation: result.actionHandlerInvocation } : {}),
         ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
-        ...(result.data === undefined ? {} : { data: result.data }),
     };
-    return { ok: false, errorCode: result.code, error: result.message,
-        ...(Object.keys(details).length ? { details } : {}) };
+    const details = Object.keys(hostDetails).length
+        ? { ...(isJsonObject(author.details) ? author.details : author.details === undefined ? {} : { details: author.details }), ...hostDetails }
+        : author.details;
+    const effectAttempted = result.actionHandlerInvocation === 'notStarted' ? false : author.effectAttempted;
+    return {
+        ok: false, errorCode: result.code, error: result.message,
+        ...(details === undefined ? {} : { details }),
+        ...(author.failureCause ? { failureCause: author.failureCause } : {}),
+        ...(effectAttempted === undefined ? {} : { effectAttempted }),
+    };
 }
 
 /** One lifetime owner shared by Resource reads and original admitted-operation observers. */

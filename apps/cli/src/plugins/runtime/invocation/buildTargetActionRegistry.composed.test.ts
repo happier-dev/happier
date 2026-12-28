@@ -797,6 +797,15 @@ describe('buildTargetActionInvocationRegistry', () => {
             expect(requests).toHaveLength(1);
             expect(acquisitions).toBe(1);
             expect(JSON.stringify(result).includes('options-fixture-secret')).toBe(false);
+            if (provider === 'vercel') {
+                const missingAccount = await executor.execute('action.options.resolve', {
+                    actionId: `${pluginId}/actions/targets-inspect-v1`,
+                    fieldPath, draftInput: { ...draftInput, providerIdentity: {} },
+                }, { surface: 'agent', runtimeAccountId: 'custody-account', signal: lifetime.signal });
+                expect(missingAccount).toMatchObject({ ok: false, errorCode: 'missing_option_dependency',
+                    details: { requiredDraftPath: 'providerAccountId' } });
+                expect(requests).toHaveLength(1);
+            }
         } finally {
             lifetime.abort(); resourceOwner?.retirePlugin(entry.manifest.id); target?.dispose(); await kit.dispose();
             if (previousSnapshot) setActiveAccountSettingsSnapshot(previousSnapshot); else resetActiveAccountSettingsSnapshotForTests();
