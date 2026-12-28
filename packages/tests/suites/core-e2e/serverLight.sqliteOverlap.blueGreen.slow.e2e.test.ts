@@ -158,11 +158,11 @@ describe('core e2e: server-light SQLite atomic blue-green overlap', () => {
     });
 
     const preCutoverLocalId = randomUUID();
-    await session.emitWithAck('message', {
+    expect(await session.emitWithAck('message', {
       sid: sessionId,
       message: Buffer.from('before-cutover', 'utf8').toString('base64'),
       localId: preCutoverLocalId,
-    });
+    })).toMatchObject({ ok: true });
     await waitFor(() => hasNewMessageUpdateWithLocalId(user.getEvents(), preCutoverLocalId), { timeoutMs: 20_000 });
 
     const dbPath = join(oldServer.dataDir, 'happier-server-light.sqlite');

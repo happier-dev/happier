@@ -53,7 +53,8 @@ function readRequestBody(req: IncomingMessage): Promise<Buffer> {
 function writeProxyResponse(res: ServerResponse, response: Response, body: Buffer): void {
   res.statusCode = response.status;
   response.headers.forEach((value, key) => {
-    if (key.toLowerCase() === 'transfer-encoding') return;
+    // fetch already unpacked the body, so the length and packing of the original don't apply.
+    if (['transfer-encoding', 'content-encoding', 'content-length'].includes(key.toLowerCase())) return;
     res.setHeader(key, value);
   });
   res.end(body);
