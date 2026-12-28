@@ -49,6 +49,8 @@ import { useNoPlanConnected } from './widgets/usageBodyHeightMemory';
 import { omitUsagePlanDependentPlacements, readUsagePagePlansFold, readUsageOutcomesPlacementAbsence, readUsagePlanFitPlacementAbsence, readUsageWorkFlowPlacementAbsence, usagePagePlacementAbsenceReason, type UsagePageCardRef, type UsagePagePlacementAbsence } from './widgets/plans/usagePlansPagePlacements';
 import { readUsagePlansClockBoundaries, useUsagePlansNowMs } from './widgets/plans/useUsagePlans';
 import { readUsageChartAgentIds, UsageAgentColorProvider, useUsageAgentSeriesColor } from './usageAccent';
+import { SessionRouteHydrationPublication } from '@/hooks/session/useHydrateSessionForRoute';
+import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, USAGE_SESSION_CLEAR_COMMAND, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
 import { useUsageAppEnvironments } from './useUsageAppEnvironments';
 import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
@@ -120,6 +122,7 @@ const PRESET_NAME_KEYS = {
 export type UsageWidgetPageProps = Readonly<{
   /** Supplied only by the Session route after its own scope/hydration admission. */
   sessionId?: string;
+  sessionRouteHydration?: SessionRouteHydrationState;
   /** Null represents a qualified destination whose Account is currently unavailable. */
   authority?: ServerAccountScopeLifetime | null;
   initialFilters?: UsageWidgetPageInitialFilters;
@@ -199,11 +202,13 @@ export function UsageWidgetPage(
                 page={page}
                 names={names}
                 sessionId={props.sessionId}
+                sessionRouteHydration={props.sessionRouteHydration}
                 authority={authority}
                 qualifiedAuthority={props.authority}
               />
             ) : (
               <>
+                {props.sessionRouteHydration && <SessionRouteHydrationPublication hydration={props.sessionRouteHydration} />}
                 <UsagePageHeader facts={readUsagePageFacts([], false).facts} retry={null} />
                 <WidgetArea
                   port={null}
@@ -232,6 +237,7 @@ type UsagePageDocumentProps = Readonly<{
     page: UsageWidgetPageContextState;
     names: Readonly<Record<UsageWidgetPresetId, string>>;
     sessionId?: string;
+    sessionRouteHydration?: SessionRouteHydrationState;
     authority: ServerAccountScopeLifetime | null;
     qualifiedAuthority?: ServerAccountScopeLifetime | null;
 }>;
@@ -544,6 +550,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const { publication, selectLayout, selectVisitMetric, selectPeriod, selectCostBasis, selectFilter, retryRead, retryLayouts, history } = usePublishUsageWidgetPageContext({
     page,
     authority: props.authority,
+    sessionRouteHydration: props.sessionRouteHydration,
     layoutId: selectedLayoutId,
     layouts: publishedLayouts,
     costBasisOptions,

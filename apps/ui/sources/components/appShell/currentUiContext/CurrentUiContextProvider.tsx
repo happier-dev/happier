@@ -121,7 +121,7 @@ type CurrentUiContextMountRecord = Readonly<{
         command: CurrentUiContextMountedCommand;
         actionInputKeys?: readonly string[];
         retirement: LazyRetirement;
-        foreground?: Readonly<{ modalId: string | null }>;
+        foreground?: NonNullable<CurrentUiContextMountedEnrichment['commands']>[number]['foreground'];
         workspaceHosted?: true;
     }>[];
 }>;
@@ -387,14 +387,19 @@ function currentMountProjection(record: CurrentUiContextMountRecord | null, area
     if (!record) return null;
     const foreground = record.semanticCommands.filter(entry => entry.foreground !== undefined
         && (modalVisible ? modalId !== null && entry.foreground.modalId === modalId : entry.foreground.modalId === null));
-    if (area === 'modal' && modalId !== null && record.owner.modalId === modalId) {
-        const ids = new Set(foreground.map(entry => entry.id));
-        const authorCount = record.enrichment.commands?.length ?? 0;
-        return { ...record.projection, ...selectMountCommands(record, (entry, index) => index < authorCount || ids.has(entry.id)) };
-    }
-    if (foreground.length) {
-        const ids = new Set(foreground.map(entry => entry.id));
-        return selectMountCommands(record, entry => ids.has(entry.id));
+    const authoredModal = area === 'modal' && modalId !== null && record.owner.modalId === modalId;
+    if (authoredModal || foreground.length) {
+        const recordScope = (authoredModal ? record.projection.recordScope : undefined)
+            ?? foreground.find(entry => entry.foreground?.recordScope)?.foreground?.recordScope
+            ?? record.projection.recordScope;
+        const ids = new Set(foreground.filter(entry => !entry.foreground?.recordScope
+            || matchesCurrentUiContextScope(recordScope, entry.foreground.recordScope)).map(entry => entry.id));
+        const authorCount = authoredModal ? record.enrichment.commands?.length ?? 0 : 0;
+        return {
+            ...(authoredModal ? record.projection : undefined),
+            recordScope,
+            ...selectMountCommands(record, (entry, index) => index < authorCount || ids.has(entry.id)),
+        };
     }
     if (area === 'modal') return null;
     if (area === 'workspace') {

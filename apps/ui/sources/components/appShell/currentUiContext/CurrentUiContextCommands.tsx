@@ -122,17 +122,20 @@ export function CurrentUiContextWorkspaceCommandsBoundary(props: React.PropsWith
     return <CompositionContext.Provider value={composition}>{props.children}</CompositionContext.Provider>;
 }
 
-/** Reparent modal commands into the existing root composer, retaining its Account lifetime and reader. */
+/** Publish modal commands in the root inventory with the opener's Account authority. */
 export function useCurrentUiContextCommandBridge(options?: Readonly<{ foregroundLocalCommands?: boolean }>) {
     const pageComposition = React.useContext(CompositionContext);
-    const composition = pageComposition?.modalOwner ?? pageComposition;
+    const modalOwner = pageComposition?.modalOwner;
     const reader = useOptionalCurrentUiContextReader();
     const publisher = useCurrentUiContextMountPublisher();
     const foregroundLocalCommands = options?.foregroundLocalCommands === true;
     return React.useMemo(() => {
-        const modalComposition = composition && foregroundLocalCommands
-            ? { ...composition, foregroundLocalCommands: true as const }
-            : composition;
+        const modalComposition = pageComposition && {
+            ...pageComposition,
+            register: modalOwner?.register ?? pageComposition.register,
+            focus: modalOwner?.focus ?? pageComposition.focus,
+            ...(foregroundLocalCommands || modalOwner ? { foregroundLocalCommands: true as const } : {}),
+        };
         return function CommandBridge(props: ModalCommandBridgeProps) {
             return <CompositionContext.Provider value={modalComposition}>
                 <CurrentUiContextBridge publisher={publisher} reader={reader}>
@@ -140,7 +143,7 @@ export function useCurrentUiContextCommandBridge(options?: Readonly<{ foreground
                 </CurrentUiContextBridge>
             </CompositionContext.Provider>;
         };
-    }, [composition, foregroundLocalCommands, publisher, reader]);
+    }, [pageComposition, modalOwner, foregroundLocalCommands, publisher, reader]);
 }
 
 /** A retained body keeps its incumbent composer, including workspace placement, rather than becoming a modal. */
@@ -435,9 +438,10 @@ export function useCurrentUiContextLocalCommands(commands: readonly CurrentUiCon
     const isCurrent = React.useCallback(() => eligible.get() && composition?.isCurrent() === true, [composition, eligible]);
     const definitions = useCurrentUiContextLocalCommandDefinitions(commands, isCurrent, options?.contextKey);
     const foregroundOverlay = options?.foregroundOverlay || (composition?.foregroundLocalCommands === true && modalId !== null);
+    const recordScope = composition?.authority?.scope;
     const mountedDefinitions = React.useMemo(() => foregroundOverlay || options?.foregroundModalId !== undefined
-        ? definitions.map(definition => ({ ...definition, foreground: { modalId: options?.foregroundModalId ?? modalId } })) : definitions,
-    [definitions, foregroundOverlay, options?.foregroundModalId, modalId]);
+        ? definitions.map(definition => ({ ...definition, foreground: { modalId: options?.foregroundModalId ?? modalId, recordScope } })) : definitions,
+    [definitions, foregroundOverlay, options?.foregroundModalId, modalId, recordScope]);
     React.useLayoutEffect(() => followSignal(eligible, (on) => on ? composition?.register(definitions, mountedDefinitions) : undefined),
         [composition, definitions, mountedDefinitions, eligible]);
     const binding = React.useMemo<{ current: LocalCommandInvocationState | null }>(() => ({ current: null }),

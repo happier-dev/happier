@@ -7,7 +7,7 @@ import { buildUsageRouteParams, resolveUsagePageInitialFilters } from '@/compone
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { createSessionRouteServerScope } from '@/hooks/session/sessionRouteServerScope';
-import { useHydrateSessionForRoute } from '@/hooks/session/useHydrateSessionForRoute';
+import { SessionRouteHydrationPublication, useReadSessionRouteHydration } from '@/hooks/session/useHydrateSessionForRoute';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { isSessionRouteHydrationAvailable, isSessionRouteHydrationMissing } from '@/sync/domains/session/sessionRouteHydrationState';
@@ -22,7 +22,7 @@ export function SessionUsageScreenRoute() {
     }, [router]);
     const routeScope = React.useMemo(() => createSessionRouteServerScope(params as Record<string, unknown>), [params]);
     const sessionId = normalizeSessionId(params.id);
-    const routeHydrationState = useHydrateSessionForRoute(
+    const routeHydrationState = useReadSessionRouteHydration(
         sessionId,
         'SessionUsageRoute.ensureSessionVisible',
         routeScope.hydrationOptions,
@@ -34,15 +34,17 @@ export function SessionUsageScreenRoute() {
         routeHydrationState.kind === 'available' ? routeHydrationState.serverId : undefined,
     );
 
-    if (!sessionId || isSessionRouteHydrationMissing(routeHydrationState)) {
-        return <SessionInvalidLinkFallback hydration={routeHydrationState} />;
+    if (!sessionId || !isSessionRouteHydrationAvailable(routeHydrationState)) {
+        const missing = !sessionId || isSessionRouteHydrationMissing(routeHydrationState);
+        return <>
+            <SessionRouteHydrationPublication hydration={routeHydrationState} />
+            {missing ? <SessionInvalidLinkFallback hydration={routeHydrationState} /> : <ActivitySpinner size="small" />}
+        </>;
     }
 
-    if (!isSessionRouteHydrationAvailable(routeHydrationState)) {
-        return <ActivitySpinner size="small" />;
-    }
-
-    return <UsageWidgetPage sessionId={sessionId} authority={authority} initialFilters={initialFilters} onFiltersChange={handleFiltersChange} />;
+    // The loaded page publishes hydration and Usage commands in the same current context record.
+    return <UsageWidgetPage sessionId={sessionId} sessionRouteHydration={routeHydrationState} authority={authority}
+        initialFilters={initialFilters} onFiltersChange={handleFiltersChange} />;
 }
 
 export { SessionUsageScreenRoute as WorkspaceRouteBody };

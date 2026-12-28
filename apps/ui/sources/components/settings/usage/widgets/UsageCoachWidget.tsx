@@ -32,10 +32,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { useActiveServerAccountScope, useStorage } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useStorage } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { UsagePooledValueDetails } from './plans/UsagePooledValueDetails';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -47,6 +46,7 @@ import { UsagePlanDisclosure, formatPlanResetPhrase } from './plans/UsagePlanPar
 import { accountKeyOf, useUsagePlans, useUsagePlansNowMs } from './plans/useUsagePlans';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { UsageCoachSettingsGroup } from '../UsageCoachSettingsGroup';
+import { UsageWidgetPageAuthorityContext } from './usageWidgetPageContext';
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import { mcpServerDisplayName } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import {
@@ -270,11 +270,10 @@ function useUsageCoachController(
   controller: UsageCoachController | null;
   snapshot: UsageCoachSnapshot;
 }> {
-  const viewer = useActiveServerAccountScope();
-  const lifetime = React.useMemo(
-    () => captureActiveServerAccountScopeLifetime(),
-    [viewer?.serverId, viewer?.accountId],
-  );
+  const pageAuthority = React.useContext(UsageWidgetPageAuthorityContext);
+  const focusedAuthority = useActiveServerAccountScopeLifetime(pageAuthority === undefined);
+  const lifetime = pageAuthority === undefined ? focusedAuthority : pageAuthority;
+  const viewer = lifetime?.scope;
   const settled = React.useRef(onSettled);
   settled.current = onSettled;
   const approvals = useActionApprovalContinuation({

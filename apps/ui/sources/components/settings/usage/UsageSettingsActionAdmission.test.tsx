@@ -2,6 +2,7 @@ import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/c
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { buildProviderAccountUsageMaterialChangesV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
+import { USAGE_COACH_DISMISS_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -261,6 +262,69 @@ describe('Usage settings UI Action admission', () => {
         await waitForHomeGovernance(() => expect(otherRaw.usageNightHoursV1).toEqual({ startHour: 22, endHour: 7 }));
         expect(raw).toMatchObject(foreground);
         expect(storage.getState().settings).toMatchObject(foreground);
+        await screen.unmount();
+    });
+
+    it('hides and restores a Coach finding only on the viewed Home', async () => {
+        const { applyUsageCoachPreferences, evaluateUsageCoach } = await import('@happier-dev/protocol/usage/coach/evaluateUsageCoach');
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { UsageWidgetPageAuthorityContext } = await import('./widgets/usageWidgetPageContext');
+        const other = await harness.addHome({ name: 'Viewed Coach Home', serverUrl: 'https://viewed-coach.test', accountId: 'viewed-coach-account' });
+        const resolved = await resolveServerCredentialAccountScope(other);
+        if (resolved.kind !== 'bound') throw new Error('Second Home did not bind');
+        const authority = captureServerCredentialAccountScopeLifetime(resolved);
+        const actionId = USAGE_COACH_DISMISS_ACTION_ID;
+        raw.actionsSettingsV1 = { v: 1, actions: { [actionId]: { enabled: false } } };
+        storage.getState().applySettings(settingsParse(raw), ++version);
+        harness.answer(other, 'GET /v2/account/settings', { body: { content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { [actionId]: ['ui'] } },
+        } }, version: 1 } });
+        const kv = createAccountKvHttpFixture();
+        for (const route of ['POST /v1/kv/bulk', 'POST /v1/kv']) {
+            harness.answer(other, route, { select: async (_input, request) => {
+                const response = await kv.handleFetch(request.url, request.init);
+                if (!response) throw new Error('Expected Account KV route');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
+        const { query, slice: seedSlice } = priceSlice();
+        const coach = evaluateUsageCoach({ queryKey: seedSlice.key, period: { startMs: 0, endMs: 1000 }, asOfMs: 1000,
+            currentness: 'current', detail: { coverage: 'partial', compactions: [10, 20, 30].map((observedAtMs, index) => ({
+                evidenceId: `c${index}`, observedAtMs, sessionId: 'session', turnId: 'turn', immediateRefillToLimit: true,
+            })) } }, bundledUsageModelPriceCatalog);
+        const finding = coach.findings[0]!;
+        const slice = { ...seedSlice, coach };
+        const identity = { query, authority: authority.scope };
+        const model: UsageWidgetBodyModel = { requestedQuery: identity, shownQuery: identity, slice, pending: false, error: null,
+            freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };
+        const renderCoach = (shownCoach: typeof coach) => {
+            const shownSlice = { ...slice, coach: shownCoach };
+            return <UsageWidgetPageAuthorityContext.Provider value={authority}>
+                <UsageCoachWidget id="usage_coach" testID="coach" serverId={other} query={query} slice={shownSlice}
+                    model={{ ...model, slice: shownSlice }} />
+            </UsageWidgetPageAuthorityContext.Provider>;
+        };
+        const screen = await renderScreen(renderCoach(coach));
+        const findingId = `coach.finding.${finding.detectorId}`;
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${findingId}.more`)).toBeTruthy());
+        await screen.pressByTestIdAsync(`${findingId}.more`);
+        await screen.pressByTestIdAsync('dismiss');
+        const readSuppressions = async () => {
+            const row = kv.read(USAGE_COACH_SUPPRESSIONS_KV_KEY);
+            return row && await decodeAccountStoredJsonContent({ encoded: row.value, expectedMode: 'plain', encryption: null });
+        };
+        await waitForHomeGovernance(async () => expect(await readSuppressions())
+            .toMatchObject({ suppressions: [{ kind: 'dismissed', evidenceKey: finding.evidenceKey }] }));
+        const { UsageCoachSuppressionStateV1Schema } = await import('@happier-dev/protocol/usage/coach/coachActions');
+        const persisted = UsageCoachSuppressionStateV1Schema.parse(await readSuppressions());
+        await screen.update(renderCoach(applyUsageCoachPreferences(coach, persisted, 1_000)));
+        await screen.pressByTestIdAsync('coach.hidden-header');
+        await screen.pressByTestIdAsync(`coach.hidden.${finding.detectorId}.restore`);
+        await waitForHomeGovernance(async () => expect(await readSuppressions()).toMatchObject({ suppressions: [] }));
+        expect(harness.requestsFor('/v1/kv').filter(request => request.method === 'POST').map(request => request.serverId))
+            .toEqual([other, other]);
+        expect(getActiveServerAccountScope()).toEqual({ serverId, accountId: 'usage-account' });
         await screen.unmount();
     });
 

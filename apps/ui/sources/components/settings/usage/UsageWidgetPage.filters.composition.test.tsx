@@ -3082,6 +3082,7 @@ describe('mounted Usage page scope commands', () => {
         await act(async () => getStorage().getState().applySessions([createSessionFixture({ id: sessionId, serverId: server.id })]));
         const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
             <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <CurrentContextPort />
                 <SessionUsageScreenRoute />
             </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
         </InjectedAuthProvider>, width);
@@ -3109,6 +3110,11 @@ describe('mounted Usage page scope commands', () => {
             const summary = frame(sessionValue)?.findAllByType(HappierDataMetric)
                 .find(metric => metric.props.label?.endsWith(` · ${t('usage.board.page.thisSession')}`));
             expect(summary).toBeDefined();
+        });
+        await waitForHomeGovernance(() => {
+            const context = reader?.readCurrentUiContext();
+            expect(context?.commands.map(command => command.title), context?.detail).toContain(t(getUsagePeriodDefinition('30days').translationKey));
+            expect(reader?.readCurrentSessionRouteHydration?.()).toMatchObject({ kind: 'available', sessionId, serverId: server.id });
         });
         // The group also contains the Models source. Read each card's own slot by its full ID.
         expect(frameSlot(models, 'source')).not.toBeNull();

@@ -3,6 +3,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { UsageQuerySchema, getUsageQueryKey, type UsageAccountingMetric, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useOptionalCurrentUiContextReader, usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextMountedEnrichment, CurrentUiContextMountedCommand } from '@/components/appShell/currentUiContext/currentUiContextModel';
@@ -138,6 +139,7 @@ export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): U
 
 export type UsageWidgetPagePublicationInput = Readonly<{
     page: UsageWidgetPageContextState;
+    sessionRouteHydration?: SessionRouteHydrationState;
     authority: ServerAccountScopeLifetime | null;
     active?: boolean;
     layoutId?: string;
@@ -251,12 +253,14 @@ export function usePublishUsageWidgetPageContext(input: UsageWidgetPagePublicati
     const publication = React.useMemo(() => {
         if (!canChange()) return null;
         const enrichment: CurrentUiContextMountedEnrichment = {
+            recordScope: input.authority?.scope,
+            sessionRouteHydration: input.sessionRouteHydration,
             entity: { kind: 'usage_summary', label: t('usage.summary.title'), summary: formatUsageCalendarPeriod({ ...page.scope.period, timeZoneOffsetMinutes: page.queryOverrides.timeZoneOffsetMinutes }) },
             detail: JSON.stringify({ scope: page.scope, layoutId: input.layoutId ?? null }),
             commands: definitions,
         };
         return { enrichment, definitions };
-    }, [canChange, input.active, page.isCurrent, page.scope, page.queryOverrides.timeZoneOffsetMinutes, input.layoutId, definitions]);
+    }, [canChange, input.active, input.authority?.scope, input.sessionRouteHydration, page.isCurrent, page.scope, page.queryOverrides.timeZoneOffsetMinutes, input.layoutId, definitions]);
     const currentPublication = React.useRef(publication);
     React.useLayoutEffect(() => { currentPublication.current = publication; }, [publication]);
     const invoke = React.useCallback(async (command: CurrentUiContextMountedCommand | undefined): Promise<boolean> => {
