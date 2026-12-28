@@ -45,6 +45,33 @@ function createHarness(
 
 describe('native occurrences through the generalized Claude dialog owner', () => {
 
+  it.each([' (shift+tab)', '', 'unknown'] as const)('publishes the visible Write scope or keeps the open-terminal fallback (%j)', async suffix => {
+    const label = suffix === 'unknown' ? 'Yes, use another approval policy'
+      : 'Yes, and always allow access to /tmp/write-approval-probe/outside for this session' + suffix;
+    const screen = [
+      '  39 +35. Placeholder line thirty-five.', '╌╌╌╌╌╌╌╌╌╌╌╌',
+      ' Do you want to overwrite probe.md?', ' ❯ 1. Yes',
+      '   2. ' + label, '   3. No', ' ↑ 66 more lines', ' Esc to cancel · Tab to amend',
+    ].join('\n');
+    const h = createHarness([screen]);
+    try {
+      await h.handler.observeSessionHook({ hook_event_name: 'ClaudeNativePrompt', session_id: 'native',
+        tool_use_id: 'write-1', tool_name: 'Write', tool_input: { file_path: '/tmp/write-approval-probe/outside/probe.md' },
+        happierResponseLocation: 'app_and_terminal' });
+      await h.handler.handle(parseClaudeScreenState(screen));
+      if (suffix === 'unknown') {
+        expect(h.pending[0]?.request.nativeChoices).toBeUndefined();
+        expect(h.pending[0]?.request.input).toMatchObject({ happierDialog: { action: 'open_terminal' } });
+        return;
+      }
+      expect(h.pending[0]?.request.nativeChoices?.choices).toMatchObject([
+        { id: 'option_1', label: 'Yes', scope: 'once', decision: 'approved' },
+        { id: 'option_2', label, scope: 'session', decision: 'approved', response: { approved: true } },
+        { id: 'option_3', label: 'No', scope: 'once', decision: 'denied' },
+      ]);
+    } finally { await h.handler.dispose(); }
+  });
+
   it('selects accept edits when the app chooses the displayed session-wide terminal edit approval', async () => {
     const screen = [
       '──────────────────', ' Create file', ' draft.txt', '  1 Draft',

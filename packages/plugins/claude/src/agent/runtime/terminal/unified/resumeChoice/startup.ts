@@ -142,7 +142,9 @@ function buildNativeTerminalPermissionChoices(
         : option.label === 'Yes, manually approve edits' ? 'default'
           : /^Yes, and switch to accept edits\b/u.test(option.label) ? 'acceptEdits' : null;
     const sessionRead = /^Yes, allow reading from .+ during this session$/u.test(option.label);
-    if (!feedback && !persistent && !once && !mode && !sessionRead) return null;
+    const sessionWrite = dialog.toolName === 'Write'
+      && /^Yes, and always allow access to .+ for this session(?: \(shift\+tab\))?$/u.test(option.label);
+    if (!feedback && !persistent && !once && !mode && !sessionRead && !sessionWrite) return null;
     const scope = feedback || once ? 'once' : persistent ? 'localPersistent' : 'session';
     const decision = approved ? 'approved' : 'denied';
     choices.push({ id: option.choice, label: option.label, decision, scope,
