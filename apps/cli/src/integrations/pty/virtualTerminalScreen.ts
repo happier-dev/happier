@@ -59,7 +59,12 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
   const displayModes = new Map<string, boolean>();
   // Main screen kept while the alternate screen (1047/1049) is active; Claude's
   // fullscreen renderer enters it at startup and leaves it on exit.
-  let mainScreen: { lines: string[][]; cursorRow: number; cursorCol: number } | null = null;
+  let mainScreen: {
+    lines: string[][];
+    cursorRow: number;
+    cursorCol: number;
+    scrollRegion: { top: number; bottom: number } | null;
+  } | null = null;
 
   const saveCursor = (): void => {
     savedCursor = { row: cursorRow, col: cursorCol };
@@ -72,21 +77,15 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
 
   const setAlternateScreen = (enabled: boolean): void => {
     if (enabled && !mainScreen) {
-      mainScreen = { lines, cursorRow, cursorCol };
+      mainScreen = { lines, cursorRow, cursorCol, scrollRegion };
+      scrollRegion = null;
       clearAll();
     } else if (!enabled && mainScreen) {
       lines = mainScreen.lines;
       cursorRow = clamp(mainScreen.cursorRow, 0, rows - 1);
       cursorCol = clamp(mainScreen.cursorCol, 0, cols - 1);
+      scrollRegion = mainScreen.scrollRegion;
       mainScreen = null;
-    }
-  };
-
-  const scrollIfNeeded = (): void => {
-    while (cursorRow >= rows) {
-      lines.shift();
-      lines.push(blankLine(cols));
-      cursorRow -= 1;
     }
   };
 
@@ -125,8 +124,13 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
   };
 
   const newline = (): void => {
-    cursorRow += 1;
-    scrollIfNeeded();
+    const { top, bottom } = scrollRegion ?? { top: 0, bottom: rows - 1 };
+    if (cursorRow === bottom) {
+      lines.splice(top, 1);
+      lines.splice(bottom, 0, blankLine(cols));
+    } else if (cursorRow < rows - 1) {
+      cursorRow += 1;
+    }
   };
 
   const placeGlyph = (text: string, width: number): void => {
@@ -144,9 +148,10 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
   const repeatLastGlyph = (count: number): void => {
     if (!lastGlyph) return;
     const { text, width } = lastGlyph;
-    // Once every row has been replaced, another full row of the same glyph changes nothing.
+    // A wide glyph can leave the last column untouched, so old rows must also scroll out.
+    // After that, another full row of the same glyph changes nothing.
     const perRow = Math.floor(cols / width);
-    const replacesScreen = (rows + 1) * perRow;
+    const replacesScreen = (2 * rows + 1) * perRow;
     const needed = count > replacesScreen ? replacesScreen + ((count - replacesScreen) % perRow) : count;
     for (let index = 0; index < needed; index += 1) placeGlyph(text, width);
   };
@@ -184,6 +189,8 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
     const parsed = parseCsiParams(buffer);
     if (!parsed) return;
     const first = parsePositiveInt(parsed.params[0], 1);
+    // Private markers and intermediates make these final bytes unrelated sequences.
+    if (/[LMb]$/.test(buffer) && !/^[\d;]*[LMb]$/.test(buffer)) return;
     switch (parsed.final) {
       case 'A':
         cursorRow = clamp(cursorRow - first, 0, rows - 1);
@@ -335,7 +342,7 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
         if (state.kind === 'controlString') {
           // ESC ends the string, either as its terminator (ESC \) or as the next sequence.
           if (char === '\u001b') state = { kind: 'escape' };
-          else if (char === '\u0018' || char === '\u001a') state = { kind: 'normal' };
+          else if (char === '\u009c' || char === '\u0018' || char === '\u001a') state = { kind: 'normal' };
           continue;
         }
         if (state.kind === 'escapeIntermediate') {
@@ -374,6 +381,7 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
     resize(nextCols: number, nextRows: number): void {
       const safeCols = Math.max(2, Math.trunc(nextCols));
       const safeRows = Math.max(2, Math.trunc(nextRows));
+      if (safeCols === cols && safeRows === rows) return;
       const resizeLines = (source: string[][]): string[][] => Array.from({ length: safeRows }, (_, row) => {
         const existing = source[row] ?? [];
         const line = Array.from({ length: safeCols }, (_, col) => existing[col] ?? ' ');
@@ -384,7 +392,7 @@ export function createVirtualTerminalScreen(params?: Readonly<{ cols?: number; r
       rows = safeRows;
       scrollRegion = null;
       lines = resizeLines(lines);
-      if (mainScreen) mainScreen = { ...mainScreen, lines: resizeLines(mainScreen.lines) };
+      if (mainScreen) mainScreen = { ...mainScreen, lines: resizeLines(mainScreen.lines), scrollRegion: null };
       cursorRow = clamp(cursorRow, 0, rows - 1);
       cursorCol = clamp(cursorCol, 0, cols - 1);
     },

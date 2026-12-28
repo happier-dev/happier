@@ -353,6 +353,53 @@ describe('createVirtualTerminalScreen', () => {
     expect(screen.capture().text).toBe('\nc\nd');
   });
 
+  it('scrolls only the margin rows on line feed and autowrap', () => {
+    const screen = createVirtualTerminalScreen({ cols: 2, rows: 5 });
+    screen.write('a\r\nb\r\nc\r\nd\r\ne\u001b[1;3r\u001b[3;1H\n');
+    expect(screen.capture()).toEqual({ text: 'b\nc\n\nd\ne', cursor: { x: 0, y: 2 } });
+    screen.write('xyz');
+    expect(screen.capture()).toEqual({ text: 'c\nxy\nz\nd\ne', cursor: { x: 1, y: 2 } });
+    // Below the margins the last row is a floor, not a reason to scroll.
+    screen.write('\u001b[5;1H\n');
+    expect(screen.capture()).toEqual({ text: 'c\nxy\nz\nd\ne', cursor: { x: 0, y: 4 } });
+  });
+
+  it('keeps separate scroll margins for the main and alternate screens', () => {
+    const screen = createVirtualTerminalScreen({ cols: 4, rows: 4 });
+    screen.write('a\r\nb\r\nc\r\nd\u001b[2;3r\u001b[?1049h');
+    screen.write('w\r\nx\u001b[1;1H\u001b[M');
+    expect(screen.capture().text).toBe('x');
+    screen.write('\u001b[1;2r\u001b[?1049l\u001b[1;1H\u001b[M');
+    expect(screen.capture().text).toBe('a\nb\nc\nd');
+  });
+
+  it('keeps scroll margins when a resize does not change the size', () => {
+    const screen = createVirtualTerminalScreen({ cols: 4, rows: 4 });
+    screen.write('a\r\nb\r\nc\r\nd\u001b[2;3r');
+    screen.resize(4, 4);
+    screen.write('\u001b[1;1H\u001b[M');
+    expect(screen.capture().text).toBe('a\nb\nc\nd');
+  });
+
+  it.each(['?M', '?L', '?2b', '2 b'])('ignores the unrelated sequence CSI %s', (sequence) => {
+    const screen = createVirtualTerminalScreen({ cols: 4, rows: 4 });
+    screen.write('a\r\nb\r\nc\u001b[1;2H');
+    const before = screen.capture();
+    screen.write(`\u001b[${sequence}`);
+    expect(screen.capture()).toEqual(before);
+  });
+
+  it('scrolls out cells a repeated wide character cannot cover', () => {
+    const write = (tail: string) => {
+      const screen = createVirtualTerminalScreen({ cols: 3, rows: 3 });
+      screen.write(`\u001b[1;3Ha\u001b[2;3Hb\u001b[3;3Hc\u001b[H日\u001b[H${tail}`);
+      return screen.capture();
+    };
+    for (let count = 1; count <= 12; count += 1) {
+      expect(write(`\u001b[${count}b`)).toEqual(write('日'.repeat(count)));
+    }
+  });
+
   it('keeps the composer readable when Claude sends an image to the terminal', () => {
     // Claude Code 2.1.358 sends thumbnails as Kitty graphics where the terminal supports them.
     const screen = createVirtualTerminalScreen({ cols: 40, rows: 8 });
@@ -373,9 +420,9 @@ describe('createVirtualTerminalScreen', () => {
     const screen = createVirtualTerminalScreen({ cols: 10, rows: 2 });
     screen.write(`a\u001b${introducer}hidden\u0007\r\npayload\u001b\\b`);
     expect(screen.capture()).toEqual({ text: 'ab', cursor: { x: 2, y: 0 } });
-    // A new escape sequence or CAN also ends an unterminated string.
-    screen.write(`\u001b${introducer}hidden\u001b[1Cc\u001b${introducer}hidden\u0018d`);
-    expect(screen.capture().text).toBe('ab cd');
+    // A new escape sequence, CAN or the one-character terminator also ends the string.
+    screen.write(`\u001b${introducer}hidden\u001b[1Cc\u001b${introducer}hidden\u0018d\u001b${introducer}hidden\u009ce`);
+    expect(screen.capture().text).toBe('ab cde');
   });
 
   it('restores the cursor saved by DECSC around a scroll-region reset', () => {
