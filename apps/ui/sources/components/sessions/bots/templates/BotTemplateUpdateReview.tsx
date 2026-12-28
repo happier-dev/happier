@@ -7,6 +7,7 @@ import { resolveThreeWayTextV1, BotTemplateUpdateFailureDetailsV1Schema, type Bo
 import type { BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import type { ThreeWayTextChoiceV1, ThreeWayTextComparisonV1 } from '@happier-dev/protocol/diff/threeWayText';
 import type { SkillUpdateFileV1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
+import { resolveSkillUpdateWholeFileChoiceV1 } from '@happier-dev/protocol/prompts/library/skills/skillUpdateFilesV1';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
@@ -347,7 +348,7 @@ function UpdateSkill(props: Readonly<{ skill: BotTemplateUpdateDiffResultV1['ski
             value={choice} options={options}
             disabled={disabled} testIDPrefix={`bot-template-update:skill:${skill.key}`}
             onChange={next => onChange({ ...selection, choice: next })} />
-        {skill.status === 'added' ? null : skill.files.filter(file => file.changed).map(file => <UpdateSkillFile key={file.path} file={file} disabled={disabled || !skill.canTake}
+        {skill.status === 'existing' && skill.canTake && skill.files.filter(file => file.changed).map(file => <UpdateSkillFile key={file.path} file={file} disabled={disabled}
             testID={`bot-template-update:file:${skill.key}:${file.path}`} choice={selection?.choices?.[file.path]}
             hunkChoices={selection?.hunkChoices?.[file.path]}
             onHunkChange={next => onChange({ ...selection, choice: 'take',
@@ -370,8 +371,9 @@ function UpdateSkillFile(props: Readonly<{ file: SkillUpdateFileV1; choice?: Thr
             onChange={props.onHunkChange} testID={props.testID} disabled={props.disabled} />
         <TakenChanges comparison={file.comparison} />
     </>;
+    const choice = resolveSkillUpdateWholeFileChoiceV1(file, props.choice === 'both' ? undefined : props.choice);
     return <>
-        <SegmentedChoiceItem title={file.path} value={props.choice ?? 'mine'} options={textOptions(false)}
+        <SegmentedChoiceItem title={file.path} value={choice} options={textOptions(false)}
             disabled={props.disabled} testIDPrefix={props.testID} onChange={props.onChange} />
         {/* A whole file is chosen as a whole: each side by name, the author first and then You, as the changed lines read. */}
         <SectionContentRow>{binary ? <>
@@ -383,7 +385,7 @@ function UpdateSkillFile(props: Readonly<{ file: SkillUpdateFileV1; choice?: Thr
             : <DiffViewer mode="text" face="prose" oldText={file.mine ? readSkillText(file.mine.contentBase64) : ''}
                 newText={file.theirs ? readSkillText(file.theirs.contentBase64) : ''} filePath={file.path} wrapLines
                 prose={{ oldLabel: t('capabilities.skillDetail.instructions.yours'), newLabel: t('capabilities.skillDetail.instructions.theirs'),
-                    kept: props.choice === 'theirs' ? 'new' : 'old' }} />}</SectionContentRow>
+                    kept: choice === 'theirs' ? 'new' : 'old' }} />}</SectionContentRow>
     </>;
 }
 

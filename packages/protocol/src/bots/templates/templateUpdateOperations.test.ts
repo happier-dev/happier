@@ -551,6 +551,37 @@ describe('template update composition', () => {
     expect(stored).toMatchObject({ ok: true, result: { files: [{ path: 'SKILL.md', changed: false }] } });
   });
 
+  it.each([false, true])('reopens the installed skill after whole-file choices (explicit keep=%s)', async (keep) => {
+    const f = await fixture();
+    const text = (path: string, value: string) => skillFileFromBytesV1(path, new TextEncoder().encode(value));
+    const guide = text('SKILL.md', '---\nname: guide\ndescription: Review\n---\nGuide\n');
+    const notes = text('notes.txt', 'original instructions');
+    const local = text('local.txt', 'recipient instructions');
+    const binary = skillFileFromBytesV1('image.bin', Uint8Array.of(0, 255));
+    const replacement = skillFileFromBytesV1('image.bin', Uint8Array.of(0, 254));
+    const skill = { key: 'guide', title: 'Guide', bundleSchemaId: 'skills.skill_md_v1' as const };
+    const accepted = { ...skill, entries: [guide, notes, text('local.txt', 'author instructions'), binary] };
+    const offered = { ...skill, entries: [guide, replacement] };
+    const skillId = await f.seedSkill('guide', { name: 'guide', files: [guide, notes, local, binary] });
+    f.accepted({ ...base, content: { ...base.content, startsAs: { ...base.content.startsAs, skills: [accepted] } } });
+    f.release({ ...upstream, content: { ...upstream.content, startsAs: { ...upstream.content.startsAs, skills: [offered] } } });
+    const review = await f.diff();
+    expect(await f.apply(review, { skills: { guide: {
+      choice: 'take', expectedRevision: review.skills[0].revision,
+      ...(keep ? { choices: { 'notes.txt': 'mine', 'image.bin': 'mine' } } : {}),
+    } } })).toMatchObject({ ok: true });
+
+    const reopened = await f.executor.execute('skills.updates.diff', {
+      skillId, candidate: { baseFiles: offered.entries, files: offered.entries },
+    }, f.context);
+    expect(reopened).toMatchObject({ ok: true });
+    if (!reopened.ok) throw new Error('Unable to reopen the installed skill');
+    const { files } = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.updates.diff'].parse(reopened.result);
+    const installed = files.flatMap(file => file.mine ? [file.mine] : []);
+    expect(installed).toHaveLength(keep ? 4 : 3);
+    expect(installed).toEqual(expect.arrayContaining(keep ? [guide, notes, local, binary] : [guide, local, replacement]));
+  });
+
   it('refuses unavailable skill choices before changing any bound content', async () => {
     const f = await fixture();
     const entries = [skillFileFromBytesV1('SKILL.md', new TextEncoder().encode('---\nname: guide\ndescription: Review\n---\nGuide\n'))];
@@ -753,6 +784,10 @@ describe('template update composition', () => {
     expect(readSessionCapabilityOverrideV1(selection, 'skill', incumbentId)).toBe('off');
     expect(readSessionCapabilityOverrideV1(selection, 'skill', addedId)).toBe('on');
     expect(f.docs.get(incumbentId)).toEqual(incumbent);
+    const reopened = await f.executor.execute('skills.updates.diff', {
+      skillId: addedId, candidate: { baseFiles: entries, files: entries },
+    }, f.context);
+    expect(reopened).toMatchObject({ ok: true, result: { files: [{ path: 'SKILL.md', mine: entries[0], changed: false }] } });
   });
   it('keeps the accepted base behind terminal setup failure and accepts only after a successful reviewed retry', async () => {
     const recipe = { pluginId: 'test.tools', recipeId: 'git', revision: '1' };

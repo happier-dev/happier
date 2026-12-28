@@ -5,6 +5,8 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { BotTemplateUpdateApplyInputV1Schema, BotTemplateUpdateDiffResultV1Schema,
     type BotTemplateUpdateApplyInputV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import { compareSkillUpdateFilesV1 } from '@happier-dev/protocol/prompts/library/skills/skillUpdateFilesV1';
+import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -137,14 +139,50 @@ describe('template update review', () => {
         expect(removed.getTextContent()).toContain('common.none');
         await removed.unmount();
     });
+    it('shows the installed side for whole-file removals and binary replacements', async () => {
+        const original = { path: 'notes.txt', contentKind: 'utf8' as const, contentBase64: 'b3JpZ2luYWw=' };
+        const edited = { path: 'local.txt', contentKind: 'utf8' as const, contentBase64: 'bG9jYWw=' };
+        const binary = { path: 'image.bin', contentKind: 'binary' as const, contentBase64: 'AAE=' };
+        const files = compareSkillUpdateFilesV1([original, edited, binary], [{ ...binary, contentBase64: 'AAI=' }],
+            [original, { ...edited, contentBase64: original.contentBase64 }, binary]);
+        const review = BotTemplateUpdateDiffResultV1Schema.parse({ ...reviewFixture(), skills: [{
+            key: 'herbs', title: 'Herbs', status: 'existing', canTake: true, skillId: 'herbs-copy', revision: 'r1', files,
+        }] });
+        let submitted: BotTemplateUpdateApplyInputV1 | undefined;
+        const screen = await renderScreen(<BotTemplateUpdateForm review={review} ready update={{ mutation: { kind: 'idle' },
+            errorCode: null, reload: async () => {}, skip: async () => {}, stop: async () => {},
+            apply: async input => { submitted = input; } }} />);
+        const selected = (path: string, side: 'mine' | 'theirs') =>
+            screen.findByTestId(`bot-template-update:file:herbs:${path}:${side}`)?.props.accessibilityState?.checked;
+        const removal = () => screen.findAllByType(DiffViewer).find(node => node.props.filePath === 'notes.txt')?.props.prose.kept;
+        expect(selected('notes.txt', 'theirs')).toBe(true);
+        expect(removal()).toBe('new');
+        expect(selected('local.txt', 'mine')).toBe(true);
+        expect(selected('image.bin', 'theirs')).toBe(true);
+        await screen.pressByTestIdAsync('bot-template-update:apply');
+        expect(submitted?.skills?.herbs.choices).toBeUndefined();
+
+        await screen.pressByTestIdAsync('bot-template-update:file:herbs:notes.txt:mine');
+        await screen.pressByTestIdAsync('bot-template-update:file:herbs:image.bin:mine');
+        expect(removal()).toBe('old');
+        expect(selected('image.bin', 'mine')).toBe(true);
+        await screen.pressByTestIdAsync('bot-template-update:apply');
+        expect(submitted?.skills?.herbs.choices).toEqual({ 'notes.txt': 'mine', 'image.bin': 'mine' });
+        await screen.unmount();
+    });
+
     it.each([false, true])('uses the owner’s Add availability for a deleted skill (canTake=%s)', async canTake => {
         const review = BotTemplateUpdateDiffResultV1Schema.parse({ ...reviewFixture(), skills: [{ key: 'herbs', title: 'Herbs',
-            status: 'deleted', canTake, files: [] }] });
+            status: 'deleted', canTake, files: compareSkillUpdateFilesV1([], canTake
+                ? [{ path: 'image.bin', contentKind: 'binary', contentBase64: 'AAI=' }]
+                : [], [{ path: 'image.bin', contentKind: 'binary', contentBase64: 'AAE=' }]) }] });
         let submitted: BotTemplateUpdateApplyInputV1 | undefined;
         const screen = await renderScreen(<BotTemplateUpdateForm review={review} ready update={{ mutation: { kind: 'idle' },
             errorCode: null, reload: async () => {}, skip: async () => {}, stop: async () => {},
             apply: async input => { submitted = input; } }} />);
         expect(screen.findByTestId('bot-template-update:skill:herbs:take')?.props.disabled).toBe(!canTake);
+        expect(screen.findByTestId('bot-template-update:file:herbs:image.bin:mine')).toBeNull();
+        expect(screen.findByTestId('bot-template-update:file:herbs:image.bin:theirs')).toBeNull();
         await screen.pressByTestIdAsync('bot-template-update:apply');
         expect(submitted?.skills?.herbs.choice).toBe('skip');
         if (canTake) {
