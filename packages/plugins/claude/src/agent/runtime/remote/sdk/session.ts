@@ -352,6 +352,7 @@ function readRefreshedAccessToken(value: unknown): string | null {
 type ClaudeSdkFileCheckpoint = Readonly<{ inputId: string; userMessageId: string }>;
 
 function createDeferred(publishTurnTerminal = true): Readonly<{
+    ownsHostTurn: boolean;
     promise: Promise<void>;
     resolve(): void;
     reject(error: Error): void;
@@ -373,6 +374,7 @@ function createDeferred(publishTurnTerminal = true): Readonly<{
         rejectPromise = reject;
     });
     return {
+        ownsHostTurn: publishTurnTerminal,
         promise,
         resolve() {
             resolvePromise?.();
@@ -2776,7 +2778,10 @@ export function createClaudeAgentSdkTurnOperations(
                         sessionId: providerSessionId ?? readString(params.happierSessionId) ?? 'claude-agent-sdk',
                         turnId: readForegroundTurnId(),
                     });
-                    publishRuntimeEvent(runtimeEvent);
+                    // A native control has no host turn to reconcile a draft with the committed text.
+                    if (runtimeEvent?.kind !== 'message-delta' || completion.ownsHostTurn) {
+                        publishRuntimeEvent(runtimeEvent);
+                    }
                 }
                 if (extractToolUseBlocksFromSdkMessage(message)
                     .some(block => normalizeClaudeToolNameToCanonicalToolNameV2(block.name) === 'AgentTeamCreate')) queriesWithTeam.add(turnQuery);

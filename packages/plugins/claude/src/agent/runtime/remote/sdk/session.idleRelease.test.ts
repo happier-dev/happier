@@ -55,6 +55,29 @@ describe('releasing an idle Claude process', () => {
         expect(claude.exec.spawnClient).toHaveBeenCalledTimes(1);
     });
 
+    it('publishes a native Goal answer once', async () => {
+        const claude = openClaude();
+        const text = 'Goal set. Keep the tests passing.';
+        const answers: unknown[] = [];
+        const unsubscribe = claude.operations.subscribeProviderEvents(event => {
+            if (event.kind === 'message-delta' || event.kind === 'transcript-agent-message-committed') {
+                answers.push(event);
+            }
+        });
+        try {
+            await claude.turn([
+                { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } },
+                { type: 'assistant', uuid: 'goal-reply', message: { role: 'assistant', content: [{ type: 'text', text }] } },
+            ], '/goal Keep the tests passing.', false);
+            expect(answers).toEqual([expect.objectContaining({
+                kind: 'transcript-agent-message-committed',
+                body: expect.objectContaining({ message: text }),
+            })]);
+        } finally {
+            unsubscribe();
+        }
+    });
+
     it.each([
         ['nobody chose it', undefined],
         ['it is switched off', async () => null],
