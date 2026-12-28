@@ -9,11 +9,10 @@ import { presentConnectSheet } from '@/components/settings/connectedServices/set
 import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { SavedSecretReferenceChoice } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
-import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { PluginInlineActionControl } from './MountedPluginActionControls';
 import {
@@ -24,9 +23,9 @@ import {
 
 const SAVED_SECRET_ADD_INLINE: ViewStyle = { alignSelf: 'flex-start' };
 
-/** A plugin's saved-secret choice reads the signed-in Account's catalog, as Happier's own picker does. */
-function PluginUiPrivateSavedSecretChoice(input: SavedSecretChoiceListProps): React.ReactElement {
-    const scope = useAccountSettingsScope();
+/** The picker and Connect sheet share the mounted surface's Account scope. */
+function PluginUiPrivateSavedSecretChoice(input: SavedSecretChoiceListProps & Readonly<{ scope: ServerAccountScope | null }>): React.ReactElement {
+    const { scope } = input;
     if (input.onConnect) {
         const onConnect = input.onConnect;
         // Adding a key is a step inside a form, not the form's lead action: one ordinary inline secondary button.
@@ -59,7 +58,7 @@ export function createMountedPluginUiPresentationHost(
         ...host,
         shareSheet: SHARE_SHEET_HOST,
         renderSavedSecretChoiceList(input: SavedSecretChoiceListProps) {
-            return <PluginUiPrivateSavedSecretChoice {...input} />;
+            return <PluginUiPrivateSavedSecretChoice {...input} scope={automations?.accountLifetime?.scope ?? null} />;
         },
         useWaitingMachine(machine: PluginUiMachineTarget) {
             const page = automations?.context?.externalActionTarget;
