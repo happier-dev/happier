@@ -150,6 +150,7 @@ import { prepareUnattendedOwnSessionStart } from '@/daemon/sessions/ownSessionWa
 import { resolveSessionUserMessageRequestedAction } from './resolveSessionUserMessageRequestedAction';
 import { buildImmutableSessionInputEqualityEnvelopeV1 } from './sessionInputEqualityEnvelope';
 import { decodeTranscriptBody } from './transcript/transcriptBodyDecoder';
+import { openSessionInputWaitDeadline } from './sessionInputWaitDeadline';
 import { configuration } from '@/configuration';
 import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -1438,44 +1439,49 @@ function openHomeReplyWaitEventSource(params: Readonly<{
       if (revision !== observedRevision) return true;
       if (settled || closed.signal.aborted || wait.signal?.aborted) return false;
       if (wait.deadlineMs !== null && Date.now() >= wait.deadlineMs) return false;
-      const deadline = wait.deadlineMs === null ? undefined : AbortSignal.timeout(Math.max(1, wait.deadlineMs - Date.now()));
-      const signal = AbortSignal.any([closed.signal, ...(wait.signal ? [wait.signal] : []), ...(deadline ? [deadline] : [])]);
-      const { waitForSessionMessageReplySettled } = await import('./sessionMessageReply');
-      while (!signal.aborted) {
-        let held: Awaited<ReturnType<typeof waitForSessionMessageReplySettled>>;
-        try {
-          held = await retryHomeOperation({ signal, pollIntervalMs: REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS }, async () => {
-            const answer = await waitForSessionMessageReplySettled({ credentials: params.credentials, sessionId: params.sessionId,
-              localId: params.localId, signal, observePublisherLoss: params.observePublisherLoss,
-              ...(publishAttention ? { knownPendingRequests } : {}),
-              ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
-            if (params.outlivesHomeRestart && answer !== 'unsupported' && answer.settled === 'server_shutdown') {
-              throw Object.assign(createHomeReplyWaitEndedError(answer.settled), { retryable: true });
-            }
-            return answer;
-          });
-        } catch (error) {
+      const callerSignal = wait.signal ? AbortSignal.any([closed.signal, wait.signal]) : closed.signal;
+      const deadline = wait.deadlineMs === null ? undefined : openSessionInputWaitDeadline(wait.deadlineMs, callerSignal);
+      const signal = deadline?.signal ?? callerSignal;
+      try {
+        const { waitForSessionMessageReplySettled } = await import('./sessionMessageReply');
+        while (!signal.aborted) {
+          let held: Awaited<ReturnType<typeof waitForSessionMessageReplySettled>>;
+          try {
+            held = await retryHomeOperation({ signal, pollIntervalMs: REMOTE_HOME_ENROLLMENT_POLL_INTERVAL_MS }, async () => {
+              const answer = await waitForSessionMessageReplySettled({ credentials: params.credentials, sessionId: params.sessionId,
+                localId: params.localId, signal, observePublisherLoss: params.observePublisherLoss,
+                ...(publishAttention ? { knownPendingRequests } : {}),
+                ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}) });
+              if (params.outlivesHomeRestart && answer !== 'unsupported' && answer.settled === 'server_shutdown') {
+                throw Object.assign(createHomeReplyWaitEndedError(answer.settled), { retryable: true });
+              }
+              return answer;
+            });
+          } catch (error) {
+            if (signal.aborted) return false;
+            throw error;
+          }
           if (signal.aborted) return false;
-          throw error;
+          if (held === 'unsupported') throw createHomeReplyWaitEndedError('reply_wait_unsupported');
+          if (held.settled === 'pending_requests_changed') {
+            knownPendingRequests = held.pendingRequests;
+            await publishAttention?.(knownPendingRequests);
+            continue;
+          }
+          // Pending blocked the queued input: the readers re-read its delivery and decide.
+          if (held.settled !== 'delivery_blocked') {
+            if (held.settled !== 'reply') throw createHomeReplyWaitEndedError(held.settled);
+            settled = true;
+            params.onReply?.(held.reply);
+            if (held.reply.status === 'unavailable') params.onSessionDeleted();
+          }
+          revision += 1;
+          return true;
         }
-        if (signal.aborted) return false;
-        if (held === 'unsupported') throw createHomeReplyWaitEndedError('reply_wait_unsupported');
-        if (held.settled === 'pending_requests_changed') {
-          knownPendingRequests = held.pendingRequests;
-          await publishAttention?.(knownPendingRequests);
-          continue;
-        }
-        // Pending blocked the queued input: the readers re-read its delivery and decide.
-        if (held.settled !== 'delivery_blocked') {
-          if (held.settled !== 'reply') throw createHomeReplyWaitEndedError(held.settled);
-          settled = true;
-          params.onReply?.(held.reply);
-          if (held.reply.status === 'unavailable') params.onSessionDeleted();
-        }
-        revision += 1;
-        return true;
+        return false;
+      } finally {
+        deadline?.dispose();
       }
-      return false;
     },
     close: async () => { closed.abort(); },
   };

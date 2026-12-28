@@ -690,6 +690,65 @@ it.each(['signed-start', 'api-token'] as const)('uses the held failure while the
   expect(lateCustodyReads).toEqual([]);
 });
 
+it.each(['reply', 'expiry', 'cancel'] as const)('settles a 30-day Workflow Home wait by %s', async settlement => {
+  vi.useFakeTimers();
+  const nativeTimeoutLimit = 2 ** 31 - 1;
+  // Model the Node timer boundary on the same clock as the Workflow deadline.
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(delay => {
+    const timeout = new AbortController();
+    setTimeout(() => timeout.abort(), delay > nativeTimeoutLimit ? 1 : delay);
+    return timeout.signal;
+  });
+
+  const sessionId = 'c' + 'f'.repeat(24);
+  const localId = 'long-workflow-reply';
+  const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true });
+  const progress = { v: 1, mode: 'wait', disposition: 'observing' };
+  const outcome = { kind: 'pass' };
+  const deadlineMs = Date.now() + 30 * 24 * 60 * 60 * 1_000;
+  const caller = new AbortController();
+  const held = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.includes('/pending')) return { status: 200, data: { pending: [{ localId, status: 'queued' }] } };
+    if (pathname.endsWith(`/by-local-id/${localId}`)) throw Object.assign(new Error('Message not found'), {
+      isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
+    });
+    if (pathname.endsWith('/reply')) {
+      if (searchParams.get('wait') !== 'settled') return { status: 200, data: { v: 1, status: 'available', progress } };
+      held.resolve();
+      await Promise.race([reply.promise, new Promise<never>((_, reject) => {
+        config?.signal?.addEventListener?.('abort', () => reject(new Error('Held request cancelled')), { once: true });
+      })]);
+      return { status: 200, data: { v: 1, settled: 'reply', reply: {
+        v: 1, status: 'available', progress: { ...progress, outcome },
+      } } };
+    }
+    throw new Error(`Unexpected Workflow reply read: ${url}`);
+  });
+  const waiting = observeWorkflowSessionInputResult({
+    credentials: { token: 'workflow-test-token', encryption: null }, sessionId, localId,
+    deadlineMs, observeThroughHomeReplyWait: true, signal: caller.signal,
+    resolvedSessionTarget: { ok: true, mode: 'plain', ctx: null, sessionId, accountEncryptionCurrentness: null, rawSession: session },
+  });
+  let settled = false;
+  void waiting.then(() => { settled = true; });
+  await held.promise;
+  await vi.advanceTimersByTimeAsync(nativeTimeoutLimit + 10);
+  expect(settled).toBe(false);
+  if (settlement === 'reply') {
+    reply.resolve();
+    await expect(waiting).resolves.toMatchObject({ ok: true, localId, result: { kind: 'fulfilled', outcome } });
+  } else if (settlement === 'expiry') {
+    await vi.advanceTimersByTimeAsync(deadlineMs - Date.now());
+    await expect(waiting).resolves.toMatchObject({ ok: true, localId, result: { kind: 'pending' } });
+  } else {
+    caller.abort();
+    await expect(waiting).resolves.toMatchObject({ ok: false, code: 'cancelled' });
+  }
+});
+
 it('keeps a signed wait for a person through a lost connection and a restarted Home', async () => {
   const sessionId = 'c' + 'b'.repeat(24);
   const localId = 'signed-long-wait';
