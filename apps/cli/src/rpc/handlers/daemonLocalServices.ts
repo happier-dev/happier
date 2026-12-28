@@ -158,9 +158,6 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
     rpc: RpcHandlerRegistrar,
     options: DaemonLocalServicesMachineRpcRoutes = {},
 ): void {
-    const assertRequesterRead = (context?: RpcHandlerContext) => assertLocalServiceReadCustody({
-        accountId: options.accountId, machineId: options.machineId ?? '', context,
-    }, options.readScope ?? 'machine_inventory');
     const guestSessionRpc: RpcHandlerRegistrar = { registerHandler: (method, handler) => rpc.registerHandler(method,
         (raw, context) => withGuestSession(options, raw, context, handler)) };
     const readLauncher = (ingress?: RpcHandlerContext, requesterOnly?: true,
@@ -185,14 +182,12 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
             RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_SNAPSHOT,
             async (raw: unknown, context): Promise<DaemonLocalServiceInventorySnapshotResponseV1 | LocalServiceInventoryCountResponseV1> => {
                 const request = DaemonLocalServiceInventorySnapshotRequestV1Schema.parse(raw);
-                await assertRequesterRead(context);
                 const routes = requireInventoryRoutes(options);
                 if (options.machineId && request.machineId !== options.machineId) throw new Error('Local service inventory Machine target does not match');
                 if (request.projection === 'count') return LocalServiceInventoryCountResponseV1Schema.parse({
-                    summary: routes.getSummary?.() ?? { v: 1, state: 'unknown' },
+                    summary: await routes.getSummary?.(context) ?? { v: 1, state: 'unknown' },
                 });
-                const snapshot = await routes.getSnapshot();
-                await assertRequesterRead(context);
+                const snapshot = await routes.getSnapshot(context);
                 return DaemonLocalServiceInventorySnapshotResponseV1Schema.parse({
                     protocolVersion: 1,
                     snapshot: projectLocalServiceInventorySnapshotV1(snapshot),
@@ -204,10 +199,7 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
             RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_REFRESH,
             async (raw: unknown, context): Promise<DaemonLocalServiceInventoryRefreshResponseV1> => {
                 DaemonLocalServiceInventoryRefreshRequestV1Schema.parse(raw);
-                await assertRequesterRead(context);
-                const routes = requireInventoryRoutes(options);
-                const snapshot = await routes.refreshSnapshot();
-                await assertRequesterRead(context);
+                const snapshot = await requireInventoryRoutes(options).refreshSnapshot(context);
                 return DaemonLocalServiceInventoryRefreshResponseV1Schema.parse({
                     protocolVersion: 1,
                     snapshot: projectLocalServiceInventorySnapshotV1(snapshot),
@@ -258,7 +250,6 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
                         });
                         return DaemonLocalServiceInventoryLauncherWatchResponseV1Schema.parse({ protocolVersion: 1, ...result });
                     }
-                    await assertRequesterRead(context);
                     const watchSnapshot = requireInventoryRoutes(options).watchSnapshot;
                     if (!watchSnapshot) {
                         throw new Error('Local service inventory watch runtime is unavailable');
@@ -268,8 +259,7 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
                         ...(request.launcherScopes ? { launcherScopes: request.launcherScopes } : {}),
                         ...(request.sinceGeneratedAt === undefined ? {} : { sinceGeneratedAt: request.sinceGeneratedAt }),
                         ...(context ? { signal: context.signal } : {}),
-                    });
-                    await assertRequesterRead(context);
+                    }, context);
                     // A caller that holds the base snapshot receives only the entries that changed.
                     return DaemonLocalServiceInventoryWatchResponseV1Schema.parse(
                         !result.changed ? { protocolVersion: 1, changed: false }

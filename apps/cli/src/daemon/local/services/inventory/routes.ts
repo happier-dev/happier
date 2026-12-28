@@ -2,10 +2,12 @@ import { projectLocalServiceMachineSummaryV1, type LocalServiceMachineSummaryV1,
 import { LocalServiceLauncherSnapshotV1Schema, type LocalServiceLauncherScopeV1, type LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createParkWatch, type ParkWatchResult } from '@/daemon/lifecycle/parkWatch';
 import { logger } from '@/ui/logger';
 import { getHostWorktreePortsOwner, type WorktreePortsOwner } from '@/workspaces/execution/worktreePorts';
 
+import { assertLocalServiceReadCustody } from '../credentialAdmission';
 import type { LocalServiceInventoryLabelSource } from './labels';
 import type {
     LocalServiceInventoryRegistry,
@@ -17,12 +19,13 @@ export type LocalServiceInventoryWatchResult = ParkWatchResult<NormalizedLocalSe
     base?: NormalizedLocalServiceInventorySnapshot;
 }>;
 
+/** The Machine list is its owner's: a read that arrived over a transport passes its `ingress` and is judged here. */
 export type LocalServiceInventoryRoutes = Readonly<{
-    getSummary?(): LocalServiceMachineSummaryV1;
+    getSummary?(ingress?: RpcHandlerContext): Promise<LocalServiceMachineSummaryV1>;
     /** Latest observation, including silent timestamp updates, without awaiting a new scan. */
     readCurrentSnapshot(): NormalizedLocalServiceInventorySnapshot;
-    getSnapshot(): Promise<NormalizedLocalServiceInventorySnapshot>;
-    refreshSnapshot(): Promise<NormalizedLocalServiceInventorySnapshot>;
+    getSnapshot(ingress?: RpcHandlerContext): Promise<NormalizedLocalServiceInventorySnapshot>;
+    refreshSnapshot(ingress?: RpcHandlerContext): Promise<NormalizedLocalServiceInventorySnapshot>;
     /**
      * Park until the inventory changes (the push half of local-service freshness).
      *
@@ -38,7 +41,7 @@ export type LocalServiceInventoryRoutes = Readonly<{
         observationOnly?: boolean;
         launcherScopes?: readonly LocalServiceLauncherScopeV1[];
         signal?: AbortSignal;
-    }>): Promise<LocalServiceInventoryWatchResult>;
+    }>, ingress?: RpcHandlerContext): Promise<LocalServiceInventoryWatchResult>;
     watchSessionProgramSummary(input: Readonly<{
         sessionId: string;
         held?: LocalServiceSessionProgramSummaryV1;
@@ -64,6 +67,9 @@ export type LocalServiceInventoryRoutes = Readonly<{
 
 export function createLocalServiceInventoryRoutes(input: Readonly<{
     registry: LocalServiceInventoryRegistry;
+    /** Whose Machine this is; without it no read that arrived over a transport is answered. */
+    accountId?: string;
+    machineId?: string;
     worktreePorts?: Pick<WorktreePortsOwner, 'subscribe'>;
     getSummary?: () => LocalServiceMachineSummaryV1;
     refreshSnapshot?: () => Promise<NormalizedLocalServiceInventorySnapshot>;
@@ -79,18 +85,26 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
 }>): LocalServiceInventoryRoutes & Readonly<{ hasLifecycleDemand(): boolean }> {
     const watches = createParkWatch({ onWatcherCountChanged: input.onWatcherCountChanged });
     let subscribedLaunchers = 0;
+    const readFor = async <T>(ingress: RpcHandlerContext | undefined, read: () => T | Promise<T>): Promise<T> => {
+        if (!ingress) return await read();
+        const scope = { accountId: input.accountId, machineId: input.machineId ?? '', context: ingress };
+        await assertLocalServiceReadCustody(scope, 'machine_inventory');
+        const value = await read();
+        // A caller that left while the read was running gets no answer.
+        await assertLocalServiceReadCustody(scope, 'machine_inventory');
+        return value;
+    };
 
     return {
-        getSummary: input.getSummary ?? (() => projectLocalServiceMachineSummaryV1(input.registry.getSnapshot())),
+        getSummary: ingress => readFor(ingress, input.getSummary ?? (() => projectLocalServiceMachineSummaryV1(input.registry.getSnapshot()))),
         readCurrentSnapshot: input.registry.getSnapshot,
-        async getSnapshot() {
+        getSnapshot: ingress => readFor(ingress, async () => {
             await input.ensureFreshSnapshot?.();
             return input.registry.getSnapshot();
-        },
-        async refreshSnapshot() {
-            return input.refreshSnapshot ? await input.refreshSnapshot() : input.registry.getSnapshot();
-        },
-        async watchSnapshot(request = {}) {
+        }),
+        refreshSnapshot: ingress => readFor(ingress, async () =>
+            input.refreshSnapshot ? await input.refreshSnapshot() : input.registry.getSnapshot()),
+        watchSnapshot: (request = {}, ingress) => readFor(ingress, async () => {
             if (request.signal?.aborted) return { changed: false };
             const release = request.launcherScopes?.length
                 ? await input.observeLauncherScopes?.(request.launcherScopes, request.signal) : undefined;
@@ -117,7 +131,7 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                 });
                 return result.changed && base ? { ...result, base } : result;
             } finally { release?.(); }
-        },
+        }),
         watchSessionProgramSummary(request) {
             let previousPrograms: ReturnType<typeof input.registry.getSnapshot>['backgroundPrograms'];
             let previousFailures: ReturnType<typeof input.registry.getSnapshot>['recordedProgramFailures'];

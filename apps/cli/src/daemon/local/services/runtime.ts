@@ -646,6 +646,8 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
 
     const inventoryRoutes = createLocalServiceInventoryRoutes({
         registry: inventoryRegistry,
+        accountId: params.accountId,
+        get machineId() { return params.machineId; },
         getSummary: () => summary,
         refreshSnapshot: refreshInventoryNow,
         ensureFreshSnapshot: ensureFreshInventory,

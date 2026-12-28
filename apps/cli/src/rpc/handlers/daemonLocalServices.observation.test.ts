@@ -18,7 +18,7 @@ it('retains admitted observation through registered inventory replies and releas
     const machineId = 'machine_1';
     const registry = createLocalServiceInventoryRegistry();
     registry.replaceSnapshot({ v: 1, machineId, generatedAt: 1_000, refreshState: 'idle', entries: [], diagnostics: [] });
-    const routes = createLocalServiceInventoryRoutes({ registry });
+    const routes = createLocalServiceInventoryRoutes({ registry, accountId: 'custodian', machineId });
     const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger() {},
         authorizeRequest: request => authorizeMachineRpcRequest(request, {
             machineId, resolveCustodianAccountId: async () => 'custodian', resolveInstallationId: () => 'installation_1',

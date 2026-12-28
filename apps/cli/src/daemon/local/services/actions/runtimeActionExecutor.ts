@@ -255,17 +255,17 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
         if (args.actionId === 'localServices.inventory.list') {
             const routes = input.routes.inventoryRoutes;
             if (routes && parsed.input && typeof parsed.input === 'object' && 'projection' in parsed.input && parsed.input.projection === 'count') {
-                return LocalServiceInventoryCountResponseV1Schema.parse({ summary: routes.getSummary?.() ?? { v: 1, state: 'unknown' } });
+                return LocalServiceInventoryCountResponseV1Schema.parse({ summary: await routes.getSummary?.(input.ingress) ?? { v: 1, state: 'unknown' } });
             }
             return routes
-                ? projectLocalServiceInventorySnapshotV1(await routes.getSnapshot())
+                ? projectLocalServiceInventorySnapshotV1(await routes.getSnapshot(input.ingress))
                 : disabledResult('local_services_inventory_routes_unavailable');
         }
 
         if (args.actionId === 'localServices.inventory.refresh') {
             const routes = input.routes.inventoryRoutes;
             return routes
-                ? projectLocalServiceInventorySnapshotV1(await routes.refreshSnapshot())
+                ? projectLocalServiceInventorySnapshotV1(await routes.refreshSnapshot(input.ingress))
                 : disabledResult('local_services_inventory_routes_unavailable');
         }
 

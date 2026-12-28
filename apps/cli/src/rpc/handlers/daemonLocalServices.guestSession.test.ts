@@ -110,7 +110,7 @@ describe("Services ingress admission of a guest's own Session", () => {
       serverId: 'home-a',
       accountId: 'custodian',
       sessionAccounts,
-      localServicesInventory: createLocalServiceInventoryRoutes({ registry: inventoryRegistry }),
+      localServicesInventory: createLocalServiceInventoryRoutes({ registry: inventoryRegistry, accountId: 'custodian', machineId: 'machine_1' }),
       localServicesLauncher: createLocalServiceLauncherRoutes({
         feed,
         resolveStartTarget: async () =>
