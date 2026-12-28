@@ -375,7 +375,7 @@ describe('ExportSheet', () => {
       body: createPlainSessionByIdResponseFixture(createSessionFixture({ id, encryptionMode: 'plain', currentStorageState: 'hosted' })),
     });
     for (const id of ['leaving-a', 'leaving-b']) {
-      homes.answer(serverId, `GET ${buildSessionMessagesPath({ sessionId: id, scope: 'all' })}`, {
+      homes.answer(serverId, `GET ${buildSessionMessagesPath({ sessionId: id, scope: 'all', includeToolOutput: true })}`, {
         body: { messages: [], nextBeforeSeq: null, hasMore: false },
       });
     }
@@ -398,13 +398,17 @@ describe('ExportSheet', () => {
     expect(screen.findAllByTestId('export-sheet-error'), screen.getTextContent()).toHaveLength(0);
     expect(screen.getTextContent()).toMatch(/happier-export-\d{4}-\d{2}-\d{2}-2-sessions\.zip/);
     expect(screen.findByTestId('export-sheet-failed')).not.toBeNull();
+    expect(saved).toEqual([['leaving-a.md', 'README.txt']]);
 
     answerSession('leaving-b');
     await screen.pressByTestIdAsync('export-sheet-retry-failed');
     await vi.waitFor(() => expect(saved).toHaveLength(2));
-    await vi.waitFor(() => expect(screen.findByTestId('export-sheet-done')).not.toBeNull());
+    expect(saved[1]).toEqual(['leaving-b.md', 'README.txt']);
+    await vi.waitFor(() => {
+      expect(screen.getTextContent()).toMatch(/happier-export-\d{4}-\d{2}-\d{2}-1-sessions\.zip/);
+    });
+    expect(screen.findByTestId('export-sheet-done')).not.toBeNull();
     expect(screen.findByTestId('export-sheet-failed')).toBeNull();
-    expect(saved).toEqual([['leaving-a.md', 'README.txt'], ['leaving-b.md', 'README.txt']]);
   });
 
   it('says why the Home refused in plain words and offers Retry, never the address it asked', async () => {
