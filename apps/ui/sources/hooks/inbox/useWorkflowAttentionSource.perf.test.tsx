@@ -50,7 +50,7 @@ describe('useWorkflowAttentionSource perf contract (W2-15)', () => {
     it('bails out in O(1) on unrelated global Zustand mutations without rescanning approval groups', async () => {
         const objectValuesSpy = vi.spyOn(Object, 'values');
         const hook = await renderHook(() => useWorkflowAttentionSource(), {
-            wrapper: ({ children }: { children: React.ReactNode }) => (
+            wrapper: ({ children }: { children?: React.ReactNode }) => (
                 <WorkflowAttentionSourceProvider>{children}</WorkflowAttentionSourceProvider>
             ),
         });

@@ -53,7 +53,7 @@ const capability = {
     homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
 };
 
-function directoryActions(actions: AuthEntryActionV1[]): AccountServiceAuthenticationFlowProps['service']['authenticationActions'] {
+function directoryActions(actions: Extract<AuthEntryActionV1, { kind: 'authenticate' }>[]): AccountServiceAuthenticationFlowProps['service']['authenticationActions'] {
     const projected = projectAuthEntryMethodCapabilities({ v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null, actions });
     return projected.authenticationActions.map(({ method, action, execution }) => {
         if (execution.kind === 'mtls' || execution.kind === 'email_password') throw new Error('Unexpected authentication method in the Directory fixture');

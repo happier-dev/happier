@@ -747,7 +747,7 @@ describe('teamsSnapshots', () => {
         const listener = vi.fn();
         const unsubscribe = subscribeTeamsSnapshots(listener, { scopes: [scopeA], slices: ['directory'] });
         applyTeamGroupsPage({ scope: scopeA, address: groupAddressA, queryKey: groupsQueryKey('team_1', 'active'),
-            items: [groupRow('g1')], nextCursor: null });
+            items: [groupRow('g1')], nextCursor: null, observedAt: 60 });
         applyTeamsDirectoryPage({ scope: scopeAOther, queryKey, items: [team('t1')], nextCursor: null, observedAt: 60 });
         expect(listener).not.toHaveBeenCalled();
         applyTeamsDirectoryPage({ scope: scopeA, queryKey, items: [team('t1')], nextCursor: null, observedAt: 60 });

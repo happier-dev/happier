@@ -81,17 +81,17 @@ describe('mounted app-shell Next navigation', () => {
             const answered = { serverId, sessionId: 'answered' };
             await act(async () => { markSessionPendingAnswer(answered, 'write'); });
             await act(async () => { await vi.dynamicImportSettled(); });
-            expect(modals.some(modal => modal.visible)).toBe(false);
+            expect(modals.some(modal => 'visible' in modal && modal.visible === true)).toBe(false);
             // Deciding something else leads back to the list; the failure keeps its row until the person opens it.
             let moved!: ReturnType<typeof invokeNextPendingRequest>;
             await act(async () => { moved = invokeNextPendingRequest({ excluding: answered, afterAnswer: true }); });
             await act(async () => { await moved; });
             await act(async () => { await vi.dynamicImportSettled(); });
-            expect(modals.some(modal => modal.visible)).toBe(false);
+            expect(modals.some(modal => 'visible' in modal && modal.visible === true)).toBe(false);
             expect(actionOperationStore.getSnapshot().seenAtByOperationKey.has(JSON.stringify([serverId, 'failed-create']))).toBe(false);
             expect(navigation.routes.at(-1)).toBe('/inbox');
             await act(async () => { void invokeNextPendingRequest({ excluding: answered }); });
-            await waitForHomeGovernance(() => expect(modals.some(modal => modal.visible)).toBe(true));
+            await waitForHomeGovernance(() => expect(modals.some(modal => 'visible' in modal && modal.visible === true)).toBe(true));
             await act(async () => { await vi.dynamicImportSettled(); });
             expect(modals).toMatchObject([{ type: 'custom', props: { serverId, operationId: 'failed-create' } }]);
             expect(actionOperationStore.getSnapshot().seenAtByOperationKey.has(JSON.stringify([serverId, 'failed-create']))).toBe(true);
@@ -99,7 +99,7 @@ describe('mounted app-shell Next navigation', () => {
             await act(async () => { next = invokeNextPendingRequest(); });
             await act(async () => { expect(await next).toEqual({ status: 'none' }); });
             expect(navigation.routes.at(-1)).toBe('/inbox');
-            expect(modals.some(modal => modal.visible)).toBe(true);
+            expect(modals.some(modal => 'visible' in modal && modal.visible === true)).toBe(true);
         } finally {
             actionOperationStore.reset();
             actionOperationPresentationCoordinator.reset();

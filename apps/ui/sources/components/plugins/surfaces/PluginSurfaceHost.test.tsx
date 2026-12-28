@@ -2390,11 +2390,11 @@ function createHostedWebFixturePackage(input: Readonly<{
 const bundledChannelsManifest = PluginPortableReleaseManifestV1Schema.parse(
     (await import('../../../../../../packages/plugins/channels/src/manifest')).PLUGIN_MANIFEST);
 const bundledChannelsFile = { relativePath: 'react-native/channels-app-native/entry.cjs.bundle', bytes: new TextEncoder().encode('module.exports = {};') };
-const bundledChannelsGraph = { artifactId: 'channels-app-native', tier: 'reactNative' as const, entry: bundledChannelsFile.relativePath,
+const bundledChannelsGraph = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'channels-app-native', tier: 'reactNative', entry: bundledChannelsFile.relativePath,
     files: [{ relativePath: bundledChannelsFile.relativePath, digest: computePluginUiArtifactSha256DigestV1(bundledChannelsFile.bytes),
         byteSize: bundledChannelsFile.bytes.byteLength }],
-    digest: computePluginUiArtifactFileSetSha256DigestV1([bundledChannelsFile]), builtWith: { bundler: 'esbuild' as const, version: '0.27.2' },
-    executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' };
+    digest: computePluginUiArtifactFileSetSha256DigestV1([bundledChannelsFile]), builtWith: { bundler: 'esbuild', version: '0.27.2' },
+    executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
 const bundledHostedWebFixture = createHostedWebFixturePackage({ pluginId: 'happier.hosted-fixture',
     bundleMarker: 'verified-release-less-bundled-hosted-fixture' });
 afterAll(installBundledPluginUiDeclarationsForTests([{ pluginId: bundledHostedWebFixture.pluginId,

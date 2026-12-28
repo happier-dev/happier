@@ -156,7 +156,7 @@ it.each([
     const home = await adoptHomeProfile({
         source: 'manual', descriptorAuthority: 'current_connection_observation',
         descriptor: { v: 1, homeServerIdentityId: 'srv_selected_transport', canonicalServerUrl: serverUrl, revision: 1,
-            endpoints: [endpoint] },
+            endpoints: [endpoint.kind === 'iroh' ? { ...endpoint, relayUrls: [...endpoint.relayUrls] } : endpoint] },
     });
     const requests: Array<readonly [string, string | null]> = [];
     boundary.fetch.mockImplementation(async (input, init) => {

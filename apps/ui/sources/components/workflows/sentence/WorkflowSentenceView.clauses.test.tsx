@@ -70,7 +70,7 @@ const draft: WorkflowEditorDraft = {
 };
 
 function Sentence(
-  props: Readonly<{ onSelectBlock: (blockId: string) => void; draft?: WorkflowEditorDraft }>,
+  props: Readonly<{ onSelectBlock: (blockId: string | null) => void; draft?: WorkflowEditorDraft }>,
 ) {
   const draftStore = useControlledWorkflowEditorDraftStore(props.draft ?? draft);
   return (

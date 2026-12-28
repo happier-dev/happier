@@ -610,9 +610,9 @@ describe('workspace conflict comparison', () => {
         try {
             expect(current.readCurrentUiContext()!.commands.map(command => command.title)).toEqual(['common.close']);
             const row = current.readCurrentUiContext()!.commands[0]!;
-            const resolved = current.resolveCurrentUiCommand(row.id)!;
-            if (resolved.command.kind !== 'hostLocal') throw new Error('expected_local');
-            await act(async () => { await resolved.command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+            const { command, retirementSignal } = current.resolveCurrentUiCommand(row.id)!;
+            if (command.kind !== 'hostLocal') throw new Error('expected_local');
+            await act(async () => { await command.invoke({ signal: retirementSignal, context: { surface: 'agent' } }); });
             expect(onClose).toHaveBeenCalledTimes(1);
             await screen.update(<Observe />);
             expect(current.resolveCurrentUiCommand(row.id)).toBeNull();
@@ -728,9 +728,9 @@ describe('workspace conflict comparison', () => {
                 .toBe('workspaceSync.review.askAgentPrompt');
             expect(machineRpc.mock.calls.filter(([input]) => input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE)).toHaveLength(0);
             const address = current.readCurrentUiContext()!.commands[0]!.id;
-            const resolved = current.resolveCurrentUiCommand(address)!;
-            if (resolved.command.kind !== 'hostLocal') throw new Error('expected_local');
-            await act(async () => { await resolved.command.invoke({ signal: resolved.retirementSignal, context: { surface: 'agent' } }); });
+            const { command, retirementSignal } = current.resolveCurrentUiCommand(address)!;
+            if (command.kind !== 'hostLocal') throw new Error('expected_local');
+            await act(async () => { await command.invoke({ signal: retirementSignal, context: { surface: 'agent' } }); });
             expect(current.readCurrentUiContext()!.commands).toEqual([]);
             expect(current.resolveCurrentUiCommand(address)).toBeNull();
             await pressTestInstanceAsync(screen.find(node => node.props?.title === 'first.txt' && typeof node.props.onPress === 'function'));

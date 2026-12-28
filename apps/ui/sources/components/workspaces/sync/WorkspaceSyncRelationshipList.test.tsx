@@ -347,6 +347,7 @@ describe('WorkspaceSyncRelationshipRow', () => {
         const summary = createSummary(0, 'keep_synced');
         const onOneMachine = {
             ...summary,
+            serverId: 'server-1',
             beta: {
                 ...summary.beta,
                 workspaceRef: { ...summary.beta.workspaceRef!, machineId: summary.alpha.workspaceRef!.machineId },

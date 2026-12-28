@@ -21,7 +21,7 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 
 const ENTITLED_PATH = '/v1/teams/credential-resources/entitled/list';
 const clipboardSet = vi.hoisted(() => vi.fn(async () => true));
-const modalConfirm = vi.hoisted(() => vi.fn<typeof import('@/modal')['Modal']['confirm']>(async () => true));
+const modalConfirm = vi.hoisted(() => vi.fn(async (_title: string) => true));
 const modalAlert = vi.hoisted(() => vi.fn<typeof import('@/modal')['Modal']['alert']>());
 const routerReplace = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());

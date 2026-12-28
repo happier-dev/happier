@@ -253,7 +253,7 @@ describe('PhoneDestinationsMenu', () => {
 
     it('releases the tab placement menu’s Bot clock subscription when the menu closes', async () => {
         vi.stubGlobal('window', { location: { pathname: '/', search: '', hash: '' }, addEventListener: () => {}, removeEventListener: () => {} });
-        onTestFinished(() => vi.unstubAllGlobals());
+        onTestFinished(() => { vi.unstubAllGlobals(); });
         const { sessionListRuntimeClock: clock } = await import('@/hooks/session/sessionListRuntimeClock');
         const subscribe = clock.subscribeWake;
         const activeTokens = new Set<object>();

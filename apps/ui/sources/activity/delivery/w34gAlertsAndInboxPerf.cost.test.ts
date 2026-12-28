@@ -257,7 +257,9 @@ describe('W34-G UI alerts, attention, inbox & channel catalog cost contracts', (
         const scope = { serverId: HOME_A, accountId: 'acc-1' };
         const channels = Array.from({ length: 10 }, (_, i) => ({
             id: `wh-${i}`,
+            v: 1 as const,
             kind: 'webhook' as const,
+            topics: { ready: true, permissionRequest: true, userActionRequest: true },
             enabled: true,
             url: `https://hooks.example.test/${i}`,
             signingSecretRef: null,

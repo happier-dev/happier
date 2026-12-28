@@ -192,7 +192,7 @@ describe('WorkflowBlockOptions & StepIoOutputPane Plan D/D.1 parity (group, code
         }));
         const screen = await renderScreen(<WorkflowBlockOptions draft={draft} block={cleanup} validation={validation}
             subject={{ kind: 'block', blockId: cleanup.id }} presentation="pane" onChange={() => {}} testIDPrefix="opts" />);
-        expect(screen.findByTestId('opts-unrun-reference-warning').props.children)
+        expect(screen.findByTestId('opts-unrun-reference-warning')?.props.children)
             .toBe('workflows.issue.referenced_step_did_not_run');
     });
 

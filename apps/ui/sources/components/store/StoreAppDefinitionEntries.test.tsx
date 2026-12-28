@@ -62,7 +62,11 @@ it.each([
   // Before the read answers, the submenu says it is reading.
   expect(entryOf(findMenu(screen)!, 'compose').submenu!.emptyLabel).toBe(t('common.loading'));
   await act(async () => entryOf(findMenu(screen)!, 'compose').submenu!.onOpen?.());
-  await vi.waitFor(() => expect(entryOf(findMenu(screen)!, 'compose').submenu!.renderContent?.().props.testID).toBe(stateTestID), { timeout: 20000 });
+  await vi.waitFor(() => {
+    const content = entryOf(findMenu(screen)!, 'compose').submenu!.renderContent?.();
+    if (!React.isValidElement<{ testID?: string }>(content)) throw new Error('Expected submenu content');
+    expect(content.props.testID).toBe(stateTestID);
+  }, { timeout: 20000 });
   expect(entryOf(findMenu(screen)!, 'compose').submenu!.emptyLabel).not.toBe(t('capabilities.store.definitionNoProjects'));
   await screen.unmount();
   account.dispose();

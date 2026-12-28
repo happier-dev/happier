@@ -642,7 +642,7 @@ describe('web crypto worker through Encryption', () => {
     it('does not start a Worker for a cancelled batch', async () => {
         const controller = new AbortController();
         controller.abort();
-        await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1({ scope, signal: controller.signal, items: [] }))
+        await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1({ scope, signal: controller.signal, material: {}, items: [] }))
             .resolves.toEqual({ status: 'cancelled', source: 'cancelled', items: [] });
         expect(TestWorker.instances).toHaveLength(0);
     });

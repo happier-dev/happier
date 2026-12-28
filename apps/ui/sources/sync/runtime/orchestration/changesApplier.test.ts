@@ -32,10 +32,9 @@ function buildPlanned(partial: {
     kv?: PlannedChangeActions['kv'];
     sessionDrafts?: PlannedChangeActions['sessionDrafts'];
 }): ExtendedPlannedChangeActions {
+    const planned = planSyncActionsFromChanges(partial.changes ?? []);
     return {
-        changes: partial.changes ?? [],
-        machineResourcesAffect: planSyncActionsFromChanges(partial.changes ?? []).machineResourcesAffect,
-        managedMachineInventoryAffect: planSyncActionsFromChanges(partial.changes ?? []).managedMachineInventoryAffect,
+        ...planned,
         workflowRunIdsToRefresh: partial.workflowRunIdsToRefresh ?? [],
         sessionIdsToCatchUp: partial.sessionIdsToCatchUp ?? [],
         sessionRowRefreshIds: partial.sessionRowRefreshIds ?? [],
@@ -44,6 +43,7 @@ function buildPlanned(partial: {
         sessionOrganization: partial.sessionOrganization ?? { mode: 'none' },
         unsupportedChanges: partial.unsupportedChanges ?? [],
         invalidate: {
+            ...planSyncActionsFromChanges([]).invalidate,
             sessions: false,
             sessionFolderAssignments: false,
             machines: false,

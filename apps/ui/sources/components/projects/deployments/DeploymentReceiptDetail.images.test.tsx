@@ -502,7 +502,7 @@ it.each(['retained', 'serving'] as const)('goes back to a kept image release fro
   } });
   const rollback = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['rollback']>>();
   const deploy = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['deploy']>>();
-  rollback.mockResolvedValue({ ok: false, error: ROLLBACK_RESPONSE_UNAVAILABLE });
+  rollback.mockRejectedValue(Object.assign(new Error(ROLLBACK_RESPONSE_UNAVAILABLE), { code: ROLLBACK_RESPONSE_UNAVAILABLE }));
   const screen = await renderScreen(<AccountNoticeInvestigationBoundary>
     <DeploymentReceiptDetail controller={controller} environmentId={detail.environment.id}
       deploymentId={receipt.deployment.id} environmentName="Staging" demand={{ mounted: true, visible: true, focused: true }}

@@ -51,9 +51,6 @@ vi.mock('@/sync/domains/state/storageStore', async () => {
         return {
             isDataReady: true,
             localSettings: { uiItemDensity: 'cozy' },
-            workflowRunsById: {},
-            workflowRunListWindows: {},
-            workflowRunInvocationsByRunId: {},
             ...createWorkflowRunsDomain(args as never),
             ...createAutomationsDomain(args),
         };
@@ -189,7 +186,7 @@ describe('AutomationsLatestRunsSection scoped storage subscription cost contract
         lifetime = {
             scope: { serverId: 'srv-home-1', accountId: 'acc-home-1' },
             isCurrent: () => true,
-            onRetire: (listener) => {
+            onRetire: (listener: () => void) => {
                 retireListeners.add(listener);
                 return { dispose: () => { retireListeners.delete(listener); } };
             },

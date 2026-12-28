@@ -7,7 +7,7 @@ import {
   flushHookEffects,
 } from '@/dev/testkit';
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import {
   API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -551,11 +551,13 @@ describe('resource proposal card', () => {
     await screen.pressByTestIdAsync('resource-proposal-item-node-modules');
     await waitForHomeGovernance(() => {
       const forecast = screen.findByTestId('machine-storage-volume-root-after');
-      expect(forecast).not.toBeNull();
+      assert(forecast !== null, 'Expected cleanup forecast for the selected volume');
       expect(screen.getTextContent(forecast)).toContain(t('machineStorage.volumes.afterCleanupGain', { amount: '4 GB' }));
       expect(screen.getTextContent(forecast)).toContain(t('machineStorage.volumes.afterCleanupFree', { free: '204 GB' }));
     });
-    expect(screen.getTextContent(screen.findByTestId('machine-storage-volume-root'))).toContain('12 GB');
+    const rootVolume = screen.findByTestId('machine-storage-volume-root');
+    assert(rootVolume !== null, 'Expected the root volume');
+    expect(screen.getTextContent(rootVolume)).toContain('12 GB');
     expect(screen.findByTestId('machine-storage-volume-work')).toBeNull();
   });
 

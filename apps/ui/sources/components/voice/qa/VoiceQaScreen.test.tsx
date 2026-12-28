@@ -156,7 +156,7 @@ async function prepareDaemonAudioQa(allowedPorts: number[] = []) {
       const features = createRootLayoutFeaturesResponse({
         features: {
           execution: { runs: { enabled: true } },
-          voice: { enabled: true, agent: { enabled: true }, daemonInference: { enabled: true } },
+          voice: { enabled: true },
         },
         capabilities: { session: { ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: 4 } } },
       });
@@ -748,7 +748,7 @@ describe('VoiceQaScreen', () => {
                 serverId: getActiveServerSnapshot().serverId,
                 metadata: {
                   ...emptySessionMetadata,
-                    summary: { text: 'Session QA Voice Matrix' },
+                    summary: { text: 'Session QA Voice Matrix', updatedAt: 1 },
                 },
             }),
             hidden_voice_conversation: createSessionFixture({
@@ -807,7 +807,7 @@ describe('VoiceQaScreen', () => {
           presence: 1,
           metadata: {
             ...emptySessionMetadata,
-            summary: { text: 'Raw private target summary' },
+            name: 'Raw private target label',
             path: '/Users/alice/raw-private-target',
           },
         }),
@@ -827,7 +827,7 @@ describe('VoiceQaScreen', () => {
           id: targetSessionId,
           metadata: {
             ...emptySessionMetadata,
-            summary: { text: 'Preferred private target summary' },
+            name: 'Preferred private target label',
             path: '/Users/alice/preferred-private-target',
           },
         }),
@@ -879,8 +879,8 @@ describe('VoiceQaScreen', () => {
             ...createSessionListRenderableSessionFixture(state.sessionListRowsByServerId?.[serverId]?.[targetSessionId]),
             metadata: {
               ...emptySessionMetadata,
-              name: 'Updated offline target label',
-              summary: { text: 'Updated preferred target summary' },
+              name: 'Updated preferred target summary',
+              summaryText: 'Transient target preview',
               path: '/Users/alice/updated-private-target',
             },
           },
@@ -889,8 +889,8 @@ describe('VoiceQaScreen', () => {
             ...createSessionListRenderableSessionFixture(state.sessionListRowsByServerId?.[runtimeServerId]?.[runtimeSessionId]),
             metadata: {
               ...emptySessionMetadata,
-              name: 'Updated runtime label',
-              summary: { text: 'Updated preferred runtime summary' },
+              name: 'Updated preferred runtime summary',
+              summaryText: 'Transient runtime preview',
             },
           },
         } },

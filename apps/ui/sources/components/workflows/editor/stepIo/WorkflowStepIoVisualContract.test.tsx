@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { createWorkflowEditorReadable } from '../workflowEditorDraftStore';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -80,7 +81,6 @@ const twoStepDefinition: WorkflowDefinitionV1 = {
 };
 
 const emptyHistory: WorkflowRunInvocationHistoryRead = {
-  invocations: [],
   pending: false,
   failure: null,
   attempt: 1,
@@ -95,7 +95,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
   });
 
   it('uses content-sized compact SegmentedTabBar for Schema | Values in Input pane so Schema never truncates at 260px', async () => {
-    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...twoStepDefinition });
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition });
     const screen = await renderScreen(
       <WorkflowStepIoInputPane
         draftStore={draftStore}
@@ -125,7 +125,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
         progress: { result: { ok: true } },
       },
     };
-    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...twoStepDefinition });
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition });
     const screen = await renderScreen(
       <WorkflowStepIoOutputPane
         format="preview" onSelectFormat={vi.fn()}
@@ -153,7 +153,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
   });
 
   it('uses content-sized compact SegmentedTabBar for Step | Settings in Step I/O overlay', async () => {
-    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...twoStepDefinition });
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition });
     const screen = await renderScreen(
       <WorkflowStepIoOverlay
         draftStore={draftStore}
@@ -199,7 +199,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
           execution: 'parallel', failurePolicy: 'fail_stop', maxConcurrent: 2 },
       } : block),
     };
-    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...repeatDefinition });
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...repeatDefinition });
     const renderOverlay = (blockId: string) => (
       <WorkflowStepIoOverlay draftStore={draftStore} blockId={blockId} initialTab="settings"
         onChange={vi.fn()} onInsertPromptValue={vi.fn()} editable compact={false} anchorRef={{ current: null }}
@@ -310,7 +310,8 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
   });
 
   it('navigates the numbered root end cards in the same order as the Workflow', async () => {
-    const draftStore = createWorkflowEditorReadable({
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({
+      draftId: 'step-io',
       name: 'Weekly triage',
       ...twoStepDefinition,
       onRunFailure: [{ kind: 'wait', id: 'notify', document: { text: 'Notify', references: [], attachments: [] } }],
@@ -358,7 +359,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
   });
 
   it('opens under the tool band and heads the step with its mark, its kind and its place among the numbered steps', async () => {
-    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', ...twoStepDefinition });
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition });
     const onOpenBlock = vi.fn();
     const screen = await renderScreen(
       <WorkflowStepIoOverlay
@@ -411,9 +412,9 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     // With no name of its own, the head already names the Action: the kind stands alone.
     [undefined, 'workflows.page.blocks.menuAction'],
   ])('says what an Action named %s runs after its kind (lab io-blocks-errstep)', async (name, kindLine) => {
-    const draftStore = createWorkflowEditorReadable({ name: 'Weekly triage', version: 1, defaults: {}, inputs: [], blocks: [
+    const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({ draftId: 'step-io', name: 'Weekly triage', defaults: {}, inputs: [], blocks: [
       { kind: 'action', id: 'tell-me', ...(name === undefined ? {} : { name }), actionId: 'notifications.notify_me', input: {} },
-    ] } satisfies WorkflowDefinitionV1 & { name: string });
+    ] });
     const screen = await renderScreen(
       <WorkflowStepIoOverlay
         draftStore={draftStore} blockId="tell-me" initialTab="step" onChange={vi.fn()} editable compact={false}
@@ -426,7 +427,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
   });
 
   it('does not duplicate the Repeat group title above the Repeat mode control in WorkflowLoopOptions', async () => {
-    const draft = { name: 'Weekly triage', ...twoStepDefinition };
+    const draft: WorkflowEditorDraft = { draftId: 'step-io', name: 'Weekly triage', ...twoStepDefinition };
     const loopBlock = twoStepDefinition.blocks[2];
     if (!loopBlock || loopBlock.kind !== 'loop') throw new Error('Expected loop block');
 

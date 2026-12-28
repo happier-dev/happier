@@ -56,7 +56,7 @@ describe('listWorkflowDraftDifferences', () => {
             blockId: 'review', label: 'Review', kind: 'changed',
             fields: [{ target: { kind: 'prompt' }, local: 'Review the changes', current: 'Check the release' }],
         });
-        const child = { kind: 'workflow' as const, id: 'child', name: 'Release checklist', workflowRef: 'builtin:review' };
+        const child = { kind: 'workflow' as const, id: 'child', name: 'Release checklist', workflowRef: 'builtin:review', input: {} };
         expect(listWorkflowDraftDifferences({ ...local, blocks: [child] },
             { ...local, blocks: [{ ...child, workflowRef: 'builtin:release' }] }).blocks).toContainEqual({
             blockId: 'child', label: 'Release checklist', kind: 'changed',

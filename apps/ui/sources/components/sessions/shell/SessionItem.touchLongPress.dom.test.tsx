@@ -138,7 +138,7 @@ describe('SessionItem real web touch responder', () => {
     async function renderRow(options: {
         layout?: React.ComponentProps<typeof ModelBackedSessionItem>['rowLayout'];
         withMark?: boolean;
-        onSetTags?: (tags: string[]) => void;
+        onSetTags?: React.ComponentProps<typeof ModelBackedSessionItem>['onSetTags'];
         onOpen?: (open: boolean) => void;
     } = {}) {
         const session = createSessionFixture({ id: 'touch_row', metadata: null, presence: 1 });

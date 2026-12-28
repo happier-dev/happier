@@ -20,7 +20,7 @@ import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessio
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { ModalProvider, useModal } from '@/modal/ModalProvider';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowInputDefinition, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { useWorkflowEditorHistory } from '../editor/useWorkflowEditorHistory';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { AppPaneProvider, useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
@@ -2245,7 +2245,7 @@ describe('workflow editor body', () => {
 
     it('keeps the Canvas map while a draft is mid-edit and says on the card what it needs', async () => {
         const harness = await loadHarness();
-        const step = (id: string, text: string) => ({
+        const step = (id: string, text: string): WorkflowStep => ({
             kind: 'step', id, document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' },
         });
         const valid = harness.setWorkflowDefaultField(harness.createWorkflowEditorDraft({

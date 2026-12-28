@@ -191,12 +191,13 @@ describe('Discussions subscription and route locality cost contracts', () => {
         expect(counter).toBeDefined();
         counter!.reset();
 
-        for (const params of [
+        const routeChanges: Record<string, string>[] = [
             { workspacePathname: '/discussions/disc-2', serverId: 'srv-a', discussionId: 'disc-2', messageId: 'msg-1' },
             { workspacePathname: '/discussions/disc-2', serverId: 'srv-a', discussionId: 'disc-2', messageId: 'msg-2' },
             { workspacePathname: '/discussions/disc-3', serverId: 'srv-a', discussionId: 'disc-3', q: 'search' },
             { workspacePathname: '/discussions/disc-4', serverId: 'srv-a', discussionId: 'disc-4', view: 'compact' },
-        ]) {
+        ];
+        for (const params of routeChanges) {
             await screen.update(renderShell(params));
         }
 

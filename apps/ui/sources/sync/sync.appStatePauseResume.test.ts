@@ -454,7 +454,9 @@ describe('sync AppState pause/resume', () => {
         await loadSyncSingletonForTests();
         const { sync } = await import('./sync');
         // Use the Sync owner's socket subscribers and drive the transport boundary.
-        sync['subscribeToUpdates']();
+        const subscribeToUpdates: unknown = Reflect.get(sync, 'subscribeToUpdates');
+        if (typeof subscribeToUpdates !== 'function') throw new Error('Expected Sync socket subscription');
+        subscribeToUpdates.call(sync);
         for (const handler of socketStatusHandlers) handler('connected');
         const resumeSync = vi.spyOn(sync, 'resumeSync');
         apiSocketConnect.mockClear();

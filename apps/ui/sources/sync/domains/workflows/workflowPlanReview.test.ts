@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowRunAcceptedContextV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
@@ -56,6 +56,7 @@ describe('workflow plan review', () => {
         const before = structuredClone(proposal);
         const seed = buildWorkflowPlanReviewSeed({ value: { document: 'Release plan' }, proposal, run, acceptedContext });
         expect(seed.definition).toEqual(proposal);
+        assert(acceptedContext.workspaceTarget);
         expect(seed).toMatchObject({ name: 'Implement the proposal', project: acceptedContext.workspaceTarget.project, executionTarget: acceptedContext.executionTarget, inputs: {}, sourceRunId: run.id });
         expect(seed.description).toBeUndefined();
         expect(seed.supersededRunId).toBeUndefined();

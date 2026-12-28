@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, it, expect, vi } from 'vitest';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 
 const { webStorage } = vi.hoisted(() => ({ webStorage: new Map<string, string>() }));
@@ -96,8 +97,11 @@ it('clears an in-flight browser coverage write on credential removal and preserv
 it('clears the previous Account’s chunk set and fences a pending replacement when switching Accounts', async () => {
     const home = 'switch-home';
     const nextAccount = `${account}-next`;
-    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
-    const { replayHomeCredentialMutation } = await import('@/auth/storage/tokenStorage');
+    const serverUrl = 'https://switch-home.test';
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home }, {
+        token: createAccountTokenForTests(account),
+    })).toBe(true);
     const { listBrowserRecords } = await import('./browserRecordStorage');
     const cache = await import('./warmCachePersistence');
     const previous = coverage(home, 'previous', SESSION_LIST_PAGE_MAX_LIMIT + 1);
@@ -108,10 +112,9 @@ it('clears the previous Account’s chunk set and fences a pending replacement w
     const pending = cache.saveCoveredSessionListQueryWarmCacheEntry(home, account, query,
         coverage(home, 'pending', SESSION_LIST_PAGE_MAX_LIMIT + 1), () => active);
     active = false;
-    replayHomeCredentialMutation({ kind: 'credentials_set', serverId: home, serverUrl: 'https://switch-home.test',
-        previousCredentials: { token: createAccountTokenForTests(account) },
-        credentials: { token: createAccountTokenForTests(nextAccount) },
-    });
+    expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home }, {
+        token: createAccountTokenForTests(nextAccount),
+    })).toBe(true);
     await pending;
     expect((await listBrowserRecords(`session-list-query-warm-cache-v1:${home}:${account}\0`)).size).toBe(0);
     expect(await cache.loadCoveredSessionListQueryWarmCacheEntry(home, nextAccount, query, current)).toEqual(next);
@@ -184,11 +187,14 @@ it('reports a dropped Home layout when IndexedDB is unavailable', async () => {
 it.each(['sign-out', 'revocation', '401', 'account switch'] as const)('retires the persisted Home layout on %s', async reason => {
     const home = 'layout-home';
     const target = { serverId: home, serverUrl: 'https://layout-home.test', generation: 1 };
-    const previousCredentials = { token: 'e30.eyJzdWIiOiJxdW90YS1hY2NvdW50In0.sig', secret: 'fixture' };
-    const nextCredentials = { token: 'e30.eyJzdWIiOiJuZXh0LWFjY291bnQifQ.sig', secret: 'fixture' };
     const key = `home-hub-layout-warm-cache-v1:${home}:${account}`;
     const { readBrowserRecord, updateBrowserRecord } = await import('./browserRecordStorage');
-    const { replayHomeCredentialMutation } = await import('@/auth/storage/tokenStorage');
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    if (reason === 'account switch' || reason === 'sign-out') {
+        expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: home }, {
+            token: createAccountTokenForTests(account),
+        })).toBe(true);
+    }
     const { publishHomeAdmission, readHomeAdmissionExplicitRefusal } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
     await import('./warmCachePersistence');
     await updateBrowserRecord(key, () => ({ value: '{"version":1}', result: undefined }));
@@ -198,9 +204,11 @@ it.each(['sign-out', 'revocation', '401', 'account switch'] as const)('retires t
     } else if (reason === 'revocation') {
         publishHomeAdmission(target, { kind: 'auth_failed', code: 'credential_scope_retired', retryable: false }, account);
     } else if (reason === 'account switch') {
-        replayHomeCredentialMutation({ ...target, kind: 'credentials_set', previousCredentials, credentials: nextCredentials });
+        expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: home }, {
+            token: createAccountTokenForTests('next-account'),
+        })).toBe(true);
     } else {
-        replayHomeCredentialMutation({ ...target, kind: 'credentials_removed', previousCredentials });
+        expect(await TokenStorage.removeCredentialsForServerUrl(target.serverUrl, { serverId: home })).toBe(true);
     }
     await vi.waitFor(async () => expect(await readBrowserRecord(key)).toBeUndefined());
 });

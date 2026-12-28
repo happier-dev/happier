@@ -33,9 +33,9 @@ afterEach(() => {
 function arrange() {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(1_000);
-    const refs: readonly WorkspaceRefV1[] = Array.from({ length: 150 }, (_, index) => ({
+    const refs = Array.from({ length: 150 }, (_, index) => ({
         id: `workspace-${index}`, serverId: 'home-a', machineId: 'machine', rootPath: `/repo-${index}`, createdAtMs: 1,
-    }));
+    } satisfies WorkspaceRefV1));
     storage.setState({ sessions: {}, sessionListRowsByServerId: {}, machines: {}, machineListByServerId: {},
         profileScope: { serverId: 'home-a', accountId: 'account-a' },
         sessionListRenderableDelta: { revision: 0, changedSessionIds: [], removedSessionIds: [], rebuiltSessionListIndex: false },
@@ -164,7 +164,7 @@ describe('Projects tree checkout fact demand', () => {
         await act(async () => storage.setState({ sessionListRowsByServerId: { 'home-a': { session: row } },
             sessionListRenderableDelta: { revision: 1, changedSessionIds: ['session'], removedSessionIds: [], rebuiltSessionListIndex: false },
         }));
-        const key = (ref: WorkspaceRefV1) => projectsTreeCheckoutKey({ refId: ref.id, workspaceAddress: {
+        const key = (ref: (typeof refs)[number]) => projectsTreeCheckoutKey({ refId: ref.id, workspaceAddress: {
             serverId: ref.serverId, workspaceId: ref.id, machineId: ref.machineId, rootPath: ref.rootPath,
         } });
         expect(hook.getCurrent().get(key(refs[0]!))?.attention).toBe('working');

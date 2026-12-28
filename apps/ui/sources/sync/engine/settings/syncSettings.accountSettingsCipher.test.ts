@@ -1060,7 +1060,7 @@ describe('syncSettings account settings ciphertext', () => {
             if (init?.method !== 'POST') return currentDocument();
             const body = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(String(init.body)));
             expect(body.expectedVersion).toBe(version);
-            if (body.content.t !== 'encrypted') throw new Error('expected encrypted Settings');
+            if (body.content?.t !== 'encrypted') throw new Error('expected encrypted Settings');
             const written = openAccountScopedBlobCiphertext({ kind: 'account_settings', material, ciphertext: body.content.c });
             formats.push(written?.format ?? 'unreadable');
             if (formats.length === 1) {

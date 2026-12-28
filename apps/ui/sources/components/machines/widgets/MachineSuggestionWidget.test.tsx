@@ -5,7 +5,7 @@ import {
 } from '@/dev/testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
 import {
@@ -530,8 +530,8 @@ describe('MachineSuggestionWidget', () => {
       expect(calls(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET)).toHaveLength(1);
       const bar = screen.findByTestId(`machine-storage-volume-${volume}`);
       const forecast = screen.findByTestId(`machine-storage-volume-${volume}-after`);
-      expect(bar).not.toBeNull();
-      expect(forecast).not.toBeNull();
+      assert(bar !== null, 'Expected storage bar for the selected volume');
+      assert(forecast !== null, 'Expected cleanup forecast for the selected volume');
       expect(screen.getTextContent(bar)).toContain(allocated);
       expect(screen.getTextContent(forecast)).toContain(`machineStorage.volumes.afterCleanupGain ${gain}`);
       expect(screen.findByTestId(`machine-storage-volume-${volume === 'mac' ? 'cache' : 'mac'}`)).toBeNull();

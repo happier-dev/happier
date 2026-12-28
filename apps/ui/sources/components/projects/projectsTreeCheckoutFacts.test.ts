@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
@@ -12,9 +12,9 @@ import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceR
 import { createProjectsTreeCheckoutFactsSelector, type ProjectsTreeCheckoutFactsState } from './projectsTreeCheckoutFacts';
 import { buildProjectsTreeProjects, buildProjectsTreeRows, projectsTreeCheckoutKey } from './projectsTreeRows';
 
-const ref = (id: string, serverId = 'home-a', rootPath = '/repo'): WorkspaceRefV1 => ({
+const ref = (id: string, serverId = 'home-a', rootPath = '/repo') => ({
     id, serverId, machineId: 'machine-1', rootPath, createdAtMs: 1,
-});
+} satisfies WorkspaceRefV1);
 const snapshot = (): ScmWorkingSnapshot => ({
     projectKey: 'runtime-only', fetchedAt: 1,
     repo: { isRepo: true, rootPath: '/repo', worktrees: [{ path: '/repo', branch: 'feature', isCurrent: true, isMain: false }] },
@@ -174,9 +174,12 @@ describe('Projects tree checkout facts', () => {
             groups: [{ projectKey: { projectKey: 'project' }, items: [checkoutRef] }],
             projectName: () => 'Project',
             machine: () => ({ name: 'devbox', homeDir: null, online: false }),
-            checkoutFacts: ref => facts.get(projectsTreeCheckoutKey({ refId: ref.id, workspaceAddress: {
-                serverId: ref.serverId, workspaceId: ref.id, machineId: ref.machineId, rootPath: ref.rootPath,
-            } })) ?? null,
+            checkoutFacts: ref => {
+                assert(ref.serverId, 'Expected the checkout to belong to a Home');
+                return facts.get(projectsTreeCheckoutKey({ refId: ref.id, workspaceAddress: {
+                    serverId: ref.serverId, workspaceId: ref.id, machineId: ref.machineId, rootPath: ref.rootPath,
+                } })) ?? null;
+            },
         });
         expect(projects[0]?.checkouts[0]).toMatchObject({ branch: 'feature', offline: true });
         expect(buildProjectsTreeRows({ projects, openRefId: null, expandedKeys: new Set() })[0])

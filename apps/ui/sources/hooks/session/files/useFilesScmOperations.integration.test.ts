@@ -11,14 +11,12 @@ const {
     modalPrompt,
     showScmCommitMessageEditorModal,
     invalidateFromMutationAndAwait,
-    trackingCapture,
 } = vi.hoisted(() => ({
     modalAlert: vi.fn(),
     modalConfirm: vi.fn(),
     modalPrompt: vi.fn(),
     showScmCommitMessageEditorModal: vi.fn(),
     invalidateFromMutationAndAwait: vi.fn(async () => {}),
-    trackingCapture: vi.fn(),
 }));
 
 vi.mock('@/modal', async () => {
@@ -42,11 +40,18 @@ vi.mock('@/scm/scmStatusSync', () => ({
     },
 }));
 
-vi.mock('@/track', () => ({
-    tracking: {
-        capture: trackingCapture,
-    },
-}));
+vi.mock('@/config', async (importOriginal) => {
+    const original = await importOriginal<typeof import('@/config')>();
+    return {
+        ...original,
+        config: {
+            ...original.config,
+            postHogKey: undefined,
+            happierAnalyticsUrl: undefined,
+            happierAnalyticsKey: undefined,
+        },
+    };
+});
 
 import { renderHook } from '@/dev/testkit';
 import { installScmHookActionHome } from '@/dev/testkit/harness/scmHookActionHome';
@@ -91,7 +96,6 @@ describe('useFilesScmOperations integration', () => {
         showScmCommitMessageEditorModal.mockReset();
         invalidateFromMutationAndAwait.mockReset();
         invalidateFromMutationAndAwait.mockImplementation(async () => {});
-        trackingCapture.mockReset();
         modalConfirm.mockResolvedValue(true);
         modalPrompt.mockResolvedValue('feat: hook integration commit');
         showScmCommitMessageEditorModal.mockResolvedValue('feat: hook integration commit');
@@ -228,7 +232,10 @@ describe('useFilesScmOperations integration', () => {
         actionHome.publishCheckout(sessionId, workspace);
         storage.getState().applySettingsLocal({
             scmCommitMessageGeneratorEnabled: true,
-            scmCommitMessageGeneratorBackendId: 'claude',
+            scmCommitMessageGeneratorRunnerV1: {
+                v: 1,
+                modelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'default' },
+            },
         });
 
         const gitHarness = createGitSessionRpcHarness(workspace);

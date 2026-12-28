@@ -38,7 +38,7 @@ it('keeps focus and selection on the second field while an open popover becomes 
   document.body.append(container);
   const root = createRoot(container);
   function Harness() {
-    const anchor = React.useRef<View | null>(null);
+    const anchor = React.useRef<React.ComponentRef<typeof View> | null>(null);
     return <>
       <View ref={anchor}><button data-testid="focus-opener">Open</button></View>
       <Popover open anchorRef={anchor} phonePresentation="sheet" accessibilityLabel="Edit fields"
@@ -89,7 +89,7 @@ it('keeps the Event composer mounted across the phone breakpoint', async () => {
   document.body.append(container);
   const root = createRoot(container);
   function Harness() {
-    const anchor = React.useRef<View | null>(null);
+    const anchor = React.useRef<React.ComponentRef<typeof View> | null>(null);
     return (
       <>
         <View ref={anchor} testID="c1-anchor" />

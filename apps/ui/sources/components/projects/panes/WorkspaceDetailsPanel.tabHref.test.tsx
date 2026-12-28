@@ -44,7 +44,7 @@ describe('workspace Details tab destinations', () => {
         const screen = await renderScreen(<AppPaneProvider>
             <ObservePane />
             <WorkspaceDetailsPanel workspaceRef={beta} scopeId={scopeId}
-                destinationTab={{ key: 'workspace-info', kind: 'workspaceInfo', title: 'Workspace', isPinned: true, isPreview: false }} />
+                destinationTab={{ key: 'workspace-info', kind: 'workspaceInfo', title: 'Workspace', resource: { kind: 'workspaceInfo' }, isPinned: true, isPreview: false }} />
         </AppPaneProvider>);
         const list = screen.findByType(WorkspaceSyncRelationshipList);
         expect(list.props.workspaceRefId).toBe(beta.id);

@@ -7,6 +7,7 @@ import {
 
 import { publishDaemonMergedProjectionInputs } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { Modal } from '@/modal';
+import { PluginUiJsonValueV1Schema } from '@happier-dev/protocol/plugins/ui';
 
 import {
     createPluginEventAutomationSetupSurfaceBinding,
@@ -112,11 +113,18 @@ it('returns a confirmed Home refusal to the open setup draft with its cause and 
                 onRetire: () => ({ dispose: () => {} }) },
         });
         const modal = show.mock.calls[0]?.[0];
-        if (!modal || !('props' in modal)) throw new Error('Expected the setup draft to open');
+        if (!modal || !('props' in modal) || !modal.props) throw new Error('Expected the setup draft to open');
         const onSettle: unknown = Reflect.get(modal.props, 'onSettle');
         if (typeof onSettle !== 'function') throw new Error('Expected setup input settlement');
         const input = { repository: 'happier-dev/happier' };
-        const binding = createPluginEventAutomationSetupSurfaceBinding({ isSettled: () => false, settle: onSettle });
+        const binding = createPluginEventAutomationSetupSurfaceBinding({
+            isSettled: () => false,
+            settle(settlement) {
+                const result: unknown = onSettle(settlement);
+                if (!(result instanceof Promise)) throw new Error('Expected the setup draft to remain open during Save');
+                return result.then((value: unknown) => PluginUiJsonValueV1Schema.parse(value));
+            },
+        });
         const settle = binding.createMountedHostApiHandlers?.({ isCurrent: () => true })?.handlers.settleEphemeralInput;
         if (!settle) throw new Error('Expected a mounted setup input handler');
         const reply = settle(request({ kind: 'completed', input }));

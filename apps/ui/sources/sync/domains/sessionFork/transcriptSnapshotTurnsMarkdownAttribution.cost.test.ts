@@ -305,6 +305,7 @@ describe('readMarkdownContainerBlock lazy sourceOffsets & exact coordinate parit
                     expect(ch === orig || (ch === ' ' && orig === '\t')).toBe(true);
                 }
             } else {
+                if (!('content' in leaf.block)) throw new Error('Expected a Markdown block with content');
                 expect(offsets).toHaveLength(leaf.block.content.length);
                 for (let i = 0; i < leaf.block.content.length; i += 1) {
                     expect(markdown[offsets[i]!]).toBe(leaf.block.content[i]);

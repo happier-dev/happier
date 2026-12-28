@@ -230,9 +230,9 @@ it('discovers a Session subdirectory root and keeps root changes, removal, Accou
     const nowMs = Date.now();
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(nowMs);
-    const refs: readonly WorkspaceRefV1[] = ['/repo', '/other'].map((rootPath, index) => ({
+    const refs = ['/repo', '/other'].map((rootPath, index) => ({
         id: `discovery-${index}`, serverId: 'home-a', machineId: 'machine', rootPath, createdAtMs: 1,
-    }));
+    } satisfies WorkspaceRefV1));
     const row = createSessionListRenderableSessionFixture({ id: 'nested', active: true, activeAt: nowMs,
         thinking: true, thinkingAt: nowMs, metadata: { machineId: 'machine', path: '/repo/nested' } });
     storage.setState({ sessions: {}, machines: {}, machineListByServerId: {}, machineListStatusByServerId: {},

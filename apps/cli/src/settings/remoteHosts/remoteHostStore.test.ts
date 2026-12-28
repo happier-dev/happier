@@ -324,7 +324,7 @@ it('refuses blank and padded host IDs before a CLI Action writes the catalog', a
   let writes = 0;
   vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
     expect(new URL(String(input)).pathname).toBe('/v1/account/entity-rows/remote-hosts');
-    const mutation = RemoteHostCatalogRowMutationV1Schema.parse(body.mutation);
+    const mutation = RemoteHostCatalogRowMutationV1Schema.parse(body && typeof body === 'object' && 'mutation' in body ? body.mutation : null);
     expect(mutation.expectedRevision).toBe(revision);
     content = mutation.content;
     revision += 1;

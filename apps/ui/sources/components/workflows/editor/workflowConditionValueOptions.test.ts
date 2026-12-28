@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkflowCodeLeafV1, WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
-import { WorkflowValueReferenceSchema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { WorkflowValueReferenceSchema, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { workflowConditionWithValue } from '../presentation/workflowConditionRules';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
@@ -33,7 +33,7 @@ describe('workflow prompt reference scope', () => {
                 body: [step('collect')] },
             step('report'),
         ] });
-        const reference = { kind: 'result', producer: { blockId: 'repeat', scope: { kind: 'current' } }, path: [] } as const;
+        const reference = { kind: 'result', producer: { blockId: 'repeat', scope: { kind: 'current' } }, path: [] } satisfies WorkflowValueReference;
         const option = listWorkflowConditionValueOptions(draft, 'report')
             .find(candidate => candidate.id === JSON.stringify(reference));
         expect(option?.facts).toEqual({ type: 'list' });
@@ -46,7 +46,7 @@ describe('workflow prompt reference scope', () => {
             { ...step('check'), result: buildWorkflowResultFieldsContract([{ name: 'fixed', type: 'boolean', required: true }]) },
             step('report'),
         ] });
-        const reference = { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] } as const;
+        const reference = { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] } satisfies WorkflowValueReference;
         const option = listWorkflowConditionValueOptions(draft, 'report')
             .find(candidate => candidate.id === JSON.stringify(reference));
         expect(option?.typeLabel).toBe('workflows.page.inspector.resultFields.named');

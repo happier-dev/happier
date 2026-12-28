@@ -84,7 +84,7 @@ it.each(['native', 'team'] as const)('offers the selected Machine and Team model
         machines: [createMachineFixture({ id: 'machine-5964', activeAt: Date.now(), storageMode: 'plain' })],
         settings: { experiments: true, featureToggles: { providers: true } },
         features: createRootLayoutFeaturesResponse({ features: { providers: { enabled: true }, teams: {
-            enabled: true, credentialResources: { enabled: true },
+            enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } },
         } } }),
     });
     const groups = { engineering: { permissionModeByAgentTargetKey: { [agentTargetKey]: 'read-only' as const } } };
@@ -141,7 +141,7 @@ it('shows a failed Team model catalog and reloads it without losing native choic
         machines: [createMachineFixture({ id: 'machine-5964', activeAt: Date.now(), storageMode: 'plain' })],
         settings: { experiments: true, featureToggles: { providers: true } },
         features: createRootLayoutFeaturesResponse({ features: { providers: { enabled: true }, teams: {
-            enabled: true, credentialResources: { enabled: true },
+            enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } },
         } } }),
     });
     const team = teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageSettings: true }), policy: teamPolicyFixture({

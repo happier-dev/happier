@@ -317,7 +317,7 @@ describe('apiArtifactSharedFolders', () => {
       },
     });
     const scope = { serverId: served.homes.home!.id, accountId: ownerAccountId };
-    invalidateAccountEncryptionModeCache(served.homes.home!.id);
+    invalidateAccountEncryptionModeCache({ serverId: served.homes.home!.id });
 
     const placed = await placeArtifactInSharedFolder(scope, 'art-e2ee', 'folder-1');
     expect(encryptionCalls).toBeGreaterThanOrEqual(1);

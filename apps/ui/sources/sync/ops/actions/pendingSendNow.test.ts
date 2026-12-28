@@ -44,7 +44,8 @@ async function sendNow(
   localId: string,
   deliveryIntent: 'steer_now' | 'interrupt_and_send' = 'interrupt_and_send',
 ) {
-  return await createUiPendingSendNowAction(account)({
+  const deliverHeldOriginal = async () => { throw new Error('Expected the Home delivery path'); };
+  return await createUiPendingSendNowAction(account, deliverHeldOriginal)({
     sessionId,
     localId,
     serverId: scope.serverId,

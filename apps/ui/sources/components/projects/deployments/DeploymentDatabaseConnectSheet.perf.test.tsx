@@ -55,6 +55,7 @@ describe('DeploymentDatabaseConnectSheet performance and refusal copy (Item 6)',
       const detail = createDeploymentEnvironmentDetailV1();
       const source = {
         ...detail,
+        builtInUrls: null, memberVersions: {}, secretRevisions: [],
         environment: {
           ...detail.environment,
           serverId: lifetime.scope.serverId,
