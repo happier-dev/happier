@@ -89,12 +89,14 @@ describe('Collection sharing database contract', () => {
         const request = { ...identity, readerContext: { ...identity, schemaVersion, contractDigest } };
         const withoutSignIn = { ...authentication, authenticationEvidence: [] };
         const withSignIn = { ...authentication, authenticationEvidence: [{ kind: 'home_method' as const, methodId: 'key_challenge' }] };
-        const read = async (selection: { limit: number } | { query: { index: string; prefix: []; order: 'asc' | 'desc'; limit: number } }, caller: typeof authentication) => {
+        type Selection = { limit: number } | { query: { index: string; prefix: []; order: 'asc' | 'desc'; limit: number } };
+        const read = async (selection: Selection, caller: typeof authentication) => {
             const { resources, nextCursor } = await listSharedCollectionResources(member.id, { ...request, ...selection }, caller);
             return { rowIds: resources.map(({ rowId }) => rowId), more: nextCursor !== null };
         };
-        for (const selection of [{ limit: 1 }, { query: { index: 'by-environment', prefix: [], order: 'asc' as const, limit: 1 } },
-            { query: { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, prefix: [], order: 'desc' as const, limit: 1 } }]) {
+        const selections: Selection[] = [{ limit: 1 }, { query: { index: 'by-environment', prefix: [], order: 'asc', limit: 1 } },
+            { query: { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, prefix: [], order: 'desc', limit: 1 } }];
+        for (const selection of selections) {
             expect(await read(selection, withoutSignIn), JSON.stringify(selection)).toEqual({ rowIds: ['by-both'], more: false });
             expect(await read(selection, withSignIn), JSON.stringify(selection)).toEqual({ rowIds: ['by-group'], more: true });
         }

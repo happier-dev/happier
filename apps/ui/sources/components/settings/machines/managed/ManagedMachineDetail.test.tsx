@@ -1650,6 +1650,7 @@ describe('managed Machine detail', () => {
         await setServerProfileIdentityForUrl(target.serverUrl, `srv_managed_birth_${ownership}`);
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
         const provider = { pluginId: 'custom.provisioner', localId: 'native' };
+        const supportedIntents: NonNullable<ManagedMachineReadSnapshotV1['reviewedFacts']>['retentionCapabilities']['supportedIntents'] = ['start', 'stop', 'delete'];
         const machine = { id: 'birth-resource', homeId: `srv_managed_birth_${ownership}`,
             custodianAccountId: ownership === 'shared' ? 'foreign-owner' : 'owner',
             launch: { provider, schemaVersion: 1, name: task ? 'Born for task' : 'Born for Session', choices: {} },
@@ -1659,7 +1660,7 @@ describe('managed Machine detail', () => {
             ...(editSavedRule ? { reviewedFacts: {
                 launch: { provider, schemaVersion: 1, name: 'Born for Session', choices: {} },
                 optionStatus: 'current' as const, billing: { location: 'cloud' as const, stoppedBilling: 'billed' as const },
-                prerequisites: [], retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] as const },
+                prerequisites: [], retentionCapabilities: { supportedIntents },
                 retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false,
             } } : {}),
             ...(bound && (!conflicting || matching) ? { creationScopeRetention: {

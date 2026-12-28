@@ -399,7 +399,7 @@ describe('inline executable participant selection', () => {
     // Controlled management inputs are inert here: this test exercises highlight reads, never invitation.
     const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
       accountLifetime, ensureRoster: async () => roster, watchRoster: () => () => undefined,
-      modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable: noEffect,
+      modelParticipants: [], ownerLeave: { kind: 'closed' }, canRetry: true, refresh: noEffect, inviteExecutable: noEffect,
       setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
       transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
     const screen = await renderScreen(<DiscussionInviteButton scope={accountLifetime.scope} accountLifetime={accountLifetime}
@@ -610,7 +610,7 @@ describe('inline executable participant selection', () => {
     // Only the invitation boundary is observed; the roster's other management inputs are inert here.
     const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
       accountLifetime, ensureRoster: async () => roster, watchRoster: () => () => undefined,
-      modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable,
+      modelParticipants: [], ownerLeave: { kind: 'closed' }, canRetry: true, refresh: noEffect, inviteExecutable,
       setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
       transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
     storage.setState({ machineListByServerId: { [home]: [createMachineFixture({ id: 'tab-host', active: true, activeAt: Date.now() })] } });
@@ -651,7 +651,7 @@ describe('inline executable participant selection', () => {
     const noEffect = async () => undefined;
     const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
       accountLifetime, ensureRoster: async () => roster, watchRoster: () => () => undefined,
-      modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable: vi.fn(noEffect),
+      modelParticipants: [], ownerLeave: { kind: 'closed' }, canRetry: true, refresh: noEffect, inviteExecutable: vi.fn(noEffect),
       setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
       transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
     storage.setState({ machineListByServerId: { [home]: [createMachineFixture({ id: 'tab-host', active: true, activeAt: Date.now() })] } });

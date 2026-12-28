@@ -347,12 +347,11 @@ describe('useSessionListViewFilters', () => {
         expect(hook.getCurrent().filters.searchQuery).toBe('retain this search');
         expect(hook.getCurrent().filters.homeServerIds).toEqual([team.serverId]);
         await hook.unmount();
-        const remounted = await renderHook(useSessionListViewFilters, {
-            initialProps: {
-                ...context, viewContext,
-                accountScopeResolutions: boundAccountScopes({ serverId: team.serverId, accountId: 'account-a' }),
-            },
-        });
+        const initialProps: Parameters<typeof useSessionListViewFilters>[0] = {
+            ...context, viewContext,
+            accountScopeResolutions: boundAccountScopes({ serverId: team.serverId, accountId: 'account-a' }),
+        };
+        const remounted = await renderHook(useSessionListViewFilters, { initialProps });
         expect(remounted.getCurrent().filters.audiences).toEqual({ include: kind === 'team' ? [{ ...team, kind: 'team' }] : [], exclude: [] });
         await remounted.rerender({
             ...context, viewContext,

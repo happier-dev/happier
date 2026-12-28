@@ -541,7 +541,7 @@ describe('one Inbox row projection', () => {
         const visible = buildInboxItems(input);
         expect(visible[0]?.excerpt).toBe('@OpenCode 2');
         const isRecordingVisible = createSessionRecordingVisibility(true, { [scope.serverId]: ['private'] },
-            ({ sessionId }) => sessionId === 'unseen-opencode' ? ['private'] : [], scope.serverId, serverId => serverId);
+            ({ sessionId }) => sessionId === 'unseen-opencode' ? ['private'] : [], scope.serverId, serverId => serverId ?? '');
         const hidden = buildInboxItems({ ...input, isRecordingVisible }, visible);
         expect(hidden[0]?.excerpt).toBe('@Session participant');
     });

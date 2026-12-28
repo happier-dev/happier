@@ -69,7 +69,7 @@ describe('Session client Account catalog convergence', () => {
       userSocket,
       fallbackSocket: replacementSocket,
     });
-    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (url.pathname !== '/v1/features') return new Response(null, { status: 404 });
       return Response.json({

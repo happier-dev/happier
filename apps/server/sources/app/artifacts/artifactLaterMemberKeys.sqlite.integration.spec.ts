@@ -19,6 +19,7 @@ import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts
 import { admitItemRecipientsV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { admitArtifactRecipientsV1, prepareOwedArtifactRecipientKeysV1, type ReadArtifactRecipientAdmissionV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
+import type { ProjectSourcesUpdateInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { hasArtifactEnvelopeRepairCandidatesInTx } from '@/app/artifacts/artifactAccessService';
 import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
@@ -269,7 +270,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
           },
         }));
         const sourceUrl = `/v1/projects/sources/${source.id}`;
-        const patchSource = (expectedRevision: number, patch: Parameters<typeof updateProjectSourceInTx>[2]['patch']) =>
+        const patchSource = (expectedRevision: number, patch: ProjectSourcesUpdateInputV1['patch']) =>
           app.inject({ method: 'PATCH', url: sourceUrl, headers,
             payload: { serverId, sourceId: source.id, expectedRevision, patch } });
         const memberWaiting = await patchSource(source.revision, { owner: teamPrincipal });
@@ -339,7 +340,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       };
       const createPins = () => create(SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_STORED_KIND_V1);
       let { revision } = source;
-      const update = async (patch: Parameters<typeof updateProjectSourceInTx>[2]['patch']) => {
+      const update = async (patch: ProjectSourcesUpdateInputV1['patch']) => {
         const saved = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: source.id, expectedRevision: revision, patch }));
         assert(saved.ok, JSON.stringify(saved));
         ({ revision } = saved.source);

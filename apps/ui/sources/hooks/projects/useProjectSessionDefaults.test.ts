@@ -45,7 +45,7 @@ it('announces a saved model once after Project defaults settle', async () => {
     const row = { revision: 25, defaults: next };
     const receipt = vi.fn();
     const hook = await renderHook(() => useProjectSessionDefaultsEditor({ scope: 'personal-project', read: {
-        scope: { serverId, accountId }, input: { projectRef }, status: 'ready', error: null,
+        projectTeamId: null, scope: { serverId, accountId }, input: { projectRef }, status: 'ready', error: null,
         data: { context: {}, personalDefaultsRow: { revision: 24, defaults: current }, sourceDefaultsRow: null,
             source: null, canManageSource: false, repairRequired: false },
         refresh: async () => {},
@@ -80,7 +80,7 @@ it('saves the local checkout choice on the personal Project row', async () => {
     const next = { preferredLocalCheckout: 'own_worktree' as const };
     const receipt = vi.fn();
     const hook = await renderHook(() => useProjectSessionDefaultsEditor({ scope: 'personal-project', read: {
-        scope: { serverId, accountId }, input: { projectRef }, status: 'ready', error: null,
+        projectTeamId: null, scope: { serverId, accountId }, input: { projectRef }, status: 'ready', error: null,
         data: { context: {}, personalDefaultsRow: { revision: 1, defaults: {} }, sourceDefaultsRow: null,
             source: null, canManageSource: false, repairRequired: false },
         refresh: async () => {}, applyPersonalDefaultsReceipt: receipt, applySourceReceipt: () => {},

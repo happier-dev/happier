@@ -585,8 +585,8 @@ describe('Board shared Run filter membership', () => {
         harness.home.answer(serverId, '/v1/features/authenticated', { body: features });
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         await getServerFeaturesSnapshot({ serverId, force: true });
-        const matching = createSessionFixture({ id: 'matching', metadata: { path: '/repo', flavor: 'codex' } });
-        const unknown = createSessionFixture({ id: 'unknown', metadata: { path: '/repo' } });
+        const matching = createSessionFixture({ id: 'matching', metadata: { path: '/repo', host: 'studio', flavor: 'codex' } });
+        const unknown = createSessionFixture({ id: 'unknown', metadata: { path: '/repo', host: 'studio' } });
         const listingFor = (sessions: readonly (typeof matching)[]) => createSessionListSourceFixture({
             sessions: sessions.map(session => ({ ...createPlainSessionCurrentProjectionRecordFixture({
                 id: session.id, active: session.active, activeAt: session.activeAt, metadata: session.metadata,

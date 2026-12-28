@@ -210,6 +210,7 @@ describe('core e2e: Account Directory enrollment survives Account Service outage
     const homeFeatures = FeaturesResponseSchema.parse(homeFeaturesResponse.data);
     const homeIdentity = homeFeatures.capabilities.serverIdentity?.serverIdentityId;
     expect(homeIdentity).toBe('srv_accountDirectoryHomeE2eA1');
+    if (!homeIdentity) throw new Error('Expected the Home to name itself');
 
     const accountDirectoryTarget = {
       endpointUrl: accountService.baseUrl,
@@ -265,7 +266,7 @@ describe('core e2e: Account Directory enrollment survives Account Service outage
       endpoints: [{ kind: 'https', url: homeBaseUrl }],
     });
     const directoryLabel = sealPrivateLabelV1({ mode: 'plain', value: 'Enrollment outage Home',
-      binding: { entity: 'account_directory_home', field: 'label', id: homeIdentity! } });
+      binding: { entity: 'account_directory_home', field: 'label', id: homeIdentity } });
     const directoryPutResponse = await fetchJson<unknown>(
       `${accountService.baseUrl}/v1/account-directory/homes/${homeIdentity}`,
       {
