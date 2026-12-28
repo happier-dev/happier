@@ -2,7 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join, win32 } from 'node:path';
 import { Duplex } from 'node:stream';
@@ -10,7 +10,6 @@ import { Duplex } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
-import { WORKSPACE_SYNC_FILE_PREVIEW_MAX_BYTES } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -19,6 +18,7 @@ import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision
 import { attachSessionHolderWorkspaceClient, openSessionHolderWorkspaceChannel, openSessionHolderWorkspaceClient, spawnSessionHolderChild, type SessionHolderChild, type SessionHolderTarget } from '@/subprocess/supervision/sessionHolder';
 
 import { createHolderWorkspaceSource } from './holderWorkspaceSource';
+import { CONFINED_WORKER_MAX_BODY_BYTES } from './confinedWorkerClient';
 import { runWithWorkspaceSource, workspaceTargetUnavailable, type WorkspaceSourcePlacement } from './workspaceSource';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
@@ -397,18 +397,25 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         }
     });
 
-    it('opens transfer files larger than a file preview without truncating their bytes', async () => {
+    it('reads transfer ranges past the worker frame bound without truncating their bytes', async () => {
         const source = createHolderWorkspaceSource({ id: 'target:transfer', rootPath: root, holder, helperPath: helperExecutable! });
-        const bytes = Buffer.alloc(WORKSPACE_SYNC_FILE_PREVIEW_MAX_BYTES + 1, 0x81);
         const filePath = join(root, 'large-transfer.bin');
-        await writeFile(filePath, bytes);
+        const end = CONFINED_WORKER_MAX_BODY_BYTES + 1;
+        const fixture = await open(filePath, 'w');
+        try {
+            await fixture.write(Buffer.from([0x81, 0x82]), 0, 2, 0);
+            await fixture.write(Buffer.from([0xfe]), 0, 1, end);
+        } finally { await fixture.close(); }
         const file = await source.open(filePath, { noFollow: true });
         try {
-            const tail = Buffer.alloc(2);
-            const read = await file.read(tail, 0, 2, bytes.length - 2);
-            expect(read.bytesRead).toBe(2);
-            expect(tail).toEqual(bytes.subarray(-2));
+            const chunk = Buffer.alloc(3);
+            expect((await file.read(chunk, 1, 2, 0)).bytesRead).toBe(2);
+            expect(chunk).toEqual(Buffer.from([0, 0x81, 0x82]));
+            expect((await file.read(chunk, 0, 3, end)).bytesRead).toBe(1);
+            expect(chunk[0]).toBe(0xfe);
+            expect((await file.read(chunk, 0, 3, end + 1)).bytesRead).toBe(0);
         } finally { await file.close(); }
+        await expect(source.readFile(filePath)).rejects.toMatchObject({ code: 'too_large' });
     });
 
     it('serves handoff seed blobs from the target instead of opening the same path on the host', async () => {

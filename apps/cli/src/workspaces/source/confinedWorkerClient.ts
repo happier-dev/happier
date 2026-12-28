@@ -64,6 +64,8 @@ export type ConfinedWorkerRequestOptions = Readonly<{
   timeoutMs?: number;
 }>;
 
+export type ConfinedReadRange = Readonly<{ offset: number; length: number }>;
+
 export class ConfinedWorkerUnsupportedError extends Error {
   readonly code = 'confined_worker_unsupported';
   constructor(message = 'Guest helper does not support workspace-confined-serve') {
@@ -605,12 +607,13 @@ export class ConfinedWorkerClient {
 
   async readFile(
     relativePath: string,
-    options?: Readonly<{ maxBytes?: number }> & ConfinedWorkerRequestOptions,
+    options?: Readonly<{ maxBytes?: number; range?: ConfinedReadRange }> & ConfinedWorkerRequestOptions,
   ): Promise<Readonly<{ result: ConfinedTargetResult; body: Buffer }>> {
     const { header, body } = await this.callSingle({
       op: 'readFile',
       relativePath,
       ...(options?.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+      ...(options?.range === undefined ? {} : { range: options.range }),
     }, undefined, options);
     if (!header.result || typeof header.result !== 'object') {
       throw ioFailed('Confined worker returned no readFile result');

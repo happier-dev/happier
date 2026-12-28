@@ -29,12 +29,18 @@ type serveFrameHeader struct {
 	FollowSymlinks         *bool           `json:"followSymlinks,omitempty"`
 	MaxTotalInlineBytes    *uint64         `json:"maxTotalInlineBytes,omitempty"`
 	MaxBytes               *uint64         `json:"maxBytes,omitempty"`
+	Range                  *serveReadRange `json:"range,omitempty"`
 	Mode                   *uint32         `json:"mode,omitempty"`
 	Expect                 string          `json:"expect,omitempty"`
 	Recursive              bool            `json:"recursive,omitempty"`
 	AtimeMs                *int64          `json:"atimeMs,omitempty"`
 	MtimeMs                *int64          `json:"mtimeMs,omitempty"`
 	Request                json.RawMessage `json:"request,omitempty"`
+}
+
+type serveReadRange struct {
+	Offset uint64 `json:"offset"`
+	Length uint64 `json:"length"`
 }
 
 type serveResponseFrame struct {

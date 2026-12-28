@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Duplex } from 'node:stream';
@@ -19,6 +19,7 @@ import { registerSessionWorkspaceReturnRpcHandlers } from '@/rpc/handlers/sessio
 import { registerSessionTargetWorkspace, resolveSessionTargetWorkspace, resolveSessionTargetWorkspaceTransfer } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { runWithWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createHolderWorkspaceSource } from '@/workspaces/source/holderWorkspaceSource';
+import { CONFINED_WORKER_MAX_BODY_BYTES } from '@/workspaces/source/confinedWorkerClient';
 import { openSessionHolderWorkspaceChannel } from '@/subprocess/supervision/sessionHolder';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
@@ -33,6 +34,7 @@ import { applyManagedWorkspaceReturn as unscopedApplyManagedWorkspaceReturn, cap
   prepareManagedWorkspaceReturn as unscopedPrepareManagedWorkspaceReturn, prepareManagedWorkspaceReturnFromStage as unscopedPrepareManagedWorkspaceReturnFromStage,
   projectManagedWorkspaceReturnFailure } from './managedWorkspaceReturn';
 import { prepareEnrolledWorkspaceReturn, prepareEnrolledWorkspaceReturnChildren } from './enrolledWorkspaceReturn';
+import { observeWorkspaceSyncEntryAtRoot } from './workspaceSyncFileRead';
 import { materializeLocalWorkspaceSyncSeed } from './workspaceSyncSeedTransfer';
 
 import { runWithScmAccountScope } from '@/scm/accountScope';
@@ -49,7 +51,7 @@ const prepareCapturedScmComparisonInvestigation = withAccount(unscopedPrepareCap
 const deleteCapturedScmComparison = withAccount(unscopedDeleteCapturedScmComparison);
 
 const holderPath = resolveSessionHolderExecutablePath();
-const helperPath = resolveProcessCustodySupportExecutable('linux');
+const helperPath = process.env.HAPPIER_TEST_WORKSPACE_HELPER ?? resolveProcessCustodySupportExecutable('linux');
 
 it('reviews only the child effects when a deleted sandbox directory must keep a host edit', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'hreturn-reviewed-directory-'));
@@ -250,6 +252,27 @@ describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('man
       await chmod(blocked, 0o700);
       await runtime?.dispose();
     }
+  });
+
+  it('returns a complete file larger than the confined worker frame', async () => {
+    const file = 'large.bin';
+    const targetPath = join(targetRoot, file);
+    const fixture = await open(targetPath, 'w');
+    try {
+      await fixture.write(Buffer.from([0x81, 0x82]), 0, 2, 0);
+      await fixture.write(Buffer.from([0xfe]), 0, 1, CONFINED_WORKER_MAX_BODY_BYTES + 1);
+    } finally { await fixture.close(); }
+    await recordBaseline();
+
+    const preview = await prepareManagedWorkspaceReturn({ sessionId, activeServerDir: directory, registry });
+    expect(preview.paths.flatMap(group => group.files)).toEqual([
+      expect.objectContaining({ path: file, changeKind: 'added', binary: true }),
+    ]);
+    await expect(applyManagedWorkspaceReturn({ sessionId, activeServerDir: directory, returnId: preview.returnId, paths: [file] }))
+      .resolves.toEqual({ appliedPaths: [file], conflicts: [] });
+    const target = await observeWorkspaceSyncEntryAtRoot({ rootPath: targetRoot, relativePath: file });
+    expect(target).toMatchObject({ kind: 'file', size: CONFINED_WORKER_MAX_BODY_BYTES + 2 });
+    await expect(observeWorkspaceSyncEntryAtRoot({ rootPath: hostRoot, relativePath: file })).resolves.toEqual(target);
   });
 
   it('reviews complete text, binary, additions, deletions and symlinks, then applies only accepted subtrees without stopping the Session', async () => {

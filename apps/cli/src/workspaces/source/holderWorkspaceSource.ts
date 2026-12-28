@@ -34,8 +34,10 @@ import { runWithWorkspaceSource, workspacePathApi } from './workspaceSource';
 import { holderWorkspaceRelativePath, mapHolderWorkspacePath, resolveHolderWorkspaceCommand } from './holderWorkspaceCommand';
 import {
   closeHolderConfinedWorkers,
+  CONFINED_WORKER_MAX_BODY_BYTES,
   ConfinedWorkerUnsupportedError,
   getHolderConfinedWorkerClient,
+  type ConfinedReadRange,
   type ConfinedTargetEntry,
   type ConfinedTargetResult,
 } from './confinedWorkerClient';
@@ -342,27 +344,32 @@ export function createHolderWorkspaceSource(input: Readonly<{
     return Buffer.from(outcome.content);
   };
 
-  const readFile = async (target: string): Promise<Buffer> => {
+  const readTargetFile = async (target: string, range?: ConfinedReadRange): Promise<{
+    bytes: Buffer;
+    rangeEntry?: ConfinedTargetEntry;
+  }> => {
     const relativePath = relative(target);
     const client = worker();
     if (client.isUnsupported) {
-      return await readFileLegacy(target);
+      return { bytes: await readFileLegacy(target) };
     }
     let response: Awaited<ReturnType<typeof client.readFile>>;
     try {
-      response = await client.readFile(relativePath);
+      response = await client.readFile(relativePath, { range });
     } catch (error) {
       if (error instanceof ConfinedWorkerUnsupportedError) {
-        return await readFileLegacy(target);
+        return { bytes: await readFileLegacy(target) };
       }
       throw error;
     }
     const { result, body } = response;
-    if (result.status === 'file') return body;
+    if (result.status === 'file') return { bytes: body };
+    if (result.status === 'range' && range && result.entry?.kind === 'file') return { bytes: body, rangeEntry: result.entry };
     if (result.status === 'missing') throw errno('ENOENT', `No such file: ${target}`);
     if (result.status === 'error') throwMetaResultError(result);
     throw Object.assign(new Error(`Target file is not readable (${result.status})`), { code: result.status });
   };
+  const readFile = async (target: string): Promise<Buffer> => (await readTargetFile(target)).bytes;
 
   const observeSyncEntry = async (target: string) => {
     const relativePath = relative(target);
@@ -588,12 +595,16 @@ export function createHolderWorkspaceSource(input: Readonly<{
       return result.sha256;
     },
     open: async (target) => {
-      const bytes = await readFile(target);
-      const stats = await source.lstat(target);
+      // Older workers ignore the range and return a bounded whole-file snapshot.
+      const opened = await readTargetFile(target, { offset: 0, length: 0 });
+      const stats = opened.rangeEntry ? entryStats(opened.rangeEntry) : await source.lstat(target);
       const handle: WorkspaceReadHandle = {
         read: (async (buffer: Uint8Array, offset: number = 0, length: number = buffer.byteLength - offset, position: number | null = 0) => {
           const start = position ?? 0;
-          const slice = bytes.subarray(start, start + length);
+          const response = opened.rangeEntry ? await readTargetFile(target, {
+            offset: start, length: Math.min(length, CONFINED_WORKER_MAX_BODY_BYTES),
+          }) : opened;
+          const slice = response.rangeEntry ? response.bytes : response.bytes.subarray(start, start + length);
           Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength).set(slice, offset);
           return { bytesRead: slice.byteLength, buffer };
         }) as WorkspaceReadHandle['read'],
