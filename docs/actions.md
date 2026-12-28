@@ -2244,7 +2244,9 @@ An Account read whose input doesn't have to name what it reads (`secrets.list`, 
 `usage.query`, `account.profile.get`) answers for the whole Account, so the same policy refuses it for a grant that
 names targets. This follows from the input schema, not from a list. Session and Machine lists stay open because Home
 narrows them to the grant, Usage stays open to a grant that names Environments, and lists of what Happier itself offers
-stay open. A read that names one thing keeps its own checks.
+stay open. A read that names one thing keeps its own checks. A computer's Memory index covers the whole Account, so
+`memory.search` stays open only for a query inside one Session of the grant. An Action the open app answers
+(`executionPlacement: 'client'`), read or change, has to name a Session or Machine of the grant.
 The same policy decides account-placed changes, also those Home executes by its own route. A grant that names targets
 keeps a change only when the input names Sessions or Machines, when it runs on the named Machine, or when it starts a
 saved Workflow. An ID of anything else isn't enough: `workflow.trigger.remove` is refused. So is every change to a

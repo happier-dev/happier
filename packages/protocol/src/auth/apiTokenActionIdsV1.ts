@@ -23,3 +23,6 @@ export const API_TOKEN_OTHER_COMPUTER_FIELDS_V1: ReadonlyMap<string, readonly st
   ['providers.connections.create_contribution', ['gatewayPlacement']],
   ['launch_profiles.legacy.convert', ['reviewedMapping', 'connection', 'gatewayPlacement']],
 ]);
+
+/** Searches everything a computer indexed of the whole Account, unless its query stays in one Session. */
+export const MEMORY_SEARCH_ACTION_ID_V1 = 'memory.search';

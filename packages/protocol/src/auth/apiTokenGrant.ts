@@ -3,7 +3,7 @@ import { ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmission
   readApiTokenGrantAvailabilityV1, hasApiTokenUsageAppCallsScopeV1,
   isApiTokenGrantCreationMachineCoveredV1, isApiTokenGrantTargetMemberV1, isApiTokenPlacementWithinTargetsV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
 export * from './apiTokenGrantSchemaV1.js';
-import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1, API_TOKEN_OTHER_COMPUTER_FIELDS_V1, API_TOKEN_DISCOVERY_ACTION_IDS_V1, API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1, API_TOKEN_PRODUCT_CATALOG_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
+import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1, API_TOKEN_OTHER_COMPUTER_FIELDS_V1, API_TOKEN_DISCOVERY_ACTION_IDS_V1, API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1, API_TOKEN_PRODUCT_CATALOG_ACTION_IDS_V1, MEMORY_SEARCH_ACTION_ID_V1 } from './apiTokenActionIdsV1.js';
 export { API_TOKEN_CI_DEPLOY_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
 import type { ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
 export { ApiTokenGrantDenialReasonV1Schema, type ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
@@ -431,6 +431,8 @@ export function isApiTokenActionEffectWithinTargetV1(grant: ApiTokenGrantV1, act
   if (!findSpec) return false;
   const spec = findSpec(actionId);
   if (spec && spec.sideEffectClass !== 'read' && isManagedComputerActionIdV1(actionId)) return false;
+  // An open app shows and changes everything of its person, so what it is asked for has to name a Session or Machine.
+  if (spec?.executionPlacement === 'client') return input === undefined ? inputNamesTarget(spec.inputSchema) : readNamedTargets(input).length > 0;
   const holdsEffect = !isCommunityIndexPublisherActionIdV1(actionId);
   if (!spec || spec.executionPlacement !== 'account'
     || (DECISION_ACTION_IDS as readonly string[]).includes(actionId)
@@ -519,13 +521,30 @@ function readNamedTargets(input: unknown, otherComputerFields: readonly string[]
   });
 }
 
-/** The Sessions and Machines an opened Account Action names besides the target it was sent to. A target-restricted token needs each of them.
- *  `null` stands for computers the request reaches without naming them, which no such token has. */
+/** The one Session a memory search stays in. Every other scope or corpus searches what the computer indexed of the whole Account. */
+function readMemorySearchSession(input: unknown): ExternalActionTargetV1 | null {
+  const query = input && typeof input === 'object' && 'query' in input ? input.query : null;
+  if (!query || typeof query !== 'object' || !('scope' in query)) return null;
+  const { scope } = query;
+  const corpora = 'corpora' in query ? query.corpora : undefined;
+  return scope && typeof scope === 'object' && 'type' in scope && scope.type === 'session'
+    && 'sessionId' in scope && typeof scope.sessionId === 'string'
+    && (corpora === undefined || Array.isArray(corpora) && corpora.every(corpus => corpus === 'sessions'))
+    ? { kind: 'session', sessionId: scope.sessionId } : null;
+}
+
+/** The Sessions and Machines an opened Action names besides the target it was sent to. A target-restricted token needs each of them.
+ *  `null` stands for what the request reaches without naming it, which no such token has. */
 export function readApiTokenActionNamedTargetsV1(actionId: string, input: unknown): readonly (ExternalActionTargetV1 | null)[] {
   const spec = readLoadedActionSpecLookup()?.(actionId);
   if (REACHES_UNNAMED_COMPUTERS_ACTION_IDS.has(actionId) && input !== undefined && readNamedTargets(input).length === 0) return [null];
   // Only its folder ID tells which computer holds the copy to delete.
   if (actionId === PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1 && !!input && typeof input === 'object' && 'removeTargetCopy' in input && input.removeTargetCopy !== undefined) return [null];
+  if (actionId === MEMORY_SEARCH_ACTION_ID_V1 && input !== undefined) return [readMemorySearchSession(input)];
+  if (spec?.executionPlacement === 'client' && input !== undefined) {
+    const named = readNamedTargets(input);
+    return named.length > 0 ? named : [null];
+  }
   const otherComputerFields = API_TOKEN_OTHER_COMPUTER_FIELDS_V1.get(actionId);
   if (otherComputerFields) return readNamedTargets(input, otherComputerFields);
   // Home checks each Session of a list itself, with the computer it runs on.

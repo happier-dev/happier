@@ -452,6 +452,34 @@ describe('ActionExecutor API token grant admission', () => {
       .toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'credential_scope_denied' } });
     expect(writes).toBe(1);
   });
+  it('searches memory for a limited token only inside a Session it was given', async () => {
+    const searched: unknown[] = [];
+    const executor = createActionExecutor({
+      daemonMemorySearch: async ({ query }: { query: { scope: unknown } }) => { searched.push(query.scope); return { v: 1, ok: true, hits: [] }; },
+      resolveApiTokenGrantSessionMachineId: async ({ sessionId }: { sessionId: string }) => sessionId === 'on-m1' ? 'm1' : 'm2',
+    } as unknown as ActionExecutorDeps);
+    const ctx = (targets: { sessions: string[]; machines: string[] } | null): ActionExecutorContext => {
+      const base = context(['memory.search'], []);
+      if (!base.externalActionCredential?.grant) throw new Error('Expected grant');
+      base.externalActionTarget = { kind: 'machine', machineId: 'm1' };
+      base.externalActionCredential.grant.targets = targets;
+      return base;
+    };
+    const search = (targets: { sessions: string[]; machines: string[] } | null, scope: unknown, corpora?: string[]) => executor.execute('memory.search',
+      { machineId: 'm1', query: { v: 1, query: 'blue heron', mode: 'deep', scope, ...(corpora ? { corpora } : {}) } }, ctx(targets));
+    const limited = { sessions: ['s1'], machines: ['m1'] };
+    const refused = { ok: false, errorCode: 'credential_scope_denied', details: { reason: 'target_not_granted' } };
+    // The computer's index holds every Session of the Account, also the ones that were withheld.
+    expect(await search(limited, { type: 'global' })).toMatchObject(refused);
+    expect(await search(limited, { type: 'session', sessionId: 'withheld' })).toMatchObject(refused);
+    expect(await search(limited, { type: 'session', sessionId: 's1' }, ['sessions', 'documents'])).toMatchObject(refused);
+    expect(searched).toEqual([]);
+    expect(await search(limited, { type: 'session', sessionId: 's1' })).toMatchObject({ ok: true });
+    expect(await search(limited, { type: 'session', sessionId: 'on-m1' }, ['sessions'])).toMatchObject({ ok: true });
+    expect(await search(null, { type: 'global' })).toMatchObject({ ok: true });
+    expect(searched).toEqual([{ type: 'session', sessionId: 's1' }, { type: 'session', sessionId: 'on-m1' }, { type: 'global' }]);
+  });
+
   it('admits machine-granted persisted Session reads only through authenticated source attribution', async () => {
     const sessionTranscriptGet = async () => ({ ok: true as const, sessionId: 's1', items: [], nextCursor: null, hasMore: false,
       diagnostics: { rawRowsScanned: 0, pagesFetched: 0, scanLimitReached: false, payloadTruncations: 0 } });

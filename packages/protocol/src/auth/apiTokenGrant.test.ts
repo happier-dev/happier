@@ -515,6 +515,29 @@ describe('API token grant admission', () => {
     expect(evaluate({ grant: grant({ targets: { sessions: [], machines: ['m1'], environments: ['staging'] } }), actionId: 'deployments.environments.list', target: machine })).toEqual({ ok: true });
   });
 
+  it('lets a limited token ask an open app only for what names a Session or Machine', () => {
+    const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
+    const specs = listActionSpecs().filter(spec => spec.executionPlacement === 'client' && (spec.surfaces.mcp || spec.surfaces.api));
+    const open = specs.filter(spec => evaluate({ grant: limited, actionId: spec.id, target: machine }).ok).map(spec => spec.id).sort();
+    expect(open).toEqual([
+      'appearance.themes.sharePlugin', 'connectedServices.billing.open', 'localServices.publicPreview.copyUrl',
+      'machines.metadata.update', 'pet.import', 'projects.execution.output.open', 'session.access.encryption.prepare',
+      'session.access.encryption.reprepare', 'session.access.layout.update', 'session.draft.append',
+      'session.messages.pins', 'session.organization.appearance.set', 'session.pending.edit',
+      'session.pending.reorder', 'session.pending.retry', 'session.pending.sendNow', 'session.space_membership.set',
+      'session.target.primary.set', 'session.target.tracked.set', 'session.terminals.run_script', 'session.work.get',
+      'teams.setup.run',
+    ]);
+    // What the app shows, searches or exports of the whole Account stays with a full token.
+    for (const actionId of ['search.conversations', 'inbox.get', 'ui.current_context.read', 'workspace.tabs.list', 'session.list.view.get'] as const) {
+      expect(evaluate({ grant: limited, actionId, target: session }), actionId).toEqual({ ok: false, reason: 'target_not_granted' });
+      expect(evaluate({ grant: grant(), actionId, target: session }), actionId).toEqual({ ok: true });
+    }
+    // The opened input decides whose Sessions and computers the request reaches.
+    expect(readApiTokenActionNamedTargetsV1('session.work.get', { sessionId: 's2' })).toEqual([{ kind: 'session', sessionId: 's2' }]);
+    expect(readApiTokenActionNamedTargetsV1('search.conversations', { query: { scope: { type: 'global' } } })).toEqual([null]);
+  });
+
   it('gives one answer at Home and on the computer for every Action that can run in more than one place', () => {
     const limited = grant({ targets: { sessions: ['s1'], machines: ['m1'] } });
     const specs = listActionSpecs().filter(spec => (spec.executionPlacements?.length ?? 0) > 1);
