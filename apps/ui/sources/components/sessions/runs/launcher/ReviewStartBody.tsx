@@ -42,6 +42,7 @@ type Props = Readonly<{
     source: ContextualStartSource;
     choices: readonly ExecutionRunLauncherBackendChoice[];
     costConsents?: ReturnType<typeof readReviewLauncherCostConsents>;
+    counts?: ReviewStartOptionsProps['counts'];
     inheritedModel?: ReviewLauncherInheritedModel;
     /** The Roles that can review, each a row of Who that runs on its own Agent, else on this start's. */
     roles?: readonly RoleRailItem[];
@@ -248,7 +249,7 @@ export function ReviewStartBody(props: Props) {
             onThenChange={props.fixable ? then => props.onChange(previous => ({ ...previous, then })) : null}
             walkthrough={props.walkthrough}
             onWalkthroughChange={walkthrough => props.onChange(previous => ({ ...previous, outputs: walkthrough ? ['walkthrough'] : [] }))}
-            narrator={props.narrator} credentials={props.credentials} costs={costs} disabled={props.disabled}
+            narrator={props.narrator} credentials={props.credentials} costs={costs} counts={props.counts} disabled={props.disabled}
             onSaveAsWorkflow={props.onSaveAsWorkflow} more={props.more}
             audience={<ReviewStartAudienceRow audience={audience} />} />
     </View>;

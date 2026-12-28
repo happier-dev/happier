@@ -91,7 +91,7 @@ import { commitPreferredLanguage } from '@/text/preferredLanguage';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { restoreConnectionToActiveServer, disconnectActiveServerConnection } from '@/sync/runtime/orchestration/connectionManager';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { ACTION_ID_FAMILIES_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createMountedCurrentUiContextWrapper } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { applyProfileCatalogSnapshot, getProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
@@ -258,6 +258,8 @@ let listResult: Promise<unknown> | null;
 const runPendingPath = '/v2/sessions/session_1/execution-runs/run_1/pending';
 let emittedStarts: Array<Record<string, unknown>>;
 let reviewTranscriptAvailable = false;
+let countedReviews: unknown[];
+let answerCountReview: unknown;
 /** Optional real producer behind the Review inventory HTTP boundary. */
 let reviewInventoryBoundary: ((request: ServedHomeRequest) => Promise<Response>) | undefined;
 /** Every Review start the app relayed to the Machine. Its daemon owns the Review record, people, Workflow and Runs. */
@@ -581,6 +583,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         emittedStarts = [];
         reviewTranscriptAvailable = false;
         reviewInventoryBoundary = undefined;
+        countedReviews = [];
+        answerCountReview = { count: 2, unit: 'slices' };
         relayedReviewStarts = [];
         answerReviewStart = acceptedReviewStart;
         loseReviewStartAcknowledgement = false;
@@ -718,6 +722,14 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                 return answer;
             },
         });
+        const countReview = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
+            accountId: 'account_1', machineId: 'machine_1', actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0,
+            requesterInvocation: 'none', failure: readActionFailureEnvelope,
+            execute: raw => {
+                countedReviews.push(getActionSpec(ACTION_INVOKE_ACTION_ID_V1).inputSchema.parse(raw));
+                return answerCountReview;
+            },
+        });
         const crewStart = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
             accountId: 'account_1', machineId: 'machine_1', sessionId: 'session_1', actionId: 'subagents.delegate.start', tokenEpoch: 0,
             failure: readActionFailureEnvelope,
@@ -786,7 +798,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                         requestId: record(request.body).requestId, diagnostic: { reason: 'daemon_acknowledgement_lost' } }), { status: 502 });
                 }
                 if (reviewResponse) return reviewResponse;
-                for (const boundary of [crewStart, messageSend, messageDescriptor]) {
+                for (const boundary of [countReview, crewStart, messageSend, messageDescriptor]) {
                     const response = await boundary.handle(request.url, { method: request.method,
                         headers: request.headers, signal: request.signal,
                         ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
@@ -1604,6 +1616,45 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await selectEngine(claude.id);
         await send('Review with the usable reviewer');
         expect(relayedReviewStarts).toMatchObject([{ reviewers: [{ kind: 'engine', engineId: 'codex' }] }]);
+    });
+
+    it.each([
+        { scenario: 'valid count', answer: { count: 2, unit: 'slices' }, detail: () => t('reviewWalkthrough.start.countedSlices', { count: 2 }) },
+        { scenario: 'typed refusal', answer: { ok: false, errorCode: 'permission_denied', error: 'permission_denied' }, detail: () => t('errors.permissionDenied') },
+        { scenario: 'unknown refusal', answer: { ok: false, errorCode: 'plugin_action_read_only_required', error: 'plugin_action_read_only_required' },
+            detail: () => t('reviewWalkthrough.start.countFailed') },
+        { scenario: 'malformed count', answer: { count: 'two', unit: 'slices' }, detail: () => t('reviewWalkthrough.start.countFailed') },
+    ])('counts on demand with the reviewer Agent and model addressed by Start ($scenario)', async ({ answer, detail }) => {
+        answerCountReview = answer;
+        backends.deepsec = { available: true, intents: ['review'] };
+        reviewProfileIds = { deepsec: 'fixture.engine/review' };
+        const runnerAgentTarget = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex });
+        reviewRunners = { deepsec: { runnerAgents: [{ agentTarget: runnerAgentTarget, providerProtocols: ['openai-responses'] }],
+            runnerSelection: 'perMember' } };
+        executionRunProfiles = [{ id: reviewProfileIds.deepsec, intent: 'review', title: 'Review',
+            compatibleAgents: ['deepsec'], sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' },
+            available: true,
+            defaults: { retention: 'resumable', runClass: 'bounded', io: 'streaming' },
+            actions: [{ kind: 'contributionAction', action: 'count' }], estimateAction: 'count' }];
+        const options = { focus: 'storage' };
+        const modelSelection = { agentTargetKey: buildBackendTargetKeyV2(runnerAgentTarget),
+            modelId: 'test-model', providerConnectionId: null };
+        await mount({ intent: 'review', initialActionInput: { reviewers: [
+            { kind: 'engine', engineId: 'deepsec', runnerAgentTarget, modelSelection, options },
+        ] } });
+        await waitFor(() => expect(screen.findByTestId('review-start-advanced:header')).not.toBeNull());
+        await screen.pressByTestIdAsync('review-start-advanced:header');
+        const countId = `review-start-count:${reviewReviewerIdForSelectionV1(0)}`;
+        await waitFor(() => expect(screen.findByTestId(countId)).not.toBeNull());
+        expect(countedReviews).toEqual([]);
+        await waitFor(() => expect(screen.findByTestId(countId)?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(countId);
+        await waitFor(() => expect(countedReviews).toEqual([{
+            action: { pluginId: 'fixture.engine', localId: 'count' }, requiredReadOnly: true,
+            input: { cwd: '/repo', options, reviewer: { agentId: 'codex', modelId: 'test-model' } },
+        }]));
+        await waitFor(() => expect(screen.getTextContent()).toContain(detail()));
+        expect(relayedReviewStarts).toEqual([]);
     });
 
     it('retains sequential option patches from the same opened profile detail', async () => {

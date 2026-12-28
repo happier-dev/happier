@@ -56,6 +56,8 @@ describe('Account Action read observation through the daemon watch ingress', () 
                     return { dispose() { disposals++; observers.delete(invalidate); } };
                 },
             },
+            count: { title: 'Count', scopes: ['global'], surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true,
+                run() { return { count: 2, unit: 'slices' }; } },
             effect: { title: 'Apply effect', scopes: ['global'], surfaces: ['plugin'], dangerLevel: 'safe',
                 run() { effects++; return {}; },
                 observeRead() { effectObservations++; return { dispose() {} }; } },
@@ -103,6 +105,12 @@ describe('Account Action read observation through the daemon watch ingress', () 
             expect(await invoke(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE, actionRead)).toMatchObject({ ok: true,
                 result: { value: 'changed', caller: { kind: 'plugin', pluginId: accountPluginId } } });
             expect(reads).toBe(1);
+            const executeCount = (localId: string) => invoke(RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE,
+                { ...actionRead, qualifiedActionId: `${target.manifest.id}/${localId}`,
+                    input: { cwd: '/repo', options: {}, reviewer: { agentId: 'claude' } } });
+            expect(await executeCount('count')).toMatchObject({ ok: true, result: { count: 2, unit: 'slices' } });
+            expect(await executeCount('effect')).toMatchObject({ ok: false, code: 'plugin_action_read_only_required' });
+            expect(effects).toBe(0);
             notify.retire();
             expect(await invoke(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT, base)).toMatchObject({ ok: true,
                 status: 'event', event: { kind: 'error', code: 'expired_resource' } });

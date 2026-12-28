@@ -2,10 +2,12 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import type { ExecutionRunProfileEstimate } from '@happier-dev/protocol/plugins/contributions/executionRunProfiles';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -18,6 +20,13 @@ import { ReviewLabel } from '../ReviewLabel';
 
 import { ReviewCostConsentRows, type ReviewStartCostConsent } from './ReviewCostConsentRows';
 export type { ReviewStartCostConsent } from './ReviewCostConsentRows';
+
+export type ReviewStartCount = Readonly<{
+  id: string;
+  engine: string;
+  requestKey: string;
+  run: (signal: AbortSignal) => Promise<ExecutionRunProfileEstimate>;
+}>;
 
 export type ReviewStartOptionsProps = Readonly<{
   then: 'report' | 'fix';
@@ -33,6 +42,7 @@ export type ReviewStartOptionsProps = Readonly<{
   /** The host's keys and accounts control (Secret / Team credential selection). */
   credentials?: React.ReactNode;
   costs: readonly ReviewStartCostConsent[];
+  counts?: readonly ReviewStartCount[];
   disabled?: boolean;
   onSaveAsWorkflow?: () => void;
   /** The host's own setting (report back to the Session) and the name the folded Advanced gives it. */
@@ -67,6 +77,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
     props.more?.label ?? null,
     props.onSaveAsWorkflow ? t('workflows.run.saveAsWorkflow') : null,
     estimates.length > 0 ? t('reviewWalkthrough.start.costEstimate') : null,
+    props.counts?.length ? t('reviewWalkthrough.start.countFiles') : null,
   ].filter(value => value !== null);
   const onThenChange = props.onThenChange;
   const commands = useCurrentUiContextLocalCommands(props.disabled ? [] : [...(onThenChange ? [{
@@ -180,6 +191,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
           onPress={props.onSaveAsWorkflow}
           disabled={props.disabled}
         /> : null}
+        {props.counts?.map(count => <ReviewStartCountRow key={count.id} count={count} disabled={props.disabled} />)}
         {estimates.map(cost => (
           <Item
             key={cost.id}
@@ -194,6 +206,50 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
     </View>
     </HappierBodyEdgeContext.Provider>
   );
+}
+
+function ReviewStartCountRow({ count, disabled }: Readonly<{ count: ReviewStartCount; disabled?: boolean }>) {
+  const request = React.useRef<AbortController | null>(null);
+  const [detail, setDetail] = React.useState<ExecutionRunProfileEstimate | 'running' | 'stopped' | { error: string } | null>(null);
+  const run = React.useRef(count.run);
+  run.current = count.run;
+  React.useEffect(() => {
+    setDetail(null);
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [count.requestKey]);
+
+  const press = async () => {
+    if (request.current) {
+      request.current.abort();
+      request.current = null;
+      setDetail('stopped');
+      return;
+    }
+    const controller = new AbortController();
+    request.current = controller;
+    setDetail('running');
+    try {
+      const result = await run.current(controller.signal);
+      if (!controller.signal.aborted) setDetail(result);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setDetail({ error: error instanceof Error && error.message.trim() ? error.message : t('reviewWalkthrough.start.countFailed') });
+      }
+    } finally {
+      if (request.current === controller) request.current = null;
+    }
+  };
+
+  const subtitle = detail === 'stopped' ? t('reviewWalkthrough.start.countStopped')
+    : detail && detail !== 'running' ? 'error' in detail ? detail.error : t(detail.unit === 'files' ? 'reviewWalkthrough.start.countedFiles' : 'reviewWalkthrough.start.countedSlices',
+        { count: detail.count }) : undefined;
+  return <Item title={count.engine} subtitle={subtitle} mode="info" showChevron={false} accessoryLayout="adaptive"
+    rightElement={<RoundButton testID={`review-start-count:${count.id}`} size="small" display="secondary"
+      title={t(detail === 'running' ? 'reviewWalkthrough.start.stopCount' : 'reviewWalkthrough.start.countFiles')}
+      onPress={press} disabled={disabled && detail !== 'running'} />} />;
 }
 
 /** Advanced › Narrator (lab `start-sheet`): a field select over the engines that can write a walkthrough. */

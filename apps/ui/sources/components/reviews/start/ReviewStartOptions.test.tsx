@@ -86,6 +86,45 @@ describe('ReviewStartOptions', () => {
     await screen.unmount();
   });
 
+  it('only counts when asked, reports the result, and stops on request or close', async () => {
+    const calls: AbortSignal[] = [];
+    let finish: (value: { count: number; unit: 'files' }) => void = () => undefined;
+    let fail: (error: Error) => void = () => undefined;
+    const run = (signal: AbortSignal) => {
+      calls.push(signal);
+      return new Promise<{ count: number; unit: 'files' }>((resolve, reject) => {
+        finish = resolve;
+        fail = reject;
+      });
+    };
+    const form = (requestKey: string) => <ReviewStartOptions then="report" onThenChange={null}
+      walkthrough={false} onWalkthroughChange={() => undefined} costs={[]}
+      counts={[{ id: 'fixture', engine: 'Reviewer', requestKey, run: signal => run(signal) }]} />;
+    const screen = await renderScreen(form('original'));
+    expect(calls).toHaveLength(0);
+    await screen.pressByTestIdAsync('review-start-advanced:header');
+    expect(calls).toHaveLength(0);
+    await screen.pressByTestIdAsync('review-start-count:fixture');
+    await screen.update(form('original'));
+    expect(calls[0]?.aborted).toBe(false);
+    finish({ count: 4975, unit: 'files' });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('4,975 files'));
+    await screen.update(form('original'));
+    expect(screen.getTextContent()).toContain('4,975 files');
+    await screen.update(form('changed'));
+    expect(screen.getTextContent()).not.toContain('4,975 files');
+    await screen.pressByTestIdAsync('review-start-count:fixture');
+    await screen.pressByTestIdAsync('review-start-count:fixture');
+    expect(calls[1]?.aborted).toBe(true);
+    expect(screen.getTextContent()).toContain('Count stopped');
+    await screen.pressByTestIdAsync('review-start-count:fixture');
+    fail(new Error('offline'));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('offline'));
+    await screen.pressByTestIdAsync('review-start-count:fixture');
+    await screen.unmount();
+    expect(calls[3]?.aborted).toBe(true);
+  });
+
   it('keeps Then and Walk me through it, and draws no Advanced while it would hold nothing', async () => {
     const states: Readonly<{ then: string; walkthrough: boolean }>[] = [];
     const screen = await renderScreen(

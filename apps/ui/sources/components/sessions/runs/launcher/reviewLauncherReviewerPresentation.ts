@@ -139,6 +139,19 @@ export function readReviewLauncherReviewerPickerSelection(reviewer: ReviewEngine
     };
 }
 
+/** Count uses the current reviewer's model route, with the engine's settings as the implicit fallback. */
+export function readReviewLauncherEstimateReviewer(reviewer: ReviewEngineReviewerSelectionV1,
+    choice: ExecutionRunLauncherBackendChoice, inventoryItem: NonNullable<ExecutionRunLauncherBackendChoice['reviewInventoryItem']>,
+    inherited: ReviewLauncherInheritedModel | undefined) {
+    const target = reviewer.runnerAgentTarget ?? (!inventoryItem.runnerAgents?.length ? choice.backendTarget : undefined);
+    const identity = target?.kind === 'agent' && 'identity' in target ? target.identity : undefined;
+    const agentId = identity ? resolveBundledAgentIdFromContributionIdentity(identity)
+        ?? buildQualifiedPluginContributionKey(identity) : undefined;
+    const { teamCredentialModel, modelSelection } = readReviewerSessionModel(reviewer, target, inherited);
+    const modelId = teamCredentialModel?.modelId ?? modelSelection?.modelId ?? reviewer.modelId;
+    return agentId || modelId ? { ...(agentId ? { agentId } : {}), ...(modelId ? { modelId } : {}) } : undefined;
+}
+
 /** A start says the default its rows name, so the Machine has nothing left to ask. */
 export function nameReviewLauncherAgentDefaults(input: Record<string, unknown>, choices: readonly ExecutionRunLauncherBackendChoice[],
     inherited: ReviewLauncherInheritedModel | undefined): Record<string, unknown> {

@@ -1,5 +1,7 @@
 
 
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
+
 export type Count = Readonly<{ count: number }>;
 
 
@@ -100,6 +102,12 @@ export type ReviewWalkthroughTranslations = {
         advanced: string;
         keysAndAccounts: string;
         costEstimate: string;
+        countFiles: string;
+        stopCount: string;
+        countStopped: string;
+        countFailed: string;
+        countedFiles: (params: Count, formatNumber: FormatNumber) => string;
+        countedSlices: (params: Count, formatNumber: FormatNumber) => string;
         acceptEstimate: (params: Readonly<{ engine: string; estimate: string }>) => string;
         billedTo: (params: Readonly<{ engine: string }>) => string;
         includeTranscript: string;
@@ -465,6 +473,12 @@ export const en: ReviewWalkthroughTranslations = {
         advanced: 'Advanced',
         keysAndAccounts: 'Keys and accounts',
         costEstimate: 'Cost estimate',
+        countFiles: 'Count',
+        stopCount: 'Stop count',
+        countStopped: 'Count stopped',
+        countFailed: 'Could not count files',
+        countedFiles: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'file' : 'files'}`,
+        countedSlices: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'slice' : 'slices'}`,
         acceptEstimate: ({ engine, estimate }) => `Accept ${engine}’s ${estimate} estimate`,
         billedTo: ({ engine }) => `Billed to your ${engine} account, not to Happier.`,
         includeTranscript: 'Include the session’s transcript',

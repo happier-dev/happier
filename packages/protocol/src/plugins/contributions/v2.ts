@@ -603,6 +603,17 @@ function createPluginContributesV2SchemaWithoutDefault(): z.ZodMiniObject<
       });
     }
   });
+  value.executionRunProfiles.forEach((profile, index) => {
+    if (profile.estimateAction === undefined) return;
+    const action = value.actions.find(candidate => candidate.id === profile.estimateAction);
+    if (action?.readOnly !== true) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['executionRunProfiles', index, 'estimateAction'],
+        message: 'Execution-run estimateAction must reference a local Action that declares readOnly: true',
+      });
+    }
+  });
   validatePluginSubjectKindContributionsV1(value, ctx);
   validatePluginSearchProviderContributionsV1(value, ctx);
   validatePluginMediaSourceContributionsV1(value, ctx);

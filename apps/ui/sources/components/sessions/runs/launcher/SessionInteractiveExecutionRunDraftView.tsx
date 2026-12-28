@@ -2,7 +2,7 @@ import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadat
 import { reviewScopeForInput } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ExecutionRunAgentModelPicker } from './ExecutionRunAgentModelPicker';
 import { ExecutionRunEngineRunnerPicker } from './ExecutionRunEngineRunnerPicker';
-import { nameReviewLauncherAgentDefaults, presentReviewLauncherReviewer, readReviewLauncherReviewerPickerSelection, readReviewLauncherReviewerReason, reviewLauncherReviewerNeedsSignIn } from './reviewLauncherReviewerPresentation';
+import { nameReviewLauncherAgentDefaults, presentReviewLauncherReviewer, readReviewLauncherEstimateReviewer, readReviewLauncherReviewerPickerSelection, readReviewLauncherReviewerReason, reviewLauncherReviewerNeedsSignIn } from './reviewLauncherReviewerPresentation';
 import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -77,6 +77,8 @@ import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/ex
 import { t } from '@/text';
 import { useReviewCostConsentText } from '@/components/reviews/start/ReviewCostConsentRows';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { canonicalJson } from '@happier-dev/protocol/plugins/data/collectionContractV1';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
@@ -151,7 +153,15 @@ import { Item } from '@/components/ui/lists/Item';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
 import { ReviewStartBranchBase, useReviewStartBranchFacts } from '@/components/reviews/start/ReviewStartBranchBase';
 import { reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExecutionRunProfileEstimateSchema } from '@happier-dev/protocol/plugins/contributions/executionRunProfiles';
+import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
+import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
+import { requestActionOperationStop } from '@/components/inbox/actionOperations/requestActionOperationStop';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { ReviewEngineOptionsPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
 import { compileReviewLauncherInput, isReviewLauncherReviewerUnavailable, readReviewInventoryItemForReviewer, readReviewLauncherCostConsents, readReviewLauncherFileChangers, reviewLauncherRolesStartApart } from './reviewLauncherSelection';
 import { buildReviewStartWorkflowDraftSeed } from './reviewStartWorkflowDraft';
@@ -1417,6 +1427,77 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     }, [offeredRoles, options.backendChoices, options.profileChoices, setupDetails, reviewEngineInventory, reviewInheritedModel, machine.name,
         props.sessionId, serverId, machineId, reviewDirectory, editable]);
 
+    const reviewCounts = React.useMemo<NonNullable<React.ComponentProps<typeof ReviewStartBody>['counts']>>(() => {
+        if (intent !== 'review' || !accountLifetime || !machineId || !reviewDirectory) return [];
+        const { serverId, accountId } = accountLifetime.scope;
+        return readReviewLauncherSteps({ reviewers: actionInput.reviewers, steps: actionInput.steps })
+            .flatMap((step, stepIndex) => step.reviewers.flatMap((reviewer, index) => {
+                if (reviewer.kind !== 'engine') return [];
+                const choice = options.backendChoices.find(candidate => (candidate.reviewEngineId ?? candidate.backendId) === reviewer.engineId);
+                const item = readReviewInventoryItemForReviewer(reviewEngineInventory, reviewer, choice?.reviewInventoryItem);
+                if (!choice || !item?.enabled || !item.profileId) return [];
+                const profile = options.profileChoices.find(candidate => candidate.id === item.profileId && candidate.available
+                    && (!item.profileSourceCustody || pluginSourceCustodyV1Equal(candidate.sourceCustody, item.profileSourceCustody)));
+                const identity = parseQualifiedPluginContributionKey(profile?.id);
+                if (!identity || !profile?.estimateAction) return [];
+                const action = { pluginId: identity.pluginId, localId: profile.estimateAction };
+                const estimateReviewer = readReviewLauncherEstimateReviewer(reviewer, choice, item, reviewInheritedModel);
+                const input = { cwd: reviewDirectory, options: reviewer.options ?? {},
+                    ...(estimateReviewer ? { reviewer: estimateReviewer } : {}) };
+                return [{
+                    id: reviewReviewerIdForSelectionV1(index, stepIndex),
+                    engine: item.label,
+                    requestKey: canonicalJson(projectNativeJsonValueForTransport([serverId, accountId, machineId, action, input])),
+                    run: async signal => {
+                        const requestId = randomUUID();
+                        const observation = new AbortController();
+                        let issued = false;
+                        const stop = () => {
+                            if (!issued) return;
+                            // The form's invocation can retire before the Action's operation is published.
+                            const lifetime = readServerAccountScopeOwnerLifetime(accountLifetime);
+                            const retirement = lifetime.onRetire(() => observation.abort());
+                            void observeActionOperationByRequestId({
+                                serverId, accountId, machineId, signal: observation.signal,
+                                requestIdentity: { actionId: buildQualifiedPluginContributionKey(action), requestId },
+                                requesterScopedLookup: true,
+                                waitForPublication: true,
+                                onUpdate: operation => {
+                                    observation.abort();
+                                    if (!isActionOperationTerminal(operation.state)) {
+                                        void requestActionOperationStop({ serverId, snapshot: operation }, { expectedAccountId: accountId, confirmed: true })
+                                            .catch(() => undefined);
+                                    }
+                                },
+                            }).finally(() => retirement.dispose());
+                        };
+                        signal.addEventListener('abort', stop, { once: true });
+                        try {
+                            signal.throwIfAborted();
+                            const account = await captureLazyActionAccountContext(serverId, signal, undefined, accountLifetime.scope);
+                            const result = await account.runPrepared(() => executeOriginalAccountMachineAction({
+                                account, actionId: ACTION_INVOKE_ACTION_ID_V1, requestId, machineId,
+                                authority: 'present_user', signal,
+                                input: { action, requiredReadOnly: true, input },
+                                onTransportIssued: () => { issued = true; },
+                            })).finally(() => account.dispose());
+                            if (!result.ok) {
+                                if (result.effectAttempted === false) observation.abort();
+                                throw new Error(presentActionExecutionFailure(result, t('reviewWalkthrough.start.countFailed')).reason);
+                            }
+                            observation.abort();
+                            const estimate = ExecutionRunProfileEstimateSchema.safeParse(result.result);
+                            if (!estimate.success) throw new Error(t('reviewWalkthrough.start.countFailed'));
+                            return estimate.data;
+                        } finally {
+                            signal.removeEventListener('abort', stop);
+                        }
+                    },
+                }];
+            }));
+    }, [intent, accountLifetime, machineId, reviewDirectory, actionInput.reviewers, actionInput.steps, options.backendChoices,
+        options.profileChoices, reviewEngineInventory, reviewInheritedModel]);
+
     // What to review, first in every Review start (the sheet, or a Session's pane: lab reviews-1117 `entries`, one form):
     // the action's change areas and the checkout's branch against the base chosen beside it (lab `start-branch`), from
     // the checkout summary the start reads.
@@ -1648,7 +1729,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 failure={reviewFailure}
                 onRetry={reviewProfileRefusal ? reviewInventory.refresh : comparisonReview.fields.onRetry} /> : null}
             {intent === 'review' && !credentialSelectionOnly ? <ReviewStartBody input={actionInput}
-                onChange={setActionInput} source={contextualSource} choices={options.backendChoices} costConsents={reviewCostConsents}
+                onChange={setActionInput} source={contextualSource} choices={options.backendChoices} costConsents={reviewCostConsents} counts={reviewCounts}
                 inheritedModel={reviewInheritedModel} inventory={reviewEngineInventory}
                 consumerSessionId={props.sessionId} session={session} stepDetails={reviewStepDetails}
                 roles={offeredRoles} ownTargetKey={options.initialBackendChoice?.targetKey ?? null}

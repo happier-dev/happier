@@ -12,6 +12,7 @@ export type ExecutionRunProfileCapability = Readonly<{
   unavailableCode?: string;
   optionsSchema?: PluginExecutionRunProfileContributionV2['optionsSchema'];
   optionsInputHints?: PluginExecutionRunProfileContributionV2['optionsInputHints'];
+  estimateAction?: PluginExecutionRunProfileContributionV2['estimateAction'];
   defaults: Readonly<{ retention: string; runClass: string; io: string }>;
 }>;
 
@@ -67,6 +68,7 @@ export function extractExecutionRunProfilesFromMachineCapabilitiesState(state: u
     const sourceCustody = PluginSourceCustodyV1Schema.safeParse(raw.sourceCustody);
     const optionsSchema = PluginExecutionRunProfileContributionV2Schema.shape.optionsSchema.safeParse(raw.optionsSchema);
     const optionsInputHints = PluginExecutionRunProfileContributionV2Schema.shape.optionsInputHints.safeParse(raw.optionsInputHints);
+    const estimateAction = PluginExecutionRunProfileContributionV2Schema.shape.estimateAction.safeParse(raw.estimateAction);
     const compatibleAgentIds = Array.isArray(raw.compatibleAgents)
       ? raw.compatibleAgents.map((agentId) => typeof agentId === 'string' ? agentId.trim() : '').filter(Boolean)
       : [];
@@ -92,6 +94,7 @@ export function extractExecutionRunProfilesFromMachineCapabilitiesState(state: u
       available: raw.available === true,
       ...(optionsSchema.data ? { optionsSchema: optionsSchema.data } : {}),
       ...(optionsInputHints.data ? { optionsInputHints: optionsInputHints.data } : {}),
+      ...(estimateAction.success && estimateAction.data ? { estimateAction: estimateAction.data } : {}),
       ...(typeof raw.unavailableCode === 'string' && raw.unavailableCode.trim()
         ? { unavailableCode: raw.unavailableCode.trim() }
         : {}),

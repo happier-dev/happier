@@ -178,6 +178,8 @@ const SCENES: Readonly<Record<string, readonly ReviewStepV1[]>> = {
     },
     { kind: 'review', reviewers: pick('mika'), instructions: '' },
   ],
+  'count-stopped': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
+  'count-error': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
   deep: [
     { kind: 'review', reviewers: pick('claude', 'deepsec'), instructions: '' },
     {
@@ -356,6 +358,8 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
           walkthrough={walkthrough}
           onWalkthroughChange={setWalkthrough}
           narrator={{ plan: narrationPlan, onSelect: setNarratorEngineId }}
+          counts={hasDeepSec && (scene === 'deep' || scene === 'count-stopped' || scene === 'count-error')
+            ? [{ id: 'deepsec', engine: 'DeepSec', requestKey: scene, run: specimenCounts[scene] ?? specimenCounts.deep! }] : undefined}
           costs={
             scene === 'deep' && hasDeepSec
               ? [{
@@ -372,6 +376,14 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
       </View>
   );
 }
+
+const specimenCounts: Readonly<Record<string, NonNullable<React.ComponentProps<typeof ReviewStartOptions>['counts']>[number]['run']>> = {
+  deep: async () => ({ count: 4975, unit: 'files' }),
+  'count-stopped': signal => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }),
+  'count-error': async () => { throw new Error('count_unavailable'); },
+};
 
 const styles = StyleSheet.create((theme) => ({
   root: { padding: theme.space.s24, alignItems: 'flex-start' },

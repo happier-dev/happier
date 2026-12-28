@@ -26,6 +26,20 @@ const ProfileOptionsInputHintsSchema = createInputHintsSchemasWithStaticOptionsO
   InputOptionValueSchema,
 ).hintsSchema;
 
+export const ExecutionRunProfileEstimateSchema = lazyZodSchema(() => z.strictObject({
+  count: z.int().check(z.minimum(0)),
+  unit: z.enum(['files', 'slices']),
+}));
+
+export type ExecutionRunProfileEstimate = z.infer<typeof ExecutionRunProfileEstimateSchema>;
+
+function hasDeclaredEstimateAction(profile: {
+  estimateAction?: string;
+  actions?: readonly PluginExecutionRunProfileActionReferenceV2[];
+}): boolean {
+  return profile.estimateAction === undefined || profile.actions?.some(({ action }) => action === profile.estimateAction) === true;
+}
+
 export const PluginExecutionRunProfileContributionV2Schema = lazyZodSchema(() => z.strictObject({
   id: asProtocolZod(PluginContributionLocalIdSchema),
   intent: ExecutionRunIntentSchema,
@@ -39,6 +53,8 @@ export const PluginExecutionRunProfileContributionV2Schema = lazyZodSchema(() =>
   }),
   compatibleAgents: z.array(asProtocolZod(PluginContributionReferenceV2Schema)).check(z.minLength(1)),
   actions: z.optional(z.array(PluginExecutionRunProfileActionReferenceV2Schema)),
+  /** Local Action in actions. Its declaration must set readOnly: true. It counts work on request with { cwd, options, reviewer?: { agentId?, modelId? } }. */
+  estimateAction: z.optional(asProtocolZod(PluginContributionLocalIdSchema)),
   optionsSchema: z.optional(PluginJsonSchemaV2Schema.check(z.refine(
     (schema) => schema.type === 'object' && isRecursivelyClosedPluginJsonSchemaV2(schema),
     'Execution-run options must declare a recursively closed object schema',
@@ -47,7 +63,7 @@ export const PluginExecutionRunProfileContributionV2Schema = lazyZodSchema(() =>
   optionsInputHints: z.optional(ProfileOptionsInputHintsSchema),
   availability: z.optional(PluginAvailabilityDescriptorV2Schema),
   metadata: z.optional(z.record(z.string(), PluginJsonValueV2Schema)),
-}));
+}).check(z.refine(hasDeclaredEstimateAction, { path: ['estimateAction'], message: 'Estimate Action must be listed as a local profile Action' })));
 export type PluginExecutionRunProfileContributionV2 = z.infer<typeof PluginExecutionRunProfileContributionV2Schema>;
 
 /** Machine inventory projection of the same contributor-owned profile declaration. */
@@ -58,5 +74,5 @@ export const ExecutionRunProfileDescriptorSchema = lazyZodSchema(() => z.strictO
   sourceCustody: z.nullable(PluginSourceCustodyV1Schema),
   available: z.boolean(),
   unavailableCode: z.optional(z.string()),
-}));
+}).check(z.refine(hasDeclaredEstimateAction, { path: ['estimateAction'], message: 'Estimate Action must be listed as a local profile Action' })));
 export type ExecutionRunProfileDescriptor = z.infer<typeof ExecutionRunProfileDescriptorSchema>;

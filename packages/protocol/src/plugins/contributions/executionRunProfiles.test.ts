@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { resolveEffectiveInputFields } from '../../inputs/inputFieldRuntime.js';
+import { PluginContributesV2Schema } from './v2.js';
 
 import {
   PluginExecutionRunProfileActionReferenceV2Schema,
+  ExecutionRunProfileDescriptorSchema,
+  ExecutionRunProfileEstimateSchema,
   PluginExecutionRunProfileContributionV2Schema,
 } from './executionRunProfiles.js';
 
@@ -35,6 +38,35 @@ describe('PluginExecutionRunProfileContributionV2Schema', () => {
     expect(PluginExecutionRunProfileContributionV2Schema.parse(profile)).toEqual(profile);
     const { intent: _intent, ...withoutIntent } = profile;
     expect(PluginExecutionRunProfileContributionV2Schema.safeParse(withoutIntent).success).toBe(false);
+  });
+
+  it('conveys a local count Action from the profile declaration to Machine inventory', () => {
+    const declaration = {
+      ...profile,
+      actions: [{ kind: 'contributionAction', action: 'count' }],
+      estimateAction: 'count',
+    };
+    const accepted = PluginExecutionRunProfileContributionV2Schema.parse(declaration);
+    expect(ExecutionRunProfileDescriptorSchema.parse({
+      ...accepted, id: 'example.review/review', sourceCustody: null, available: true,
+    })).toMatchObject({ estimateAction: 'count' });
+    expect(ExecutionRunProfileEstimateSchema.parse({ count: 4975, unit: 'files' })).toEqual({ count: 4975, unit: 'files' });
+    expect(ExecutionRunProfileEstimateSchema.safeParse({ count: -1, unit: 'files' }).success).toBe(false);
+    expect(PluginExecutionRunProfileContributionV2Schema.safeParse({
+      ...declaration, estimateAction: 'other',
+    }).success).toBe(false);
+  });
+
+  it('requires the plugin Action behind a count to be read-only', () => {
+    const executionRunProfiles = [{ ...profile, estimateAction: 'count',
+      actions: [{ kind: 'contributionAction', action: 'count' }] }];
+    const count = { id: 'count', title: 'Count', scopes: ['global'], surfaces: ['plugin'],
+      execution: { target: 'daemon' }, dangerLevel: 'safe' };
+    const refusal = PluginContributesV2Schema.safeParse({ executionRunProfiles, actions: [count] });
+    expect(refusal.error?.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: ['executionRunProfiles', 0, 'estimateAction'] }),
+    ]));
+    expect(PluginContributesV2Schema.safeParse({ executionRunProfiles, actions: [{ ...count, readOnly: true }] }).success).toBe(true);
   });
 
   it('retains declared controls and recursively closed option objects', () => {
