@@ -1,3 +1,5 @@
+import { isMeaningfulSessionDraftRecipientValueV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
+
 import { resolveReviewCommentDraftAnchorsForPrompt } from '@/components/sessions/reviews/comments/resolveReviewCommentDraftAnchorsForPrompt';
 import { buildReviewCommentsOutboundMessage } from '@/sync/domains/input/reviewComments/buildReviewCommentsOutboundMessage';
 import { filterReviewCommentDraftsIncludedInPrompt } from '@/sync/domains/input/reviewComments/reviewCommentPrompt';
@@ -7,7 +9,8 @@ import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScop
 import {
     captureSessionDraftCurrentness,
     clearSessionDraftCurrentness,
-    getSessionComposerDraftSnapshot,
+    getSessionDraftSnapshot,
+    readSessionMessagingFromDraft,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { sync } from '@/sync/sync';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -52,9 +55,15 @@ export async function sendReviewForChanges(input: Readonly<{
 
     const scope = input.accountLifetime.scope;
     const address = { kind: 'session', sessionId: input.sessionId } as const;
-    const snapshot = getSessionComposerDraftSnapshot(scope, address);
-    const composer = snapshot?.composer ?? null;
-    if (composer && (hasItems(composer.mentions.value) || hasItems(composer.attachments.value))) return 'handoff';
+    const snapshot = getSessionDraftSnapshot(scope, address);
+    const document = snapshot?.document;
+    const composer = document && 'composer' in document ? document.composer : null;
+    const target = document?.target;
+    const recipient = target?.kind === 'session' ? target.routing.recipient.value : null;
+    if ((isMeaningfulSessionDraftRecipientValueV1(recipient)
+        && (recipient.mode !== 'manual' || recipient.recipient !== null))
+        || readSessionMessagingFromDraft(document) !== null
+        || (composer && (hasItems(composer.mentions.value) || hasItems(composer.attachments.value)))) return 'handoff';
     const additionalMessage = typeof composer?.text.value === 'string' ? composer.text.value : '';
     const currentness = snapshot ? captureSessionDraftCurrentness({ scope, address, fieldIds: SENT_DRAFT_FIELDS }) : null;
 

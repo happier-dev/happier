@@ -166,6 +166,39 @@ describe('sendReviewForChanges', () => {
         expect(clearSentDrafts).not.toHaveBeenCalled();
     });
 
+    it('hands off a review addressed to an attached Run without sending to the Session', async () => {
+        const { sendReviewForChanges } = await import('./sendReviewForChanges');
+        writeExistingSessionDraft({
+            scope: SCOPE, sessionId: 's1',
+            patch: { text: 'Please revise this.', routing: {
+                recipient: { mode: 'manual', recipient: { kind: 'execution_run', runId: 'run-1' } },
+            } },
+        });
+        const clearSentDrafts = vi.fn();
+
+        await expect(sendReviewForChanges({
+            sessionId: 's1', accountLifetime: lifetime, drafts: [draft('a')], reviewScope: null, clearSentDrafts,
+        })).resolves.toBe('handoff');
+        expect(submitMessageSpy).not.toHaveBeenCalled();
+        expect(clearSentDrafts).not.toHaveBeenCalled();
+        expect(getSessionDraftSnapshot(SCOPE, { kind: 'session', sessionId: 's1' })?.document).toMatchObject({
+            target: { routing: { recipient: { value: { recipient: { kind: 'execution_run', runId: 'run-1' } } } } },
+        });
+    });
+
+    it('hands off a review while the saved text is meant for another Session', async () => {
+        const { sendReviewForChanges } = await import('./sendReviewForChanges');
+        writeExistingSessionDraft({ scope: SCOPE, sessionId: 's1',
+            patch: { text: 'What do you think?', sessionMessaging: { kind: 'ask', target: { selector: 'manager' } } } });
+        const clearSentDrafts = vi.fn();
+
+        await expect(sendReviewForChanges({
+            sessionId: 's1', accountLifetime: lifetime, drafts: [draft('a')], reviewScope: null, clearSentDrafts,
+        })).resolves.toBe('handoff');
+        expect(submitMessageSpy).not.toHaveBeenCalled();
+        expect(clearSentDrafts).not.toHaveBeenCalled();
+    });
+
     it('does not send without a comment that rides along', async () => {
         const { sendReviewForChanges } = await import('./sendReviewForChanges');
         const outcome = await sendReviewForChanges({
