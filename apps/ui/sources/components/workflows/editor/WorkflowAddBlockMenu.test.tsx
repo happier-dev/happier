@@ -11,7 +11,7 @@ import { WorkflowAddBlockMenu } from './WorkflowAddBlockMenu';
 import { WorkflowEditorCanvas } from '../flow/WorkflowEditorCanvas';
 import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import { buildWorkflowDefinitionCandidate } from '@/sync/domains/workflows/workflowAuthoring';
-import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { createWorkflowEditorReadable } from './workflowEditorDraftStore';
 import { storage } from '@/sync/domains/state/storageStore';
 import { SelectionList } from '@/components/ui/selectionList';
@@ -117,7 +117,7 @@ describe('workflow Add Action picker', () => {
 
     it('adds and moves steps into the intended lists on the stacked Canvas', async () => {
         const wait = (id: string) => ({ kind: 'wait' as const, id, document: { text: id, references: [], attachments: [] } });
-        const draftStore = createWorkflowEditorReadable({
+        const draftStore = createWorkflowEditorReadable<WorkflowEditorDraft>({
             ...createWorkflowEditorDraft({ draftId: 'handlers', blocks: [] }),
             onRunFailure: [wait('notify')],
             alwaysAtEnd: [wait('cleanup')],

@@ -225,9 +225,11 @@ describe('SessionBoardNoteEditorCard', () => {
             const send = vi.fn();
             composer.addEventListener('keydown', send);
             const press = async (target: Element) => {
-                await act(async () => target.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
-                    key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true,
-                })));
+                await act(async () => {
+                    target.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+                        key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true,
+                    }));
+                });
             };
             await press(composer);
             expect(send).toHaveBeenCalledOnce();

@@ -2445,7 +2445,7 @@ describe('WorkflowRunScreen', () => {
             : evidence === 'run-summary' ? { kind: 'reported_failure', code: run.errorCode }
                 : { kind: 'reported_failure', code: 'plugin_failed', message: 'Review process exited with an error' };
         if (evidence === 'run-summary') {
-            expect(screen.getTextContent()).toContain(t('machineDetailPage.isolation.outcome.unavailable', { machine: machine.metadata!.name! }));
+            expect(screen.getTextContent()).toContain(t('machineDetailPage.isolation.outcome.unavailable', { machine: machine.metadata!.displayName! }));
             expect(screen.getTextContent()).not.toContain(t('workflows.recovery.causeNotRecorded'));
         }
         expect(readContentProps()?.failurePresentation?.recovery.failureCause).toMatchObject(cause);

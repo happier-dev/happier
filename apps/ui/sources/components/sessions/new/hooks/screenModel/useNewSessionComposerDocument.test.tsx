@@ -248,7 +248,7 @@ describe('useNewSessionComposerDocument', () => {
         const draftScope = { serverId: 'chip-home', accountId: `chip-account-${left}` };
         const records = new Map<string, SessionDraftRecordV2>();
         const transport: SessionDraftRepositoryTransport = {
-            read: async ({ address }) => {
+            read: async (address) => {
                 const record = records.get(canonicalSessionDraftAddressV2(address));
                 return record ? { status: 'present', record } : { status: 'absent' };
             },

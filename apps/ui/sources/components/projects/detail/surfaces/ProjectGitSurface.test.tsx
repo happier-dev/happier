@@ -304,6 +304,7 @@ describe('Project Changes destination', () => {
         const menu = picker().findByType(DropdownMenu);
         const more = menu.props.items.find((item: { testID?: string }) => item.testID === 'scm-comparison-more-sessions');
         expect(more).toBeDefined();
+        if (!more) throw new Error('Expected the More Sessions command');
         await act(async () => menu.props.onSelect(more.id));
         await vi.waitFor(async () => {
             await flushHookEffects();
