@@ -75,19 +75,20 @@ async function prepareCredentialEditDisplayName(input: Readonly<{
     teamId: string;
     resource: NonNullable<ReturnType<typeof useTeamCredentialResourceView>['resource']>;
     currentName: string | null;
-    nextName: string;
+    changedName: string | null;
 }>) {
     const account = await captureLazyActionAccountContext(input.scope.serverId);
     try {
         if (account.accountId !== input.scope.accountId) return null;
         const { displayName } = input.resource;
-        if (input.nextName === input.currentName?.trim()
-            && displayName.legacyPlaintext !== true
+        if (input.changedName === null && displayName.legacyPlaintext !== true
             && matchesPrivateLabelContentModeV1(await account.resolveAccountMode(), displayName.content)) return undefined;
+        const name = input.changedName ?? input.currentName;
+        if (name === null) return null;
         return await createPrivateLabelClientForActionAccountContext(account).seal({
             owner: { kind: 'team', teamId: input.teamId },
             binding: teamCredentialDisplayNameBinding(input.resource.id),
-            value: input.nextName,
+            value: name,
         });
     } finally {
         account.dispose();
@@ -645,13 +646,13 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                                 teamCredentialDisclosureRecipients(resourceDraft.draft, key => audienceNameOf.current?.(key)),
                             )) return;
                             if (currentTargetKey.current !== requestedTargetKey) return;
-                            const sealedDisplayName = !quotaVisibilityOnly && resource.capabilities.managePolicy
+                            const sealedDisplayName = showFull && !quotaVisibilityOnly && resource.capabilities.managePolicy
                                 ? await prepareCredentialEditDisplayName({
                                     scope: context.scope,
                                     teamId: context.address.teamId,
                                     resource,
                                     currentName: view.displayName,
-                                    nextName: trimmed,
+                                    changedName: trimmed === resourceDraft.baseline.name.trim() ? null : trimmed,
                                 })
                                 : undefined;
                             if (sealedDisplayName === null) {

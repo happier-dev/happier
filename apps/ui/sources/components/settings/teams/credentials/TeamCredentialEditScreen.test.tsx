@@ -840,7 +840,7 @@ describe('TeamCredentialEditScreen broker placement', () => {
     });
 
     it.each([false, true])('preserves native policy order and migrates only a legacy label (legacy=%s)', async (legacy) => {
-        const { screen, resource } = await renderEditor({
+        const { screen, resource, serverId } = await renderEditor({
             approvalRequired: true,
             resourceOverrides: {
                 deliveryPolicy: { preferredAllowedModes: ['vendor-native', 'brokered'] },
@@ -850,6 +850,14 @@ describe('TeamCredentialEditScreen broker placement', () => {
         });
         expect(findDeclaredRow(screen, 'team-credential-edit-ceiling:brokered_only')?.props.disabled).toBe(true);
         expect(findDeclaredRow(screen, 'team-credential-edit-ceiling:direct_allowed')?.props.disabled).toBe(true);
+        const renamed = { t: 'plain', v: 'Current shared name' } as const;
+        harness.answer(serverId, CREDENTIAL_GET_PATH, {
+            body: { ...resource, displayName: { ...resource.displayName, content: renamed } },
+        });
+        const { refreshTeamCredentialResource } = await import('@/sync/engine/teams/teamsDirectoryEngine');
+        await act(async () => {
+            await refreshTeamCredentialResource({ serverId, accountId: 'account-ada' }, { serverId, teamId: 'team-1' }, resource.id);
+        });
         selectBrokerMachine(screen, 'machine-offline');
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('team-credential-edit-save');
@@ -865,7 +873,7 @@ describe('TeamCredentialEditScreen broker placement', () => {
         expect(input.replacement).toMatchObject({ sessionUsePolicy: resource.sessionUsePolicy, requestPolicy: resource.requestPolicy });
         if (legacy) {
             expect(input.replacement).toHaveProperty('displayName', PrivateLabelStoredV1Schema.parse({
-                content: resource.displayName.content, recipients: [],
+                content: renamed, recipients: [],
             }));
         } else {
             expect(input.replacement).not.toHaveProperty('displayName');
@@ -961,6 +969,27 @@ describe('TeamCredentialEditScreen broker placement', () => {
             allMembersAllowedRoutes: null, groupGrants: [], memberGrants: [],
             automationScope: { grant, allowed: true },
         } }]);
+    });
+
+    it('keeps the refreshed name when saving Access', async () => {
+        const { screen, serverId, resource } = await renderEditor({
+            section: 'access',
+            resourceOverrides: { displayName: { content: { t: 'plain', v: 'Alpha' }, recipientEnvelope: null } },
+        });
+        const { refreshTeamCredentialResource } = await import('@/sync/engine/teams/teamsDirectoryEngine');
+        harness.answer(serverId, CREDENTIAL_GET_PATH, {
+            body: { ...resource, displayName: { ...resource.displayName, content: { t: 'plain', v: 'Beta' } } },
+        });
+        await act(async () => {
+            await refreshTeamCredentialResource({ serverId, accountId: 'account-ada' }, { serverId, teamId: 'team-1' }, resource.id);
+        });
+
+        await screen.pressByTestIdAsync('team-credential-audience-everyone');
+        await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:brokered');
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(1));
+        expect(lastCredentialUpdateInput().replacement).toMatchObject({ allMembersAllowedRoutes: ['brokered'] });
+        expect(lastCredentialUpdateInput().replacement).not.toHaveProperty('displayName');
     });
 
     it('shows a focused Access save refusal, which the full editor’s name group could never render', async () => {
