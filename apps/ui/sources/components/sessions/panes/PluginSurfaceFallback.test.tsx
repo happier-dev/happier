@@ -27,6 +27,9 @@ describe('PluginSurfaceFallback', () => {
 
         expect(screen.getTextContent()).toContain(title);
         expect(screen.getTextContent()).not.toContain(card!.reason);
+        const label = screen.findByTestId('composer-region-failed-summary')?.props.accessibilityLabel;
+        expect(label).toContain(title);
+        expect(label).toContain(card!.reason);
         expect(screen.findByTestId('composer-region-failed-details-toggle')).toBeNull();
 
         await screen.pressByTestIdAsync('composer-region-failed-summary');
