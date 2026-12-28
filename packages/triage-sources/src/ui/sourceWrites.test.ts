@@ -22,6 +22,15 @@ describe('native source write settlement', () => {
     });
   });
 
+  it('shows a refusal when the Machine admits no Action, and leaves a declined review quiet', () => {
+    expect(projectTriageSourceWriteSettlementV1({
+      ok: false, errorCode: 'action_not_admitted', error: 'action_not_admitted', effectAttempted: false,
+    })).toMatchObject({ kind: 'failed', transportFailure: { code: 'action_not_admitted' } });
+    expect(projectTriageSourceWriteSettlementV1({
+      ok: false, errorCode: 'confirmation_declined', error: 'confirmation_declined', effectAttempted: false,
+    })).toBeNull();
+  });
+
   it('retains the same transport evidence from an assignment hook with a lost acknowledgement', () => {
     expect(projectTriageSourceWriteSettlementV1({
       status: 'outcomeUnknown', code: 'timeout', message: 'The acknowledgement did not arrive',

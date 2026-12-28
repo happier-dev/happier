@@ -8,6 +8,8 @@ import {
   type PluginUiTestkit,
 } from '@happier-dev/plugin-sdk/testing';
 import { Button, defineUiSurface } from '@happier-dev/plugin-ui';
+import { TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -23,7 +25,7 @@ import {
   type TriageEntryActionRequestV1,
 } from './entryActionControls.js';
 import type { TriageAgentEntryV1 } from '../detail/storyRail.js';
-import type { TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
+import { TriageEvidenceDisclosureProvider, TriageSourceWrites, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { TriageSourceWriteCluster } from './sourceWriteCluster.js';
 import { operationOffers } from '../../sessions/testkit/sessionPullRequestOperations.test-support.js';
 
@@ -710,6 +712,47 @@ async function mountSourceWrite(sourceWrite: TriageDetailPrimaryWriteV1, id: str
 }
 
 describe("the source's own write in the header", () => {
+  it('shows the source failure when the host refuses Resolve pressed in the phone menu', async () => {
+    const input = { environmentId: 'shared-environment', issueId: 'opened-exception', action: 'resolve' };
+    const refusal = { ok: false as const, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', effectAttempted: false };
+    const execute = vi.fn(async () => refusal);
+    const host = createPluginUiActionControlTestHost(execute);
+    const action = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)!;
+    const writes = [{ id: 'resolve', title: 'Resolve', action, input }];
+    const surface = defineUiSurface(() => {
+      const [write, offer] = React.useState<TriageDetailPrimaryWriteV1 | null>(null);
+      const disclosure = React.useMemo(() => ({
+        primaryWrite: { offer },
+        available: false,
+        disclose: async () => ({ kind: 'inert' as const }),
+      }), []);
+      return <TriageEvidenceDisclosureProvider disclosure={disclosure}>
+        <TriageSourceWrites headerWrite="resolve" sourceName="Telemetry" writes={writes} />
+        <TriageEntryActionControls
+          target={{
+            kind: 'entry', sectionId: 'open',
+            entryRef: testkitEntryRef({ entryId: 'opened-exception', kindId: 'pull-request' }),
+            sourceInstanceId: '11111111-1111-4111-8111-111111111111',
+          }}
+          actions={[]} workflowSubject="pullRequest" viewerIsAuthor={false} reviewPreparation="ready"
+          onAction={() => null} sourceWrite={write ?? undefined} compact
+        />
+      </TriageEvidenceDisclosureProvider>;
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'compact-source-refusal', mountNonce: 'compact-source-refusal' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface,
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, actionBindings: host }),
+    });
+    mounted.push(fixture);
+    await fixture.press(await fixture.getByRole('button', { name: 'More actions' }));
+    await fixture.press(await fixture.getByRole('menuitem', { name: 'Resolve' }));
+    expect(execute).toHaveBeenCalledExactlyOnceWith({ action, input, signal: expect.any(AbortSignal) });
+    await expect(fixture.getByText('Telemetry could not make this change.')).resolves.toBeDefined();
+  });
+
   it('lets the host own an offered PR button press without calling plugin automation', async () => {
     const sent: unknown[] = [];
     const host = createPluginUiActionControlTestHost(async request => { sent.push(request); return { ok: true, result: null }; });

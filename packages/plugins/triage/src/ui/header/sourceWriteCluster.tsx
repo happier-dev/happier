@@ -50,6 +50,29 @@ const ROW_GLYPH: Readonly<
   unknown: { icon: 'info', tone: 'muted' },
 });
 
+export function createTriageSourceWriteMenuItem(
+  write: TriageDetailPrimaryWriteV1,
+  item: MenuItem,
+  methodId?: string,
+): MenuItem {
+  if (item.disabled || write.actionRef === undefined) return item;
+  const controller = write.controllerFor?.(methodId);
+  if (controller === undefined) return { ...item, disabled: true };
+  return {
+    ...item,
+    action: {
+      action: write.actionRef,
+      ...(write.signal === undefined ? {} : { signal: write.signal }),
+      prepare: (_id, options) => controller.prepare(options),
+      onSettled: async (execution) => {
+        await controller.onSettled(execution);
+        // The source write's settlement supplies the header's feedback line.
+        return true;
+      },
+    },
+  };
+}
+
 /** A native state line (the merge queue, auto-merge) stands where the write's button would, and says its own state. */
 export function triageSourceWriteReplacedByNativeStateV1(
   write: TriageDetailPrimaryWriteV1,
@@ -363,10 +386,10 @@ function PrimaryWrite({
         trigger={write.title}
         triggerAppearance={quiet ? 'control' : 'primary'}
         triggerAccessibilityLabel={write.title}
-        items={methods.map((method) => ({
+        items={methods.map((method) => createTriageSourceWriteMenuItem(write, {
           id: method.id,
           label: method.title,
-        }))}
+        }, method.id))}
         onSelect={(id) => {
           setOpen(false);
           void write.execute(id);

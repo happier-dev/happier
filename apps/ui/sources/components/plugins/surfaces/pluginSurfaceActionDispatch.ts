@@ -3169,7 +3169,9 @@ async function executeContributedAction(
         if (stopped) return stopped;
         if (acquired && 'ok' in acquired) return acquired;
         if (!acquired) return failure('unavailable', 'plugin_surface_action_projection_unavailable');
-        input = acquired;
+        // Home admits reads on the Environment's addressed Collector. The mount's
+        // Machine availability describes a different binding, which may be absent.
+        input = { ...acquired, isContributedActionAvailable: undefined };
     }
 
     // Targeted mounts may omit callees, including their own plugin's

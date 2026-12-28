@@ -61,16 +61,19 @@ export type TriageSourceWriteSettlementV1 =
     }>
   | Readonly<{ kind: 'approval' }>;
 
-/** A declined confirmation, a cancelled preparation or a retired mount ran nothing. */
-export function triageSourceWriteRanNothing(code: string): boolean {
+function sourceWriteSettlesQuietly(code: string): boolean {
   return (
     code === 'stale_surface' ||
     code === 'cancelled' ||
     code === 'canceled' ||
     code.endsWith('_declined') ||
-    code === 'plugin_action_current_intent_rejected' ||
-    code === 'action_not_admitted'
+    code === 'plugin_action_current_intent_rejected'
   );
+}
+
+/** A refusal before admission or a cancelled press could have no effect. */
+export function triageSourceWriteRanNothing(code: string): boolean {
+  return code === 'action_not_admitted' || sourceWriteSettlesQuietly(code);
 }
 
 function projectTransportFailure({ code, message, requestId, effectAttempted }: {
@@ -81,7 +84,7 @@ function projectTransportFailure({ code, message, requestId, effectAttempted }: 
 }): TriageSourceWriteSettlementV1 | null {
   const transportFailure = { code, ...(requestId === undefined ? {} : { requestId }) };
   if (isActionOutcomeUnknownErrorCodeV1(code) || effectAttempted === true) return { kind: 'uncertain', transportFailure };
-  if (triageSourceWriteRanNothing(code)) return null;
+  if (sourceWriteSettlesQuietly(code)) return null;
   return { kind: 'failed', message, transportFailure };
 }
 

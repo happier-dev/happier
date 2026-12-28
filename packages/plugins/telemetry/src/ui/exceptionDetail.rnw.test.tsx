@@ -463,10 +463,11 @@ describe('the Happier exception detail', () => {
     await vi.waitFor(async () => { await expect(page.getByText('billing-api · Production')).resolves.toBeDefined(); });
   });
 
-  it('loads the trend automatically for an admitted Environment member', async () => {
+  it('shows the current Spread from the collector for an admitted Environment member', async () => {
     const { page, calls } = await mount((await detailInput('environment', 'overview')) as JsonValue, okRead);
     await vi.waitFor(async () => {
       await expect(page.getByRole('group', { name: 'Requests affected: 287, Requests affected · Last 7 days' })).resolves.toBeDefined();
+      await expect(page.getByRole('group', { name: 'Events: 240, Events · Last 7 days' })).resolves.toBeDefined();
     });
     expect(calls).toEqual([{
       localId: 'capture/exceptions/occurrences/read',

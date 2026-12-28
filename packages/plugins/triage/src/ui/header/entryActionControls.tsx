@@ -32,7 +32,13 @@ import {
   type TriageActionV1,
 } from '../../settings/actions.js';
 import type { TriageActionTargetV1 } from '../state/actionTarget.js';
-import { TRIAGE_MERGE_MESSAGE_ITEM_ID_V1, TriageSourceWriteCluster, triageSourceWriteReplacedByNativeStateV1, useTriageMergeChoicesV1 } from './sourceWriteCluster.js';
+import {
+  createTriageSourceWriteMenuItem,
+  TRIAGE_MERGE_MESSAGE_ITEM_ID_V1,
+  TriageSourceWriteCluster,
+  triageSourceWriteReplacedByNativeStateV1,
+  useTriageMergeChoicesV1,
+} from './sourceWriteCluster.js';
 import type { TriageAgentEntryV1 } from '../detail/storyRail.js';
 import { useTriageEntrySessionStartChoices } from './useEntrySessionStart.js';
 import { TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, type TriageTaskDraftV1 } from '../../actions/tasksProtocol.js';
@@ -553,12 +559,12 @@ export function TriageEntryActionControls(
     // Ask that left the band is the menu's first row: it is still the one quiet question beside the primary.
     ...(askYields && asking !== null ? [actionMenuItem(asking)] : []),
     ...(mergeChoices === null ? [] : mergeChoices.readinessItems),
-    ...(!writeShown || write === undefined || writeMethods !== null ? [] : [{
+    ...(!writeShown || write === undefined || writeMethods !== null ? [] : [createTriageSourceWriteMenuItem(write, {
       id: `${SOURCE_WRITE_ITEM_PREFIX}write`,
       label: write.methods?.length === 1 && !writeBlocked ? write.methods[0]!.title : write.title,
       ...(writeBlocked ? { disabled: true } : {}),
       ...(write.disabledReason == null ? {} : { subtitle: write.disabledReason }),
-    }]),
+    }, write.methods?.[0]?.id)]),
     // The source's re-read stays with its write: the row right under it, never a line under the band.
     ...(!writeShown || write?.retry === undefined || write.disabledReason == null ? [] : [{
       id: `${SOURCE_WRITE_ITEM_PREFIX}retry`, label: retryLabel,
@@ -579,7 +585,10 @@ export function TriageEntryActionControls(
     ...(writeMethods === null || write === undefined ? [] : [{
       id: `${SOURCE_WRITE_ITEM_PREFIX}methods`,
       accessibilityLabel: write.title,
-      items: writeMethods.map((method) => ({ id: `${SOURCE_WRITE_ITEM_PREFIX}method:${method.id}`, label: method.title })),
+      items: writeMethods.map((method) => createTriageSourceWriteMenuItem(write, {
+        id: `${SOURCE_WRITE_ITEM_PREFIX}method:${method.id}`,
+        label: method.title,
+      }, method.id)),
     }]),
     ...(mergeChoices === null ? [] : mergeChoices.groups),
   ];
