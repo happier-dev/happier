@@ -59,6 +59,7 @@ vi.mock("@shopify/react-native-skia", () => {
 
     return {
         AlphaType: { Unpremul: 0 },
+        BlendMode: { Src: 1 },
         ColorType: { RGBA_8888: 0 },
         FilterMode: { Nearest: 0, Linear: 1 },
         MipmapMode: { None: 0 },
@@ -89,6 +90,7 @@ vi.mock("@shopify/react-native-skia", () => {
                 Make: (w: number, h: number) => makeSurface(w, h),
             },
             Paint: () => ({
+                setBlendMode: vi.fn(),
                 setColor: vi.fn(),
                 setStrokeWidth: vi.fn(),
                 setStyle: vi.fn(),
