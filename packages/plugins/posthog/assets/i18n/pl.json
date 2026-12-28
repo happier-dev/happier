@@ -183,7 +183,7 @@
   "plugins.posthog.ui.spread.windowSummary": "Szczyt {peak} · {total} w skonfigurowanym okresie",
   "plugins.posthog.ui.openStack": "Otwórz ślad stosu",
   "plugins.posthog.ui.showingSample": "Wyświetlane jest jedno wystąpienie z próbki.",
-  "plugins.posthog.ui.sampleDisclosureUnreadable": "PostHog zwraca próbkę wyjątków tego zgłoszenia, a nie wszystkie wyjątki. Nie udało się odczytać wierszy: {count}.",
+  "plugins.posthog.ui.sampleDisclosureUnreadable": "Liczba wierszy pominiętych w tej próbce: {count}.",
   "plugins.posthog.ui.selectSampleForStack": "Wybierz próbkowane wystąpienie, aby odczytać jego stos.",
   "plugins.posthog.ui.sampleStackCounts": "Ten stos należy do jednego próbkowanego wystąpienia, a nie do najnowszego. Ramki aplikacji: {application}, pozostałe ramki: {other}.",
   "plugins.posthog.ui.activity.showing": "Wyświetlono {covered} z {total} zdarzeń.",

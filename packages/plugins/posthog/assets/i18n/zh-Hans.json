@@ -183,7 +183,7 @@
   "plugins.posthog.ui.spread.windowSummary": "峰值 {peak} · 配置范围内 {total}",
   "plugins.posthog.ui.openStack": "打开堆栈跟踪",
   "plugins.posthog.ui.showingSample": "正在显示一个抽样的发生记录。",
-  "plugins.posthog.ui.sampleDisclosureUnreadable": "PostHog 仅返回此问题异常的样本，而不是全部异常。样本中有 {count} 行无法读取。",
+  "plugins.posthog.ui.sampleDisclosureUnreadable": "此样本中省略的行数：{count}。",
   "plugins.posthog.ui.selectSampleForStack": "请选择一个抽样事件以读取其堆栈。",
   "plugins.posthog.ui.sampleStackCounts": "此堆栈属于一个抽样事件，而不是最新事件。应用帧：{application}；其他帧：{other}。",
   "plugins.posthog.ui.activity.showing": "显示 {total} 个事件中的 {covered} 个。",

@@ -183,7 +183,7 @@
   "plugins.posthog.ui.spread.windowSummary": "Pico {peak} · {total} en el periodo configurado",
   "plugins.posthog.ui.openStack": "Abrir la traza de la pila",
   "plugins.posthog.ui.showingSample": "Se muestra una ocurrencia de la muestra.",
-  "plugins.posthog.ui.sampleDisclosureUnreadable": "PostHog devuelve una muestra de las excepciones de esta incidencia, no todas. No se pudieron leer {count} fila(s) de la muestra.",
+  "plugins.posthog.ui.sampleDisclosureUnreadable": "Filas omitidas de la muestra: {count}.",
   "plugins.posthog.ui.selectSampleForStack": "Seleccione una ocurrencia muestreada para leer su pila.",
   "plugins.posthog.ui.sampleStackCounts": "Esta pila pertenece a una ocurrencia muestreada, no a la más reciente. Marcos de aplicación: {application}; otros marcos: {other}.",
   "plugins.posthog.ui.activity.showing": "Se muestran {covered} de {total} eventos.",

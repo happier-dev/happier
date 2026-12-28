@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { defineUiSurface, Tabs, Text } from '@happier-dev/plugin-ui';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
@@ -13,6 +13,10 @@ import {
 import { TriageDetailPanelNavigationProvider, type TriageDetailPanelNavigationV1 } from '@happier-dev/triage-sources/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/plugin-sdk/actions';
+import { POSTHOG_PLUGIN } from '../manifest.js';
+import { activate as activateAccount } from '../accountRuntime.js';
+import queryIssueEventsPage from '../api/__fixtures__/queryIssueEventsPage.json' with { type: 'json' };
 import { POSTHOG_ACTION_IDS, POSTHOG_PLUGIN_ID } from '../posthogContracts.js';
 import { POSTHOG_ACTIVITY_WALK_STOPPED_SHORT_V1 } from '../source/detail/issueActivityContract.js';
 import { POSTHOG_SAMPLE_WALK_STOPPED_SHORT_V1 } from '../source/detail/issueEventsContract.js';
@@ -166,7 +170,7 @@ function createHarness(
     options: Readonly<{
         onExecute?: (localId: string) => void;
         readCodeVariables?: (signal: AbortSignal) => Promise<JsonValue>;
-        readSampled?: (signal: AbortSignal) => Promise<JsonValue>;
+        readSampled?: (signal: AbortSignal, input: JsonValue) => Promise<JsonValue>;
         overview?: JsonValue;
         readOverview?: (signal: AbortSignal) => Promise<JsonValue>;
         ancestorTabs?: boolean;
@@ -192,13 +196,13 @@ function createHarness(
         return page;
     };
     async function executeAction(
-        { action, signal }: Readonly<{ action: unknown; input: unknown; signal: AbortSignal }>,
+        { action, input, signal }: Readonly<{ action: unknown; input: JsonValue | undefined; signal: AbortSignal }>,
     ): Promise<JsonValue> {
         const { localId } = action as Readonly<{ localId: string }>;
         options.onExecute?.(localId);
         if (localId === POSTHOG_ACTION_IDS.issueActivity) return nextActivity();
         if (localId === POSTHOG_ACTION_IDS.issueEvents) return options.readSampled === undefined
-            ? nextSampled() : await options.readSampled(signal);
+            ? nextSampled() : await options.readSampled(signal, input ?? null);
         if (localId === POSTHOG_ACTION_IDS.codeVariables) {
             if (options.readCodeVariables !== undefined) {
                 return await options.readCodeVariables(signal);
@@ -679,6 +683,75 @@ describe('the mounted PostHog Occurrences panel', () => {
         await expect(page.getByText(
             'PostHog offered more of this sample than this build could page, so it stops here.',
         )).rejects.toBeDefined();
+    });
+});
+
+describe('the mounted PostHog sample coverage across panels', () => {
+    it.each([true, false])('distinguishes an omitted provider row from an empty sample (%s)', async (omitRow) => {
+        const input = evidenceDetailInput();
+        const { binding } = input.instance;
+        if (!('account' in binding)) throw new Error('Expected a Connected Account');
+        const source = queryIssueEventsPage.results[0]!;
+        const oversized = {
+            ...source,
+            properties: {
+                ...source.properties,
+                $exception_list: [{
+                    type: 'TypeError',
+                    value: 'x'.repeat(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES),
+                    stacktrace: { frames: [] },
+                }],
+            },
+        };
+        const plugin = await createPluginTestkit({
+            manifest: POSTHOG_PLUGIN.manifest,
+            module: { activate: POSTHOG_PLUGIN.activate, activateAccount },
+            services: {
+                connectedAccounts: {
+                    async listAccounts() {
+                        return { status: 'complete', accounts: [{ account: binding.account, displayName: 'PostHog',
+                            state: 'connected', connectedAccountOrigins: ['https://eu.posthog.com'],
+                            connectedAccountBases: ['https://eu.posthog.com'] }] };
+                    },
+                    async materializeListedAccount() { return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } }; },
+                },
+                http: {
+                    async request(request) {
+                        return { status: 200, finalUrl: request.url, headers: { 'content-type': 'application/json' },
+                            body: new TextEncoder().encode(JSON.stringify({
+                                ...queryIssueEventsPage, results: omitRow ? [oversized] : [], hasMore: false, nextOffset: null,
+                            })) };
+                    },
+                },
+            },
+        });
+        try {
+            const page = await mountDetail(activityResult({}), SAMPLED_EVENTS, {
+                launchInput: input,
+                readSampled: async (signal, request) => {
+                    const result = await plugin.invokeAction(POSTHOG_ACTION_IDS.issueEvents, request, { surface: 'ui', signal });
+                    if (result === undefined) throw new Error('Missing sampled Action result');
+                    return result;
+                },
+            });
+            for (const [tab, empty] of [
+                ['Affected sessions', 'No sessions in this sample'],
+                ['Stack trace', 'No sampled occurrences'],
+                ['Occurrences', 'No sampled occurrences'],
+            ]) {
+                await selectTab(page, tab!);
+                if (omitRow) {
+                    await expect(page.getByText('Rows omitted from this sample: 1.')).resolves.toBeDefined();
+                    await expect(page.queryByText(empty!)).resolves.toBeUndefined();
+                } else {
+                    await expect(page.getByText(empty!)).resolves.toBeDefined();
+                    await expect(page.queryByText('Rows omitted from this sample: 1.')).resolves.toBeUndefined();
+                }
+                await expect(page.queryByText('The selected sampled occurrence carried no readable stack frames.')).resolves.toBeUndefined();
+            }
+        } finally {
+            await plugin.dispose();
+        }
     });
 });
 

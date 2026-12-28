@@ -183,7 +183,7 @@
   "plugins.posthog.ui.spread.windowSummary": "Pic {peak} · {total} sur la période configurée",
   "plugins.posthog.ui.openStack": "Ouvrir la trace de pile",
   "plugins.posthog.ui.showingSample": "Une occurrence de l’échantillon est affichée.",
-  "plugins.posthog.ui.sampleDisclosureUnreadable": "PostHog renvoie un échantillon des exceptions de cette anomalie, jamais leur totalité. {count} ligne(s) de cet échantillon n’ont pas pu être lues.",
+  "plugins.posthog.ui.sampleDisclosureUnreadable": "Lignes omises de cet échantillon : {count}.",
   "plugins.posthog.ui.selectSampleForStack": "Sélectionne une occurrence échantillonnée pour lire sa pile.",
   "plugins.posthog.ui.sampleStackCounts": "Cette pile appartient à une occurrence échantillonnée, pas à la plus récente. Cadres d’application : {application} ; autres cadres : {other}.",
   "plugins.posthog.ui.activity.showing": "{covered} événements affichés sur {total}.",

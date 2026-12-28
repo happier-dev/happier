@@ -183,7 +183,7 @@
   "plugins.posthog.ui.spread.windowSummary": "ピーク {peak} · 設定期間内 {total}",
   "plugins.posthog.ui.openStack": "スタックトレースを開く",
   "plugins.posthog.ui.showingSample": "サンプルの発生を 1 件表示しています。",
-  "plugins.posthog.ui.sampleDisclosureUnreadable": "PostHog はこの問題の例外の一部のみを返し、すべては返しません。サンプル内の {count} 行を読み取れませんでした。",
+  "plugins.posthog.ui.sampleDisclosureUnreadable": "このサンプルで省略された行数: {count}。",
   "plugins.posthog.ui.selectSampleForStack": "スタックを読み取るサンプル発生を選択してください。",
   "plugins.posthog.ui.sampleStackCounts": "このスタックは最新の発生ではなく、1 件のサンプル発生に属します。アプリケーションフレーム: {application}、その他のフレーム: {other}。",
   "plugins.posthog.ui.activity.showing": "{total} 件中 {covered} 件のイベントを表示しています。",

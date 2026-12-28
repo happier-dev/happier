@@ -183,7 +183,7 @@
   "plugins.posthog.ui.spread.windowSummary": "Пик {peak} · {total} за настроенный период",
   "plugins.posthog.ui.openStack": "Открыть трассировку стека",
   "plugins.posthog.ui.showingSample": "Показано одно вхождение из выборки.",
-  "plugins.posthog.ui.sampleDisclosureUnreadable": "PostHog возвращает выборку исключений этой ошибки, а не все исключения. Не удалось прочитать строк: {count}.",
+  "plugins.posthog.ui.sampleDisclosureUnreadable": "Строк пропущено в этой выборке: {count}.",
   "plugins.posthog.ui.selectSampleForStack": "Выберите событие из выборки, чтобы прочитать его стек.",
   "plugins.posthog.ui.sampleStackCounts": "Этот стек относится к одному событию из выборки, а не к последнему событию. Кадров приложения: {application}, других кадров: {other}.",
   "plugins.posthog.ui.activity.showing": "Показано событий: {covered} из {total}.",

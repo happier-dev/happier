@@ -183,7 +183,7 @@
   "plugins.posthog.ui.spread.windowSummary": "Pico {peak} · {total} no período configurado",
   "plugins.posthog.ui.openStack": "Abrir o rastreamento de pilha",
   "plugins.posthog.ui.showingSample": "Mostrando uma ocorrência da amostra.",
-  "plugins.posthog.ui.sampleDisclosureUnreadable": "O PostHog retorna uma amostra das exceções deste problema, não todas. Não foi possível ler {count} linha(s) da amostra.",
+  "plugins.posthog.ui.sampleDisclosureUnreadable": "Linhas omitidas desta amostra: {count}.",
   "plugins.posthog.ui.selectSampleForStack": "Selecione uma ocorrência da amostra para ler sua pilha.",
   "plugins.posthog.ui.sampleStackCounts": "Esta pilha pertence a uma ocorrência da amostra, não à mais recente. Quadros da aplicação: {application}; outros quadros: {other}.",
   "plugins.posthog.ui.activity.showing": "A mostrar {covered} de {total} eventos.",

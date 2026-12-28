@@ -183,7 +183,7 @@
   "plugins.posthog.ui.spread.windowSummary": "Spitze {peak} · {total} im konfigurierten Zeitraum",
   "plugins.posthog.ui.openStack": "Stacktrace öffnen",
   "plugins.posthog.ui.showingSample": "Ein Vorkommen aus der Stichprobe wird angezeigt.",
-  "plugins.posthog.ui.sampleDisclosureUnreadable": "PostHog gibt eine Stichprobe der Ausnahmen dieses Problems zurück, niemals alle. {count} Zeilen dieser Stichprobe konnten nicht gelesen werden.",
+  "plugins.posthog.ui.sampleDisclosureUnreadable": "Ausgelassene Zeilen in dieser Stichprobe: {count}.",
   "plugins.posthog.ui.selectSampleForStack": "Wähle ein Vorkommen aus der Stichprobe aus, um dessen Stack zu lesen.",
   "plugins.posthog.ui.sampleStackCounts": "Dieser Stack gehört zu einem Vorkommen aus der Stichprobe, nicht zum neuesten. Anwendungsframes: {application}; andere Frames: {other}.",
   "plugins.posthog.ui.activity.showing": "{covered} von {total} Ereignissen angezeigt.",

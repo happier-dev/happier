@@ -183,7 +183,7 @@
   "plugins.posthog.ui.spread.windowSummary": "Picco {peak} · {total} nel periodo configurato",
   "plugins.posthog.ui.openStack": "Apri lo stack trace",
   "plugins.posthog.ui.showingSample": "Viene mostrata un’occorrenza del campione.",
-  "plugins.posthog.ui.sampleDisclosureUnreadable": "PostHog restituisce un campione delle eccezioni di questo problema, non tutte. Impossibile leggere {count} riga/righe del campione.",
+  "plugins.posthog.ui.sampleDisclosureUnreadable": "Righe omesse dal campione: {count}.",
   "plugins.posthog.ui.selectSampleForStack": "Seleziona un’occorrenza campionata per leggerne lo stack.",
   "plugins.posthog.ui.sampleStackCounts": "Questo stack appartiene a una singola occorrenza campionata, non alla più recente. Frame dell’applicazione: {application}; altri frame: {other}.",
   "plugins.posthog.ui.activity.showing": "Mostrati {covered} eventi su {total}.",

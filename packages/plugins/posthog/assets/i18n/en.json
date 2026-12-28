@@ -183,7 +183,7 @@
   "plugins.posthog.ui.spread.windowSummary": "Peak {peak} · {total} in configured window",
   "plugins.posthog.ui.openStack": "Open the stack trace",
   "plugins.posthog.ui.showingSample": "Showing one sampled occurrence.",
-  "plugins.posthog.ui.sampleDisclosureUnreadable": "PostHog returns a sample of this issue’s exceptions, never all of them. Unreadable rows in this sample: {count}.",
+  "plugins.posthog.ui.sampleDisclosureUnreadable": "Rows omitted from this sample: {count}.",
   "plugins.posthog.ui.selectSampleForStack": "Select a sampled occurrence to read its stack.",
   "plugins.posthog.ui.sampleStackCounts": "This stack belongs to one sampled occurrence, not to the latest one. Application frames: {application}; other frames: {other}.",
   "plugins.posthog.ui.activity.showing": "Showing {covered} of {total} events.",
