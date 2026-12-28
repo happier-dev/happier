@@ -1,3 +1,4 @@
+import { verifyRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import type { TeamCredentialRequestModelCatalog } from './teamCredentialModelCatalog';
 import type { ProviderBrokerQuotaProjectionV4, SignedProviderBrokerQuotaRouteGrantV4, WithBrokerQuotaFreshness } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
@@ -13,7 +14,7 @@ import type {
   SignedProviderBrokerRouteGrantV1,
   UsageObservationTokens,
 } from '@happier-dev/protocol';
-import { decodeProviderBrokerAuthorityV1, type SignedProviderBrokerModelRouteGrantV1,
+import { decodeProviderBrokerAuthorityV1, providerBrokerAccountKeyProofRequestV2, type SignedProviderBrokerModelRouteGrantV1,
   type SignedProviderBrokerWatcherRouteGrantV1, type SignedProviderBrokerRouteGrantV2,
   type ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -385,6 +386,8 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   accountConnection?: Readonly<{
     homeId: string;
     accountId: string;
+    readAccountMode(signal: AbortSignal): Promise<'plain' | 'e2ee'>;
+    readAccountProofKeys(): Promise<AccountProofKeysV1>;
     open(request: Readonly<{ authority: SignedProviderBrokerRouteGrantV2; signal: AbortSignal }>): Promise<ProviderBrokerAccountConnectionAccess | null>;
     retire(request: Readonly<{ authority: SignedProviderBrokerRouteGrantV2 }>): Promise<void>;
   }>;
@@ -805,6 +808,20 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
         // until the same canonical source owner has admitted and revalidated it.
         const lifetime = new AbortController();
         let opening: Promise<ProviderBrokerAccountConnectionAccess | null> | undefined;
+        const open = async () => {
+          if (await owner.readAccountMode(lifetime.signal) === 'e2ee') {
+            const proof = handshake.accountKeyProof;
+            if (!proof || !verifyRequesterAccountKeyProofV1({
+              request: providerBrokerAccountKeyProofRequestV2(authority.payload),
+              proof,
+              accepts: await owner.readAccountProofKeys(),
+            })) {
+              throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'resource_forbidden' });
+            }
+          }
+          lifetime.signal.throwIfAborted();
+          return await owner.open({ authority, signal: lifetime.signal });
+        };
         let closed = false;
         let closing: Promise<void> | undefined;
         const close = (): Promise<void> => {
@@ -828,7 +845,7 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
               // admission. Existing access admits only the next request.
               const opened = opening
                 ? await opening.then(async current => current && await current.revalidate(signal ?? lifetime.signal) ? current : null)
-                : await (opening = owner.open({ authority, signal: lifetime.signal }));
+                : await (opening = open());
               if (closed || !opened) return null;
               signal?.throwIfAborted();
               return closed ? null : opened.access;

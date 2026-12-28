@@ -29,7 +29,8 @@ import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecyc
 import type { SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { installVitestRnShim } from '../../../../../ui/sources/dev/vitestRnShim';
 import { createSessionBrokerApplicationEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
-import { createProviderBrokerRouteGrantSigningInputV2, PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER,
+import { verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { createProviderBrokerRouteGrantSigningInputV2, providerBrokerAccountKeyProofRequestV2, PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER,
   type ProviderBrokerAccountOpenResponseV2, type SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { startProviderBrokerApplicationServer, writeProviderBrokerApplicationFailure } from '@/providers/broker/providerBrokerApplicationServer';
@@ -260,6 +261,9 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
     });
     const initial = sign(100, 10_000);
     const refreshed = sign(10_000, 20_000);
+    const initialKeys = { contentKey: new Uint8Array(32).fill(17) };
+    const refreshedKeys = { contentKey: new Uint8Array(32).fill(18) };
+    let accountProofKeys = initialKeys;
     const refreshBrokerOpen = vi.fn(async () => opened(now < 10_000 ? initial : refreshed));
     const openHttpTunnel = vi.fn<DaemonMachineIrohRuntime['openHttpTunnel']>(async () => ({
       localPort: 41_001, localCapability: 'c'.repeat(64), remoteEndpointId: targetEndpoint,
@@ -269,16 +273,33 @@ describe('createProviderBrokerMachineCarrierTunnelOpen', () => {
       homeId: 'home-1', accountId: 'account-worker', localMachineId: 'machine-worker',
       runtime: { endpoint: { endpointId: initiatorEndpoint }, openHttpTunnel },
       resolveTrustRoots: () => [root], nowMs: () => now,
+      readAccountProofKeys: async () => accountProofKeys,
     });
     const tunnel = await open({ brokerOpen: opened(initial), refreshBrokerOpen });
-    const provider = openHttpTunnel.mock.calls[0]?.[0].handshakeProvider;
+    const request = openHttpTunnel.mock.calls[0]?.[0];
+    const handshake = request?.handshake;
+    if (handshake?.v !== 2) throw new Error('Expected personal broker handshake');
+    expect(verifyRequesterAccountKeyProofV1({
+      request: providerBrokerAccountKeyProofRequestV2(initial.payload),
+      proof: handshake.accountKeyProof,
+      accepts: initialKeys,
+    })).toBe(true);
+    const provider = request.handshakeProvider;
     expect(refreshBrokerOpen).toHaveBeenCalledTimes(0);
     for (const _stream of [1, 2]) {
       await expect(provider?.()).resolves.toMatchObject({ authority: initial });
     }
     expect(refreshBrokerOpen).toHaveBeenCalledTimes(0);
     now = 10_000;
-    await expect(provider?.()).resolves.toMatchObject({ authority: refreshed });
+    accountProofKeys = refreshedKeys;
+    const renewedHandshake = await provider?.();
+    expect(renewedHandshake).toMatchObject({ authority: refreshed });
+    if (renewedHandshake?.v !== 2) throw new Error('Expected renewed personal broker handshake');
+    expect(verifyRequesterAccountKeyProofV1({
+      request: providerBrokerAccountKeyProofRequestV2(refreshed.payload),
+      proof: renewedHandshake.accountKeyProof,
+      accepts: refreshedKeys,
+    })).toBe(true);
     expect(refreshBrokerOpen).toHaveBeenCalledOnce();
     await expect(provider?.()).resolves.toMatchObject({ authority: refreshed });
     expect(refreshBrokerOpen).toHaveBeenCalledOnce();

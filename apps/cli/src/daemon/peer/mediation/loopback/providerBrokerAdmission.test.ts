@@ -97,6 +97,7 @@ describe('provider-broker machine/1 admission', () => {
       const runtime = await startDaemonProviderBrokerRuntime({ shareAdmission: plainShareAdmission(), machineId: 'machine-b',
         nowMs: () => 200, resolveTrustRoots: () => [{ keyId: 'home', publicKey: Buffer.from(key.publicKey).toString('base64url') }],
         createRequestId: () => 'request', accountConnection: { homeId: 'home', accountId: 'account-b', open,
+          readAccountMode: async () => 'plain', readAccountProofKeys: async () => ({}),
           retire: async () => { throw new Error('Unexpected retirement'); } },
         sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: 'machine-b', custody,
           selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null,

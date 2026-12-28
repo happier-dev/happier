@@ -10,6 +10,7 @@ import { AutomationEventActionHttpCallerV1Schema } from '../automations/automati
 import { QualifiedConnectedAccountPurposeV1Schema } from '../connect/connectedAccountPurposes.js';
 import type { ComparableQuotaFreshness } from '../connect/connectedServiceComparableQuota.js';
 import { ConnectedServiceQuotaLimitSelectionV1Schema } from '../connect/connectedServiceSchemas.js';
+import { RequesterAccountKeyProofV1Schema } from '../crypto/accountKeyProofCreationV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { IrohEndpointDescriptorV1Schema, IrohEndpointIdV1Schema } from '../connectivity/iroh/endpointDescriptorV1.js';
@@ -481,6 +482,7 @@ export const SignedProviderBrokerRouteGrantV2Schema = lazyZodSchema(() => z.stri
 }).check(checkProviderBrokerRouteGrantHeaderBudgetV1));
 export const IrohProviderBrokerHandshakeV2Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2), kind: z.literal('provider_broker'), authority: SignedProviderBrokerRouteGrantV2Schema,
+  accountKeyProof: z.optional(RequesterAccountKeyProofV1Schema),
   // An unsigned intent may only narrow the signed authority to retirement.
   intent: z.optional(z.literal('release')),
 }));
@@ -524,6 +526,14 @@ export type ProviderBrokerAccountOpenRequestV2 = z.infer<typeof ProviderBrokerAc
 export type ProviderBrokerAccountOpenResponseV2 = z.infer<typeof ProviderBrokerAccountOpenResponseV2Schema>;
 export type ProviderBrokerAccountAdmissionV2 = z.infer<typeof ProviderBrokerAccountAdmissionV2Schema>;
 export type ProviderBrokerAccountAdmissionResponseV2 = z.infer<typeof ProviderBrokerAccountAdmissionResponseV2Schema>;
+
+/** The personal route the initiating computer agrees to open, independently of Home admission. */
+export function providerBrokerAccountKeyProofRequestV2({
+  homeId, accountId, source, consumer, executionRunOccurrenceId, application, initiator, target,
+}: ProviderBrokerRouteGrantPayloadV2) {
+  return { kind: 'provider_broker', v: 2, homeId, accountId, source, consumer, executionRunOccurrenceId,
+    application, initiator, target } as const;
+}
 
 export function createProviderBrokerRouteGrantSigningInputV2(payload: ProviderBrokerRouteGrantPayloadV2): string {
   return createCanonicalJsonSigningInput(ProviderBrokerRouteGrantPayloadV2Schema.parse(payload));

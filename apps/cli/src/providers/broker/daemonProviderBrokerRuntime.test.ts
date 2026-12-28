@@ -2002,7 +2002,7 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
       authorizeModelCatalog: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
       sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: 'broker-machine', custody: { retire: async () => false },
         selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null, openProviderConnectionSource: async () => null }),
-      accountConnection: { homeId: 'home-1', accountId: 'custodian-account', open, retire: async () => {} },
+      accountConnection: { homeId: 'home-1', accountId: 'custodian-account', readAccountMode: async () => 'plain', readAccountProofKeys: async () => ({}), open, retire: async () => {} },
     });
     closeTasks.push(runtime.close);
     const admit = startBrokerAdmission(runtime, 150, { v: 2, kind: 'provider_broker', authority: signed });
@@ -2061,6 +2061,8 @@ describe('Provider-broker release after grant expiry (machine/1 admission + brok
       sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: 'broker-machine', custody: { retire: async () => false },
         selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null, openProviderConnectionSource: async () => null }),
       accountConnection: { homeId: 'home-1', accountId: 'custodian-account',
+        readAccountMode: async () => { throw new Error('release read Account mode'); },
+        readAccountProofKeys: async () => { throw new Error('release read Account proof keys'); },
         open: openAccountSource,
         retire: async () => { retired = true; } },
     });
@@ -2397,6 +2399,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         }),
       });
       return { homeId: 'home-1', accountId: 'custodian-account',
+        readAccountMode: async () => 'plain' as const, readAccountProofKeys: async () => ({}),
         refreshCatalog: (read: typeof readCatalog = async () => catalog) => {
           readCatalog = read;
           return refreshActiveProviderConnectionsCatalog({ credentials }, { afterChange: true });

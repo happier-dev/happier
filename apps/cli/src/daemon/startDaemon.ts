@@ -6,6 +6,9 @@ import { resolveConnectedAccountStatusConsentContext } from './connectedServices
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { readSessionTargetHolderArtifacts } from '@/subprocess/supervision/sessionHolderTargetArtifacts';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { admitCliReportedAccountMode, readCliInstalledActiveAccountKeys } from '@/api/client/accountModeAdmission';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
 import { readStorageStoppedSessions } from './resources/readStorageStoppedSession';
 import { fetchSessionByIdCompat, fetchSessionListQueryPage } from '@/session/transport/http/sessionsHttp';
@@ -2739,6 +2742,12 @@ export async function startDaemon(
     homeTransportCancellation.signal.addEventListener('abort', observeOwnAgentsKeptElsewhere(renewKeptWorkflowAccounts), { once: true });
     // For a sign-in replaced while this computer was off, or whose renewal failed. Once, not at each reconnect.
     let renewKeptWorkflowAccountsAtStart: (() => void) | undefined = renewKeptWorkflowAccounts;
+    const readProviderBrokerAccountMode = async (signal?: AbortSignal) => {
+      const { mode } = await readAccountEncryptionCurrentnessForRead({
+        token: credentials.token, serverBaseUrl: readDaemonHomeServerHttpBaseUrl(), signal,
+      });
+      return await admitCliReportedAccountMode(mode, credentials);
+    };
     const openProviderBrokerForAccount: Parameters<typeof StartDaemonSessionControlRuntime>[0]['openAccountConnectionProviderBrokerAccess'] =
       managedPolicyHomeId && externalActionAccountId ? async (request, requester) => {
         const runtime = machineIrohRuntime;
@@ -2754,6 +2763,12 @@ export async function startDaemon(
           openTunnel: createProviderBrokerMachineCarrierTunnelOpen({
             homeId, accountId, localMachineId: machineId,
             runtime, resolveTrustRoots: resolvePeerMediationTrustRoots,
+            readAccountProofKeys: async signal => {
+              const caller = requester ? requester.bootstrap.credentials : credentials;
+              const mode = requester?.bootstrap.accountEncryptionMode ?? await readProviderBrokerAccountMode(signal);
+              const active = mode === 'e2ee' ? await readCliInstalledActiveAccountKeys(caller) : undefined;
+              return active ? resolveAccountProofKeys(active) : {};
+            },
           }),
         });
       } : undefined;
@@ -4562,6 +4577,11 @@ export async function startDaemon(
                     accountConnection: {
                       homeId: managedPolicyHomeId,
                       accountId: externalActionAccountId,
+                      readAccountMode: readProviderBrokerAccountMode,
+                      readAccountProofKeys: async () => {
+                        const active = await readCliInstalledActiveAccountKeys(credentials);
+                        return active ? resolveAccountProofKeys(active) : {};
+                      },
                       retire: async ({ authority }) => await retireAccountConnectionBrokerSource({
                         homeId: managedPolicyHomeId, accountId: externalActionAccountId, machineId: registeredMachineId,
                         custody: brokerManagedProviderCustody, authority,

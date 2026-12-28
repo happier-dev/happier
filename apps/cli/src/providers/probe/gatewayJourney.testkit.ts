@@ -504,6 +504,7 @@ export async function exerciseGatewayStreamJourney(input: Readonly<{
     sourceOwner: createTeamCredentialBrokerSourceOwner({ machineId: fixture.machineId, custody,
       selectConnectedServicesSourceMember: async () => null, openConnectedServicesSource: async () => null, openProviderConnectionSource: async () => null }),
     accountConnection: { homeId: 'home', accountId: 'account',
+      readAccountMode: async () => 'plain', readAccountProofKeys: async () => ({}),
       open: createAccountConnectionBrokerSourceOpen({ ...common, admitConsumer: async value => current(value.payload.initiator.machineId) }),
       retire: request => retireAccountConnectionBrokerSource({ ...common, authority: request.authority }) },
   });

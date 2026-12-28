@@ -149,12 +149,13 @@ export async function requestThroughApplicationTarget(input: Readonly<{
   /** Overrides the default small JSON body; used to probe the ingress limit. */
   body?: string;
   path?: string;
+  method?: 'GET' | 'POST';
   headers?: Readonly<Record<string, string>>;
   onData?: (chunk: Buffer) => void;
 }>): Promise<string> {
-  const body = input.body ?? JSON.stringify({ model: 'gpt-5', messages: [{ role: 'user', content: 'hello' }] });
+  const body = input.method === 'GET' ? '' : input.body ?? JSON.stringify({ model: 'gpt-5', messages: [{ role: 'user', content: 'hello' }] });
   const request = [
-    `POST ${input.path ?? '/v1/chat/completions'} HTTP/1.1`,
+    `${input.method ?? 'POST'} ${input.path ?? '/v1/chat/completions'} HTTP/1.1`,
     'Host: 127.0.0.1',
     ...(input.authority ? [`Authorization: Bearer ${encodeProviderBrokerAuthorityV1(input.authority)}`] : []),
     'X-Provider-Request: retained',

@@ -3170,9 +3170,16 @@ access and later requests keep their own admission boundaries.
 Account-connection broker open prepares the actual Machine custodian and
 endpoint identities for presence discovery, then authorizes in the final
 transaction that signs admission. A foreign initiator's custodian remains
-distinct from the requesting Account and its private hub. In development,
-Execution Run consumers reuse that signed admission for later carrier streams
-until the existing grant expiry; acquiring its replacement is a new admission.
+distinct from the requesting Account and its private hub. For an encrypted
+Account, the caller makes one Account key proof covering the Home, source,
+consumer, application and both Machine and endpoint identities. The gateway
+verifies the proof before opening a V2 source and returns
+`resource_forbidden` for a missing or invalid proof. The daemons use the
+held Account mode through local admission without a Home request for the
+mode per stream while connected. Plain Accounts and release requests need no proof.
+In development, Execution Run consumers reuse that signed admission for
+later carrier streams until the existing grant expiry. Acquiring its
+replacement is a new admission.
 Home verifies the signed Run proof and current Account credential on subsequent
 admit calls without repeating Run-authority RPCs or Machine/presence discovery.
 New streams retain the carrier's expiry and authenticated endpoint checks;
