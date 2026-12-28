@@ -8,6 +8,13 @@ import {
   TriagePullRequestReviewTargetV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import { createPullRequestComparisonPageReader, readPullRequestComparison } from '../../../../apps/cli/src/scm/comparisons/readPullRequestComparisonPage';
+import { ScmComparisonCaptureInputSchema } from '@happier-dev/protocol/scm/diffSummary';
+import { TriagePreparePullRequestReviewResultV1Schema } from '../../triage/src/actions/entrySessionProtocol.js';
+import {
+  createTriagePullRequestReviewActionTestkit,
+  TESTKIT_PULL_REQUEST_INVENTORY,
+  TESTKIT_SELECTED_WORKSPACE,
+} from '../../triage/src/sessions/testkit/entrySessionTestkit.test-support.js';
 
 import { receiveGitlabWebhook } from './eventActions.js';
 import { GITLAB_EVENT_LOCAL_IDS, GITLAB_WEBHOOK_CONTRIBUTION_ID } from './events.js';
@@ -16,7 +23,7 @@ import { GITLAB_EVENT_ACTION_IDS } from './eventActionIds.js';
 import { GITLAB_PLUGIN_ID } from './triage/contribution.js';
 import { GitlabChangesResultV1Schema } from './triage/detail/contracts.js';
 import { listGitlabChanges } from './triage/detailOperations.js';
-import { prepareGitlabReviewWorkspaceAction } from './triage/operations.js';
+import { getGitlabSourceEntryAction, prepareGitlabReviewWorkspaceAction } from './triage/operations.js';
 import { createStubGitlabTransport, gitlabTestConfiguredInstance, GITLAB_TEST_ACCOUNT } from './triage/testkit/gitlabTriage.test-support.js';
 
 const baseUrl = 'https://forge.example/gitlab';
@@ -55,6 +62,8 @@ function gitlabAfterNewerPush(
     }
     if (path === `${item}/versions/23`) return { status: 200, body: { ...queuedVersion, diffs: [file('queued.ts')] } };
     if (path === `${item}/diffs`) return { status: 200, body: [file('newer.ts')] };
+    if (path === `${item}/pipelines`) return { status: 200, body: [] };
+    if (path === '/gitlab/api/v4/user') return { status: 200, body: { id: 99, username: 'reviewer' } };
     if (path === '/gitlab/api/v4/projects/77') return { status: 200, body: { ...project, http_url_to_repo: `${baseUrl}/acme/widgets.git` } };
     return undefined;
   } });
@@ -177,6 +186,56 @@ describe('GitLab Review queued before a newer push', () => {
     expect(result).toEqual({ kind: 'settled', disposition: 'accepted' });
     expect(target?.occurrenceNativeRevision).toBeUndefined();
     expect(target?.comparisonSource).toMatchObject({ locator: { headOid: queuedHead } });
+  });
+
+  it.each(['match', 'exhausted'] as const)('resolves a head-only occurrence after a newer push (%s)', async continuation => {
+    const { target } = await deliver(gitlabAfterNewerPush([]));
+    if (target?.comparisonSource.kind !== 'pullRequest') throw new Error('Missing admitted event');
+    expect(target.occurrenceNativeRevision).toBeUndefined();
+    const paged = gitlabAfterNewerPush([newerVersion], continuation);
+    const tips: unknown[] = [];
+    const context = { ...paged.context, services: { ...paged.context.services,
+      actions: { execute: async (_id: string, input: { sourceTip: unknown }) => {
+        tips.push(input.sourceTip);
+        return { success: true, targetPath: TESTKIT_SELECTED_WORKSPACE.rootPath, branchName: 'review', created: true,
+          currentness: { kind: 'currentAtObservedHead' } };
+      } },
+    } } as PluginInvocationContext;
+    const kit = await createTriagePullRequestReviewActionTestkit({
+      forge: {
+        target,
+        instance: gitlabTestConfiguredInstance({ localInstanceKey: baseUrl }),
+        get: (request) => getGitlabSourceEntryAction(request, paged.context),
+        prepare: (request) => prepareGitlabReviewWorkspaceAction(request, context),
+      },
+      captureComparison: (input) => {
+        const { source } = ScmComparisonCaptureInputSchema.parse(input);
+        expect(source).toMatchObject({ kind: 'pullRequest', locator: { baseOid: queuedBase, headOid: queuedHead } });
+        const id = 'c'.repeat(64);
+        return { success: true, comparison: { id, source, repository: { rootPath: TESTKIT_SELECTED_WORKSPACE.rootPath },
+          endpoints: { before: queuedBase, after: queuedHead }, pullRequest: { baseOid: queuedBase },
+          inventory: TESTKIT_PULL_REQUEST_INVENTORY }, metadata: { source, sourceKey: id } };
+      },
+    });
+    const result = TriagePreparePullRequestReviewResultV1Schema.parse(await kit.invoke('entries/prepare-pull-request-review-v1', {
+      ...kit.savedInput, reviewTarget: target, expectedHeadSha: queuedHead,
+    }, {
+      caller: { kind: 'automationRun', runId: 'run-1', automationId: 'automation-1',
+        cause: { kind: 'trigger', triggerKind: 'pluginEvent' } } as PluginInvocationContext['caller'],
+      readAcceptedWorkflowTriggerEventValue: () => target,
+    }));
+    if (continuation === 'exhausted') {
+      expect(result).toEqual({ v: 1, status: 'refused', reason: 'revisionMismatch' });
+      expect(tips).toEqual([]);
+      expect(kit.captureInputs).toEqual([]);
+    } else {
+      expect(result).toMatchObject({ status: 'prepared', review: { observed: {
+        baseSha: queuedBase, headSha: queuedHead, nativeRevision: queuedHead, pinnedOccurrence: true,
+      } } });
+      expect(tips).toEqual([expect.objectContaining({ sourceHeadSha: queuedHead, fetchRef: queuedHead })]);
+      expect(kit.captureInputs).toHaveLength(1);
+    }
+    expect(paged.requests.some(request => request.url === secondVersionPage)).toBe(true);
   });
 
   it('lets the webhook use the connected account it reads the version with', () => {

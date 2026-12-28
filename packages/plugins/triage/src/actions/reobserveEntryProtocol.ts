@@ -15,6 +15,7 @@ import {
   TriageTaskFieldChoicesV1Schema,
   TriageTaskFieldsV1Schema,
   TriageInvestigationDefaultsV1Schema,
+  TriagePullRequestReviewRevisionV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 
 import { TriageProjectedObservationV1Schema } from './listEntriesProtocol.js';
@@ -37,6 +38,7 @@ export const TriageReobserveEntryInputV1Schema = defineProtocolObject({
   /** A Session PR review requires an available observation with a comparison. */
   forSessionPullRequest: defineProtocolLiteral(true).optional(),
   includeComparisonSource: defineProtocolLiteral(true).optional(),
+  comparisonHeadSha: TriageIdentifierV1ProtocolSchema.optional(),
 }, { policy: 'closed' });
 export type TriageReobserveEntryActionInputV1 = ReturnType<
   typeof TriageReobserveEntryInputV1Schema.parse
@@ -53,6 +55,7 @@ export const TriageReobserveEntryResultV1Schema = defineProtocolUnion([
     taskFieldChoices: TriageTaskFieldChoicesV1Schema.optional(),
     investigationDefaults: TriageInvestigationDefaultsV1Schema.optional(),
     comparisonSource: ScmComparisonSourceProtocolSchema.optional(),
+    comparisonRevision: TriagePullRequestReviewRevisionV1Schema.optional(),
     detailData: defineProtocolJsonValue().optional(),
   }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('unavailable'), failure: TriageSourceFailureV1Schema.optional() }, { policy: 'closed' }),

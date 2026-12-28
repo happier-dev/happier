@@ -33,6 +33,7 @@ import {
     TriageSourceUnresolvedObservationV1ProtocolSchema,
 } from './observations.js';
 import { TriageListSortV1Schema } from './sorting.js';
+import { TriagePullRequestReviewRevisionV1Schema } from './workspace.js';
 
 /**
  * One scan page request.
@@ -126,6 +127,8 @@ export const triageGetInputFieldsV1 = {
     lastKnownLocator: TriageEntryLocatorV1Schema.optional(),
     /** The detail about to offer task editing; a source with a directory answers with `taskFieldChoices`. */
     includeTaskFieldChoices: defineProtocolLiteral(true).optional(),
+    /** Resolve this admitted pull request head when the source retains historical versions. */
+    comparisonHeadSha: TriageIdentifierV1ProtocolSchema.optional(),
 } as const;
 export const TriageGetInputV1Schema = defineProtocolObject({
     v: defineProtocolLiteral(1),
@@ -160,6 +163,8 @@ export type TriageInvestigationDefaultsV1 = ReturnType<typeof TriageInvestigatio
 const getPresent = defineProtocolObject({
     ...TriageSourcePresentObservationV1Fields,
     comparisonSource: ScmComparisonSourceSchema.optional(),
+    /** Exact retained version for comparisonHeadSha, independent of the live observation. */
+    comparisonRevision: TriagePullRequestReviewRevisionV1Schema.optional(),
     /** Complete current values for declared task edits. Omitted members are
      * unavailable, never empty or truncated. Exact-read-only, not snapshot,
      * scan, retained projection, or mutation authority. */

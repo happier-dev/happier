@@ -131,6 +131,8 @@ in the pull request but leave the review scope. When you publish a verdict,
 findings below `inlineThreshold` go in its summary. The supported thresholds
 are `blocker`, `high`, `medium`, `low`, and `nit`.
 
+A GitLab Review follows the merge request head from its triggering event. If the event arrived before GitLab recorded the diff version, Review preparation can recover that exact version from GitLab's history. A newer push cannot take its place.
+
 For GitLab merge requests, `skipDrafts` uses the draft state in the webhook.
 A repository `authorKinds` rule can match `bot` when the merge request response
 explicitly identifies its author as a bot. Other GitLab authors are reported as

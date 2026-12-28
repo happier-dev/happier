@@ -396,6 +396,7 @@ export function createTriagePreparePullRequestReviewActionHandler(): ActionHandl
         }
         const target = input.reviewTarget;
         let pinned: Omit<TriageVerifyReviewWorkspaceInputV1['observed'], 'observedAtMs'> | undefined;
+        let comparisonHeadSha: string | undefined;
         const caller = context.caller;
         if (caller?.kind === 'automationRun' && caller.cause.kind === 'trigger' && caller.cause.triggerKind === 'pluginEvent') {
             const occurrenceTarget = context.readAcceptedWorkflowTriggerEventValue?.(['reviewTarget']);
@@ -412,23 +413,28 @@ export function createTriagePreparePullRequestReviewActionHandler(): ActionHandl
             if (occurrenceNativeRevision !== undefined) {
                 if (baseOid === undefined) return { v: 1, status: 'refused', reason: 'revisionMismatch' };
                 pinned = { baseSha: baseOid, headSha: headOid, nativeRevision: occurrenceNativeRevision, pinnedOccurrence: true };
+            } else if (baseOid === undefined) {
+                comparisonHeadSha = headOid;
             }
         }
         const reread = TriageReobserveEntryResultV1Schema.parse(await context.services.actions.execute({
             pluginId: 'happier.triage', localId: TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1,
         }, { v: 1, entryRef: target.entryRef,
             sourceInstanceId: input.request.instance.instance.sourceInstanceId,
-            lastKnownLocator: target.lastKnownLocator, includeComparisonSource: true }, { signal: context.signal }));
+            lastKnownLocator: target.lastKnownLocator, includeComparisonSource: true,
+            ...(comparisonHeadSha === undefined ? {} : { comparisonHeadSha }) }, { signal: context.signal }));
         if (reread.kind !== 'observed') return { v: 1, status: 'unavailable', reason: 'sourceUnavailable',
             ...(reread.kind !== 'unavailable' || reread.failure === undefined ? {} : { failure: projectTriageNewSessionFailureV1(reread.failure) }) };
-        const livePreparation = observedReviewWorkspacePreparationFor(input.request.instance, target.entryRef, reread.observation);
-        if (livePreparation === undefined) return { v: 1, status: 'unavailable', reason: 'revisionUnavailable' };
-        if (pinned === undefined && livePreparation.observed.headSha !== input.expectedHeadSha) {
-            // Retained head-only occurrences can prepare while that head is still current.
+        const retained = reread.comparisonRevision;
+        if (retained !== undefined && retained.headSha === comparisonHeadSha) {
+            pinned = { ...retained, pinnedOccurrence: true };
+        }
+        const preparation = observedReviewWorkspacePreparationFor(input.request.instance, target.entryRef, reread.observation, pinned);
+        if (preparation === undefined) return { v: 1, status: 'unavailable', reason: 'revisionUnavailable' };
+        if (preparation.observed.headSha !== input.expectedHeadSha) {
             return { v: 1, status: 'refused', reason: 'revisionMismatch' };
         }
-        const observed = pinned === undefined ? livePreparation.observed : { ...pinned, observedAtMs: livePreparation.observed.observedAtMs };
-        const request = { ...input.request, ...livePreparation, observed };
+        const request = { ...input.request, ...preparation };
         const deps = await readCurrentPrepareReviewWorkspace(input.request, input.prepareReviewWorkspaceSelection, context);
         if (typeof deps === 'string') return { v: 1, status: 'unavailable', reason: deps };
         if (deps === undefined) return { v: 1, status: 'unavailable', reason: 'sourceUnavailable' };

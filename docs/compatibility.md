@@ -326,6 +326,8 @@ readers reject the new field instead of interpreting it as an unpinned
 workspace. The accepted snapshot uses the existing stored content envelope,
 binding and key placement.
 
+GitLab Review preparation can pass the admitted head through Triage's exact-entry read and receive the matched retained revision in the response. Both fields are optional, and the historical revision stays out of retained observations. The closed Action shapes require matching development sources for this lookup.
+
 ## Environment-linked Workflow trigger readback (unreleased 0.3)
 
 The existing Workflow trigger Action result carries the Automation definition's

@@ -12,6 +12,7 @@ import type {
   TriageTaskFieldsV1,
   TriageSourceFailureV1,
   TriageInvestigationDefaultsV1,
+  TriagePullRequestReviewRevisionV1,
 } from '@happier-dev/triage-protocol/v1';
 
 import {
@@ -43,10 +44,11 @@ export type TriageReobserveEntryInputV1 = Readonly<{
   includeTaskFields?: true;
   includeTaskFieldChoices?: true;
   includeComparisonSource?: true;
+  comparisonHeadSha?: string;
 }>;
 
 export type TriageReobserveEntryResultV1 =
-  | Readonly<{ kind: 'observed'; observation: CorpusQualifiedObservationV1; instance: TriageConfiguredSourceInstanceV1; taskFields?: TriageTaskFieldsV1; taskFieldChoices?: TriageTaskFieldChoicesV1; detailData?: JsonValue; investigationDefaults?: TriageInvestigationDefaultsV1; comparisonSource?: ScmComparisonSource }>
+  | Readonly<{ kind: 'observed'; observation: CorpusQualifiedObservationV1; instance: TriageConfiguredSourceInstanceV1; taskFields?: TriageTaskFieldsV1; taskFieldChoices?: TriageTaskFieldChoicesV1; detailData?: JsonValue; investigationDefaults?: TriageInvestigationDefaultsV1; comparisonSource?: ScmComparisonSource; comparisonRevision?: TriagePullRequestReviewRevisionV1 }>
   | Readonly<{ kind: 'unavailable'; failure?: TriageSourceFailureV1 }>
   | Readonly<{ kind: 'rejected'; reason: CorpusQualificationRejectionV1 }>;
 
@@ -121,6 +123,7 @@ export async function reobserveTriageEntry(
         ? {}
         : { lastKnownLocator: input.lastKnownLocator }),
       ...(input.includeTaskFieldChoices === true ? { includeTaskFieldChoices: true as const } : {}),
+      ...(input.comparisonHeadSha === undefined ? {} : { comparisonHeadSha: input.comparisonHeadSha }),
     }, options);
     const qualified = qualifySourceObservation({
       source: input.entryRef.source,
@@ -138,6 +141,8 @@ export async function reobserveTriageEntry(
             ? { taskFieldChoices: observed.taskFieldChoices } : {}),
           ...(input.includeComparisonSource === true && observed.kind === 'present' && observed.comparisonSource !== undefined
             ? { comparisonSource: observed.comparisonSource } : {}),
+          ...(observed.kind === 'present' && observed.comparisonRevision !== undefined
+            ? { comparisonRevision: observed.comparisonRevision } : {}),
           ...(observed.kind === 'present' && observed.detailData !== undefined ? { detailData: observed.detailData } : {}),
           ...(observed.kind === 'present' && observed.investigationDefaults !== undefined
             ? { investigationDefaults: observed.investigationDefaults } : {}) }
@@ -197,6 +202,7 @@ export function createTriageReobserveEntryActionHandler(): TriageDataActionHandl
         ...(result.taskFieldChoices === undefined ? {} : { taskFieldChoices: result.taskFieldChoices }),
         ...(result.investigationDefaults === undefined ? {} : { investigationDefaults: result.investigationDefaults }),
         ...(result.comparisonSource === undefined ? {} : { comparisonSource: result.comparisonSource }),
+        ...(result.comparisonRevision === undefined ? {} : { comparisonRevision: result.comparisonRevision }),
         ...(result.detailData === undefined ? {} : { detailData: result.detailData }) };
     }
     return result.kind === 'unavailable'

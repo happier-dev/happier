@@ -25,11 +25,14 @@ export function observedReviewWorkspacePreparationFor(
     instance: TriageConfiguredSourceInstanceV1,
     entryRef: TriageEntryRefV1,
     observation: Pick<ProjectedObservationV1, 'observedAtMs' | 'outcome'>,
+    retainedRevision?: Omit<TriageReviewWorkspaceObservedRevisionV1, 'observedAtMs'>,
 ) {
     const present = observation.outcome;
-    if (present.kind !== 'present' || present.snapshot.reviewRevision === undefined) return undefined;
+    if (present.kind !== 'present') return undefined;
+    const revision = retainedRevision ?? present.snapshot.reviewRevision;
+    if (revision === undefined) return undefined;
     return { instance, entryRef, lastKnownLocator: present.locator,
-        observed: { ...present.snapshot.reviewRevision, observedAtMs: observation.observedAtMs } };
+        observed: { ...revision, observedAtMs: observation.observedAtMs } };
 }
 
 /**
