@@ -44,6 +44,20 @@ describe('RegistrySourcesUnavailable', () => {
     expect(content).not.toContain('Curated · Unreachable.');
   });
 
+  it('keeps Retry for a failed index without implying that other catalogs are visible', async () => {
+    const onRetry = vi.fn();
+    const failure = { key: 'index', message: 'Couldn’t reach the catalogs.', onRetry };
+    const total = await render([{ ...failure, allSources: true }]);
+    const partial = await render([failure]);
+
+    expect(texts(total)).toContain(failure.message);
+    expect(texts(total)).not.toContain('everything else is here');
+    expect(texts(partial)).toContain('everything else is here');
+    await total.pressByTestIdAsync('outage.retry');
+    await partial.pressByTestIdAsync('outage.retry');
+    expect(onRetry).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a source\'s technical detail behind Details', async () => {
     const screen = await render([{ key: 'curated', message: 'Curated · Unreachable.', details: ['getaddrinfo ENOTFOUND'], onRetry: () => {} }]);
     expect(texts(screen)).not.toContain('getaddrinfo ENOTFOUND');
