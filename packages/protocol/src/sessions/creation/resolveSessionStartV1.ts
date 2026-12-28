@@ -11,6 +11,7 @@ import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
 import type { RoleSelectionRefusalV1 } from '../../prompts/roles/resolveRoleSelectionV1.js';
 import { readRoleEngineSessionModelSelectionV1 } from '../../prompts/roles/roleArtifactV1.js';
 import { qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '../../providers/catalog/reasoningEffort.js';
 import type { SessionModelSelection } from '../../providers/selection/schemas.js';
 import { mergeSessionCapabilitySelectionsV1, type SessionCapabilitySelectionV1 } from '../../reach/sessionCapabilitySelectionV1.js';
 import { resolvePermissionPrivilegeOrdinal } from '../../actions/permissionPrivilege.js';
@@ -274,8 +275,8 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       ? namesTarget(setup) ? null : undefined
       : setup?.preferredModelSelection && routingFor(setup.preferredModelSelection.ref.agentTargetKey)?.key === key
         ? setup.preferredModelSelection : undefined;
-    const roleModel = role?.engine && routingFor(role.engine.agentTargetKey)?.key === key
-      ? readRoleEngineSessionModelSelectionV1(role.engine, sameParentTarget ? parent?.modelSelection : undefined) : undefined;
+    const roleEngine = role?.engine && routingFor(role.engine.agentTargetKey)?.key === key ? role.engine : undefined;
+    const roleModel = roleEngine && readRoleEngineSessionModelSelectionV1(roleEngine, sameParentTarget ? parent?.modelSelection : undefined);
     const model = choice(['composer', facts.modelSelection === undefined ? composer.modelSelection : facts.modelSelection], ['preset', eligibleSetupModel(preset)],
       ['row', eligibleSetupModel(row)], ['role', roleModel], ['parent', sameParentTarget ? parent?.modelSelection : undefined]);
     const permission = readSessionStartPermissionChoiceV1({ composer: composer.permissionMode,
@@ -319,12 +320,24 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       ?? resolveLaunchProfilePlacementDirectoryIntentV1(row?.placement) ?? (startsOnParentMachine ? parent?.directory : undefined) ?? account.directory;
     // Only what the start itself asks for: its Machine refuses that when it can't, and follows a saved choice when it can.
     const { transcriptStorage } = composer;
-    const configuration = choice(['composer', composer.configuration], ['preset', setUpConfiguration(preset)], ['row', setUpConfiguration(row)],
+    const configuration = choice<AgentSessionConfigurationSnapshotV1 | null>(
+      ['composer', composer.configuration], ['preset', setUpConfiguration(preset)], ['row', setUpConfiguration(row)],
       ['parent', sameParentTarget ? parent?.configuration : undefined], ['account', account.configuration]);
     const unset = { value: null, updatedAtMs: 0 };
-    const effectiveConfiguration: AgentSessionConfigurationSnapshotV1 | null | undefined = workspaceWrites
-      ? { ...(configuration?.value ?? { mode: unset, model: unset, permissionIntent: unset, options: {} }), workspaceWrites }
-      : configuration?.value;
+    const configured = configuration?.value;
+    const effort = roleEngine?.effort;
+    const useRoleEffort = effort !== undefined && configured !== null
+      && (configuration?.source === 'parent' || configuration?.source === 'account'
+        || configured?.options[PROVIDER_REASONING_EFFORT_OPTION_ID] === undefined);
+    const effectiveConfiguration: AgentSessionConfigurationSnapshotV1 | null | undefined = workspaceWrites || useRoleEffort
+      ? {
+        ...(configured ?? { mode: unset, model: unset, permissionIntent: unset, options: {} }),
+        ...(workspaceWrites ? { workspaceWrites } : {}),
+        ...(useRoleEffort ? { options: {
+          ...configured?.options,
+          [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: effort, updatedAtMs: 0 },
+        } } : {}),
+      } : configured;
     return { ok: true as const, role, provenance, managed: active, connected, fields: {
       agentTarget: target.target, modelSelection: active.model.value === undefined ? account.modelSelection : active.model.value,
       configuration: effectiveConfiguration, permissionMode: active.permissionMode.value ?? account.permissionMode,

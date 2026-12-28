@@ -33,6 +33,7 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
     /** Failed reads of the contributing Machines, when the host intersects several catalogs. */
     catalogRetries?: readonly (() => void)[];
     disabled?: boolean;
+    canonicalReasoningEffort?: boolean;
     onChangeFields?: (fields: Partial<WorkflowStepExecutionSelection>) => void;
     roleSelection?: RolesRailPickerOptionParams;
     /** A host-owned choice ahead of the Agents (a background task's Auto). */
@@ -206,6 +207,7 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                         ...('connectedServices' in latest.current.values ? { connectedServices: latest.current.values.connectedServices } : {}),
                         selectedProfileId: latest.current.values.profileId,
                         runtimeDescriptorV1: latest.current.values.runtimeDescriptorV1,
+                        canonicalReasoningEffort: latest.current.canonicalReasoningEffort,
                         settings, selection: readSelection(),
                     }} />,
                 };

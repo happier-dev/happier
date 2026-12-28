@@ -52,6 +52,7 @@ export const caCrews = {
     addUnder: ({ name }) => `Afegeix sota ${name}`,
     saveBranch: "Desa la branca com a equip",
     saveRole: "Desa com a rol",
+    saveRoleModelOmitted: "Aquest rol no conservarà el model seleccionat.",
     copyRole: "Fes una còpia d’aquest rol",
     deleteRow: ({ name }) => `Vols suprimir ${name}?`,
     deleteDescendants: ({ names }) => `També se suprimirà ${names}.`,

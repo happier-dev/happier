@@ -4,6 +4,10 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowMutationV1Schema,
     ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema, ProfileRowReadWithTransferV1Schema, ProfileRowV1Schema,
     type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { prepareSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+import { SessionSetupBodyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
@@ -13,6 +17,8 @@ import { EMPTY_SESSION_SETUP } from '@/components/sessions/authoring/customAgent
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/components/AgentInputChipPickerPopover';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
+import { RoleDetailScreen } from '@/components/settings/roles/RoleDetailScreen';
+import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -48,11 +54,11 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
 } = {}) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
-    const store = (id: string, crew: CrewArtifactV1) => artifacts.replaceStoredRow({
+    const store = (id: string, crew: CrewArtifactV1, revision = 1) => artifacts.replaceStoredRow({
         id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildCrewArtifactHeaderV1(crew)),
         body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }),
-        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        headerVersion: revision, bodyVersion: revision, seq: revision, createdAt: 1, updatedAt: revision,
     });
     const goneSetup: CrewRowV1['setup'] = gonePreset ? { kind: 'preset', presetId: 'gone', presetName: gonePreset }
         : goneCrew ? { kind: 'crew', crewId: 'gone', crewName: goneCrew } : undefined;
@@ -136,6 +142,33 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
         openRow: async (rowId: string) => {
             await press(`crew.row.${rowId}`);
             await vi.waitFor(() => expect(setupLabel(rowId)).toBeTruthy());
+        },
+        async seedBuildSetup(setup: CrewRowV1['setup']) {
+            await screen.unmount();
+            store('delivery', { ...CREW, members: CREW.members.map(row => row.rowId === 'build' ? { ...row, setup } : row) }, 2);
+            screen = await mount();
+        },
+        async saveBuildAsRole() {
+            await vi.waitFor(() => expect(find('crew.row.build.menu')).toBeTruthy());
+            const readMenu = () => screen.findAllByType(DropdownMenu).map(node => node.props as DropdownMenuProps).find(props => {
+                if (typeof props.trigger !== 'function') return false;
+                const trigger = props.trigger({ open: false, toggle: () => {}, openMenu: () => {}, closeMenu: () => {}, selectedItem: null });
+                return React.isValidElement<{ testID?: string }>(trigger) && trigger.props.testID === 'crew.row.build.menu';
+            });
+            const closedMenu = readMenu();
+            if (!closedMenu) throw new Error('Crew row menu is missing');
+            await act(async () => { closedMenu.onOpenChange(true); });
+            const menu = readMenu();
+            const action = menu?.items.find(item => item.id === 'save-role');
+            if (!menu || !action) throw new Error('Save as a role menu is missing');
+            await act(async () => { menu.onSelect(action.id); });
+            await vi.waitFor(() => expect(row('build')?.roleId).not.toBe('builder'));
+            const roleId = row('build')!.roleId!;
+            await screen.unmount();
+            const reopened = await renderScreen(<RoleDetailScreen target={{ kind: 'role', roleId }} />);
+            await vi.waitFor(() => expect(reopened.findByTestId('settings.roles.detail.engine.field')).toBeTruthy());
+            const role = RoleArtifactV1Schema.parse(JSON.parse(artifacts.readPlainBody(roleId)!));
+            return { role, roleId, disclosure: action.subtitle };
         },
         async reopen() { await screen.unmount(); screen = await mount(); },
     };
@@ -451,4 +484,43 @@ it('lets a row take the preset a copied crew brings, and names its engine before
     await vi.waitFor(() => expect(meta()).toMatch(/copied-engine.*Careful release/));
     await press(row);
     await vi.waitFor(() => expect(field()).toMatch(/^Setup: Careful release.*copied-engine/));
+});
+
+it.each(['account_provider_connection', 'team_resource'] as const)('starts with the engine kept by Save as a role (%s)', async source => {
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const agentTargetKey = buildBackendTargetKeyV2(target);
+    const modelId = 'chosen-model';
+    const providerConnectionId = 'my-provider';
+    const model = source === 'team_resource'
+        ? { source, teamId: 'team-one', resourceId: 'team-key', expectedResourceRevision: 1, deliveryMode: 'vendor-native' }
+        : { source, providerConnectionId };
+    const f = await openCrew();
+    await f.seedBuildSetup({ kind: 'custom', setup: SessionSetupBodyV1Schema.parse({
+        preferredAgentTargetKey: agentTargetKey,
+        preferredModelSelection: { v: 2, updatedAt: 1, ref: { ...model, agentTargetKey, modelId } },
+        ...(source === 'account_provider_connection' ? { configuration: {
+            mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+            permissionIntent: { value: null, updatedAtMs: 1 },
+            options: { [PROVIDER_REASONING_EFFORT_OPTION_ID]: { value: 'high', updatedAtMs: 1 } },
+        } } : {}),
+    }) });
+    const { role, roleId, disclosure } = await f.saveBuildAsRole();
+    const selection = resolveRoleSelectionV1({ roleId, settingsRoles: { [roleId]: role } });
+    if (!selection.ok) throw new Error('Could not resolve the saved Role');
+    const prepared = prepareSessionSpawnStartV1({ roleId }, {
+        documents: { role: selection.selection }, managed: {},
+        routingFor: key => key === agentTargetKey ? { key: agentTargetKey, target } : undefined,
+    });
+    if (!prepared.ok) throw new Error('Role start refused');
+    const start = prepared.complete();
+    if (!start.ok) throw new Error('Role start refused');
+    if (source === 'account_provider_connection') {
+        expect(start.input.modelSelection?.ref).toEqual({ agentTargetKey, modelId, providerConnectionId });
+        expect(start.input.configuration?.options[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value).toBe('high');
+        expect(disclosure).toBeUndefined();
+    } else {
+        expect(role.engine).toEqual({ agentTargetKey });
+        expect(start.input.modelSelection).toBeUndefined();
+        expect(disclosure).toBe('This Role won’t keep the selected model.');
+    }
 });

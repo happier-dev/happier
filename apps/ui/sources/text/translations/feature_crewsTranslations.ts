@@ -71,6 +71,7 @@ export const enCrews = {
     addUnder: ({ name }: { name: string }) => `Add under ${name}`,
     saveBranch: 'Save branch as a crew',
     saveRole: 'Save as a role',
+    saveRoleModelOmitted: 'This Role won’t keep the selected model.',
     copyRole: 'Make a copy of this Role',
     deleteRow: ({ name }: { name: string }) => `Delete ${name}?`,
     deleteDescendants: ({ names }: { names: string }) => `This also deletes ${names}.`,

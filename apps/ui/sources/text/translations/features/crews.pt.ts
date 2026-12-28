@@ -52,6 +52,7 @@ export const ptCrews = {
     addUnder: ({ name }) => `Adicionar abaixo de ${name}`,
     saveBranch: "Salvar ramo como equipe",
     saveRole: "Salvar como função",
+    saveRoleModelOmitted: "Esta função não manterá o modelo selecionado.",
     copyRole: "Criar uma cópia desta função",
     deleteRow: ({ name }) => `Excluir ${name}?`,
     deleteDescendants: ({ names }) => `Isto também exclui ${names}.`,

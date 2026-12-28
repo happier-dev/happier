@@ -52,6 +52,7 @@ export const esCrews = {
     addUnder: ({ name }) => `Añadir debajo de ${name}`,
     saveBranch: "Guardar rama como equipo",
     saveRole: "Guardar como rol",
+    saveRoleModelOmitted: "Este rol no conservará el modelo seleccionado.",
     copyRole: "Crear una copia de este rol",
     deleteRow: ({ name }) => `¿Eliminar ${name}?`,
     deleteDescendants: ({ names }) => `También se eliminará ${names}.`,

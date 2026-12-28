@@ -52,6 +52,7 @@ export const zhHansCrews = {
     addUnder: ({ name }) => `在 ${name} 下添加`,
     saveBranch: "将分支保存为小队",
     saveRole: "保存为角色",
+    saveRoleModelOmitted: "此角色不会保留所选模型。",
     copyRole: "复制此角色",
     deleteRow: ({ name }) => `删除 ${name}？`,
     deleteDescendants: ({ names }) => `这也会删除 ${names}。`,

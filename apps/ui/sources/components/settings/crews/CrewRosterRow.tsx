@@ -28,6 +28,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { CrewEditField } from './CrewEditField';
 import { CrewSaveNotice } from './CrewSaveNotice';
+import { projectCrewRowRoleModel } from './crewRoleAuthoring';
 import { acceptsCrewChildren, projectCrewRows, updateCrewRow } from './crewRows';
 import type { CrewRowSetupProblem } from './useCrewRowEngines';
 import { useCrewRowDrag, type CrewRowDragContext } from './useCrewRowDrag';
@@ -206,7 +207,11 @@ export function CrewRosterRow(props: Readonly<{
                         { id: 'add-session', title: t('crews.addSessionUnder', { name: title }) },
                         { id: 'add-subagent', title: t('crews.addSubagentUnder', { name: title }) },
                     ] : []),
-                    ...(props.onSaveRole ? [{ id: 'save-role', title: t('crews.saveRole') }] : []),
+                    ...(props.onSaveRole ? [{
+                        id: 'save-role',
+                        title: t('crews.saveRole'),
+                        subtitle: menu && projectCrewRowRoleModel(row) === null ? t('crews.saveRoleModelOmitted') : undefined,
+                    }] : []),
                     ...(props.onCopyRole ? [{ id: 'copy-role', title: t('crews.copyRole') }] : []),
                     ...(canNest && hasChildren && props.onSaveBranch ? [{ id: 'branch', title: t('crews.saveBranch') }] : []),
                     { id: 'delete', title: t('common.delete'), destructive: true },

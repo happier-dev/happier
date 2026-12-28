@@ -29,11 +29,16 @@ export function copyCrewRowRole(role: RoleCatalogEntry, create: CreateRole) {
     return createForRow({ ...original, name: t('roles.settings.duplicateName', { name: original.name }) }, create, undefined);
 }
 
+/** Undefined means no selected model; null means the selected model has no Role representation. */
+export function projectCrewRowRoleModel(row: CrewRowV1) {
+    const model = row.setup?.kind === 'custom' ? row.setup.setup.preferredModelSelection : undefined;
+    return model?.v === 2 ? projectSessionModelSelectionV2ToV1(model) : model ?? undefined;
+}
+
 export function authorCrewRowRole(row: CrewRowV1, existing: RoleCatalogEntry | undefined, create: CreateRole) {
     const setup = row.setup?.kind === 'custom' ? row.setup.setup : null;
     const target = setup?.preferredAgentTargetKey;
-    const model = setup?.preferredModelSelection;
-    const legacy = model?.v === 2 ? projectSessionModelSelectionV2ToV1(model) : model;
+    const legacy = projectCrewRowRoleModel(row);
     const effort = setup && readSetupEngine(setup)?.effort;
     const engine = target ? { agentTargetKey: target, ...roleEngineModelFieldsV1(legacy?.ref), ...(effort ? { effort } : {}) } : existing?.role.engine;
     return createForRow({

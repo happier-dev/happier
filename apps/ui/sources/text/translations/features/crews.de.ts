@@ -52,6 +52,7 @@ export const deCrews = {
     addUnder: ({ name }) => `Unter ${name} hinzufügen`,
     saveBranch: "Zweig als Crew speichern",
     saveRole: "Als Rolle speichern",
+    saveRoleModelOmitted: "Diese Rolle übernimmt das ausgewählte Modell nicht.",
     copyRole: "Diese Rolle kopieren",
     deleteRow: ({ name }) => `${name} löschen?`,
     deleteDescendants: ({ names }) => `Dadurch wird auch Folgendes gelöscht: ${names}.`,

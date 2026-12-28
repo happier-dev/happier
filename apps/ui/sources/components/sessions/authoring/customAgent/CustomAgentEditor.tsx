@@ -113,7 +113,7 @@ export function CustomAgentEditor(props: Readonly<{
         </View>
         <View ref={anchorRef} collapsable={false} style={styles.chips}>
             <SessionAuthoringControls presentation="chips" fields={ENGINE_FIELDS} values={values} facts={facts}
-                engineLeadingOptions={engineLeadingOptions} onChangeFields={changeFields} onChangeField={changeField}
+                canonicalReasoningEffort engineLeadingOptions={engineLeadingOptions} onChangeFields={changeFields} onChangeField={changeField}
                 disabled={saving} testIDPrefix={testID} />
             {agent && authoredAgentTargetKey && catalogEntry?.identity && catalogEntry.connectedAccounts.length > 0
                 ? <SessionAuthoringConnectedServicesField

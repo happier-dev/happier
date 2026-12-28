@@ -52,6 +52,7 @@ export const plCrews = {
     addUnder: ({ name }) => `Dodaj pod: ${name}`,
     saveBranch: "Zapisz gałąź jako załogę",
     saveRole: "Zapisz jako rolę",
+    saveRoleModelOmitted: "Ta rola nie zachowa wybranego modelu.",
     copyRole: "Utwórz kopię tej roli",
     deleteRow: ({ name }) => `Usunąć ${name}?`,
     deleteDescendants: ({ names }) => `Usunięte zostaną również: ${names}.`,

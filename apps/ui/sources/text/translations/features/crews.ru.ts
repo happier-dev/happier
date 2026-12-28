@@ -52,6 +52,7 @@ export const ruCrews = {
     addUnder: ({ name }) => `Добавить под «${name}»`,
     saveBranch: "Сохранить ветку как команду",
     saveRole: "Сохранить как роль",
+    saveRoleModelOmitted: "Эта роль не сохранит выбранную модель.",
     copyRole: "Скопировать эту роль",
     deleteRow: ({ name }) => `Удалить «${name}»?`,
     deleteDescendants: ({ names }) => `Также будет удалено: ${names}.`,

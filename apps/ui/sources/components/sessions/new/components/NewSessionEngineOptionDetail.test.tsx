@@ -46,6 +46,7 @@ function resolveInteractiveStyle(style: unknown): Record<string, unknown> {
 
 type AgentInputOptionControl = Readonly<{
     id: string;
+    category?: string;
     name: string;
     type: string;
     currentValue: string;
@@ -1202,6 +1203,42 @@ describe('NewSessionEngineOptionDetail', () => {
 
         expect(screen.findByTestId('agent-input-session-mode-option:review')).toBeNull();
         expect(screen.findByTestId('agent-input-session-mode-option:default')).toBeNull();
+    });
+
+    it('authors an Agent-declared effort as the portable value and selects it when reopened', async () => {
+        configOptionsState.value = [{
+            id: 'native_thought',
+            category: 'thought_level',
+            name: 'Thinking',
+            type: 'select',
+            currentValue: 'low',
+            options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+        }];
+        const onSelectionChange = vi.fn();
+        const render = (configOverrides: Readonly<Record<string, string>>) => renderScreen(<NewSessionEngineOptionDetail
+            backendTarget={backendTarget}
+            selectedMachineId="machine-1"
+            capabilityServerId="server-1"
+            cwd="/repo"
+            selectedModelId="default"
+            selectedSessionModeId="default"
+            selectedConfigOverrides={configOverrides}
+            canonicalReasoningEffort
+            onSelectionChange={onSelectionChange}
+        />);
+        const screen = await render({});
+        const choices = ['native_thought', 'reasoning_effort'].map(id =>
+            `agent-input-config-option-option:${JSON.stringify([id, 'high'])}`);
+        const choice = choices.find(testID => screen.findByTestId(testID));
+        if (!choice) throw new Error('Thinking choice is missing');
+        await screen.pressByTestIdAsync(choice);
+        expect(onSelectionChange).toHaveBeenLastCalledWith(expect.objectContaining({ configOverrides: { reasoning_effort: 'high' } }));
+
+        const overrides = onSelectionChange.mock.lastCall![0].configOverrides;
+        await screen.unmount();
+        const reopened = await render(overrides);
+        expect(reopened.findByTestId('agent-input-config-option-summary:reasoning_effort')?.props.children)
+            .toContain('agentInput.acp.pendingValue');
     });
 
     it('renders ACP config options with the shared current-value summary and publishes overrides', async () => {

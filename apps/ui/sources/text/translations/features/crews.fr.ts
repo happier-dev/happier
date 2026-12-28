@@ -52,6 +52,7 @@ export const frCrews = {
     addUnder: ({ name }) => `Ajouter sous ${name}`,
     saveBranch: "Enregistrer la branche comme équipe",
     saveRole: "Enregistrer comme rôle",
+    saveRoleModelOmitted: "Ce rôle ne conservera pas le modèle sélectionné.",
     copyRole: "Créer une copie de ce rôle",
     deleteRow: ({ name }) => `Supprimer ${name} ?`,
     deleteDescendants: ({ names }) => `Cela supprimera aussi ${names}.`,

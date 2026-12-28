@@ -52,6 +52,7 @@ export const itCrews = {
     addUnder: ({ name }) => `Aggiungi sotto ${name}`,
     saveBranch: "Salva il ramo come squadra",
     saveRole: "Salva come ruolo",
+    saveRoleModelOmitted: "Questo ruolo non manterrà il modello selezionato.",
     copyRole: "Copia questo ruolo",
     deleteRow: ({ name }) => `Eliminare ${name}?`,
     deleteDescendants: ({ names }) => `Verrà eliminato anche quanto segue: ${names}.`,

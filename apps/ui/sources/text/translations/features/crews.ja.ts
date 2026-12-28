@@ -52,6 +52,7 @@ export const jaCrews = {
     addUnder: ({ name }) => `${name} の配下に追加`,
     saveBranch: "ブランチをクルーとして保存",
     saveRole: "ロールとして保存",
+    saveRoleModelOmitted: "選択したモデルはこのロールに保存されません。",
     copyRole: "このロールを複製",
     deleteRow: ({ name }) => `${name} を削除しますか？`,
     deleteDescendants: ({ names }) => `${names} も削除されます。`,

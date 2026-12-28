@@ -52,6 +52,7 @@ export const zhHantCrews = {
     addUnder: ({ name }) => `在 ${name} 下新增`,
     saveBranch: "將分支儲存為小隊",
     saveRole: "儲存為角色",
+    saveRoleModelOmitted: "此角色不會保留所選模型。",
     copyRole: "複製此角色",
     deleteRow: ({ name }) => `刪除 ${name}？`,
     deleteDescendants: ({ names }) => `這也會刪除 ${names}。`,
