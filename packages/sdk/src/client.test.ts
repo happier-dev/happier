@@ -3241,7 +3241,7 @@ describe('Happier SDK client', () => {
     }
   });
 
-  it('reads a typed execution-run stream and cancels it when the stream ends', async () => {
+  it('continues a Session-bound execution-run stream after an instruction preparation receipt', async () => {
     const requests: Array<Readonly<{ actionId: string; body: Record<string, unknown> }>> = [];
     let reads = 0;
     const fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
@@ -3258,9 +3258,13 @@ describe('Happier SDK client', () => {
           actionId,
           execution: {
             ok: true,
-            result: reads === 1
-              ? { streamId: 'stream-1', events: [{ t: 'delta', textDelta: 'hello' }], nextCursor: 1, done: false }
-              : { streamId: 'stream-1', events: [{ t: 'done', assistantText: 'hello' }], nextCursor: 2, done: true },
+            result: {
+              streamId: 'stream-1',
+              preparedInstructionsFor: { serverId: 'home', sessionId: 'session-1' },
+              ...(reads === 1 ? { events: [], nextCursor: 0, done: false }
+                : reads === 2 ? { events: [{ t: 'delta', textDelta: 'hello' }], nextCursor: 1, done: false }
+                  : { events: [{ t: 'done', assistantText: 'hello' }], nextCursor: 2, done: true }),
+            },
           },
         });
       }
@@ -3292,11 +3296,11 @@ describe('Happier SDK client', () => {
       'execution.run.stream.start',
       'execution.run.stream.read',
       'execution.run.stream.read',
+      'execution.run.stream.read',
       'execution.run.stream.cancel',
     ]);
-    for (const { body } of requests.filter(({ actionId }) => actionId === 'execution.run.stream.read')) {
-      expect(body.input).toMatchObject({ waitForEvents: true });
-    }
+    expect(requests.filter(({ actionId }) => actionId === 'execution.run.stream.read').map(({ body }) => body.input))
+      .toEqual([0, 0, 1].map((cursor) => expect.objectContaining({ cursor, waitForEvents: true })));
     for (const { body } of requests) {
       expect(body.target).toEqual({ kind: 'session', sessionId: 'session-1' });
     }

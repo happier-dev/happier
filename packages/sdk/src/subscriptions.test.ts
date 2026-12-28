@@ -253,6 +253,62 @@ describe('execution-run subscriptions', () => {
     expect(cancel).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['final event', 'empty terminal page', 'interrupted read', 'failed read'] as const)(
+    'settles next after %s while cancellation continues',
+    async (outcome) => {
+      vi.useFakeTimers();
+      const cancellation = deferred<void>();
+      const reading = deferred<void>();
+      const controller = new AbortController();
+      const readFailure = new Error('Could not read the stream');
+      const cancel = vi.fn(() => cancellation.promise);
+      const event = { t: 'delta', textDelta: 'last' } as const;
+      const stream = await startExecutionRunStream({
+        runId: 'run-1',
+        start: async () => ({ streamId: 'stream-1' }),
+        read: async (_input, signal) => {
+          reading.resolve();
+          if (outcome === 'failed read') throw readFailure;
+          if (outcome === 'interrupted read') {
+            return await new Promise<never>((_resolve, reject) => {
+              signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            });
+          }
+          return { streamId: 'stream-1', events: outcome === 'final event' ? [event] : [], nextCursor: 0, done: true };
+        },
+        cancel,
+        closeSignal: new AbortController().signal,
+        signal: controller.signal,
+      });
+      const iterator = stream[Symbol.asyncIterator]();
+      if (outcome === 'final event') await expect(iterator.next()).resolves.toEqual({ done: false, value: event });
+      let result: unknown;
+      const next = iterator.next().then((value) => { result = value; }, (error: unknown) => { result = error; });
+      await reading.promise;
+      if (outcome === 'interrupted read') controller.abort();
+      await vi.advanceTimersByTimeAsync(1_000);
+      try {
+        expect(result).toEqual(outcome === 'failed read' ? readFailure : { done: true, value: undefined });
+        expect(cancel).toHaveBeenCalledOnce();
+      } finally {
+        cancellation.resolve();
+        await next;
+      }
+    },
+  );
+
+  it('keeps a prompt terminal cleanup refusal visible', async () => {
+    const failure = new Error('Could not cancel the stream');
+    const stream = await startExecutionRunStream({
+      runId: 'run-1',
+      start: async () => ({ streamId: 'stream-1' }),
+      read: async () => ({ streamId: 'stream-1', events: [], nextCursor: 0, done: true }),
+      cancel: async () => { throw failure; },
+      closeSignal: new AbortController().signal,
+    });
+    await expect(stream[Symbol.asyncIterator]().next()).rejects.toBe(failure);
+  });
+
   it('bounds iterator return while execution-run cancellation continues', async () => {
     vi.useFakeTimers();
     const cancellation = deferred<void>();

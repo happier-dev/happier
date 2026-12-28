@@ -74,6 +74,7 @@ export async function startExecutionRunStream(params: Readonly<{
     controller.abort();
     return cancelPromise;
   };
+  const finishCancellation = () => waitForClientCleanupGrace(cancel());
   const onAbort = () => {
     void cancel().catch(() => undefined);
   };
@@ -97,13 +98,13 @@ export async function startExecutionRunStream(params: Readonly<{
       if (event !== undefined) {
         events = events.slice(1);
         if (terminal && events.length === 0) {
-          terminalCleanupPromise ??= cancel();
+          terminalCleanupPromise ??= finishCancellation();
           void terminalCleanupPromise.catch(() => undefined);
         }
         return { done: false, value: event };
       }
       if (terminal) {
-        await cancel();
+        await finishCancellation();
         return { done: true, value: undefined };
       }
 
@@ -132,14 +133,14 @@ export async function startExecutionRunStream(params: Readonly<{
         cursor = page.nextCursor;
         events = page.events;
         terminal = page.done;
-        if (!terminal && events.length === 0) {
+        if (!terminal && events.length === 0 && page.preparedInstructionsFor === undefined) {
           throw new HappierTransportError('The execution-run producer does not support waiting for streamed events.', {
             code: 'execution_run_stream_update_required',
           });
         }
       } catch (error) {
         const observationCancelled = cancelled || signal.aborted;
-        await cancel().catch(() => undefined);
+        await finishCancellation().catch(() => undefined);
         if (observationCancelled) return { done: true, value: undefined };
         throw error;
       }
@@ -154,7 +155,7 @@ export async function startExecutionRunStream(params: Readonly<{
       return result;
     },
     async return(): Promise<IteratorResult<HappierExecutionRunStreamEvent>> {
-      await waitForClientCleanupGrace(cancel());
+      await finishCancellation();
       return { done: true, value: undefined };
     },
   };
