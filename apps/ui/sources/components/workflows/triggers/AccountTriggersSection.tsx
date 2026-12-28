@@ -718,16 +718,17 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const project = deploymentSchedule ? props.initialProject ?? null : draftProject;
     const [wantsCloud, setCloud] = React.useState(false);
     const offersCloudRunner = props.scheduleOnly === true && !deploymentSchedule;
+    const offersProvisioning = () => props.accountLifetime !== null && canArmWorkflowAwayFromOwnComputers()
+        && props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web';
     const brokerAvailable = usePrivateBrokerAvailable(props.accountLifetime?.scope.serverId,
-        offersCloudRunner && props.accountLifetime !== null);
+        (offersCloudRunner || offersProvisioning()) && props.accountLifetime !== null);
     const cloud = brokerAvailable && wantsCloud;
     const [fundedProvisioning, setFundedProvisioning] = React.useState(false);
     const [view, setView] = React.useState<HostedDataViewSelection | null>(null);
     const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(initialHostedScheduleDelivery);
     const cloudDraft = React.useRef<ReturnType<typeof newHostedDataViewAutomationDraft> | null>(null);
     const receipt = useWorkflowTriggerWriteReceipt(props.accountLifetime, () => fireAndForget(sync.refreshAutomations()));
-    const offersProvisioning = () => canArmWorkflowAwayFromOwnComputers() && props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web';
-    const canChooseProvisioning = () => offersProvisioning() && !cloud && project?.sessionPlacement?.kind === 'preset';
+    const canChooseProvisioning = () => offersProvisioning() && brokerAvailable && !cloud && project?.sessionPlacement?.kind === 'preset';
     // A computer from the Home starts a Run's Sessions without the person's Before triggers. The answer is
     // asked for when the popover opens and enters the row only with a choice made here, so a late one moves nothing.
     const beforeTriggers = React.useRef(false);

@@ -3125,6 +3125,12 @@ describe('Account Workflow Library and settings', () => {
         const { Platform } = await import('react-native');
         const os = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
         const { FieldSelect } = await import('./TriggerPopover');
+        const { getAccountPlanEntry, refreshAccountPlan } = await import('@/sync/domains/plans/accountPlanResource');
+        home.answer(serverId, 'GET /v1/account/plan', {
+            status: 404, body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: true } },
+        });
+        await refreshAccountPlan();
+        expect(getAccountPlanEntry().privateBrokerConfigured).toBe(true);
         const screen = await renderAccountScreen(<NewAccountTriggerPopover anchorRef={React.createRef()} onRequestClose={() => undefined} />);
         try {
             const picker = () => screen.findByType(TriggerPopover).props;
@@ -3180,6 +3186,10 @@ describe('Account Workflow Library and settings', () => {
         Object.defineProperty(Platform, 'OS', { ...os, value: 'ios' });
         await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, credentials!);
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+        const { getAccountPlanEntry } = await import('@/sync/domains/plans/accountPlanResource');
+        home.answer(serverId, 'GET /v1/account/plan', {
+            status: 404, body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: true } },
+        });
         const open = () => renderAccountScreen(<NewAccountTriggerPopover anchorRef={React.createRef()} onRequestClose={() => undefined} />);
         let screen = await open();
         const when = { kind: 'schedule' as const, schedule: null, expression: '0 9 * * *', timezone: null };
@@ -3197,6 +3207,7 @@ describe('Account Workflow Library and settings', () => {
         const told = `${today}\nworkflows.triggers.hosted.fundedProvisioningBeforeTriggers`;
         try {
             await waitForHomeGovernance(() => expect(reads).toBeGreaterThan(0));
+            await waitForHomeGovernance(() => expect(getAccountPlanEntry().privateBrokerConfigured).toBe(true));
             if (state === 'disabled') {
                 // The Home sends an Automation's remaining enabled triggers when one is turned off.
                 applyUiActionAutomationUpdateV1({ ...scope, body: { actionIndex: { automationId: 'checks', rows: [] } } });

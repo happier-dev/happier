@@ -95,7 +95,7 @@ const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/conn
 const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
-const { AccountTriggersSection } = await import('@/components/workflows/triggers/AccountTriggersSection');
+const { AccountTriggersSection, NewAccountTriggerPopover } = await import('@/components/workflows/triggers/AccountTriggersSection');
 const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
 const { EMPTY_WORKFLOW_TRIGGER_DRAFT } = await import('@/components/workflows/triggers/workflowTriggerDraft');
 const { WorkflowSentenceView } = await import('@/components/workflows/sentence/WorkflowSentenceView');
@@ -1817,6 +1817,75 @@ describe('saving an unattended trigger held by Happier', () => {
             expect(home.writes).toEqual([]);
         } finally {
             socket.dispose();
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it.each(['unconfigured', 'configured', 'removed while editing'] as const)(
+        'uses the Home Broker offer when saving a preset schedule: %s', async (broker) => {
+        const { FieldSelect } = await import('@/components/workflows/triggers/TriggerPopover');
+        const { refreshAccountPlan } = await import('@/sync/domains/plans/accountPlanResource');
+        const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const home = await createArmingHome();
+        await harness.addHome({ name: 'Focused Home', serverUrl: 'https://other-trigger-home.example' });
+        const resolution = await resolveServerCredentialAccountScope(home.serverId);
+        if (resolution.kind !== 'bound') throw new Error('Expected the schedule Home Account');
+        const accountLifetime = captureServerCredentialAccountScopeLifetime(resolution);
+        const answerPlan = (configured: boolean) => harness.answer(home.serverId, 'GET /v1/account/plan', {
+            status: 404, body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home', privateBrokerConfigured: configured } },
+        });
+        answerPlan(broker !== 'unconfigured');
+        const brokerKey = await createXWingDraft11Recipient(getRandomBytes(32));
+        harness.answer(home.serverId, `GET ${PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1}`, {
+            body: { brokerId: 'broker-test', keyId: 'wrap-test', publicKey: encodeBase64(brokerKey.publicKey, 'base64url') },
+        });
+        harness.answer(home.serverId, 'GET /v1/account/legal/terms-acceptance', { body: { accepted: true } });
+        const url = 'https://hosted-trigger-arm.example';
+        harness.answer(home.serverId, 'GET /v1/features/authenticated', { body: {
+            ...createRootLayoutFeaturesResponse({
+                features: { workflows: { enabled: true, hostedEscrow: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: homeId }, server: { canonicalServerUrl: url } },
+            }),
+            homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: url,
+                revision: 1, endpoints: [{ kind: 'https', url }] },
+        } });
+        try {
+            if (broker === 'unconfigured') await refreshAccountPlan({ serverId: home.serverId });
+            const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+            const definition = createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            });
+            const onRequestClose = vi.fn();
+            const screen = await renderScreen(<InjectedAuthProvider credentials={home.credentials}>
+                <NewAccountTriggerPopover initialProject={project} accountLifetime={accountLifetime}
+                    initialActionTargets={[{ kind: 'inline', definition }]} anchorRef={React.createRef()} onRequestClose={onRequestClose} />
+            </InjectedAuthProvider>);
+            const fundedChoice = () => screen.findAllByType(FieldSelect)
+                .find(field => field.props.testID === 'workflows-column-new-trigger-funded-provisioning');
+            if (broker === 'unconfigured') {
+                expect(Boolean(fundedChoice())).toBe(false);
+            } else {
+                await vi.waitFor(() => expect(fundedChoice()?.props.items).toContainEqual(expect.objectContaining({ id: 'funded' })));
+                await act(async () => fundedChoice()?.props.onSelect('funded'));
+                if (broker === 'removed while editing') {
+                    answerPlan(false);
+                    await act(async () => refreshAccountPlan({ serverId: home.serverId }));
+                }
+            }
+            await screen.pressByTestIdAsync('workflows-column-new-trigger-popover-submit');
+            await vi.waitFor(() => {
+                expect(screen.findByTestId('workflows-column-new-trigger-popover-failure'), screen.getTextContent()).toBeNull();
+                expect(onRequestClose).toHaveBeenCalledOnce();
+            });
+            expect(home.rows.size).toBe(1);
+            expect(home.writes).toHaveLength(1);
+            expect(home.writes[0]?.input.restrictedArmingGrant).toMatchObject({
+                issuerMode: broker === 'configured' ? 'private_provision_broker' : 'hosted_escrow',
+            });
+            if (broker !== 'configured') expect(Boolean(fundedChoice())).toBe(false);
+        } finally {
+            brokerKey.secretKey.fill(0);
             home.encryption.retireAccountMaterial();
         }
     });
