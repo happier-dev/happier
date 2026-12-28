@@ -213,6 +213,61 @@ describe('Approval profile default in the project defaults editor', () => {
     }
   });
 
+  it('offers a personal Source’s shared default to exactly the people that Source is shared with', async () => {
+    const release = { id: 'artifact-release', name: 'Release week' };
+    const accountId = 'account-a';
+    const audience = [{ kind: 'team', teamId: 'team-payments' }, { kind: 'group', teamId: 'team-design', groupId: 'group-web' }]
+      .map((principal) => ({ principal, level: 'view' }));
+    const source = { id: 'source-web', revision: 3, name: 'Web',
+      owner: { kind: 'account', accountId }, audience, createdByAccountId: accountId };
+    let sessionDefaults = { revision: 3, defaults: {} };
+    const writes: unknown[] = [];
+    account = await createSecretSettingsTestHarness({ accountId, handleRequest: async (path, init) => {
+      const answer = () => Response.json({ ok: true, source, canManage: true, canManageSessionDefaults: true, sessionDefaults });
+      if (path === PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/read') return Response.json({ status: 'absent' });
+      if (path === '/v1/projects/sources/source-web' && init?.method === 'PATCH') {
+        const { patch } = JSON.parse(String(init.body));
+        writes.push(patch.sessionDefaults.defaults);
+        sessionDefaults = { revision: 4, defaults: patch.sessionDefaults.defaults };
+        return answer();
+      }
+      if (path.startsWith('/v1/projects/sources/source-web?')) return answer();
+      if (path === '/v1/home/governance/get') return Response.json({ homeDefaults: null });
+      return null;
+    } });
+    account.artifacts.replaceStoredRow(profileArtifact(release, accountId));
+    disposeLoader = await installRealActionExecutorModuleLoader();
+    restoreWeb = withPopoverWebGlobals();
+    const screen = await renderScreen(
+      <ModalProvider>
+        <ProjectSessionDefaultsBody workspaceRef={{ id: 'checkout', projectKey: 'web',
+          serverId: account.scope.serverId, machineId: 'computer', rootPath: '/work/web', createdAtMs: 1,
+          source: { sourceId: source.id, revision: source.revision } }} />
+      </ModalProvider>,
+    );
+    const profileId = 'project-session-defaults.editor-approvalProfile';
+    const menu = () => screen.findAll((node) =>
+      node.props.testID === profileId && typeof node.props.onSelect === 'function')[0];
+    try {
+      await screen.pressByTestIdAsync('project-session-defaults.scope:project');
+      await vi.waitFor(() => expect(menu()).toBeDefined());
+      await act(async () => menu()!.props.onOpenChange(true));
+      await vi.waitFor(() =>
+        expect(menu()?.props.items.map((item: { id: string }) => item.id)).toContain(release.id),
+      );
+      await act(async () => menu()!.props.onSelect(release.id));
+
+      await vi.waitFor(() => expect(writes.length > 0 || screen.findByTestId(`${profileId}-share.share`) !== null).toBe(true));
+      expect(writes).toEqual([]);
+      await screen.pressByTestIdAsync(`${profileId}-share.share`);
+      await vi.waitFor(() => expect(writes).toEqual([{ approvalProfileId: release.id }]));
+      expect(account.artifacts.readGrants(release.id).map(({ principal }) => principal))
+        .toEqual(audience.map(({ principal }) => principal));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('discards a shared profile offer on For me and saves a fresh pick only there', async () => {
     const team = teamSummaryFixture();
     const release = { id: 'artifact-release', name: 'Release week' };

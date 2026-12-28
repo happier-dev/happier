@@ -6,6 +6,7 @@ import { sessionModelPickerValueFromRef, isTeamCredentialProviderModelPickerValu
 import type { ManagedSessionDefaultsV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import type { ProjectSessionDefaultsGetOutputV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCatalog/resolveAgentExecutionTargetForBackendTarget';
 
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
@@ -111,6 +112,8 @@ type TeamScopeDefaultsProps = Readonly<{
 type ProjectScopeDefaultsProps = ProjectSessionDefaultsSectionInput & Readonly<{
   serverId: string;
   teamId: string | null;
+  /** Whom the project's Source is shared with when no Team owns it. */
+  sourceAudience?: ProjectSessionDefaultsGetOutputV1['sourceAudience'];
   editable: boolean;
   busy: boolean;
   testID: string;
@@ -268,8 +271,9 @@ function ProjectScopeDefaults(props: ProjectScopeDefaultsProps) {
   // A project default reaches everyone admitted to it (owner 2026-11-16 ~19:15Z); "For me" reaches only me.
   const shared = props.scope === 'project';
   const audience = React.useMemo<readonly PrincipalRefV1[] | undefined>(
-    () => (shared && props.teamId ? [{ kind: 'team', teamId: props.teamId }] : undefined),
-    [shared, props.teamId],
+    () => (!shared ? undefined : props.teamId ? [{ kind: 'team', teamId: props.teamId }]
+      : props.sourceAudience?.map(({ principal }) => principal)),
+    [shared, props.teamId, props.sourceAudience],
   );
   const row: RowState = {
     serverId: props.serverId,

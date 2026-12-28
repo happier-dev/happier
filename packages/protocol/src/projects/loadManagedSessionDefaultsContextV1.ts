@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ProjectSourceIdentityV1Schema, type ProjectSourceIdentityV1 } from './sources/projectSourceIdentityV1.js';
-import { ProjectCrewAttachmentV1Schema, type ProjectSourceV1 } from './sources/projectSourceV1.js';
+import { ProjectCrewAttachmentV1Schema, ProjectSourceGrantV1Schema, type ProjectSourceV1 } from './sources/projectSourceV1.js';
 import type { ProjectSessionDefaultsContextSelectionV1 } from './projectSessionDefaultsSelectionV1.js';
 export { ProjectSessionDefaultsContextSelectionV1Schema, type ProjectSessionDefaultsContextSelectionV1 } from './projectSessionDefaultsSelectionV1.js';
 import { ProjectSessionDefaultsLeafV1Schema } from './projectSessionDefaultsStorageV1.js';
@@ -22,6 +22,8 @@ export const ProjectSessionDefaultsGetOutputV1Schema = lazyZodSchema(() => z.str
   sourceDefaultsRow: z.nullable(ProjectSessionDefaultsRowV1Schema),
   source: z.nullable(ProjectSourceIdentityV1Schema),
   crewAttachments: z.optional(z.array(ProjectCrewAttachmentV1Schema)),
+  /** Whom the Source is shared with beside its owner; absent when nobody. */
+  sourceAudience: z.optional(z.array(ProjectSourceGrantV1Schema)),
   canManageSource: z.boolean(),
   repairRequired: z.boolean(),
   unavailableDefaults: z.optional(z.array(ActionExecuteFailureSchema)),
@@ -35,7 +37,7 @@ type TeamRead = Readonly<{ id: string; name?: string; policy: Readonly<{
   managedDefaults?: ManagedDefaultsV1 | null; homeDefaults?: ManagedSessionDefaultsV1 | null;
   managedDefaultsStatus?: 'available' | 'repair_required';
 }>; managedDefaultsGroupIds?: readonly string[] }>;
-type SourceRead = Readonly<{ ok: true; source: ProjectSourceIdentityV1 & Pick<ProjectSourceV1, 'attachments'>;
+type SourceRead = Readonly<{ ok: true; source: ProjectSourceIdentityV1 & Partial<Pick<ProjectSourceV1, 'attachments' | 'audience'>>;
   canManage: boolean; canManageSessionDefaults?: boolean;
   sessionDefaults?: ProjectSessionDefaultsRowV1 }>
   | Readonly<{ ok: false; error: string }>;
@@ -117,6 +119,7 @@ export async function loadManagedSessionDefaultsContextV1(input: ProjectSessionD
   const crewAttachments = sourceRead?.source.attachments?.filter(attachment => attachment.purpose === 'crew');
   return { context, personalDefaultsRow, sourceDefaultsRow, source,
     ...(crewAttachments?.length ? { crewAttachments } : {}),
+    ...(sourceRead?.source.audience?.length ? { sourceAudience: sourceRead.source.audience } : {}),
     // The Source owner decides defaults authority once; metadata management never implies it.
     canManageSource: sourceRead?.canManageSessionDefaults === true,
     repairRequired: team?.policy.managedDefaultsStatus === 'repair_required',

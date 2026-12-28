@@ -222,6 +222,7 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
               testID={`${testID}.editor`}
               serverId={props.serverId}
               teamId={teamId}
+              sourceAudience={props.data?.sourceAudience}
               addressKey={props.addressKey}
               defaults={defaults}
               scope={scope === 'me' ? 'personal-project' : 'project'}
