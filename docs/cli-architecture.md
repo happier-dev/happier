@@ -1653,7 +1653,7 @@ native shared-home contract and avoids rebuilding the same history index for
 each pool home. Sharing includes native pending inputs, global memories and
 Account-tagged diagnostic rows across the machine user's connected accounts;
 credentials remain in each isolated authentication home. Pool rotation may
-continue a thread's pending input under the next selected account.
+continue a thread's pending input under the next selected account. In 0.3 development, the Codex resume verifier accepts an archived rollout for the requested thread on the local App Server path. An archived match on an unsupported path carries no proof of conversation loss.
 
 That same descriptor application emits both the launch environment and the
 selected state-root environment in the existing home sharing manifest. Private

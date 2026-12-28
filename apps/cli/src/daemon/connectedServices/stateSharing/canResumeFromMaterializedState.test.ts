@@ -27,13 +27,13 @@ describe('canResumeFromMaterializedState', () => {
   });
   afterAll(async () => { await runtime?.dispose(); });
 
-  it.each(['persisted candidate', 'manifest mapping', 'archived rollout'] as const)(
+  it.each(['persisted candidate', 'manifest mapping'] as const)(
     'does not prove target resume reachability from a %s', async (evidence) => {
       const root = await mkdtemp(join(tmpdir(), 'happier-can-resume-target-'));
       const vendorResumeId = '019c1234-1234-7123-8123-123456789abc';
       try {
         const target = join(root, 'target');
-        const store = evidence === 'archived rollout' ? join(target, 'archived_sessions') : join(root, 'old', 'sessions');
+        const store = join(root, 'old', 'sessions');
         for (const directory of [join(target, 'sessions'), join(target, 'archived_sessions'), store]) {
           await mkdir(directory, { recursive: true });
         }
@@ -54,7 +54,7 @@ describe('canResumeFromMaterializedState', () => {
     },
   );
 
-  it('accepts native rollout state linked into the target declared sessions store', async () => {
+  it.each(['sessions', 'archived_sessions'])('accepts native rollout state linked into the target %s store', async (entry) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-can-resume-linked-'));
     const vendorResumeId = '019c1234-1234-7123-8123-123456789abc';
     try {
@@ -65,7 +65,7 @@ describe('canResumeFromMaterializedState', () => {
       const rollout = join(native, `rollout-2026-10-11T12-00-00-${vendorResumeId}.jsonl`);
       await writeFile(join(native, 'a-unrelated.jsonl'), '{}\n');
       await writeFile(rollout, '{}\n');
-      await symlink(native, join(target, 'sessions'), process.platform === 'win32' ? 'junction' : 'dir');
+      await symlink(native, join(target, entry), process.platform === 'win32' ? 'junction' : 'dir');
       const resume = (hint: string | null) => canResumeFromMaterializedState({
         agentId: 'codex', serviceId: 'openai-codex', targetMaterializedRoot: target,
         requestedStateMode: 'shared', effectiveStateMode: 'shared',
