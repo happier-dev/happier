@@ -12,6 +12,7 @@ import {
   resolveFirstPartyComponentPublicReleaseVariant,
   type FirstPartyComponentId,
 } from '../../firstPartyRuntime/componentCatalog.js';
+import { resolveFirstPartyReleaseArtifactSource } from '../../firstPartyRuntime/releaseArtifactSource.js';
 import { warnFirstPartyRetentionAfterInstallFailed } from '../../firstPartyRuntime/retentionWarning.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import { REMOTE_SHA256_FILE_FUNCTION } from '../../ssh/shellSha256.js';
@@ -83,13 +84,6 @@ const REMOTE_DOWNLOAD_FUNCTION = 'if command -v curl >/dev/null 2>&1; then downl
 
 function normalizeChannel(value: unknown): PublicReleaseRingId {
   return normalizePublicReleaseRingId(value) || 'stable';
-}
-
-function readEnv(name: string): string {
-  if (typeof process === 'undefined') {
-    return '';
-  }
-  return String(process.env?.[name] ?? '').trim();
 }
 
 async function readRemoteReleaseTextAsset(params: Readonly<{
@@ -211,14 +205,10 @@ export async function resolveRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
     componentId: params.componentId,
     channel,
   });
-  const githubRepo = String(params.githubRepo ?? readEnv('HAPPIER_FIRST_PARTY_RELEASE_REPO') ?? readEnv('HAPPIER_GITHUB_REPO') ?? 'happier-dev/happier').trim() || 'happier-dev/happier';
-  const githubToken = String(params.githubToken ?? readEnv('HAPPIER_FIRST_PARTY_RELEASE_TOKEN') ?? readEnv('HAPPIER_GITHUB_TOKEN') ?? readEnv('GITHUB_TOKEN') ?? readEnv('GH_TOKEN') ?? '').trim();
-  const userAgent = String(params.userAgent ?? readEnv('HAPPIER_FIRST_PARTY_RELEASE_USER_AGENT') ?? 'happier-native-ssh-bootstrap').trim() || 'happier-native-ssh-bootstrap';
+  const source = resolveFirstPartyReleaseArtifactSource(params);
   const release = await fetchGitHubReleaseByTag({
-    githubRepo,
-    githubToken,
+    ...source,
     tag: params.versionId ? `${component.rollingReleasePrefix}-v${params.versionId}` : variant.releaseTag,
-    userAgent,
     transientNotFoundAttempts: 1,
     fetchImpl: params.fetchImpl ?? globalThis.fetch,
   }).catch((error: unknown) => {

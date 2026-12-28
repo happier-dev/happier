@@ -11,6 +11,7 @@ import { createCliPayloadFixture } from '../testkit/createCliPayloadFixture.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { readRemoteFirstPartyPromotionMetadata, resolveRemoteFirstPartyInstallLayout } from './remoteFirstPartyInstallPath.js';
 import { FIRST_PARTY_ACTIVATION_LOCK_TARGET } from '../../firstPartyRuntime/installLayoutContract.js';
+import { resolveManagedGuestCliRelease } from '../../firstPartyRuntime/resolveManagedGuestCliRelease.js';
 
 import {
   buildRemoteSelfDownloadFirstPartyInstallCommand,
@@ -19,6 +20,50 @@ import {
 } from './remoteSelfDownloadFirstPartyInstallCommand.js';
 
 describe('remote self-download first-party installer command', () => {
+  it('uses the same release source for version selection and exact-tag lookup', async () => {
+    const requests: Array<{ path: string | undefined; authorized: boolean; agent: string | undefined }> = [];
+    const server = createServer((request, response) => {
+      requests.push({
+        path: request.url,
+        authorized: request.headers.authorization === 'Bearer fixture-fallback'
+          || request.headers.authorization === 'Bearer fixture-override',
+        agent: request.headers['user-agent'],
+      });
+      response.end(JSON.stringify(request.url?.includes('/tags/') ? { assets: [] } : [{ tag_name: 'cli-v1.2.3' }]));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected an HTTP listener');
+      vi.stubEnv('HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL', undefined);
+      vi.stubEnv('HAPPIER_FIRST_PARTY_RELEASE_REPO', undefined);
+      vi.stubEnv('HAPPIER_FIRST_PARTY_RELEASE_TOKEN', undefined);
+      vi.stubEnv('HAPPIER_GITHUB_REPO', 'fixture/fallback');
+      vi.stubEnv('HAPPIER_GITHUB_TOKEN', 'fixture-fallback');
+      vi.stubEnv('HAPPIER_FIRST_PARTY_RELEASE_USER_AGENT', 'fixture-fallback-agent');
+      const fetchImpl: typeof fetch = (url, init) => {
+        const request = new URL(String(url));
+        expect(request.origin).toBe('https://api.github.com');
+        return fetch(`http://127.0.0.1:${address.port}${request.pathname}`, init);
+      };
+      for (const settings of [{}, { githubRepo: 'fixture/override', githubToken: 'fixture-override', userAgent: 'fixture-override-agent' }]) {
+        const { versionId } = await resolveManagedGuestCliRelease({ line: '1.2', channel: 'stable', fetchImpl, ...settings });
+        await expect(resolveRemoteSelfDownloadFirstPartyInstallPlan({
+          componentId: 'happier-cli', os: 'linux', arch: 'x64', versionId, fetchImpl, ...settings,
+          runRemoteText: async () => { throw new Error('Missing assets must prevent guest downloads'); },
+        })).rejects.toThrow(/missing checksums/);
+      }
+      expect(requests).toEqual(['fallback', 'override'].flatMap(source => [
+        { path: `/repos/fixture/${source}/releases`, authorized: true, agent: `fixture-${source}-agent` },
+        { path: `/repos/fixture/${source}/releases/tags/cli-v1.2.3`, authorized: true, agent: `fixture-${source}-agent` },
+      ]));
+    } finally {
+      vi.unstubAllEnvs();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
   it('tells an ordinary user how to add the missing libatomic before the payload runs', async () => {
     if (process.platform === 'win32') return; // The command runs in a POSIX shell on the person's machine.
     const root = await mkdtemp(join(tmpdir(), 'happier-libatomic-'));
