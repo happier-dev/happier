@@ -5,7 +5,7 @@ import * as ReactNative from 'react-native';
 import { router } from 'expo-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, renderScreen } from '@/dev/testkit';
-import { createArtifactReadBatchHttpResponse, createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactReadBatchHttpResponse, createPlainArtifactHomeFixture, createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { ArtifactHttpReadV1Schema, type ArtifactHttpReadV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
@@ -65,7 +65,7 @@ async function seedDraft(access: 'owner' | 'view' | 'team', options: Readonly<{
         publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
         ...(access === 'view' ? { ownerAccountId: 'someone-else' } : {}) }, 'artifact-account');
     if (access === 'team') {
-        const { ownerAccountId: _ownerAccountId, approvalState: _approvalState, approvalSessionId: _approvalSessionId, ...content } = row;
+        const { ownerAccountId: _ownerAccountId, ...content } = projectArtifactBoundaryReadRow(row);
         teamDraft = ArtifactHttpReadV1Schema.parse({ ...content, owner: { kind: 'team', teamId: 'garden-team' },
             ownerDisplayName: 'Garden Team', canManageGrants: true, canDelete: true });
     } else {
@@ -75,7 +75,7 @@ async function seedDraft(access: 'owner' | 'view' | 'team', options: Readonly<{
         const release = { v: 1 as const, state: 'released' as const,
             release: { v: 1 as const, version: options.releasedVersion, releasedAtMs: 1, changelog: '', content: draft.content } };
         home.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id: draft.releaseArtifactId, title: 'Garden', isDecrypted: true,
-            header: projectBotTemplateArtifactHeaderV1(release), body: JSON.stringify(release), access, publicAudience: 'none',
+            header: projectBotTemplateArtifactHeaderV1(release), body: JSON.stringify(release), access: access === 'team' ? 'admin' : access, publicAudience: 'none',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
     }
     return draftId;

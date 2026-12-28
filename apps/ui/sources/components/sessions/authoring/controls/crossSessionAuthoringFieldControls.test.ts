@@ -31,6 +31,7 @@ function controls(): SessionAuthoringControls {
             { value: 'read-only', label: 'Read only', description: '', icon: 'eye' },
         ],
         permissionModeOrder: ['default', 'read-only'],
+        permissionModeSelection: 'default',
         effectivePermissionPolicy: { effectiveMode: 'default', reasons: [], notes: [] },
         effectivePermissionLabel: 'Default', permissionChipLabel: 'Default',
         effectiveModelPolicy: describeEffectiveModelMode({ agentType: 'claude', selectedModelId: null, metadata: null }),

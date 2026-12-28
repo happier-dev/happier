@@ -135,7 +135,7 @@ describe('Board body reads', () => {
             expect(requests).toEqual([]);
             expect(hook!.getCurrent().board).toBe(acknowledged);
             if (reopen) {
-                await hook.unmount();
+                await hook!.unmount();
                 hook = undefined;
                 hook = await open();
                 expect(hook.getCurrent().board).toBe(acknowledged);

@@ -374,7 +374,7 @@ describe('Discussions subscription and route locality cost contracts', () => {
         });
         const client = createDiscussionClient({ scope, availability: 'available' });
         vi.spyOn(client, 'participants').mockResolvedValue({ kind: 'succeeded', value: rosterResponse });
-        const repository = createDiscussionRepository({ scope, address: { serverId }, client, accountLifetime });
+        const repository = createDiscussionRepository({ scope, address: { serverId }, client });
 
         let participantRenders = 0;
         const participantHook = await renderHook(() => {

@@ -116,7 +116,7 @@ import { ActionInputFields } from '@/components/sessions/actions/ActionInputFiel
 import { ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { askSelectionQuote, type AskSelectionTargetContext } from '@/components/ui/code/selection/askSelectionTarget';
-import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
+import type { DetailsTab, DetailsTabState } from '@/components/appShell/panes/model/appPaneReducer';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams';
 import { teamCredentialDisplayNameFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
@@ -3348,11 +3348,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             getStartEditingFileHandler: () => vi.fn(), sessionScreenTestIdsEnabled: false, closeDetailsTab: vi.fn(),
         });
         function Host() {
-            const [tab, setTab] = React.useState<DetailsTab>({ ...initial, isPinned: true, isPreview: false });
+            const [tab, setTab] = React.useState<DetailsTabState>({ ...initial, isPinned: true, isPreview: false });
             const surfaceInput = { tab, scope, region: 'details' as const, active: true,
                 descriptor: { surfaceId: 'session:session_1:details:run', resourceKey: tab.key, scope,
                     region: 'details' as const, status: 'available' as const },
-                callbacks: { replaceTab: (_key: string, next: DetailsTab) => setTab(next) } };
+                callbacks: { replaceTab: (_key: string, next: DetailsTab) => setTab(next as DetailsTabState) } };
             return <>{renderers.find(candidate => candidate.canRender(surfaceInput))?.render(surfaceInput)}</>;
         }
 

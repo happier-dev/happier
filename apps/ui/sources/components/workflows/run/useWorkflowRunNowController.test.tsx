@@ -29,7 +29,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
-import type { WorkflowRunNowRequest } from './useWorkflowRunNowController';
+import type { WorkflowRunNowPreparationRequest, WorkflowRunNowRequest } from './useWorkflowRunNowController';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -1945,7 +1945,7 @@ describe('useWorkflowRunNowController', () => {
     const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
     const hook = await renderHook(() => useWorkflowRunNowController(undefined, 'discussion-question'));
     const questions: string[] = [];
-    const prepareRequest = async (runId: string) => {
+    const prepareRequest: WorkflowRunNowPreparationRequest['prepareRequest'] = async (runId) => {
       questions.push(runId);
       if (questions.length === 1) {
         throw new WorkflowActionError({

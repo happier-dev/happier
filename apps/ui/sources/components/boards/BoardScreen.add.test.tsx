@@ -227,6 +227,7 @@ it.each(['edit', 'view'] as const)('uses the owner widget key when a person with
         }
         await waitForHomeGovernance(() => {
             const row = home!.boundary.read('qa43-board')!;
+            if (row.body === undefined) throw new Error('Expected the stored Board body');
             const body = decodePlainArtifactStoredContent(row.body) as { body: string };
             const board = JSON.parse(body.body) as WorkBoardV1;
             expect(Object.keys(board.positionsByItemRef)).toEqual([key]);
@@ -273,7 +274,9 @@ it('moves live demand, drag eligibility and card focus between visible Board pan
             }
         };
         const position = () => {
-            const body = decodePlainArtifactStoredContent(home!.boundary.read('qa43-board')!.body) as { body: string };
+            const storedBody = home!.boundary.read('qa43-board')?.body;
+            if (storedBody === undefined) throw new Error('Expected the stored Board body');
+            const body = decodePlainArtifactStoredContent(storedBody) as { body: string };
             return (JSON.parse(body.body) as WorkBoardV1).positionsByItemRef[key];
         };
         await moveGrip();

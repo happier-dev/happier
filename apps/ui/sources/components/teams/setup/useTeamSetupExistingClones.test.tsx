@@ -2,7 +2,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
-import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 
 // The folder chooser is a modal presentation boundary; the search itself runs on the Machine.
@@ -20,7 +20,7 @@ it.each([
   { name: 'says that a folder holds no clones', result: { success: true, matches: [], skipped: [] },
     failure: null, noneFound: true },
 ])('$name after searching the chosen folder', async ({ result, failure, noneFound }) => {
-  const execute: FrontDoorActionExecute = async () => ({ ok: true, result });
+  const execute = createFrontDoorActionExecute({ execute: async () => ({ ok: true, result }) });
   const context = { surface: 'ui', serverId: 'home', expectedAccountId: 'member' } as const;
   const hook = await renderHook(() => useTeamSetupExistingClones({
     execute, context, machineId: 'machine', homeDir: '/home/mara', sources: [],

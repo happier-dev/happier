@@ -32,7 +32,7 @@ import { DiscussionSettingsResponseV1Schema, DiscussionSettingsSetRequestV1Schem
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
+import { DiscussionProducerV1Schema, DiscussionTextMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -1797,7 +1797,7 @@ it('keeps an encrypted new Discussion retryable while its listed thread still ne
         await act(async () => { await repository.refreshList('active'); });
         expect(repository.getSnapshot().lists.active.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: fixture.stored()!.discussion.id })]));
         expect(onCreated).not.toHaveBeenCalled();
-        expect(getSessionDraftSnapshot(scope, address)?.document?.composer.text?.value).toBe('Can you review?');
+        expect(getSessionDraftSnapshot(scope, address)?.document).toMatchObject({ composer: { text: { value: 'Can you review?' } } });
         await vi.waitFor(() => expect(screen.findByTestId('session-discussion-create-retry')).not.toBeNull());
         prepared = true;
         await screen.pressByTestIdAsync('session-discussion-create-retry');
@@ -2117,8 +2117,10 @@ it('reuses observed authoring memory when a Workflow editor addresses the focuse
 
 it.each([['post', 'focused'], ['reply', 'focused'], ['post', 'secondary'], ['reply', 'secondary']] as const)
     ('commits an opened Discussion %s once and consumes its append echo without reads (%s Home)', async (kind, home) => {
-    const { serverId, serverUrl, repository, fixture, newMessage } = await prepareLongDiscussion();
+    const { serverId, serverUrl, repository, fixture, newMessage, accountLifetime } = await prepareLongDiscussion();
     const id = 'committed-thread';
+    const { useDiscussionDraft } = await import('./useDiscussionDraft');
+    const draft = await renderHook(() => useDiscussionDraft({ scope: accountLifetime.scope, address: { kind: 'discussion', discussionId: id } }));
     const detailPath = `/v1/discussions/${id}`;
     const count = (start: number) => homes.requests.slice(start).flatMap(request => {
         const path = request.path.split('?')[0];
@@ -2152,6 +2154,7 @@ it.each([['post', 'focused'], ['reply', 'focused'], ['post', 'secondary'], ['rep
         }
         const pending = repository.post({ discussionId: id, localId: 'cost-post',
             content: { v: 1, parts: [{ t: 'text', text: 'My new message' }] },
+            draftSubmission: draft.getCurrent().captureSubmittedCurrentness(),
             ...(kind === 'reply' ? { replyTarget: { kind: 'message' as const, messageId: fixture.messages[0]!.id } } : {}) });
         if (earlyEcho) {
             await vi.waitFor(() => expect(fixture.messages.at(-1)?.seq).toBe(301));
@@ -2173,7 +2176,7 @@ it.each([['post', 'focused'], ['reply', 'focused'], ['post', 'secondary'], ['rep
             ownRequests: [`POST ${detailPath}/messages`],
             remoteRequests: [`GET ${detailPath}`, `GET ${detailPath}/messages`, `GET ${detailPath}`],
         });
-    } finally { releaseResponse.resolve(); unmount(); }
+    } finally { releaseResponse.resolve(); unmount(); await draft.unmount(); }
 });
 
 it('loads the participant roster only when Invite or mention suggestions are requested', async () => {
@@ -2475,14 +2478,14 @@ it.each([
         const stored = fixture.stored();
         if (!stored || stored.firstMessage.content.t !== 'plain') throw new Error('Expected the committed plain first message');
         expect(stored.discussion.titleContent).toEqual({ t: 'plain', v: { v: 1, title: title || text || 'Release review' } });
-        const content = stored.firstMessage.content;
-        expect(content.v.parts.map(part => part.t === 'text' ? { ...part, text: part.text.trim() } : part)).toMatchObject([
+        const content = DiscussionTextMessageContentV1Schema.parse(stored.firstMessage.content.v);
+        expect(content.parts.map(part => part.t === 'text' ? { ...part, text: part.text.trim() } : part)).toMatchObject([
             ...(delivery === 'draft' && text ? [{ t: 'text', text }] : []),
             { t: 'expression', attachment: { value: sticker } },
         ]);
         if (delivery === 'send') {
             const nextDraft = getSessionDraftSnapshot(scope, { kind: 'discussion', discussionId: stored.discussion.id });
-            expect(nextDraft?.document?.composer.text?.value).toBe(text);
+            expect(nextDraft?.document).toMatchObject({ composer: { text: { value: text } } });
         }
     } finally {
         await screen.unmount();
@@ -2859,7 +2862,7 @@ it.each([false, true])('starts one Run with its committed question after an unce
     const second = changed ? 'What should we fix?' : first;
     try {
         await act(async () => { start.getCurrent().start({ id: 'wait-pattern', name: 'Pause for thought', description: '', definition,
-            source: { kind: 'inline', definition } }, { retainedDraft: first }); });
+            source: { kind: 'catalog', workflow: 'builtin:plan-with-a-panel' } }, { retainedDraft: first }); });
         await act(async () => { start.getCurrent().composerProps!.onRun({ question: first }); });
         await vi.waitFor(() => expect(start.getCurrent().composerProps?.startProblem).toBeTruthy());
         const posts = () => homes.requestsFor(path).filter(request => request.method === 'POST').map(request => request.input);

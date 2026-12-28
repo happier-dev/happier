@@ -29,7 +29,7 @@ it('keeps new Homes in a Board after editing Started by or resetting its filter'
         fromStoredSessionListFilter(board.source.filter!, mountedHomeServerIds),
         { storage: 'active', includeInactive: false, mountedHomeServerIds },
     ).map(({ serverId }) => serverId);
-    const menu = () => screen.findAllByType(CollectionFilterMenu)
+    const menu = (): React.ComponentProps<typeof CollectionFilterMenu>['filter'] => screen.findAllByType(CollectionFilterMenu)
         .find(node => node.props.testID === 'board-session-filter-open')!.props.filter;
     try {
         await act(async () => menu().onChange({ type: 'add', condition: { fieldId: 'startedBy', operator: 'is', values: ['you'] } }));

@@ -398,6 +398,7 @@ describe('inline executable participant selection', () => {
     const noEffect = async () => undefined;
     // Controlled management inputs are inert here: this test exercises highlight reads, never invitation.
     const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
+      accountLifetime, ensureRoster: async () => roster, watchRoster: () => () => undefined,
       modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable: noEffect,
       setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
       transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
@@ -608,6 +609,7 @@ describe('inline executable participant selection', () => {
     const inviteExecutable = vi.fn<DiscussionParticipantManagement['inviteExecutable']>(noEffect);
     // Only the invitation boundary is observed; the roster's other management inputs are inert here.
     const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
+      accountLifetime, ensureRoster: async () => roster, watchRoster: () => () => undefined,
       modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable,
       setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
       transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };
@@ -648,6 +650,7 @@ describe('inline executable participant selection', () => {
         sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 }] });
     const noEffect = async () => undefined;
     const management: DiscussionParticipantManagement = { roster, status: 'ready', errorCode: null, operation: { kind: 'idle' },
+      accountLifetime, ensureRoster: async () => roster, watchRoster: () => () => undefined,
       modelParticipants: [], ownerLeave: { kind: 'closed' }, refresh: noEffect, inviteExecutable: vi.fn(noEffect),
       setPolicy: noEffect, remove: noEffect, sessionAddress: () => null, requestLeave: noEffect,
       transferAndLeave: noEffect, archiveInsteadOfLeave: noEffect, cancelLeave: () => true, retry: noEffect };

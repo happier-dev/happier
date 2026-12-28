@@ -332,7 +332,7 @@ describe('WidgetSetupStep discovery', () => {
         }
         const screen = await renderScreen(<GalleryStep />);
         await act(async () => { screen.findByTestId('retry-copy.submit')!.props.onPress(); });
-        await vi.waitFor(() => expect(store.queue.getState().failure).not.toBeNull());
+        await vi.waitFor(() => expect(store.queue.getState().failures).toHaveLength(1));
         expect(completed).not.toHaveBeenCalled();
         const beforeRebuild = entriesBuilt;
         readable = true;

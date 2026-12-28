@@ -5,7 +5,7 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import * as census from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
-import { renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
@@ -232,7 +232,7 @@ it('uses only the secondary signed-in Home’s Settings and profile and waits fo
             savedSecretResourceIds: ['regional-secret'],
         }],
     });
-    const { promise: profileResponse, resolve: releaseProfile } = Promise.withResolvers<void>();
+    const { promise: profileResponse, resolve: releaseProfile } = createDeferred<void>();
     try {
         getStorage().setState({ settingsScope: focused, profileScope: focused,
             settings: settingsParse({ focusedCarrier: { secretRef: ref } }),

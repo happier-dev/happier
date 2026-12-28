@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createSessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
 
 // Counts the shared approval review owner's derivations; the real review still runs underneath.
 vi.mock('@/components/approvals/actionApprovalReview', async (importOriginal) => {
@@ -539,8 +540,9 @@ describe('one Inbox row projection', () => {
         }] } };
         const visible = buildInboxItems(input);
         expect(visible[0]?.excerpt).toBe('@OpenCode 2');
-        const hidden = buildInboxItems({ ...input, isRecordingVisible: address =>
-            address.serverId !== scope.serverId || address.sessionId !== 'unseen-opencode' }, visible);
+        const isRecordingVisible = createSessionRecordingVisibility(true, { [scope.serverId]: ['private'] },
+            ({ sessionId }) => sessionId === 'unseen-opencode' ? ['private'] : [], scope.serverId, serverId => serverId);
+        const hidden = buildInboxItems({ ...input, isRecordingVisible }, visible);
         expect(hidden[0]?.excerpt).toBe('@Session participant');
     });
 

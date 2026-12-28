@@ -532,7 +532,7 @@ describe('appendToSessionDraft', () => {
             useRenderCommitCounter(unrelatedCounter);
             return useAttachmentDraftManager({ enabled: true, maxFileBytes: 1024, memoryKey: sessionAttachmentDraftKey(other) });
         });
-        await act(async () => { await Promise.all([attachmentScope, other].map(sessionAttachmentDraftKey).map(flushAttachmentDraftsForKey)); });
+        await act(async () => { await Promise.all([attachmentScope, other].map(sessionAttachmentDraftKey).map(key => flushAttachmentDraftsForKey(key))); });
         mountedCounter.reset(); unrelatedCounter.reset();
         const requestsBefore = rpcRequests;
         const discussionSource = { kind: 'discussion' as const, serverId: scope.serverId,
@@ -625,7 +625,7 @@ describe('appendToSessionDraft', () => {
             }
             const keys = [attachmentScope, otherScope].map(sessionAttachmentDraftKey);
             for (const key of keys) onTestFinished(retainAttachmentDraftsForKey(key));
-            await Promise.all(keys.map(flushAttachmentDraftsForKey));
+            await Promise.all(keys.map(key => flushAttachmentDraftsForKey(key)));
             expect(readSessionAttachmentDrafts(attachmentScope).map(draft => resolveAttachmentSourceName(draft.source))).toEqual(['window-1.png', 'window-2.png']);
             expect(readSessionAttachmentDrafts(otherScope).map(draft => resolveAttachmentSourceName(draft.source))).toEqual(['window-3.png']);
         } finally {

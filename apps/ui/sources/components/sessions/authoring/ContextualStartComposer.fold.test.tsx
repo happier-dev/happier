@@ -176,7 +176,7 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
       const [chosen, setChosen] = React.useState('model:0');
       const base = source({ models: 3, sessions: 1, bots: 0, selected: [chosen] });
       const current: ContextualStartSource = { ...base, sections: base.sections.map<ContextualStartSource['sections'][number]>((entry) => entry.section.kind === 'static'
-        ? { ...entry, section: { ...entry.section, options: entry.section.options.map((option) => ({
+        ? { ...entry, section: { ...entry.section, options: entry.section.options.map((option) => option.openStep ? option : ({
           ...option, testID: `pick-${option.id}`, onSelect: () => setChosen(option.id) })) } }
         : entry) };
       const model = useContextualStartComposer(current, ADMISSIBLE);
@@ -555,7 +555,7 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
       ...base,
       search: { value: 'steel workbench', onChange: () => undefined },
       sections: base.sections.map(entry => entry.category === 'session' && entry.section.kind === 'static'
-        ? { ...entry, section: { ...entry.section, options: entry.section.options.map(option => option.id === 'session:11'
+        ? { ...entry, section: { ...entry.section, options: entry.section.options.map(option => option.id === 'session:11' && !option.openStep
           ? { ...option, testID: 'workbench-session', subtitle: 'Steel workbench', onSelect: choose } : option) } }
         : entry),
     };

@@ -214,7 +214,7 @@ describe('WorkBoard mounted canvas carry', () => {
         const displacedTop = top();
         expect(displacedTop).toBeGreaterThan(savedTop);
 
-        let delta = gridStepPx;
+        let delta: number = gridStepPx;
         if (input === 'touch') {
             delta = 15;
             const y = displacedTop + 10;

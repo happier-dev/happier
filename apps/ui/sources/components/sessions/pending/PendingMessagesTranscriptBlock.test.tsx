@@ -874,7 +874,7 @@ describe('PendingMessagesTranscriptBlock', () => {
                 deliveryStatus: 'accepted',
                 pendingOutboxScope: { serverId: homeA, accountId: 'account-a' },
                 rawRecord: { role: 'user', content: { type: 'text', text: heldOriginal.text }, meta: {} },
-                ...(status === 'blocked' ? { pendingDeliveryBlockedReason: 'encryption_material_unavailable' } : {}),
+                ...(status === 'blocked' ? { pendingDeliveryBlockedReason: 'session_input_target_unavailable' } : {}),
             }, undefined, [{ ...heldOriginal, id: 'another-pending-row', localId: 'another-original', text: 'Leave queued' }]);
             try {
                 await hoverPendingMessageRow(screen, 'pending-held');
@@ -1023,7 +1023,7 @@ describe('PendingMessagesTranscriptBlock', () => {
                     { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 1 }) };
             const resume = vi.fn(async () => true);
             const blocked: PendingMessage = { ...heldOriginal, pendingDeliveryStatus: 'blocked',
-                pendingDeliveryBlockedReason: 'encryption_material_unavailable' };
+                pendingDeliveryBlockedReason: 'session_input_target_unavailable' };
             const screen = await renderHeld(resume, blocked);
             await hoverPendingMessageRow(screen, 'pending-held');
             await screen.pressByTestIdAsync('pendingMessages.deliverAndResume:pending-held');

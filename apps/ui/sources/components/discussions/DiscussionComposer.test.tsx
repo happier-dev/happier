@@ -1,3 +1,4 @@
+import { ALL_SESSIONS_RECORDING_VISIBLE } from '@/sync/domains/session/listing/recordingPrivacy';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -721,7 +722,7 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         const previous = store.getState();
         const sessionIds = ['first-opencode', 'second-opencode'];
         store.getState().applySessions(sessionIds.map(id => createSessionFixture({ id, serverId: 'server-b',
-            metadata: { path: '/p1', flavor: 'opencode', machineId: 'machine-b' } })));
+            metadata: { path: '/p1', host: 'machine-b', flavor: 'opencode', machineId: 'machine-b' } })));
         const launch = { executionTarget: { serverId: 'server-b', machineId: 'machine-b' },
             directory: { kind: 'path', path: '/p1' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } };
@@ -782,7 +783,7 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
         });
         expect(labelDiscussionAgentMentions({ v: 1, parts: [
             { t: 'mention', participant: { kind: 'session', sessionId: 'agent-1' } },
-        ] }, participants, 'server-b', () => true).parts).toEqual([
+        ] }, participants, 'server-b', ALL_SESSIONS_RECORDING_VISIBLE).parts).toEqual([
             { t: 'mention', participant: { kind: 'session', sessionId: 'agent-1' }, label: 'OpenCode 2' },
         ]);
     });
