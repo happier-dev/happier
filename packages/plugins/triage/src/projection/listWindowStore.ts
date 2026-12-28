@@ -1384,7 +1384,9 @@ export function createTriageListWindowStore(deps: Readonly<{
         if (previous !== undefined) {
             lanes.set(sourceInstanceId, {
                 ...previous,
-                lane: previous.lane.exhausted ? Object.freeze({ ...previous.lane, exhausted: false }) : previous.lane,
+                lane: previous.lane.health.kind === 'failed'
+                    ? Object.freeze({ ...previous.lane, health: { kind: 'unavailable' as const }, exhausted: false })
+                    : previous.lane.exhausted ? Object.freeze({ ...previous.lane, exhausted: false }) : previous.lane,
                 observations: retainObservations(previous.observations, admitted),
                 error: laneError,
             });
