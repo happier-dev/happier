@@ -11,6 +11,7 @@ import {
     normalizePluginUiProjection,
 } from '@/sync/domains/plugins/ui/projection';
 import type { PluginSurfaceScopedLaunchFacts } from '@/components/plugins/surfaces/pluginSurfaceLaunchAuthority';
+import { t } from '@/text';
 
 import {
     createPluginSessionHeaderActionDropdownItems,
@@ -144,6 +145,7 @@ describe('pluginHeaderActions — contribution-reference resolution', () => {
             ok: false,
             code: 'unavailable',
             reason: 'plugin_surface_client_action_unavailable',
+            message: t('pluginRuntime.actionNotLoaded'),
         });
         expect(execute).not.toHaveBeenCalled();
     });
