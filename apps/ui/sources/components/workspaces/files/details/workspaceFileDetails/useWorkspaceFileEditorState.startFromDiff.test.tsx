@@ -228,6 +228,59 @@ describe('file editor entry and persisted restoration', () => {
         expect(hook.getCurrent().editorDirty).toBe(false);
     });
 
+    it('takes a new disk version while the engine is still starting', async () => {
+        const hook = await harness({ displayMode: 'file', fileText: 'base', fileHash: 'base-hash' });
+        await act(async () => hook.getCurrent().startEditingFile());
+        const resetKey = hook.getCurrent().editorResetKey;
+        hook.getCurrent().editorHandleRef.current = {
+            getValue: () => 'base',
+            flushPendingChange: async () => { throw new Error('editor_document_snapshot_unconfirmed'); },
+            replaceDocumentIfCurrent: async () => ({ ok: false, code: 'unavailable' }),
+        };
+        await hook.rerender({ displayMode: 'file', fileText: 'disk', fileHash: 'disk-hash' });
+        expect(hook.getCurrent().editorSeedText).toBe('disk');
+        expect(hook.getCurrent().editorResetKey).toBeGreaterThan(resetKey);
+        expect(hook.getCurrent().readSnapshot()).toMatchObject({ dirty: false, hash: 'disk-hash', conflict: null });
+    });
+
+    it('leaves the document of an engine that does not answer and shows the conflict once typing arrives', async () => {
+        const hook = await harness({ displayMode: 'file', fileText: 'base', fileHash: 'base-hash' });
+        await act(async () => hook.getCurrent().startEditingFile());
+        const resetKey = hook.getCurrent().editorResetKey;
+        hook.getCurrent().editorHandleRef.current = {
+            getValue: () => 'base', flushPendingChange: async () => {},
+            replaceDocumentIfCurrent: async () => { throw new Error('editor_document_snapshot_unconfirmed'); },
+        };
+        await hook.rerender({ displayMode: 'file', fileText: 'disk', fileHash: 'disk-hash' });
+        expect(hook.getCurrent().editorResetKey).toBe(resetKey);
+        expect(hook.getCurrent().readSnapshot()).toMatchObject({ hash: 'base-hash' });
+        await act(async () => hook.getCurrent().onEditorChange('base typed'));
+        expect(hook.getCurrent().conflict).toEqual({ theirsText: 'disk', theirsHash: 'disk-hash' });
+        expect(hook.getCurrent().getEditorText()).toBe('base typed');
+    });
+
+    it('ends on the newest disk version when a second one arrives before the engine has answered', async () => {
+        const hook = await harness({ displayMode: 'file', fileText: 'base', fileHash: 'base-hash' });
+        await act(async () => hook.getCurrent().startEditingFile());
+        let document = 'base';
+        const answers: (() => void)[] = [];
+        hook.getCurrent().editorHandleRef.current = {
+            getValue: () => document, flushPendingChange: async () => {},
+            replaceDocumentIfCurrent: async ({ expectedText, replacement }) => {
+                await new Promise<void>(resolve => { answers.push(resolve); });
+                if (document !== expectedText) return { ok: false, code: 'version_mismatch' };
+                const before = document; document = replacement;
+                hook.getCurrent().onEditorChange(document);
+                return { ok: true, before, after: document };
+            },
+        };
+        await hook.rerender({ displayMode: 'file', fileText: 'first', fileHash: 'first-hash' });
+        await hook.rerender({ displayMode: 'file', fileText: 'second', fileHash: 'second-hash' });
+        while (answers.length > 0) await act(async () => { answers.shift()!(); });
+        expect(document).toBe('second');
+        expect(hook.getCurrent().readSnapshot()).toMatchObject({ dirty: false, savedText: 'second', hash: 'second-hash', conflict: null });
+    });
+
     it('restores persisted draft bytes and derives a conflict against changed disk without original text', async () => {
         const draft: WorkspaceFileEditorDraft = {
             accountId: 'alice', isEditingFile: true, editorOriginalHash: 'base-hash', editorText: 'unfinished draft',

@@ -17,6 +17,7 @@ import { CodeMirrorWebViewSurface } from '../surfaces/CodeMirrorWebViewSurface.n
 import type { CodeEditorHandle } from '../codeEditorTypes';
 import { createEditorDocumentHistory } from '../editorDocumentHistory';
 import { renderScreen } from '@/dev/testkit';
+import { useWorkspaceFileEditorState } from '@/components/workspaces/files/details/workspaceFileDetails/useWorkspaceFileEditorState';
 
 const nativeBoundary = vi.hoisted(() => ({
     postMessage: vi.fn<(raw: string) => void>(),
@@ -126,6 +127,55 @@ describe('native CodeMirror WebView line endings', () => {
                 else Reflect.deleteProperty(Range.prototype, name);
             }
         };
+    });
+
+    it.each([
+        { name: 'takes a new disk version into an untouched editor', typed: false, seed: 'one', incoming: 'agent' },
+        { name: 'takes a new disk version into an untouched editor with mixed line endings', typed: false, seed: 'one\r\ntwo\n', incoming: 'agent\r\ntwo\n' },
+        { name: 'keeps typing the editor has not reported when the file changes on disk', typed: true, seed: 'one', incoming: 'agent' },
+    ])('$name', async ({ typed, seed, incoming }) => {
+        const mountedRef = { current: true };
+        const observed: { current: ReturnType<typeof useWorkspaceFileEditorState> | null } = { current: null };
+        function FileEditor(props: Readonly<{ fileText: string; fileHash: string }>) {
+            const editor = useWorkspaceFileEditorState({ accountId: 'alice', scope: { serverId: 's1', machineId: 'm1', rootPath: '/repo' },
+                filePath: 'a.ts', displayMode: 'file', ...props, fileWriteSupported: true, setFileWriteSupported() {},
+                fileEditorFeatureEnabled: true, filesEditorWebMonacoEnabled: true, filesEditorNativeCodeMirrorEnabled: true,
+                filesEditorAutoSave: false, filesEditorChangeDebounceMs: 10, mountedRef, refreshAll: async () => {} });
+            observed.current = editor;
+            return editor.isEditingFile ? React.createElement(CodeMirrorWebViewSurface, { ref: editor.editorHandleRef,
+                resetKey: String(editor.editorResetKey), value: editor.editorSeedText, language: null,
+                history: editor.history, onChange: editor.onEditorChange }) : null;
+        }
+        const outbound: string[] = [];
+        nativeBoundary.postMessage.mockImplementation(raw => { outbound.push(raw); });
+        const screen = await renderScreen(React.createElement(FileEditor, { fileText: seed, fileHash: 'base' }));
+        await act(async () => { observed.current!.startEditingFile(); });
+        const bridge = bootBridge(raw => nativeBoundary.onMessage?.({ nativeEvent: { data: raw } }));
+        cleanup = bridge.cleanup;
+        const deliver = (raw: string) => { const envelope = JSON.parse(raw); bridge.send(envelope.type, envelope.payload); };
+        nativeBoundary.postMessage.mockImplementation(deliver);
+        try {
+            await act(async () => { for (const raw of outbound.splice(0)) deliver(raw); });
+            const resetKey = observed.current!.editorResetKey;
+            // The pause after which the engine reports typing has not passed yet.
+            if (typed) bridge.getView().dispatch({ changes: { from: 0, insert: 'mine ' } });
+            expect(observed.current!.editorDirty).toBe(false);
+            await act(async () => { await screen.update(React.createElement(FileEditor, { fileText: incoming, fileHash: 'agent-hash' })); });
+            const shown = observed.current!.readSnapshot();
+            if (typed) {
+                expect(observed.current!.editorResetKey).toBe(resetKey);
+                expect(observed.current!.getEditorText()).toBe('mine one');
+                expect(shown).toMatchObject({ dirty: true, hash: 'base', conflict: { theirsText: 'agent', theirsHash: 'agent-hash' } });
+            } else {
+                expect(observed.current!.getEditorText()).toBe(incoming);
+                expect(shown).toMatchObject({ dirty: false, savedText: incoming, hash: 'agent-hash', conflict: null });
+                expect(observed.current!.history.undo(incoming)).toBeNull();
+            }
+        } finally {
+            nativeBoundary.postMessage.mockReset();
+            nativeBoundary.onMessage = null;
+            await screen.unmount();
+        }
     });
 
     it('conditionally replaces at the engine after typing interleaves with the caller snapshot', async () => {
