@@ -7726,7 +7726,7 @@ const enSettingsProviders = {
       'This change may have been applied, but Happier could not confirm the result. Review the current settings before changing it again.',
     notFoundTitle: 'Provider not found',
     notFoundDescription:
-      'This provider was removed. Choose another provider or model.',
+      "This provider connection isn't available to your Account. It may be private to another Account. Choose another provider or model.",
     connectionChangedTitle: 'Provider connection changed',
     connectionChangedDescription:
       'Reload the current provider settings, then try again.',

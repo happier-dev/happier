@@ -772,6 +772,26 @@ describe('managed workflow Run presentation', () => {
         expect(cause).toMatchObject({ kind: 'reported_failure', code: 'session_input_failed', headline: sentence, message: sentence,
             runtimeIssue: { code: 'session_model_transition_apply_failed' } });
     });
+    it('explains unavailable provider access on a shared Workflow started by a Team member', () => {
+        // The Run belongs to the starter. Its saved Workflow and private connection belong to another Account.
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', origin: { kind: 'direct' },
+            ownerAccountId: 'team-member', sourceArtifactId: 'workflow-owned-by-another-account' });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const code = 'provider_connection_not_found';
+        const message = 'The provider connection was not found.';
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+            reason: { code, message, runtimeIssueV1: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'dependency_failure', code,
+                occurredAt: 100, sanitizedPreview: message,
+                failureCause: { phase: 'client_start', failureReason: 'unknown' },
+            } } });
+        const { failureCause } = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+        expect(failureCause).toMatchObject({
+            kind: 'reported_failure', code, headline: t('session.startFailure.modelUnavailable'),
+            message: expect.stringContaining("This provider connection isn't available to your Account."),
+        });
+    });
     it('keeps an unknown startup issue and its request identity in technical facts without heading the pane with its code', () => {
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
         const code = 'FUTURE_STARTUP_REFUSAL';
