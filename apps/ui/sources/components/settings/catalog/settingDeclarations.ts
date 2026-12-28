@@ -142,6 +142,7 @@ export type SettingStorageBinding = Readonly<{
     | Readonly<{
         scope: 'account';
         kind: 'owner';
+        entryMutation?: true | ((value: SettingValue) => boolean);
         /** Compound presentation owners reset through their admitted default intent. */
         resetValue?: SettingValue;
         read: (settings: Settings) => unknown;

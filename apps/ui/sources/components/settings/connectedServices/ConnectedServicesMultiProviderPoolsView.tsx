@@ -234,7 +234,7 @@ export function ConnectedServicesMultiProviderPoolsView() {
         machineId={catalogMachine?.machineId ?? index.appShellProjection.machineId ?? null}
         serverId={scope?.serverId ?? null}
         isDefault={selected !== undefined && selected.id === defaultId}
-        ready={ready && settingsReady}
+        ready={ready && (routePoolId != null || settingsReady)}
         registryReadFailure={index.registryReadFailure}
         setSetting={setSetting}
         openPool={id => router.replace((id ? buildMultiProviderPoolSettingsRoute(id) : CONNECTED_SERVICES_COLLECTION_ROUTE) as never)}
@@ -326,7 +326,7 @@ function PoolEditorBody({ draft, dirty, base, setEdited, ...props }: PoolEditorP
     };
     const persist = async (value: MultiProviderPoolV1 | null) => {
         const { settings, settingsVersion } = getStorage().getState();
-        if (busy || settingsVersion === null) return;
+        if (busy) return;
         setBusy(true);
         try {
             const previous = settings.multiProviderPoolsV1;
@@ -334,7 +334,7 @@ function PoolEditorBody({ draft, dirty, base, setEdited, ...props }: PoolEditorP
             // Keep the draft's write precondition when this pool changed or disappeared.
             const expectedSettingsVersion = value !== null && base && !areSnapshotProjectionsEquivalent(base.pool, currentPool)
                 ? base.settingsVersion
-                : settingsVersion;
+                : settingsVersion ?? undefined;
             const next = value === null
                 ? previous.filter(pool => pool.id !== draft.id)
                 : previous.some(pool => pool.id === value.id)

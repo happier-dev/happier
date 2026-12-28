@@ -145,7 +145,11 @@ export function useMachineFavorites(newFavoritePosition: 'first' | 'last' = 'las
     const previous = pendingMachineFavoriteWrites.get(key);
     // The declared setting takes a whole value. Wait for its write to publish before
     // reading the next value, including when the presses come from different pickers.
-    const settled = (previous ? previous.then(write) : write()).then(() => {}, () => {});
+    const settled = (previous ? previous.then(write) : write()).then(() => {}, (failure: unknown) => {
+      fireAndForget(import('@/components/settings/shell/writeFailure').then(({ presentSettingWriteFailure }) => {
+        presentSettingWriteFailure(failure);
+      }), { tag: 'settings.favoriteMachines.feedback' });
+    });
     pendingMachineFavoriteWrites.set(key, settled);
     void settled.then(() => {
       if (pendingMachineFavoriteWrites.get(key) === settled) pendingMachineFavoriteWrites.delete(key);

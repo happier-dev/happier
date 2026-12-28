@@ -59,6 +59,8 @@ type CoupledSettings = Pick<AccountSettings, 'codingPromptBehaviorV1' | 'usageLi
 
 export type PortableAccountSettingBindingV1 = Readonly<{
     scope: 'account'; kind: 'owner'; access: 'read_write' | 'read_only' | 'sensitive';
+    /** The owner rebases one entry on the latest Account document, preserving its siblings. */
+    entryMutation?: true | ((value: SettingDomainValueV1) => boolean);
     allowedValues?: readonly (string | number | boolean | null)[];
     read: (settings: CoupledSettings) => unknown;
     parse: (value: unknown) => Readonly<{ success: true; value: SettingDomainValueV1 }> | Readonly<{ success: false }>;
@@ -107,7 +109,7 @@ function mutateExternalSessionsAutoLinkSource(settings: Readonly<{ externalSessi
         : removeExternalSessionsAutoLinkSourcePolicyV1(settings.externalSessionsSettingsV1, parsed.data) };
 }
 /** Upsert one complete policy, or remove its exact identity, against the latest Account value. */
-export const externalSessionsAutoLinkSourceStorage: PortableAccountSettingBindingV1 = { ...owner,
+export const externalSessionsAutoLinkSourceStorage: PortableAccountSettingBindingV1 = { ...owner, entryMutation: true,
     read: settings => readExternalSessionsSettingsV1(settings.externalSessionsSettingsV1)?.autoLinkSourcePolicies ?? [],
     parse: value => {
         const parsed = ExternalSessionsAutoLinkSourceIntentSchema.safeParse(value);
@@ -153,7 +155,7 @@ export const sessionBusySendBehaviorStorage: PortableAccountSettingBindingV1 = {
     // Equal writes return their patch too: a null patch means the owner refused the value.
     mutate: (_settings, value) => isSessionBusySendBehavior(value) ? getSessionBusySendBehaviorSettings(value) : null,
 };
-export const sessionReminderPresetStorage: PortableAccountSettingBindingV1 = { ...owner,
+export const sessionReminderPresetStorage: PortableAccountSettingBindingV1 = { ...owner, entryMutation: true,
     read: settings => settings.sessionReminderPresetsV1,
     parse: value => {
         const parsed = SessionReminderPresetIntentSchema.safeParse(value);
@@ -179,7 +181,7 @@ function parseScmBackendDiffIntent(value: unknown) {
     return record.success ? parsed.data : null;
 }
 /** One backend-sized intent, merged over the current Account map by the Settings CAS owner. */
-export const scmBackendDefaultDiffStorage = { ...owner,
+export const scmBackendDefaultDiffStorage = { ...owner, entryMutation: true,
     read: (settings: Pick<AccountSettings, 'scmDefaultDiffModeByBackend'>) => settings.scmDefaultDiffModeByBackend,
     parse: (value: unknown) => { const parsed = parseScmBackendDiffIntent(value); return parsed ? { success: true as const, value: parsed } : { success: false as const }; },
     mutate: (settings: Pick<AccountSettings, 'scmDefaultDiffModeByBackend'>, value: SettingDomainValueV1) => {
@@ -208,7 +210,7 @@ export function toolDetailOverrideStorage(kind: 'collapsed' | 'expanded'): Porta
                 toolName === intent.data.toolName && value === detailLevel)) return null;
         return intent.data;
     }
-    return { ...owner,
+    return { ...owner, entryMutation: true,
         read: settings => settings[key],
         parse: value => { const intent = parse(value); return intent ? { success: true, value: intent } : { success: false }; },
         mutate: (settings, value) => {
@@ -234,7 +236,7 @@ function agentPreferenceStorage(key: AgentPreferenceKey): PortableAccountSetting
             && Object.entries(record.data).some(([target, value]) => target === intent.data.agentTargetKey && value === intent.data.value)
             ? { intent: intent.data, record: { [intent.data.agentTargetKey]: intent.data.value } } : null;
     }
-    return { ...owner, read: settings => settings[key],
+    return { ...owner, entryMutation: true, read: settings => settings[key],
         parse: value => { const admitted = parse(value); return admitted ? { success: true, value: admitted.intent } : { success: false }; },
         reset: key => { const target = BackendTargetKeyV2InputSchema.safeParse(key); return target.success
             ? { success: true, value: { agentTargetKey: target.data, value: null } } : { success: false }; },
@@ -256,7 +258,7 @@ export const agentIdleCompactionMinContextTokensStorage = agentPreferenceStorage
 export const agentIdleCompactionCacheWindowOverrideMsStorage = agentPreferenceStorage('sessionIdleCompactionCacheWindowOverrideMsByTargetKey');
 const ConnectedServiceUsageReadsIntentSchema = z.strictObject({ serviceKey: z.string().check(z.maxLength(1024)), value: z.nullable(z.boolean()) });
 /** One qualified service or account's "Read account usage" switch. */
-export const connectedServiceUsageReadsStorage: PortableAccountSettingBindingV1 = { ...owner,
+export const connectedServiceUsageReadsStorage: PortableAccountSettingBindingV1 = { ...owner, entryMutation: true,
     read: settings => settings.connectedServicesAccountUsageReadsByServiceIdV1,
     parse: value => { const intent = ConnectedServiceUsageReadsIntentSchema.safeParse(value);
         return intent.success && isConnectedAccountUsageReadsKey(intent.data.serviceKey) ? { success: true, value: intent.data } : { success: false }; },
@@ -270,7 +272,7 @@ export const connectedServiceUsageReadsStorage: PortableAccountSettingBindingV1 
         return next ? { connectedServicesAccountUsageReadsByServiceIdV1: next } : null;
     },
 };
-export const sharingPerAgentStorage: PreparedPortableAccountSettingBindingV1 = { ...owner,
+export const sharingPerAgentStorage: PreparedPortableAccountSettingBindingV1 = { ...owner, entryMutation: true,
     read: settings => settings.connectedServicesProviderStateSharingSettingsV1.byAgentId,
     parse: value => { const parsed = AgentProviderStateSharingChangeV1Schema.safeParse(value);
         return parsed.success ? { success: true, value: parsed.data } : { success: false }; },
@@ -435,7 +437,7 @@ export const sharingStateStorage: PreparedPortableAccountSettingBindingV1 = { ..
         } };
     },
 };
-export function categoryBinding(category: MachineRetentionCategoryV1): PortableAccountSettingBindingV1 { return { ...owner,
+export function categoryBinding(category: MachineRetentionCategoryV1): PortableAccountSettingBindingV1 { return { ...owner, entryMutation: true,
     read: settings => settings.machineRetentionDefaultsV1[category] ?? null,
     parse: value => {
         if (value === null) return { success: true, value };
@@ -520,6 +522,10 @@ export const terminalHostStorage: PortableAccountSettingBindingV1 = { ...owner, 
 const commandValueSchema = z.strictObject({ enabled: z.boolean(), binding: z.optional(z.nullable(z.string().check(z.trim()))),
     bindings: z.optional(z.pipe(z.array(z.lazy(() => z.strictObject(KeyboardShortcutRuleSchema.shape))), KeyboardShortcutRulesSchema)) });
 export function commandStorage(commandId: string): PortableAccountSettingBindingV1 { return { ...owner,
+    entryMutation: value => {
+        const parsed = commandValueSchema.safeParse(value);
+        return parsed.success && parsed.data.binding === undefined && parsed.data.bindings === undefined;
+    },
     read: settings => ({ enabled: !settings.keyboardShortcutDisabledCommandIdsV1.includes(commandId), binding: settings.keyboardShortcutOverridesV1[commandId]?.[0]?.binding ?? null }),
     parse: (value): ReturnType<PortableAccountSettingBindingV1['parse']> => {
         const parsed = commandValueSchema.safeParse(value);
@@ -566,7 +572,7 @@ const PoolPaceTargetIntentSchema = lazyZodSchema(() => z.strictObject({
     group: QualifiedConnectedAccountGroupRefSchema,
     utilizationFraction: z.nullable(z.number().check(z.minimum(0))),
 }));
-export const poolPaceTargetStorage: PortableAccountSettingBindingV1 = { ...owner,
+export const poolPaceTargetStorage: PortableAccountSettingBindingV1 = { ...owner, entryMutation: true,
     read: settings => [...resolveUsagePoolPaceTargets(settings.usagePacingTargetsV1).values()],
     parse: (value) => {
         const intent = PoolPaceTargetIntentSchema.safeParse(value);

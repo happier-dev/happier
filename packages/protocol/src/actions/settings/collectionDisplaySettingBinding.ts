@@ -117,6 +117,7 @@ export const collectionDisplayStorageBinding: PortableAccountSettingBindingV1 = 
     scope: 'account',
     kind: 'owner',
     access: 'read_write',
+    entryMutation: true,
     read: readCollectionDisplay,
     parse: value => {
         const result = CollectionDisplayIntentSchema.safeParse(value);
