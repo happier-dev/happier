@@ -17,7 +17,10 @@ import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } fro
 import { PhoneOpenTabsRail } from './PhoneOpenTabsRail';
 import type { TestGestureChain } from '@/dev/testkit/mocks/gestureHandler';
 import { ENTITY_DRAG_ACTIVATION_DISTANCE_PX } from '@/components/ui/treeDragDrop/entityDragGestureAdapter';
+import { Modal } from '@/modal';
 import { DocumentTabStrip, type DocumentTabItem } from '@/components/ui/navigation/DocumentTabStrip';
+
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 const legendList = vi.hoisted(() => ({ state: null as null | import('@/dev/testkit/mocks/legendList').CapturingLegendListMockState }));
 // The rail's virtualized list is a third-party rendering boundary; the testkit's recycler substitute renders its cells.
@@ -67,7 +70,16 @@ function harness(pair = false) {
     const activated: string[] = [];
     const closed: string[] = [];
     const workspace: WorkspaceNavigationContextValue = { active: false, get state() { return state; }, catalog,
-        phone: { catalog, onTab: true, activateTab: id => activated.push(id), closeTab: id => closed.push(id), openHref: () => true },
+        phone: { catalog, onTab: true, activateTab: id => {
+            activated.push(id);
+            const group = Object.values(state.groups).find(group => group.tabIds.includes(id));
+            if (group) state = reduceWorkspaceState(state, { type: 'activateTab', groupId: group.id, tabId: id });
+        }, closeTab: id => {
+            closed.push(id);
+            const group = Object.values(state.groups).find(group => group.tabIds.includes(id));
+            if (group) state = reduceWorkspaceState(state, { type: 'closeTab', groupId: group.id, tabId: id,
+                newTab: { id: 'empty', target: { kind: 'newTab', params: {} }, pinned: false, preview: false } });
+        }, openHref: () => true },
         canGoBack: false, canGoForward: false, openHref: () => false, activateTab: () => {}, closeTab: () => {}, closeTabs: () => {},
         dispatch: action => { state = reduceWorkspaceState(state, action); }, navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
         registerBackStep: () => () => {}, back: () => {}, forward: () => {},
@@ -229,6 +241,43 @@ describe('phone production tab carry', () => {
             await screen.unmount();
         } finally { platformBoundary.os = 'web'; }
     });
+    it.each(['rail', 'unavailable dialog'] as const)('closes the pane shown under a stable paired rail key via the %s', async entry => {
+        storage.setState({ profileScope: scope });
+        const h = harness(true);
+        h.workspace.dispatch({ type: 'activateTab', groupId: 'group:1', tabId: 'inbox-tab' });
+        if (entry === 'unavailable dialog') {
+            h.workspace.dispatch({ type: 'setTarget', tabId: 'session-tab', target: { kind: 'missing-page', params: {} } });
+        }
+        const frame = () => <WorkspaceNavigationProvider value={{ ...h.workspace, state: h.workspace.state }}>
+            <PhoneOpenTabsRail />
+        </WorkspaceNavigationProvider>;
+        const screen = await renderScreen(frame());
+        const nextPane = screen.root.findAll(node => typeof node.type === 'string'
+            && String(node.props.accessibilityLabel).startsWith('phoneNav.rail.nextPane:')).at(0);
+        if (!nextPane) throw new Error('Expected the paired pane pager');
+        await act(async () => { nextPane.props.onPress(); });
+        expect(h.workspace.state.groups['group:2'].activeTabId).toBe('session-tab');
+        expect(h.workspace.state.focusedGroupId).toBe('group:2');
+        await screen.update(frame());
+        if (entry === 'rail') {
+            await screen.pressByTestIdAsync('phone-rail-tab-close-inbox-tab');
+        } else {
+            await screen.pressByTestIdAsync('phone-rail-tab-inbox-tab');
+            const close = vi.mocked(Modal.alert).mock.lastCall?.[2]?.find(button => button.onPress);
+            if (!close?.onPress) throw new Error('Expected an unavailable pane Close action');
+            await act(async () => { close.onPress?.(); });
+        }
+        expect(Object.keys(h.workspace.state.tabs).sort()).toEqual(['inbox-tab', 'settings-tab']);
+    });
+
+    it('reactivates the presented pane when its paired rail pill is pressed', async () => {
+        storage.setState({ profileScope: scope });
+        const h = harness(true);
+        const screen = await renderScreen(<WorkspaceNavigationProvider value={h.workspace}><PhoneOpenTabsRail /></WorkspaceNavigationProvider>);
+        await screen.pressByTestIdAsync('phone-rail-tab-inbox-tab');
+        expect(h.workspace.state.focusedGroupId).toBe('group:2');
+    });
+
     it('keeps ordinary tab activation and horizontal scroll outside the carry lifecycle', async () => {
         storage.setState({ profileScope: scope });
         const h = harness();
