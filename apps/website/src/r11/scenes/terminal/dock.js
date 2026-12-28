@@ -1,0 +1,45 @@
+// A space station, and your agents work aboard. You are in the small ship. Pick a session from the list happier attach shows in your
+// terminal, and you dock where that agent is: its own terminal is in yours. Detach, and the station goes on round the planet.
+import { reserveHTML } from '../../engines/reserve.js';
+import { STILL, TAU, bitmap, clamp, ease, hash, run } from '../scene.js';
+import { box, disc, line, oval, words, you } from '../software-factory/parts.js';
+import { CURSOR } from './parts.js';
+
+const CREW = [
+  { id: 'claude', name: 'Cake photos', agent: 'Claude Code', hue: '#e5794e', tui: ['<i o>●</i> The photos load one by one now.', '', '<i o>●</i> <b>Bash</b>(pnpm test photos)', '  <i d>⎿  9 passed</i>', '', `&gt; also on a slow phone${CURSOR}`, '', '<i d>? for shortcuts</i>'] },
+  { id: 'codex', name: 'Faster search', agent: 'Codex', hue: '#cfcabd', tui: ['<i d>•</i> Search asks the database once now, not 40 times.', '', '<i d>•</i> <b>Ran</b> pnpm test search', '  <i d>└ 22 passed</i>', '', `› what about umlauts?${CURSOR}`, '', '<i d>⏎ send   ⌃C quit</i>'] },
+  { id: 'opencode', name: 'Gift cards', agent: 'OpenCode', hue: '#c9b99b', tui: ['<i y>┃</i> Gift cards work at checkout.', '', '<i d>$</i> pnpm test gift', '  <i d>17 passed</i>', '', `<i y>┃</i> put a ribbon on it${CURSOR}`, '', '<i d>enter send</i>'] },
+];
+const P = '<i b>~/shop</i> <i g>$</i> ', SAY = { fly: '<b>Pick a session.</b> They are all still running.', dock: '<b>Attached.</b> Same conversation, nothing restarted.', left: '<b>Detached.</b> The station flies on without you.' };
+const picker = (on) => `<pre class="tx">${P}happier attach\n<i d>Sessions on this computer</i></pre><div class="tx dk__l">${CREW.map((m, i) => `<button type="button"${i === on ? ' data-on' : ''}><i>❯</i> ${m.name}<span>${m.agent}</span></button>`).join('')}</div>`;
+export const html = `<div class="dk"><canvas aria-hidden="true"></canvas><div class="dk__t"><p><i></i><i></i><i></i><span>maya — ~/shop</span></p><div>${picker(0)}</div></div><button type="button" class="tm-go ed-reserve" disabled><span>Detach</span></button><p class="tm-say ed-reserve"><span aria-live="polite">${SAY.fly}</span>${reserveHTML(Object.values(SAY))}</p></div>`;
+
+export function mount(host) {
+  const el = host.querySelector('.dk'), canvas = el.querySelector('canvas'), body = el.querySelector('.dk__t > div'), go = el.querySelector('.tm-go'), text = el.querySelector('.tm-say > span');
+  let W, H, k, phone, faces, maya, mode = 'fly', since = 0, on = 0, ship = [0, 0], from = [0, 0], hold = 1.1, spin = 0;
+  const say = (s) => { text.innerHTML = SAY[s]; };
+  function list() { body.innerHTML = picker(on); body.querySelectorAll('button').forEach((b, i) => { b.onclick = () => { hold = 8; dock(i); }; }); }
+  function dock(i) { on = i; mode = 'dock'; since = 0; from = [...ship]; body.innerHTML = `<pre class="tx">${P}happier attach\n<i d>◆ Attaching to “${CREW[i].name}”…</i></pre>`; if (STILL) landed(); }
+  function landed() { mode = 'in'; since = 0; go.disabled = false; body.innerHTML = `<pre class="tx"><i d>◆ ${CREW[on].name} · ${CREW[on].agent}</i>\n\n${CREW[on].tui.join('\n')}</pre>`; say('dock'); scene.redraw(); }
+  go.onclick = () => { hold = 6; leave(); }; function leave() { mode = 'fly'; since = 0; from = [...ship]; go.disabled = true; on = (on + 1) % CREW.length; list(); say('left'); scene.redraw(); }
+  const port = (i) => { const m = module(i); return phone ? [m.x, m.y + m.h / 2 + 40 * k] : [m.x, m.y + m.h / 2 + 46 * k]; }, module = (i) => { const w = (phone ? 104 : 236) * k * (phone ? 1.12 : 1), gap = w + (phone ? 8 : 26 * k); return { x: W / 2 + (i - 1) * gap, y: (phone ? 84 : 92 * k) + Math.sin(spin * 0.7) * 3, w, h: (phone ? 84 : 112) * k * (phone ? 1.1 : 1) }; };
+  const scene = {
+    el, canvas, still: 1, threshold: 0.25,
+    async layout(w, h, small, dpr) { W = w; H = h; phone = small; k = phone ? 0.96 : clamp(W / 1700, 0.84, 1.04); faces = await Promise.all(CREW.map((m) => bitmap(m.id, 60 * dpr, '#1d2140'))); maya ??= (await you(140 * dpr)).awake; if (!ship[0]) ship = [W * 0.1, 250 * k]; list(); },
+    frame(c, t, dt) {
+      since += dt; spin += dt; if (!STILL) { if (mode === 'fly' && since > hold) { hold = 1.9; dock(on); } if (mode === 'dock' && since > 1.15) landed(); if (mode === 'in' && since > 4.4 + (hold > 4 ? hold : 0)) { hold = 1.9; leave(); } }
+      for (let i = 0; i < 150; i++) { const a = 0.25 + 0.6 * hash(i, 3) * (0.7 + 0.3 * Math.sin(t * 1.4 + i)); disc(c, hash(i) * W, hash(i, 9) * H, 0.7 + hash(i, 5) * 1.2, `rgba(235,240,255,${a.toFixed(2)})`); }
+      // The planet turns below; its land goes by.
+      const pr = Math.max(W * 0.95, 900), py = H + pr - (phone ? 270 : 286); c.save(); c.beginPath(); c.arc(W / 2, py, pr, 0, TAU); c.clip(); c.fillStyle = '#2f73c9'; c.fillRect(0, 0, W, H); for (let i = 0; i < 16; i++) { const a = (i / 16) * TAU + spin * 0.02, x = W / 2 + Math.sin(a) * pr * 0.97, y = py - Math.cos(a) * pr * 0.97; c.save(); c.translate(x, y); c.rotate(a); oval(c, 0, 20 + hash(i) * 120, 70 + hash(i, 2) * 120, 20 + hash(i, 4) * 34, i % 3 ? '#49a56c' : '#f0f4fb'); c.restore(); } c.restore(); c.strokeStyle = 'rgba(140,190,255,.34)'; c.lineWidth = 12; c.beginPath(); c.arc(W / 2, py, pr + 5, 0, TAU); c.stroke();
+      // The station: one spine, wings to both edges, and a module for every agent.
+      const a = module(0), b = module(2), y = a.y; line(c, [[-20, y], [W + 20, y]], '#8a93ad', 10 * k); for (const s of [-1, 1]) for (let i = 0; i < 6; i++) { const x = (s < 0 ? a.x - a.w / 2 : b.x + b.w / 2) + s * (70 + i * 156) * k; if (x < -90 || x > W + 90) continue; for (const d of [-1, 1]) { box(c, x - 66 * k, y + (d < 0 ? -74 : 14) * k, 132 * k, 60 * k, '#2c4fa8', 4); c.strokeStyle = 'rgba(190,214,255,.4)'; c.lineWidth = 1.5; for (let q = 1; q < 6; q++) { c.beginPath(); c.moveTo(x - 66 * k + q * 22 * k, y + (d < 0 ? -74 : 14) * k); c.lineTo(x - 66 * k + q * 22 * k, y + (d < 0 ? -14 : 74) * k); c.stroke(); } c.beginPath(); c.moveTo(x - 66 * k, y + (d < 0 ? -44 : 44) * k); c.lineTo(x + 66 * k, y + (d < 0 ? -44 : 44) * k); c.stroke(); } }
+      CREW.forEach((m, i) => { const r = module(i), lit = mode === 'in' && i === on, x = r.x - r.w / 2, yy = r.y - r.h / 2; box(c, r.x - 13 * k, yy + r.h - 4, 26 * k, 20 * k, '#aab2c8', 3); box(c, r.x - 18 * k, yy + r.h + 12 * k, 36 * k, 7 * k, lit ? '#7ff0a6' : '#d9deea', 3); box(c, x, yy, r.w, r.h, '#eef1f8', 24 * k); box(c, x, yy + r.h - 20 * k, r.w, 20 * k, '#cfd6e6', [0, 0, 24 * k, 24 * k]); box(c, x + r.w * 0.09, yy, r.w * 0.05, r.h, m.hue); const wr = r.h * 0.29, wx = phone ? r.x : x + r.w * 0.33, wy = phone ? yy + r.h * 0.38 : r.y - 6 * k; disc(c, wx, wy, wr + 5 * k, '#9aa4c0'); disc(c, wx, wy, wr, lit ? '#ffe7a8' : '#ffd98a'); c.drawImage(faces[i], wx - wr * 0.6, wy - wr * 0.6, wr * 1.2, wr * 1.2); if (phone) words(c, m.name, r.x, yy + r.h * 0.83, 11.5, '#1d2140'); else { words(c, m.name, x + r.w * 0.55, r.y - 16 * k, 15 * k, '#1d2140', { align: 'left' }); for (let q = 0; q < 3; q++) box(c, x + r.w * 0.55, r.y + (1 + q * 9) * k, (44 + 26 * hash(i, q + Math.floor(t * 1.3))) * k, 4 * k, '#a5aec6', 2); } disc(c, x + r.w - 15 * k, yy + 15 * k, 4 * k, Math.sin(t * 3 + i) > 0 ? '#37c978' : '#9fe6be'); });
+      const night = c.createLinearGradient(0, H - 150, 0, H); night.addColorStop(0, 'rgba(11,15,43,0)'); night.addColorStop(1, '#0b0f2b'); c.fillStyle = night; c.fillRect(0, H - 150, W, 150);
+      // The ship: it comes round, and the last bit it goes slowly.
+      const park = [W * 0.1 + Math.sin(spin * 0.8) * 8, (phone ? 214 : 252 * k) + Math.sin(spin * 1.1) * 6], goal = mode === 'fly' ? park : port(on), u = mode === 'in' ? 1 : ease(clamp(since / (mode === 'dock' ? 1.1 : 1.2))), mid = [(from[0] + goal[0]) / 2, Math.max(from[1], goal[1]) + 50 * k]; ship = STILL ? goal : [(1 - u) ** 2 * from[0] + 2 * u * (1 - u) * mid[0] + u * u * goal[0], (1 - u) ** 2 * from[1] + 2 * u * (1 - u) * mid[1] + u * u * goal[1]];
+      const [sx, sy] = ship, z = 30 * k, fire = u < 0.9 && u > 0.02 && mode !== 'in'; if (fire) for (const s of [-1, 1]) { c.fillStyle = '#ffb347'; c.beginPath(); c.moveTo(sx + s * z * 0.62 - 6 * k, sy + z * 0.9); c.lineTo(sx + s * z * 0.62 + 6 * k, sy + z * 0.9); c.lineTo(sx + s * z * 0.62, sy + z * (1.5 + hash(Math.floor(t * 30)) * 0.5)); c.fill(); } box(c, sx - 9 * k, sy - z - 10 * k, 18 * k, 12 * k, '#aab2c8', 3); c.fillStyle = '#f6c343'; c.beginPath(); c.moveTo(sx - z * 0.55, sy - z); c.lineTo(sx + z * 0.55, sy - z); c.lineTo(sx + z * 1.15, sy + z * 0.8); c.quadraticCurveTo(sx, sy + z * 1.15, sx - z * 1.15, sy + z * 0.8); c.fill(); disc(c, sx, sy, z * 0.66, '#7a4d0c'); c.save(); c.beginPath(); c.arc(sx, sy, z * 0.56, 0, TAU); c.clip(); c.fillStyle = '#bfe3ff'; c.fillRect(sx - z, sy - z, 2 * z, 2 * z); c.drawImage(maya, sx - z * 0.66, sy - z * 0.6, z * 1.32, z * 1.45); c.restore();
+      if (mode === 'in' && since < 0.6 && !STILL) { c.globalAlpha = 1 - since / 0.6; c.strokeStyle = '#7ff0a6'; c.lineWidth = 3; c.beginPath(); c.arc(sx, sy - z - 6 * k, 14 + since * 60, 0, TAU); c.stroke(); c.globalAlpha = 1; }
+    },
+  };
+  return run(scene);
+}
