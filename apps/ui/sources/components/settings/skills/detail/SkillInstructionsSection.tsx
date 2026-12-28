@@ -6,7 +6,7 @@ import { readSkillFrontmatterV1 } from '@happier-dev/protocol/prompts/library/sk
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
-import type { CodeEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
+import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -191,7 +191,11 @@ export function SkillInstructionsSection(
     /** Host-owned (built in or from a plugin): never edited here; its note says whose it is. */
     readOnly: false | Readonly<{ note?: string }>;
     /** The draft page starts in the editor and never autosaves (the person adds it once). */
-    draft?: Readonly<{ text: string; onChange: (text: string) => void }>;
+    draft?: Readonly<{
+      text: string;
+      onChange: (text: string) => void;
+      editorRef: React.RefObject<TextEditorHandle | null>;
+    }>;
     onSave: (text: string) => Promise<SkillChangeResult>;
     onDirtyChange: (dirty: boolean) => void;
     /** The library's current SKILL.md, for Review both. */
@@ -213,7 +217,8 @@ export function SkillInstructionsSection(
   const [review, setReview] = React.useState<Readonly<{
     theirs: string;
   }> | null>(null);
-  const editorRef = React.useRef<CodeEditorHandle | null>(null);
+  const localEditorRef = React.useRef<TextEditorHandle | null>(null);
+  const editorRef = props.draft?.editorRef ?? localEditorRef;
   const autosave = useSkillTextAutosave({
     saved: props.skillMd,
     onSave: props.onSave,
@@ -237,7 +242,7 @@ export function SkillInstructionsSection(
     } catch {
       await Modal.alert(t('common.error'), t('errors.operationFailed'));
     }
-  }, [autosave]);
+  }, [autosave, editorRef]);
 
   const openReview = React.useCallback(async () => {
     const theirs = await props.readTheirs();

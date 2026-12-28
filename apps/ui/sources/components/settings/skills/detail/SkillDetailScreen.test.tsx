@@ -163,6 +163,39 @@ it('the existing new route guards an edited Write draft and keeps its text when 
   await home.dispose();
 });
 
+it.each(['confirmed', 'unconfirmed'] as const)('handles the %s editor snapshot on the new skill route', async snapshot => {
+  const home = await seededHome(`https://skill-add-${snapshot}.test`);
+  const { SkillDetailScreen } = await import('./SkillDetailScreen');
+  const { CodeEditor } = await import('@/components/ui/code/editor/CodeEditor');
+  const screen = await renderScreen(<SkillDetailScreen skillId={null} />);
+  const latestText = `${SKILL_MD}\nMention breaking changes.`;
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('skill.draft.header')).not.toBeNull());
+    const publishEdit = screen.findByType(CodeEditor).props.onChange;
+    await act(async () => publishEdit(SKILL_MD));
+    if (snapshot === 'confirmed') skillEditorBoundary.flush.mockImplementationOnce(async () => { publishEdit(latestText); });
+    else skillEditorBoundary.flush.mockRejectedValueOnce(new Error('editor_document_snapshot_unconfirmed'));
+
+    await screen.pressByTestIdAsync('skill.draft.add');
+
+    if (snapshot === 'unconfirmed') {
+      await vi.waitFor(() => expect(screen.findByTestId('skill.draft.partial')).not.toBeNull());
+      expect(home.boundary.list()).toHaveLength(1);
+      expect(screen.findByType(CodeEditor).props.readOnly).toBe(false);
+      return;
+    }
+    await vi.waitFor(() => expect(home.boundary.list()).toHaveLength(2));
+    const added = home.boundary.list().find(row => row.id !== 'release-notes');
+    const body = PromptBundleBodyV1Schema.parse(JSON.parse(home.boundary.readPlainBody(added!.id)!));
+    const entry = body.entries.find(entry => entry.path === 'SKILL.md');
+    expect(entry?.contentBase64).toBe(encodeBase64(new TextEncoder().encode(latestText)));
+  } finally {
+    skillEditorBoundary.flush.mockReset();
+    await screen.unmount();
+    await home.dispose();
+  }
+});
+
 it('locks the explicit Write document while its create is pending so an acknowledgement cannot discard newer typing', async () => {
   const started = createDeferred<void>(), release = createDeferred<void>();
   const home = await seededHome('https://skill-write-pending.test', async (path, init) => {

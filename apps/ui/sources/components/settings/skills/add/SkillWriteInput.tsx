@@ -155,7 +155,8 @@ function SkillWriteEditor(props: Props & Readonly<{ state: DraftState }>) {
 function SkillWriteSections(props: Readonly<{ draft: SkillDraft; state: DraftState }>) {
   const { draft, state } = props;
   const places = useSkillPlaces();
-  const editorDraft = React.useMemo(() => ({ text: state.text, onChange: draft.changeText }), [draft.changeText, state.text]);
+  const editorDraft = React.useMemo(() => ({ text: state.text, onChange: draft.changeText, editorRef: draft.editorRef }),
+    [draft.changeText, draft.editorRef, state.text]);
   const projection = React.useMemo(() => projectReachOnMachines(draft.reach.rules, places.machines, undefined, places.workspaceRefs),
     [draft.reach.rules, places.machines, places.workspaceRefs]);
   const held = state.busy || state.receipt !== null;

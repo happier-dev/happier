@@ -7,6 +7,7 @@ import { reachRulesToDraftsV1 } from '@happier-dev/protocol/reach/reachRulesChan
 
 import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { useDraftReachRules } from '@/components/capabilities/where/WhereItsOnControl';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { usePinnedServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -35,6 +36,7 @@ export type SkillDraft = Readonly<{
   setOwner: (owner: ArtifactTeamOwner | undefined) => void;
   reach: ReturnType<typeof useDraftReachRules>;
   changeText: (text: string) => void;
+  editorRef: React.RefObject<TextEditorHandle | null>;
   canSave: () => boolean;
   create: () => Promise<string | null>;
   reset: () => void;
@@ -52,6 +54,7 @@ export function useSkillDraft(fromTeam?: TeamAddress | null): SkillDraft {
   const [store] = React.useState(() => createStore<SkillDraftState>(() => ({
     text: SKILL_DRAFT_TEMPLATE, dirty: false, busy: false, receipt: null, error: null, owner: initialOwner,
   })));
+  const editorRef = React.useRef<TextEditorHandle | null>(null);
   const reach = useDraftReachRules('skill');
   const [initialRules] = React.useState(() => reachRulesToDraftsV1(reach.rules));
   const liveReach = React.useRef(reach);
@@ -84,6 +87,15 @@ export function useSkillDraft(fromTeam?: TeamAddress | null): SkillDraft {
     isCurrent() && !state.busy && (state.receipt !== null || lintSkillMarkdown(state.text).ok), [isCurrent]);
   const canSave = React.useCallback(() => canCreate(store.getState()), [canCreate, store]);
   const create = React.useCallback(async (): Promise<string | null> => {
+    const editor = editorRef.current;
+    if (editor && !store.getState().receipt) {
+      try {
+        await editor.flushPendingChange();
+      } catch {
+        if (isCurrent()) store.setState({ error: t('errors.operationFailed') });
+        return null;
+      }
+    }
     const state = store.getState();
     if (!canCreate(state)) return null;
     store.setState({ busy: true, error: null });
@@ -116,6 +128,6 @@ export function useSkillDraft(fromTeam?: TeamAddress | null): SkillDraft {
     store.setState({ text: SKILL_DRAFT_TEMPLATE, dirty: false, error: null, where: undefined, owner: initialOwner });
   }, [initialOwner, initialRules, store]);
   return { store, current, isCurrent, serverId: shown?.scope.serverId ?? null, setOwner, displayed: shown !== null, resolving: shown === null && resolution.kind === 'resolving',
-    reach: { ...reach, onChange: changeReach }, changeText, canSave, create, reset };
+    reach: { ...reach, onChange: changeReach }, changeText, editorRef, canSave, create, reset };
 }
 

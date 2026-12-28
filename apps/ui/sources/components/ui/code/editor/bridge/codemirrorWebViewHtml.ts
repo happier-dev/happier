@@ -244,6 +244,13 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
         return tryFinalizePending(messageId, pending);
       }
 
+      function sameLanguageSpec(left, right) {
+        return left === right || (
+          left && right && typeof left === 'object' && typeof right === 'object'
+          && left.id === right.id && left.typescript === right.typescript
+        );
+      }
+
       function resolveLanguageExtension(lang, mod) {
         if (!lang) return null;
 
@@ -1039,9 +1046,17 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
             const doc = typeof payload.doc === 'string' ? payload.doc : '';
             const language = payload.language ?? null;
             const readOnly = payload.readOnly === true;
-            if (view && previousSharedHistory === sharedHistory && currentLanguage === language && currentReadOnly === readOnly) {
+            const reuseView = view && previousSharedHistory === sharedHistory
+              && sameLanguageSpec(currentLanguage, language) && currentReadOnly === readOnly;
+            if (reuseView) {
               setDoc(doc);
-            } else { recreateView(doc, language, readOnly); configureIntelligence(intelligenceConfig); }
+            } else {
+              // Keep the text that setDoc would preserve before replacing the view.
+              const nextDoc = changeTimer ? serializeDoc(view.state.doc) : doc;
+              if (changeTimer) setDoc(doc);
+              recreateView(nextDoc, language, readOnly);
+              configureIntelligence(intelligenceConfig);
+            }
             applyGutterDigits(view);
             if (payload.reveal) reveal(payload.reveal.line, payload.reveal);
             scheduleGeometry();

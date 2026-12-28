@@ -3,6 +3,7 @@ import * as state from '@codemirror/state';
 import * as view from '@codemirror/view';
 import * as commands from '@codemirror/commands';
 import * as language from '@codemirror/language';
+import * as javascript from '@codemirror/lang-javascript';
 import * as autocomplete from '@codemirror/autocomplete';
 import * as search from '@codemirror/search';
 import * as React from 'react';
@@ -10,6 +11,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildCodeMirrorWebViewHtml } from './codemirrorWebViewHtml';
+import { resolveCodeMirrorWebViewLanguageSpec } from './resolveCodeMirrorWebViewLanguageSpec';
 import { createCodeMirrorDecorations } from './codeMirrorDecorations';
 import { createCodeMirrorLanguageIntelligence } from './codeMirrorLanguageIntelligence';
 import { createCodeMirrorInlineSuggestions } from './codeMirrorInlineSuggestions';
@@ -60,7 +62,7 @@ function withHermesFunctionSource<T>(build: () => T): T {
 function bootBridge(onMessage?: (raw: string) => void, changeDebounceMs = 100, runtime: 'v8' | 'hermes' = 'v8') {
     const messages: Envelope[] = [];
     document.body.innerHTML = '<div id="root"></div>';
-    vi.stubGlobal('__CM6__', { ...state, ...view, ...commands, ...language, ...autocomplete, ...search, createCodeMirrorDecorations, createCodeMirrorLanguageIntelligence, createCodeMirrorInlineSuggestions });
+    vi.stubGlobal('__CM6__', { ...state, ...view, ...commands, ...language, ...autocomplete, ...search, langs: { javascript }, createCodeMirrorDecorations, createCodeMirrorLanguageIntelligence, createCodeMirrorInlineSuggestions });
     Object.defineProperty(window, 'ReactNativeWebView', {
         configurable: true,
         value: { postMessage: (raw: string) => { messages.push(JSON.parse(raw)); onMessage?.(raw); } },
@@ -176,6 +178,43 @@ describe('native CodeMirror WebView line endings', () => {
             nativeBoundary.onMessage = null;
             await screen.unmount();
         }
+    });
+
+    it('keeps the selection and undo when a new gutter width arrives with the same language', () => {
+        const bridge = bootBridge();
+        cleanup = bridge.cleanup;
+        const doc = 'let value = 1;';
+        bridge.send('init', { doc, language: resolveCodeMirrorWebViewLanguageSpec('javascript'), lineNumberDigits: 2 });
+        bridge.getView().dispatch({ changes: { from: doc.length - 2, to: doc.length - 1, insert: '2' }, selection: { anchor: 4, head: 9 } });
+        vi.advanceTimersByTime(100);
+        const changed = 'let value = 2;';
+        bridge.send('init', { doc: changed, language: resolveCodeMirrorWebViewLanguageSpec('javascript'), lineNumberDigits: 3 });
+
+        const editor = bridge.getView();
+        expect(editor.state.selection.main).toMatchObject({ anchor: 4, head: 9 });
+        bridge.send('command', { command: 'undo' });
+        expect(editor.state.doc.toString()).toBe(doc);
+    });
+
+    it('keeps buffered typing when JavaScript switches to TypeScript', () => {
+        const bridge = bootBridge();
+        cleanup = bridge.cleanup;
+        const doc = 'type Value = number;';
+        bridge.send('init', { doc, language: resolveCodeMirrorWebViewLanguageSpec('javascript') });
+        expect(language.syntaxTree(bridge.getView().state).toString()).not.toContain('TypeAliasDeclaration');
+        bridge.getView().dispatch({ changes: { from: doc.length, insert: '\nconst value: Value = 1;' } });
+        const typed = bridge.getView().state.doc.toString();
+        expect(bridge.messages.filter(message => message.type === 'docChanged')).toEqual([]);
+
+        bridge.send('init', { doc, language: resolveCodeMirrorWebViewLanguageSpec('typescript') });
+        bridge.send('requestDoc', { requestId: 'after-language-change' });
+        vi.advanceTimersByTime(100);
+
+        expect(bridge.messages.filter(message => message.type === 'docSnapshot').at(-1)?.payload)
+            .toEqual({ requestId: 'after-language-change', doc: typed });
+        expect(bridge.messages.filter(message => message.type === 'docChanged').map(message => message.payload.doc))
+            .toEqual([typed]);
+        expect(language.syntaxTree(bridge.getView().state).toString()).toContain('TypeAliasDeclaration');
     });
 
     it('conditionally replaces at the engine after typing interleaves with the caller snapshot', async () => {

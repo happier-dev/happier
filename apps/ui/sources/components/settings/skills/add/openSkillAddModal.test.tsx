@@ -20,11 +20,12 @@ vi.mock('@/hooks/ui/useWebFileDropZone', () => ({ useWebFileDropZone: (input: {
 vi.mock('@/utils/files/webDroppedEntries', () => ({ readWebDroppedEntries: async (transfer: {
     entries: readonly { file: File; relativePath: string }[];
 }) => transfer.entries }));
+const skillEditorBoundary = vi.hoisted(() => ({ flush: vi.fn(async () => undefined) }));
 // Monaco/native editor is the platform boundary; the real Skill editor, lint and explicit create stay mounted.
 vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
     const React = await import('react');
     return { CodeEditor: React.forwardRef<TextEditorHandle, CodeEditorProps>((props, ref) => {
-        React.useImperativeHandle(ref, () => ({ getValue: () => props.value, flushPendingChange: async () => {} }), [props.value]);
+        React.useImperativeHandle(ref, () => ({ getValue: () => props.value, flushPendingChange: skillEditorBoundary.flush }), [props.value]);
         return React.createElement('SkillEditorBoundary', { testID: props.testID, value: props.value, onChangeText: props.onChange });
     }) };
 });
@@ -297,8 +298,20 @@ describe('Skills Add modal through the real Account and registry owners', () => 
         await React.act(async () => screen.changeTextByTestId('skills.add.link.url', 'https://github.com/fixture/unfinished'));
         await React.act(async () => screen.pressByTestId('skills.add:mode:write'));
         expect(screen.findByType(SkillInstructionsSection).props.draft.text).toBe(text);
-        await screen.pressByTestIdAsync('skills.add:primary');
-        await waitForHomeGovernance(() => expect(home.boundary.list()).toHaveLength(1));
+        const { CodeEditor } = await import('@/components/ui/code/editor/CodeEditor');
+        const latestText = `${text}\nMention breaking changes.`;
+        const publishEdit = screen.findByType(CodeEditor).props.onChange;
+        skillEditorBoundary.flush.mockImplementationOnce(async () => { publishEdit(latestText); });
+        try {
+            await screen.pressByTestIdAsync('skills.add:primary');
+            await waitForHomeGovernance(() => expect(home.boundary.list()).toHaveLength(1));
+            const { PromptBundleBodyV1Schema } = await import('@happier-dev/protocol/prompts/library/promptBundleSchemas');
+            const body = PromptBundleBodyV1Schema.parse(JSON.parse(home.boundary.readPlainBody(home.boundary.list()[0]!.id)!));
+            const entry = body.entries.find(entry => entry.path === 'SKILL.md');
+            expect(entry?.contentBase64).toBe(Buffer.from(latestText).toString('base64'));
+        } finally {
+            skillEditorBoundary.flush.mockReset();
+        }
         await waitForHomeGovernance(() => expect(screen.findByTestId('skills.add:open-added')).not.toBeNull());
         vi.mocked(Modal.alert).mockClear();
         await screen.pressByTestIdAsync('skills.add:open-added');
