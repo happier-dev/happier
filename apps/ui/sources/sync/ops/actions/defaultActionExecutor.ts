@@ -102,7 +102,7 @@ import { readWidgetEntityMovementAdmission } from './widgetEntityMovement';
 import { createWidgetAreaReadFailureV1, isSameWidgetDefinitionV1, widgetCandidateDefinitionV1, readWidgetActionSurfacePortV1, flattenWidgetLayoutWidgetsV1, type WidgetInstanceRefV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { WIDGET_GROUP_ADD_ACTION_ID_V1 } from '@happier-dev/protocol/widgets/instanceIdsV1';
 import { readWidgetActionSessionTargetV1 } from '@happier-dev/protocol/widgets/actionsV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createHomeHubArtifactPortV1, projectHomeHubDefaultUsageBasisV1 } from '@happier-dev/protocol/home';
 import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -3050,13 +3050,14 @@ function deferActionPort<T>(create: () => T): () => T {
               if (error instanceof AccountRecipientKeyUnavailableError) {
                 return { status: 'unavailable', reason: error.code, value: { reason: error.reason } };
               }
+              const details = StrictJsonValueSchema.safeParse(error instanceof HappyError ? error.details : undefined);
               return { status: 'unavailable', reason: error instanceof HappyError ? error.code ?? 'encryption_conversion_unavailable'
                 : isAccountModeDowngradeUnverifiedError(error) ? ACCOUNT_MODE_DOWNGRADE_UNVERIFIED : 'encryption_conversion_unavailable',
                 // Only a HappyError message is user-facing; other failures keep the generic copy.
                 value: { ...(error instanceof HappyError ? { message: error.message } : {}),
                   ...(error instanceof AccountEncryptionModeChangedError ? { mode: error.mode } : {}),
                   ...(error instanceof HappyError && error.status !== undefined ? { status: error.status } : {}),
-                  ...(error instanceof HappyError && error.details !== undefined ? { details: error.details } : {}) } };
+                  ...(details.success ? { details: details.data } : {}) } };
             }
           },
         } : {}),

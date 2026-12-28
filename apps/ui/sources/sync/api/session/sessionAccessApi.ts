@@ -191,7 +191,7 @@ async function readSessionShareSnapshot(params: Readonly<{
 
 type MissingShareSessionKey = 'historical' | 'unavailable';
 
-function classifyMissingShareSessionKey(snapshot: Awaited<ReturnType<typeof readSessionShareSnapshot>>): MissingShareSessionKey {
+function classifyMissingShareSessionKey(snapshot: Pick<Awaited<ReturnType<typeof readSessionShareSnapshot>>, 'accountEncryptionMode' | 'session'>): MissingShareSessionKey {
     return snapshot.accountEncryptionMode === 'plain' && isSessionAccessOwner(snapshot.session.access, snapshot.session.accessLevel)
         ? 'historical'
         : 'unavailable';
