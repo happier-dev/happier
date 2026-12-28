@@ -151,6 +151,7 @@ export function createBrowserContextActionChip(params: Readonly<{
             <AgentInputRailChip
                 ref={ctx.chipAnchorRef}
                 testID="agent-input-browser-context-chip"
+                accessibilityLabel={label}
                 disabled={disabled}
                 onPress={() => runIfEnabled({
                     disabled,

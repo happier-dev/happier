@@ -166,6 +166,7 @@ export function createReviewCommentsActionChip(params: Readonly<{
         }),
         render: (ctx: AgentInputExtraActionChipRenderContext) => (
             <AgentInputRailChip
+                accessibilityLabel={label}
                 onPress={() => {
                     if (params.disabled === true) return;
                     openDraftsModal();

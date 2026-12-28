@@ -80,6 +80,7 @@ function createBaseLinkFileChip(params: Readonly<{
             <AgentInputRailChip
                 ref={chipAnchorRef}
                 testID={params.testID}
+                accessibilityLabel={label}
                 onPress={() => {
                     if (params.disabled) return;
                     toggleCollapsedPopover?.(params.key);
