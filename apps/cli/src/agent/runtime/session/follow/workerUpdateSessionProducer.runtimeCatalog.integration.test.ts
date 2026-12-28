@@ -119,12 +119,13 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
     expect(request.body).toMatchObject({ sourceSessionId: workerId,
       ...(admission ? { localInputId: admission.localInputId } : { relation: 'manager', attachedAt: 100 }),
       readMode: 'incremental', observedTranscriptSeq: observation.observed.transcriptSeq });
-    const body = request.body as { afterTranscriptSeq: number; limit: number };
+    const body = request.body as { afterTranscriptSeq: number; limit: number; localInputId?: string };
+    const admittedIssue = body.localInputId ? runtimeIssueV1 ?? null : row.lastRuntimeIssue;
     const selected = messages.filter(message => message.seq > body.afterTranscriptSeq);
     return { v: 1, source: { id: row.id, encryptionMode: row.encryptionMode, metadata: row.metadata, metadataLayoutVersion: 0,
       archivedAt: null, createdAt: row.createdAt, updatedAt: row.updatedAt, active: row.active, activeAt: row.activeAt,
       thinking: false, thinkingAt: null, latestTurnStatus: row.latestTurnStatus,
-      latestTurnId: row.latestTurnId, lastRuntimeIssue: row.lastRuntimeIssue,
+      latestTurnId: row.latestTurnId, lastRuntimeIssue: admittedIssue,
       latestTurnStatusObservedAt: row.latestTurnStatusObservedAt, latestReadyEventSeq: row.latestReadyEventSeq,
       latestReadyEventAt: null, meaningfulActivityAt: null, agentStateVersion: row.agentStateVersion, pendingReviewRuns: row.pendingReviewRuns },
       messages: selected.slice(0, body.limit), hasMore: selected.length > body.limit };
@@ -397,9 +398,11 @@ describe('session WorkerUpdate producer through Follow', () => {
     expect(prepared?.workerUpdates?.[0]?.runtimeIssueV1).toEqual(runtimeIssueV1);
     expect(WorkerUpdateV1Schema.parse(prepared!.workerUpdates![0]!).runtimeIssueV1).toEqual(runtimeIssueV1);
     f.row.latestTurnId = 'later-turn';
-    const stale = await f.reconcile({ signal: new AbortController().signal, deliveryIntent: 'wake' });
-    expect(stale?.workerUpdates?.[0]).toMatchObject({ ownerState: 'failed', result: 'Actual final result' });
-    expect(stale?.workerUpdates?.[0]).not.toHaveProperty('runtimeIssueV1');
+    f.row.lastRuntimeIssue = { ...runtimeIssueV1, occurredAt: 2000 };
+    const original = await f.reconcile({ signal: new AbortController().signal, deliveryIntent: 'wake' });
+    expect(original?.workerUpdates?.[0]).toMatchObject({
+      ownerState: 'failed', result: 'Actual final result', runtimeIssueV1,
+    });
   });
   it('opens an admitted finished turn while a Run of a later turn is open', async () => {
     // Home admits the notice once the turn's own Runs have ended; the runner doesn't decide it again.
