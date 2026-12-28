@@ -11,6 +11,7 @@ export type ParsedStatusEntry = {
     from: string | null;
     index: string;
     workingDir: string;
+    unmerged?: true;
 };
 
 export type ParsedGitStatusV2Z = {
@@ -132,6 +133,7 @@ export function parseGitStatusPorcelainV2Z(statusOutput: string): ParsedGitStatu
                     from: null,
                     index: status[0] || 'U',
                     workingDir: status[1] || 'U',
+                    unmerged: true,
                 });
             }
             continue;

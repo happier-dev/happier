@@ -5,7 +5,7 @@ import type {
   ScmWorkingSnapshot,
 } from '@happier-dev/plugin-sdk/scm';
 
-import { parseGitStatusPorcelainV2Z, parseNumStatZ } from './statusParser.js';
+import { parseGitStatusPorcelainV2Z, parseNumStatZ, type ParsedStatusEntry } from './statusParser.js';
 import { parseGitWorktreeListPorcelain } from './worktreeListParser.js';
 import { parseGitRemoteVerbose } from './remoteListParser.js';
 import { parseGitRemoteHeadRefs } from './remoteHeadRefParser.js';
@@ -13,8 +13,8 @@ import { projectPullRequestStatus } from './operations/pullRequestStatusProjecti
 import type { PullRequestStatusProjectionRegistry } from './operations/pullRequestStatusProjection.js';
 import { createGitCapabilities } from './capabilities.js';
 
-function detectEntryKind(includeStatus: string, pendingStatus: string): ScmWorkingEntry['kind'] {
-    if (includeStatus === 'U' || pendingStatus === 'U') return 'conflicted';
+function detectEntryKind({ index: includeStatus, workingDir: pendingStatus, unmerged }: ParsedStatusEntry): ScmWorkingEntry['kind'] {
+    if (unmerged) return 'conflicted';
     if (includeStatus === '?' || pendingStatus === '?') return 'untracked';
     if (includeStatus === 'R' || pendingStatus === 'R') return 'renamed';
     if (includeStatus === 'C' || pendingStatus === 'C') return 'copied';
@@ -123,7 +123,7 @@ export function buildGitSnapshot(input: {
         entries.set(statusEntry.path, {
             path: statusEntry.path,
             previousPath: statusEntry.from,
-            kind: detectEntryKind(statusEntry.index, statusEntry.workingDir),
+            kind: detectEntryKind(statusEntry),
             includeStatus: statusEntry.index,
             pendingStatus: statusEntry.workingDir,
             hasIncludedDelta: (isMeaningfulStatus(statusEntry.index) && statusEntry.index !== '?') || Boolean(includedStats),
