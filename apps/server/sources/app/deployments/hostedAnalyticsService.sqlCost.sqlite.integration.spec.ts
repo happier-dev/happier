@@ -512,6 +512,7 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
                 txCount: small.summary?.txCount,
                 sqlCount: small.summary?.sqlCount,
                 envLocks: smallLocks,
+                simpleCacheSelects: countByTableVerb(small.summary?.sqlFingerprints, 'SimpleCache', 'SELECT'),
                 simpleCacheInserts: countByTableVerb(small.summary?.sqlFingerprints, 'SimpleCache', 'INSERT'),
                 simpleCacheDeletes: countByTableVerb(small.summary?.sqlFingerprints, 'SimpleCache', 'DELETE'),
             };
@@ -519,6 +520,7 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
                 txCount: large.summary?.txCount,
                 sqlCount: large.summary?.sqlCount,
                 envLocks: largeLocks,
+                simpleCacheSelects: countByTableVerb(large.summary?.sqlFingerprints, 'SimpleCache', 'SELECT'),
                 simpleCacheInserts: countByTableVerb(large.summary?.sqlFingerprints, 'SimpleCache', 'INSERT'),
                 simpleCacheDeletes: countByTableVerb(large.summary?.sqlFingerprints, 'SimpleCache', 'DELETE'),
             };
@@ -529,12 +531,57 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
             expect(largeCounts).toMatchObject({
                 txCount: 2,
                 envLocks: 1,
+                simpleCacheSelects: 1,
                 simpleCacheInserts: 1,
                 simpleCacheDeletes: 1,
             });
         } finally {
             lockSpy.mockRestore();
         }
+    });
+
+    it('uses the owner and claim ranges to recover a different event at the monthly cap', async () => {
+        const f = await createEnvironmentFixture();
+        const plans = JSON.parse(env.HAPPIER_PLANS__CONFIG);
+        plans.plans[0].limits.hostedAnalyticsEventsPerMonth = 1;
+        let fail = true;
+        let terminal = false;
+        let probes = 0;
+        vi.stubGlobal('fetch', async (input: URL, init: RequestInit) => {
+            const sql = String(input.searchParams.get('query') ?? init.body).trim();
+            if (/^(CREATE|ALTER) TABLE/u.test(sql) || sql.includes('SELECT DISTINCT id FROM analytics_events')) {
+                return new Response('');
+            }
+            if (sql.startsWith('INSERT INTO')) {
+                return fail ? new Response('', { status: 503 }) : new Response('', {
+                    headers: { 'X-ClickHouse-Summary': '{"written_rows":1}' },
+                });
+            }
+            if (sql.includes('FROM system.processes')) {
+                probes++;
+                return new Response(JSON.stringify({ observedAt: Math.floor(Date.now() / 1000), runningIds: [] }));
+            }
+            if (sql.includes('FROM system.query_log')) {
+                probes++;
+                const key = input.searchParams.get('param_queryIds');
+                const queryId = key?.match(/[a-f0-9-]{36}/u)?.[0];
+                return new Response(terminal && queryId ? JSON.stringify({ query_id: queryId }) : '');
+            }
+            throw new Error('Unexpected ClickHouse query in claim recovery test');
+        });
+        const service = createHostedAnalyticsService({ ...process.env, HAPPIER_PLANS__CONFIG: JSON.stringify(plans) });
+        const send = (id: string) => service.ingestHostedAnalyticsEvents({
+            key: f.key, origin, ip: '127.0.0.1', body: { events: [{ id, name: 'pageview' }] }, privacyOptOut: false,
+        });
+        expect(await send('lost')).toMatchObject({ status: 503 });
+        terminal = true;
+        fail = false;
+        expect(await send('replacement')).toMatchObject({ status: 200, body: { accepted: 1 } });
+        const probesAfterSettlement = probes;
+        expect(await send('refused')).toMatchObject({
+            status: 429, body: { code: 'hosted_analytics_events_limit', current: 1 },
+        });
+        expect(probes).toBe(probesAfterSettlement);
     });
 
     it('sweeps K pending hosted analytics environment erasures with 1 marker read instead of 1 + K', async () => {

@@ -1,4 +1,5 @@
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
+import { hostedAnalyticsInFlightPrefix, hostedAnalyticsPartition } from './hostedAnalyticsPartitionReads';
 import { createHash, randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import cors from '@fastify/cors';
@@ -214,6 +215,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     const key = JSON.stringify([row.partition, row.id]);
                     if (!rows.has(key)) rows.set(key, row);
                 }
+                if (loseInsertResponse) throw new Error('connection lost after ClickHouse stored the batch');
                 if (rejectInsertAfter !== undefined) {
                     // ClickHouse 25.8 may report written_rows even for a rejected block.
                     return new Response(`Code: ${insertExceptionCode}. DB::Exception:`, { status: 500, headers: {
@@ -221,7 +223,6 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                         'X-ClickHouse-Summary': JSON.stringify({ written_rows: String(submitted.length) }),
                     } });
                 }
-                if (loseInsertResponse) throw new Error('connection lost after ClickHouse stored the batch');
                 return new Response('', { headers: { 'X-ClickHouse-Summary': JSON.stringify({ written_rows: batch.length }) } });
             }
             if (sql.includes('FROM system.query_log')) {
@@ -1147,6 +1148,135 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const limited = await ingest(f);
         expect(limited.statusCode).toBe(429);
         expect(limited.json()).toMatchObject({ code: 'rate_limited' });
+    });
+
+    it('frees the last unit for a different event after a failed insert is proven absent', async () => {
+        await start();
+        const f = await fixture();
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
+            clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+            const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+            expect((await send('seed-one', 'seed-two')).statusCode).toBe(200);
+            expect(await usage(f)).toMatchObject({ settled: 2 });
+            expect(rows.size).toBe(2);
+
+            failInsert = true;
+            expect((await send('lost-a')).statusCode).toBe(503);
+            expect(await usage(f)).toMatchObject({ settled: 3 });
+            expect(rows.size).toBe(2);
+            terminalInsertIds.add(lastInsertId);
+            failInsert = false;
+            vi.setSystemTime(new Date('2026-12-10T12:01:10Z'));
+            clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+
+            const replacement = await send('fresh-b');
+            expect(replacement.statusCode, replacement.body).toBe(200);
+            expect(replacement.json()).toMatchObject({ ok: true, accepted: 1 });
+            const probesAfterRecovery = quiescenceQueries;
+            for (const id of ['fresh-c', 'lost-a']) {
+                const refused = await send(id);
+                expect(refused.statusCode, refused.body).toBe(429);
+                expect(refused.json()).toMatchObject({ code: 'hosted_analytics_events_limit', limit: 3, current: 3 });
+            }
+            expect(quiescenceQueries).toBe(probesAfterRecovery);
+            expect([...rows.values()].map(row => row.id)).toEqual(['seed-one', 'seed-two', 'fresh-b']);
+            expect(await usage(f)).toMatchObject({ settled: 3 });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps the last unit charged while a failed insert may still be running', async () => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+        expect((await send('first', 'second')).statusCode).toBe(200);
+        failInsert = true;
+        expect((await send('possibly-running')).statusCode).toBe(503);
+        runningInsertIds.add(lastInsertId);
+        clickhouseNowSeconds += 70;
+        const refused = await send('distinct');
+        expect(refused.statusCode, refused.body).toBe(429);
+        expect(refused.json()).toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
+        expect(rows.size).toBe(2);
+        expect(await usage(f)).toMatchObject({ settled: 3 });
+    });
+
+    it.each([false, true])('settles a stored insert without releasing its unit (partial batch: %s)', async partial => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+        const claims = () => db.simpleCache.count({ where: {
+            key: { startsWith: hostedAnalyticsInFlightPrefix(hostedAnalyticsPartition(f.sourceId, f.environmentId)) },
+        } });
+        expect((await send(...(partial ? ['seed'] : ['seed-one', 'seed-two']))).statusCode).toBe(200);
+        loseInsertResponse = true;
+        if (partial) rejectInsertAfter = 1;
+        onInsert = async () => {
+            onReadExisting = async () => { throw new Error('connection lost during write verification'); };
+        };
+        expect((await send(...(partial ? ['stored', 'absent'] : ['stored']))).statusCode).toBe(503);
+        expect(await claims()).toBe(partial ? 2 : 1);
+        expect(await usage(f)).toMatchObject({ settled: 3 });
+        onReadExisting = undefined;
+        onInsert = undefined;
+        loseInsertResponse = false;
+        rejectInsertAfter = undefined;
+        terminalInsertIds.add(lastInsertId);
+        const replacement = await send('replacement');
+        expect(replacement.statusCode, replacement.body).toBe(partial ? 200 : 429);
+        expect(await claims()).toBe(0);
+        expect(await usage(f)).toMatchObject({ settled: 3 });
+        expect(rows.size).toBe(3);
+        const probesAfterRecovery = quiescenceQueries;
+        expect((await send('one-too-many')).statusCode).toBe(429);
+        expect(quiescenceQueries).toBe(probesAfterRecovery);
+    });
+
+    it.each(['account', 'team'] as const)('settles claims across Environments for only the capped %s payer', async ownerKind => {
+        await start();
+        const f = await fixture();
+        const second = await fixture(true, f.ownerId);
+        const other = await fixture();
+        let scopedUsage = () => usage(f);
+        if (ownerKind === 'team') {
+            const team = await db.team.create({ data: { name: 'Shared analytics', paidSeats: 1 } });
+            await db.teamMembership.create({ data: {
+                teamId: team.id, accountId: f.ownerId, role: 'owner', status: 'active',
+            } });
+            await db.projectSource.updateMany({ where: { id: { in: [f.sourceId, second.sourceId] } },
+                data: { owner: { kind: 'team', teamId: team.id } } });
+            scopedUsage = () => db.hostedUsageBucket.findFirst({ where: {
+                ownerKind: 'team', ownerId: team.id, metric: 'analytics_events',
+            } });
+        }
+        const send = (target: Fixture, ...ids: string[]) =>
+            ingest(target, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+        expect((await send(f, 'first', 'second')).statusCode).toBe(200);
+        failInsert = true;
+        expect((await send(other, 'other-payer-failed')).statusCode).toBe(503);
+        terminalInsertIds.add(lastInsertId);
+        expect((await send(second, 'shared-payer-failed')).statusCode).toBe(503);
+        terminalInsertIds.add(lastInsertId);
+        expect(await scopedUsage()).toMatchObject({ settled: 3 });
+        const otherClaims = () => db.simpleCache.findMany({
+            where: { key: { startsWith: hostedAnalyticsInFlightPrefix(hostedAnalyticsPartition(other.sourceId, other.environmentId)) } },
+        });
+        const before = await otherClaims();
+        expect(before).toHaveLength(1);
+        failInsert = false;
+
+        const responses = await Promise.all([send(f, 'fresh-one'), send(second, 'fresh-two')]);
+        expect(responses.map(response => response.statusCode).sort()).toEqual([200, 429]);
+        expect(responses.find(response => response.statusCode === 429)?.json())
+            .toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
+        expect(await scopedUsage()).toMatchObject({ settled: 3 });
+        expect(await usage(other)).toMatchObject({ settled: 1 });
+        expect(await otherClaims()).toEqual(before);
+        expect((await send(second, 'shared-payer-failed')).statusCode).toBe(429);
+        expect(rows.size).toBe(3);
     });
 
     it('commits single-step usage before ClickHouse, refuses at cap and releases on store failure', async () => {
