@@ -1462,8 +1462,9 @@ offline does not move matching into a client-side watcher.
   Other Session events include a proposed plan, context usage or Session cost
   reaching your chosen amount, a provider usage limit or sign-in problem,
   a test failure reported by the Agent’s test runner, and a pull request
-  change reported by the Agent’s tools. Use a GitHub event trigger to watch
-  pull requests across a repository. **When the session stops responding**
+  change reported by the Agent’s tools. If the Agent opens and merges a pull
+  request in one turn, triggers for either action can run. Use a GitHub event
+  trigger to watch pull requests across a repository. **When the session stops responding**
   reacts to the computer going silent during a turn. A Session waiting for
   your answer uses **Needs you**.
 

@@ -181,6 +181,8 @@ export const AutomationSessionLifecycleFactsSchema = lazyZodSchema(() => z.stric
   idleMinutes: z.optional(z.nullable(z.number().check(z.minimum(0)))),
   /** Content-free PR lifecycle transition for sessionPrUpdated filtering. */
   prAction: z.optional(z.nullable(AutomationSessionLifecyclePrActionSchema)),
+  /** The specific transitions when the Agent both opened and merged in one turn. */
+  prActions: z.optional(z.array(AutomationSessionLifecyclePrActionSchema)),
   /** Content-free: the last test run of the turn reported failed tests. */
   testsFailed: z.optional(z.literal(true)),
 }));
@@ -227,7 +229,7 @@ export function isAutomationSessionLifecycleFilterComplete(
 }
 
 export const AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1: PluginJsonSchemaV2 = lazyDefinition(() =>
-  normalizePluginJsonSchema(zodSchemaToJsonSchemaObject(AutomationSessionLifecycleFactsSchema, { target: 'draft-7' })));
+  normalizePluginJsonSchema(zodSchemaToJsonSchemaObject(z.omit(AutomationSessionLifecycleFactsSchema, { prActions: true }), { target: 'draft-7' })));
 
 const AutomationSessionLifecycleFilterSchema = lazyZodSchema(() => AutomationEventFilterV1Schema.check(z.superRefine((filter, context) => {
   const result = validateAutomationEventFilterAgainstPayloadSchemaV1({
@@ -262,6 +264,9 @@ export function matchesAutomationSessionLifecycleFilter(
   filter: AutomationEventFilterV1 | undefined,
   facts: AutomationSessionLifecycleFacts | undefined,
 ): boolean {
+  if (facts?.prActions && filter?.all.some(clause => clause.field === '/prAction')) {
+    return facts.prActions.some(prAction => evaluateAutomationEventFilterV1(filter, { ...facts, prAction }));
+  }
   return evaluateAutomationEventFilterV1(filter ?? null, facts ?? {});
 }
 

@@ -9,7 +9,7 @@ import { SessionTurnPublicationRejectedError, type RuntimeSessionTurnMutationV1 
 import type { RuntimeRollbackBoundaryObservation } from './runtimeTurnOperations.js';
 import {
     readTestRunCallEvidence, readToolCallPullRequestEvidence, resolvePullRequestCallResult, resolveTestRunCallResult,
-    strongerPullRequestAction, type PullRequestAction,
+    projectPullRequestFacts, type PullRequestAction,
 } from './turnToolFacts.js';
 
 export type SessionTurnLifecycleMutationPort = Readonly<{
@@ -119,7 +119,7 @@ function buildMutationBase(params: Readonly<{
 export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): SessionTurnLifecycle {
     /** Kept across turns: an Agent need not report its context again in a short turn. */
     let contextUsagePercent: number | undefined;
-    let pullRequestAction: PullRequestAction | null = null;
+    const pullRequestActions = new Set<PullRequestAction>();
     /** Started tool calls that only count once they succeed. */
     const pendingPullRequestCalls = new Map<string, NonNullable<ReturnType<typeof readToolCallPullRequestEvidence>>>();
     /** The last attributable test outcome of the turn decides. */
@@ -131,7 +131,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             ...(metadata ? { launchProfileId: typeof metadata.profileId === 'string'
                 ? projectAutomationSessionLifecycleLaunchProfileId(metadata.profileId) : null } : {}),
             ...(turnEnded && contextUsagePercent !== undefined ? { contextUsagePercent } : {}),
-            ...(turnEnded && pullRequestAction ? { prAction: pullRequestAction } : {}),
+            ...(turnEnded ? projectPullRequestFacts(pullRequestActions) : {}),
             ...(turnEnded && testsFailed ? { testsFailed: true as const } : {}),
         };
         return Object.keys(facts).length > 0 ? facts : undefined;
@@ -405,7 +405,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     // A provider-started or continued turn can include earlier, unobserved tool activity.
                     toolsRan = event.startedBy === 'host' && !event.continuationId ? false : undefined;
                     providerAnswered = false;
-                    pullRequestAction = null;
+                    pullRequestActions.clear();
                     pendingPullRequestCalls.clear();
                     testsFailed = false;
                     pendingTestRunCalls.clear();
@@ -475,7 +475,9 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             }
             if (event.kind === 'tool-result' && event.isError !== true) {
                 const evidence = pendingPullRequestCalls.get(event.toolCallId);
-                if (evidence) pullRequestAction = strongerPullRequestAction(pullRequestAction, resolvePullRequestCallResult(evidence, event.output));
+                if (evidence) {
+                    for (const action of resolvePullRequestCallResult(evidence, event.output)) pullRequestActions.add(action);
+                }
             }
 
             if (event.kind === 'tool-result') {

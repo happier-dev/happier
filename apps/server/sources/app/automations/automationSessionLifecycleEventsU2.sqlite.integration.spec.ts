@@ -365,6 +365,10 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
     it("starts for what a finished turn did to a pull request", async () => {
         const current = await createSourceSession();
         const any = await createLifecycleTrigger({ ...current, events: ["sessionPrUpdated"] });
+        const opened = await createLifecycleTrigger({
+            ...current, events: ["sessionPrUpdated"],
+            filter: { v: 1, all: [{ field: "/prAction", op: "eq", value: "opened" }] },
+        });
         const merged = await createLifecycleTrigger({
             ...current, events: ["sessionPrUpdated"],
             filter: { v: 1, all: [{ field: "/prAction", op: "eq", value: "merged" }] },
@@ -372,8 +376,10 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         await finishTurn(current, current.turnId, { prAction: "opened" });
         await finishTurn(current, "turn-quiet", { contextUsagePercent: 20 });
         await finishTurn(current, "turn-merged", { prAction: "merged" });
-        expect(await readFiredTurnIds(any.id)).toEqual([current.turnId, "turn-merged"]);
-        expect(await readFiredTurnIds(merged.id)).toEqual(["turn-merged"]);
+        await finishTurn(current, "turn-opened-and-merged", { prAction: "merged", prActions: ["opened", "merged"] });
+        expect(await readFiredTurnIds(any.id)).toEqual([current.turnId, "turn-merged", "turn-opened-and-merged"]);
+        expect(await readFiredTurnIds(opened.id)).toEqual([current.turnId, "turn-opened-and-merged"]);
+        expect(await readFiredTurnIds(merged.id)).toEqual(["turn-merged", "turn-opened-and-merged"]);
     });
 
     it("starts for a finished turn whose tests failed", async () => {
@@ -431,11 +437,14 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             expect.soft(await readFiredTurnIds(trigger.id)).toEqual([]);
 
             const failedTurnId = "turn-failed-tests";
-            await runTurn(failedTurnId, [[runner, 1], [`false && ${runner}; echo done`, 0], ["node --version --test", 0]]);
+            await writeFile(join(directory, "build.cjs"), 'console.log("build complete");\n');
+            await runTurn(failedTurnId, [[runner, 1], [`false && ${runner}; echo done`, 0], ["node --version --test", 0], ["node build.cjs --test", 0]]);
             expect.soft(await readFiredTurnIds(trigger.id)).toEqual([failedTurnId]);
 
-            await writeFile(join(directory, "passing.test.cjs"), 'require("node:test")("sample", () => {});\n');
+            await writeFile(join(directory, "passing.test.cjs"),
+                'require("node:test")("sample", () => { console.log("1 failed"); });\n');
             await runTurn("turn-repaired-tests", [[runner, 1], ["node --test passing.test.cjs", 0]]);
+            await runTurn("turn-passing-diagnostic", [["node --test passing.test.cjs", 0]]);
             expect(await readFiredTurnIds(trigger.id)).toEqual([failedTurnId]);
         } finally {
             lifecycle.dispose();

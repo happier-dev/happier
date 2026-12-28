@@ -247,6 +247,13 @@ describe('createSessionTurnLifecycle', () => {
         turn('refused', () => run('refused', 'gh pr merge 12 --squash', true));
         turn('short-circuited', () => run('short-circuited', 'true || gh pr merge 42'));
         turn('existing-pr', () => run('existing-pr', 'gh pr view --json url || gh pr create --fill'));
+        turn('opened-and-merged', () => {
+            run('opened-and-merged', 'gh pr create --fill');
+            run('opened-and-merged', 'gh pr merge 12 --squash');
+        });
+        turn('opened-and-merged-in-one-call', () => {
+            run('opened-and-merged-in-one-call', 'gh pr create --fill && gh pr merge 12 --squash');
+        });
         turn('merged', () => {
             run('merged', 'gh pr edit 12 --add-label ready');
             run('merged', 'cd repo; gh -R team/repo pr merge 12');
@@ -267,9 +274,22 @@ describe('createSessionTurnLifecycle', () => {
             ['refused', { contextUsagePercent: 85 }],
             ['short-circuited', { contextUsagePercent: 85 }],
             ['existing-pr', { contextUsagePercent: 85 }],
+            ['opened-and-merged', expect.objectContaining({ contextUsagePercent: 85, prAction: 'merged' })],
+            ['opened-and-merged-in-one-call', expect.objectContaining({ contextUsagePercent: 85, prAction: 'merged' })],
             ['merged', { contextUsagePercent: 85, prAction: 'merged' }],
             ['tool', { contextUsagePercent: 85, prAction: 'updated' }],
         ]);
+        for (const turnId of ['opened-and-merged', 'opened-and-merged-in-one-call']) {
+            const combined = mutations.find(mutation => mutation.action === 'complete' && mutation.turnId === turnId);
+            const terminal = SessionTurnMutationV1Schema.parse(combined);
+            if (terminal.action !== 'complete') throw new Error('Expected a complete turn mutation');
+            for (const action of ['opened', 'merged'] as const) {
+                expect.soft(matchesAutomationSessionLifecycleFilter(
+                    { v: 1, all: [{ field: '/prAction', op: 'eq', value: action }] },
+                    terminal.automationLifecycleFacts,
+                ), `${turnId}: ${action}`).toBe(true);
+            }
+        }
     });
 
     it.each([
@@ -357,6 +377,10 @@ describe('createSessionTurnLifecycle', () => {
         turn('cut off', ['npm test 2>&1 | tail -20', { stdout: '✖ failing tests:\n\ntest at sum.test.mjs:2:1\n✖ adds (3.05ms)\n  AssertionError [ERR_ASSERTION]: 2 !== 4', stderr: '' }]);
         turn('repaired', ['npm test', 'Tests:       1 failed, 5 passed, 6 total', true], ['npm test', 'Tests:       6 passed, 6 total']);
         turn('passed', ['python -m pytest -q', '12 passed, 0 failed in 0.10s']);
+        turn('passing-failure-count', ['pytest -s', { stdout: '1 failed\n1 passed in 0.01s', exitCode: 0 }]);
+        turn('failed test chain', ['npm test && pnpm test', {
+            stdout: 'Tests:       1 failed, 5 passed, 6 total', exitCode: 1,
+        }, true]);
         turn('passing-diagnostic', ['pytest -s', 'FAIL: expected diagnostic\n1 passed in 0.01s']);
         turn('printed text', ['false && pytest; echo "1 failed"', '1 failed']);
         turn('printed text, structured', ['false && pytest; echo "1 failed"', { stdout: '1 failed\n', exitCode: 0 }]);
@@ -409,6 +433,8 @@ describe('createSessionTurnLifecycle', () => {
             'go test ./...',
             'cargo test --workspace',
             './gradlew -q test',
+            'mvn clean test',
+            'make build test',
         ];
         for (const command of runningCommands) {
             turn(`fails: ${command}`, [command, '1 failed', true]);
@@ -416,6 +442,12 @@ describe('createSessionTurnLifecycle', () => {
         }
 
         const nonRunningCommands = [
+            'pytest --fixtures',
+            'pnpm exec playwright test --list',
+            'pnpm exec jest --listTests',
+            'node scripts/build.mjs --test',
+            'go run ./cmd/report test',
+            'cargo build --profile test',
             'pytest --collect-only',
             'pytest --version',
             'pnpm exec vitest list',
@@ -431,6 +463,19 @@ describe('createSessionTurnLifecycle', () => {
             turn(`failure before ${command}`, ['pytest -q', '1 failed', true], [command, 'done']);
             turn(command, [command, '1 failed']);
         }
+        const runnerFailures = [
+            ['npx mocha', '  5 passing (12ms)\n  1 failing'],
+            ['bundle exec rspec', '5 examples, 1 failure'],
+            ['cargo test', 'test result: FAILED. 3 passed; 1 failed; 0 ignored; finished in 0.01s'],
+            ['mvn test', 'Tests run: 5, Failures: 1, Errors: 0, Skipped: 0'],
+            ['dotnet test', 'Failed!  - Failed:     1, Passed:     4, Skipped:     0, Total:     5'],
+        ] as const;
+        for (const [command, printed] of runnerFailures) {
+            turn(`reported by ${command}`, [command, { stdout: printed, exitCode: 1 }]);
+            turn(`reported without a status by ${command}`, [command, printed]);
+        }
+        turn('summary without a status', ['npm test', 'Tests:       1 failed, 5 passed, 6 total']);
+        turn('structured pass without a status', ['pytest -s', { stdout: '1 failed\n1 passed in 0.01s' }]);
         turn('many lines', ['npm test', `${'\n'.repeat(100_000)}6 passed`]);
         turn('denied', ['npm run test:unit', 'The user refused this command', true]);
         turn('refused rerun', ['npm test', '1 failed', true], ['npm test', 'The user refused this command', true]);
@@ -448,7 +493,9 @@ describe('createSessionTurnLifecycle', () => {
             expect.soft(terminal.find(mutation => mutation.turnId === `passes: ${command}`)?.automationLifecycleFacts?.testsFailed,
                 command).toBeUndefined();
         }
-        const expected = ['piped', 'structured', 'cut off', 'failure before skipped rerun', 'failure before a commented rerun', 'failure before an echoed status', 'first runner failure', 'skipped rerun', 'built first', 'failure before help', ...runningCommands.map(command => `fails: ${command}`), ...nonRunningCommands.map(command => `failure before ${command}`), 'refused rerun'];
+        const expected = ['piped', 'structured', 'cut off', 'failed test chain', 'failure before skipped rerun', 'failure before a commented rerun', 'failure before an echoed status', 'first runner failure', 'skipped rerun', 'built first', 'failure before help', ...runningCommands.map(command => `fails: ${command}`), ...nonRunningCommands.map(command => `failure before ${command}`),
+            ...runnerFailures.flatMap(([command]) => [`reported by ${command}`, `reported without a status by ${command}`]),
+            'summary without a status', 'refused rerun'];
         expect.soft(terminal.filter(mutation => mutation.automationLifecycleFacts?.testsFailed).map(mutation => mutation.turnId))
             .toEqual(expected);
         expect(terminal.filter(mutation => matchesAutomationSessionLifecycleFilter(

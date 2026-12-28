@@ -21380,6 +21380,15 @@ capability. Without it, the app sends the original request and the daemon uses
 UTC midnight. The open Today watch refreshes at local midnight even if the
 journal has no new entries. No stored Activity format changes.
 
+## Pull request actions in a finished turn (unreleased 0.3)
+
+The closed `AutomationSessionLifecycleFactsSchema` can include optional
+`prActions` when the Agent opened and merged a pull request in one turn.
+Existing `/prAction` filters match either transition. Stored turns
+with scalar facts remain readable. Update Home before the daemon and use a
+matching App for these turn facts. Earlier strict 0.3 development readers
+reject the optional field when present. The wire epoch stays the same.
+
 ## Failed tests in a finished turn (unreleased 0.3)
 
 The end-of-turn facts (`AutomationSessionLifecycleFactsSchema`) may carry `testsFailed: true`, which starts
