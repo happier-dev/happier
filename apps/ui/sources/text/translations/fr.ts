@@ -14097,6 +14097,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     guidance: {
       title: 'Rien en cours pour l’instant',
       body: 'Lance un serveur de dev et ses ports localhost pour ce workspace apparaîtront ici automatiquement. Tu peux aussi saisir n’importe quelle adresse ci-dessus.',
+      restartDevServer: 'Si la page ne se charge pas, relance ton serveur de dev.',
     },
     urlEntry: {
       label: 'Ouvrir une adresse',

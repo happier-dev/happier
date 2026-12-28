@@ -11917,6 +11917,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         guidance: {
             title: '還沒有執行中的內容',
             body: '啟動開發伺服器後，此工作區的 localhost 連接埠會自動顯示在這裡。你也可以在上方輸入任意位址。',
+          restartDevServer: '如果頁面無法載入，請重新啟動開發伺服器。',
         },
         urlEntry: {
             label: '開啟位址',

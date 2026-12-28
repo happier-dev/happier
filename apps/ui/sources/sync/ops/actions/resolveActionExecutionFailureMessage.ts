@@ -428,6 +428,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     const runtimeRefusal = readRuntimeActionDisabledReason(record);
     if (runtimeRefusal?.reason === 'browser_view_unavailable') return t('localServices.actions.failure.browserViewUnavailable');
     if (runtimeRefusal?.reason === 'browser_control_unavailable') return t('localServices.actions.failure.browserNotOpenHere');
+    if (runtimeRefusal?.family === 'browser' && runtimeRefusal.reason === 'browser_control_route_unavailable') {
+        return resolveReasonCopy({ kind: 'browserFrame', reasonCode: 'sidecar_runtime_unavailable' }).body;
+    }
     const installationReplacement = readDeploymentInstallationReplacementRefusalV1(code, record.details);
     if (installationReplacement) return installationReplacement.remedy;
     if (isDeploymentTelemetryNotSetUpV1(code, record.details)) return t('deploymentTelemetry.sheet.refused.collector_required');

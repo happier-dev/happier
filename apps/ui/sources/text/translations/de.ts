@@ -14168,6 +14168,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         guidance: {
             title: 'Noch läuft nichts',
             body: 'Starte einen Dev-Server, und seine localhost-Ports für diesen Workspace erscheinen hier automatisch. Du kannst oben auch jede beliebige Adresse eintippen.',
+          restartDevServer: 'Wenn die Seite nicht lädt, starte deinen Dev-Server erneut.',
         },
         urlEntry: {
             label: 'Eine Adresse öffnen',

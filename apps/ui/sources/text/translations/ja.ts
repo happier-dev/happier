@@ -14564,6 +14564,7 @@ localTailscale: {
     guidance: {
       title: 'まだ実行中のものはありません',
       body: '開発サーバーを起動すると、このワークスペースの localhost ポートがここに自動的に表示されます。上にアドレスを入力することもできます。',
+      restartDevServer: 'ページが表示されない場合は、開発サーバーを起動し直してください。',
     },
     urlEntry: {
       label: 'アドレスを開く',

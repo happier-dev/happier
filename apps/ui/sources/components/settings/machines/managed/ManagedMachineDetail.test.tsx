@@ -4300,6 +4300,12 @@ describe('managed Machine detail', () => {
         if (authority === 'stalled-target') vi.stubEnv('EXPO_PUBLIC_HAPPIER_SERVER_READ_INACTIVITY_TIMEOUT_MS', '50');
         if (authority === 'cleanup-retry') await screen.pressByTestId('managed-machine.progress:tryAgain');
         else await act(async () => remove!.props.onPress());
+        if (authority === 'stalled-target') {
+            const receipt = screen.findByTestId('managed-machine.detail.receipt-aside');
+            expect(receipt?.findAll(node => node.props?.testID === 'managed-machine.delete-review-pending'
+                && node.props.accessibilitySemantics === 'status').length).toBeGreaterThan(0);
+            expect(screen.findByTestId('managed-machine.delete-confirm')).toBeNull();
+        }
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.delete-coverage' && node.props.diagnosticCode).length).toBeGreaterThan(0);
@@ -4340,6 +4346,8 @@ describe('managed Machine detail', () => {
         expect(screen.findByTestId('managed-machine.delete-decision')).not.toBeNull();
         expect(screen.findByTestId('managed-machine.delete-decision.cancel')).not.toBeNull();
         if (authority === 'stalled-target') {
+            expect(screen.findByTestId('managed-machine.delete-review-pending')).toBeNull();
+            expect(screen.getTextContent()).toContain(t('managedMachines.dependencies.partial'));
             expect(screen.tree.findAll(node => node.props?.testID === 'managed-machine.delete-coverage')
                 .some(node => node.props.diagnosticCode === 'target')).toBe(true);
             expect(screen.findByTestId('managed-machine.delete')?.props.loading).not.toBe(true);

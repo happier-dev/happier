@@ -13482,6 +13482,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         guidance: {
             title: 'Encara no hi ha res en execució',
             body: 'Inicia un servidor de desenvolupament i els ports localhost d’aquest espai de treball apareixeran aquí automàticament. També pots escriure qualsevol adreça a dalt.',
+          restartDevServer: 'Si la pàgina no es carrega, torna a iniciar el servidor de desenvolupament.',
         },
         urlEntry: {
             label: 'Obre una adreça',

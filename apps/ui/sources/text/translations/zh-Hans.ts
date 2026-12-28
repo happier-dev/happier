@@ -13903,6 +13903,7 @@ export const zhHans: TranslationStructure = {
     guidance: {
       title: '还没有运行中的内容',
       body: '启动开发服务器后，此工作区的 localhost 端口会自动显示在这里。你也可以在上方输入任意地址。',
+      restartDevServer: '如果页面无法加载，请重新启动开发服务器。',
     },
     urlEntry: {
       label: '打开地址',

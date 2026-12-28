@@ -1053,6 +1053,7 @@ export function BrowserShell(props: Readonly<{
                         onOpenTarget={props.onOpenTarget}
                         onNavigateInPlace={navigateInPlace}
                         machineReachability={machineReachability}
+                        machine={props.machine}
                         // The wide chrome's address bar is this page's one address field; a phone page
                         // and the Session viewer draw no chrome, so the launchpad brings its own.
                         urlEntry={phone || inViewer}

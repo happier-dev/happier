@@ -468,7 +468,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 ? 'recovery'
                 : actionId === 'machines.managed.inspect' && !(input && typeof input === 'object' && 'includeGuestDiagnostics' in input && input.includeGuestDiagnostics)
                     ? 'check'
-                    : actionId === MANAGED_DELETE_ACTION_ID_V1 ? 'receipt'
+                    : actionId === MANAGED_DELETE_ACTION_ID_V1 || actionId === 'machines.managed.references.get' ? 'receipt'
                         : actionId === 'machines.managed.power.set' ? stopping ? 'receipt' : 'start' : undefined;
             const stoppingOrDeleting = actionId === MANAGED_DELETE_ACTION_ID_V1 || stopping;
             setError(describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause),
@@ -487,7 +487,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 (actionId === MANAGED_DELETE_ACTION_ID_V1 || placement === 'start') && isMissingConnectionCode(code),
                 // The answer names the press that failed; why comes after it.
                 actionId === MANAGED_DELETE_ACTION_ID_V1 ? t('managedMachines.creation.removalFailedTitle', { name: machineName })
-                    : placement === 'start' ? t('managedMachines.creation.startFailed', { name: machineName }) : undefined);
+                    : actionId === 'machines.managed.references.get' ? t('managedMachines.dependencies.partial')
+                        : placement === 'start' ? t('managedMachines.creation.startFailed', { name: machineName }) : undefined);
             onFailed?.();
             if (code === 'intent_changed') props.onChanged();
             // The native owner can complete the controller CAS before its
@@ -700,7 +701,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             setDeleteReview(null);
             fireAndForget(run('machines.managed.references.get', target, result => {
                 const review = qualifyManagedMachineDeleteReview(row, result);
-                if (!review || !props.binding?.scope) { setError('managed_response_invalid'); return; }
+                if (!review || !props.binding?.scope) {
+                    setError('managed_response_invalid', undefined, 'receipt', false, false, t('managedMachines.dependencies.partial'));
+                    return;
+                }
                 setDeleteReview({ key: deleteReviewKeyOf(row), review, answers: readManagedMachineDeleteSubject(props.binding.scope, row) });
             }), { tag: 'ManagedMachineSections.dependencies' });
         });
@@ -1123,8 +1127,12 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             });
         })(), { tag: 'ManagedMachineSections.resize' })} /> : null;
     const resizeResultView = resizeResult ? <ManagedMachineResizeResult output={resizeResult} /> : null;
+    const deleteReviewPending = pending === 'machines.managed.references.get' ? (
+        <SurfaceStateCard kind="loading" size="line" title={t('managedMachines.dependencies.title')}
+            accessibilitySemantics="status" testID="managed-machine.delete-review-pending" />
+    ) : null;
     return <ManagedReceiptColumns receipt={pageReceipt} compact={compact} compactReceipt={includedHours ? 'first' : 'last'} testID="managed-machine.detail"
-        receiptFollowUp={<>{resizeReviewView}{resizeResultView}{deleteReviewView}{failurePlace === 'receipt' ? failureCard : null}</>}>
+        receiptFollowUp={<>{resizeReviewView}{resizeResultView}{deleteReviewPending}{deleteReviewView}{failurePlace === 'receipt' ? failureCard : null}</>}>
         {hoursGone ? <AttentionBanner testID="managed-machine.hours-gone" tone="warning"
             title={t(includedHours?.teamId ? 'cloudComputers.teamHoursGone' : 'cloudComputers.ownHoursGone')}
             description={machine.hostedLifecycle?.deleteAt == null ? t('cloudComputers.hoursGoneWhenStopped')

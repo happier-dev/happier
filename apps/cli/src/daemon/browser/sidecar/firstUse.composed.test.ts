@@ -611,8 +611,16 @@ describe('managed Browser provisioning through the approved first open', () => {
         const fixture = await setup();
         try {
             fixture.clearRoutes();
-            expect(await fixture.execute()).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled',
+            const unavailable = await fixture.execute({ ...command, engineOverride: 'managed',
+                target: { ...command.target, url: 'http://localhost:5173/' } });
+            expect(unavailable).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled',
                 details: { cause: 'browser_control_route_unavailable', phase: 'browser.control.route_resolution', retryable: false } });
+            const { resolveActionExecutionFailureMessage } = await import(
+                '../../../../../ui/sources/sync/ops/actions/resolveActionExecutionFailureMessage'
+            );
+            const { t } = await import('../../../../../ui/sources/text');
+            expect(resolveActionExecutionFailureMessage(unavailable, t('common.requestFailed')))
+                .toBe(t('browserShell.unavailable.sidecarRuntimeUnavailable'));
             fixture.disableSidecar();
             expect(await fixture.execute({ ...command, commandId: 'disabled-open' })).toMatchObject({ ok: false,
                 errorCode: 'runtime_action_disabled',

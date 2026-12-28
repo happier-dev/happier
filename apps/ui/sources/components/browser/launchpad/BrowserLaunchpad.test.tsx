@@ -6,14 +6,15 @@ import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-
 import type { FeatureDecision} from '@happier-dev/protocol/features/decision';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen } from '@/dev/testkit';
+import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { renderScreen, createMachineFixture } from '@/dev/testkit';
 import type { BrowserLaunchpadRow } from '@/sync/domains/browser/targets/suggestions';
 import { resolveBrowserViewIdForTarget } from '@/sync/domains/browser/store';
 import {
     resolveBrowserViewTargetOpen,
 } from '@/components/browser/surfaces/openBrowserTargetInWorkspace';
 import { createBrowserWorkspaceOpeningFixture } from '@/dev/testkit/fixtures/browserWorkspaceOpening';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -261,6 +262,59 @@ describe('BrowserLaunchpad', () => {
         expect(text).not.toContain('browserLaunchpad.error.title');
         expect(screen.findByTestId('browser-launchpad-error-action')).toBeNull();
         if (retainRows) expect(screen.findByTestId('browser-launchpad-card:recent:external_docs')).toBeTruthy();
+    });
+
+    it('offers Start and describes what wakes the enrolled Machine while it sleeps', async () => {
+        const homeId = 'srv_launchpad_home';
+        const guest = createMachineFixture({ id: 'guest', active: false, activeAt: 1,
+            managedMachineRef: { homeId, managedId: 'managed-guest' },
+            managedInputRuntime: { nativeReady: false, wakeState: 'asleep', state: 'asleep', asleepWake: 'onSend' } });
+        const launch = { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Guest', choices: {} };
+        const managed: ManagedMachineFullV1 = {
+            id: 'managed-guest', homeId, custodianAccountId: 'launchpad_account', enrolledMachineId: guest.id, launch,
+            controller: { machineId: 'machine_1', installationId: 'installation' }, allocation: 'bound', creationState: 'active',
+            resource: { contributionRef: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, value: {} },
+            desired: 'stop', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
+            observation: { availability: 'present', power: 'stopped', storage: 'retained', observedAt: 1 },
+            reviewedFacts: { launch, controller: { machineId: 'machine_1', installationId: 'installation' },
+                optionStatus: 'current', billing: { location: 'local', stoppedBilling: 'not-billed' }, prerequisites: [],
+                retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true },
+        };
+        homes.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [managed] } });
+        await act(async () => storage.getState().applyMachines([guest], true, { sourceServerId: serverId }));
+        const screen = await renderScreen(<BrowserLaunchpad
+            rows={rows.filter(row => row.section === 'recent')}
+            platform="web"
+            refreshStatus="idle"
+            machine={{ serverId, machineId: guest.id }}
+            machineReachability={{ unreachable: true, machineName: 'Guest', announced: false,
+                runtime: { online: false, unreachableFromHome: true, lastSeenAt: null, status: 'offline',
+                    label: 'Asleep', nextAction: null, showStatus: true } }}
+        />);
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent()).toContain('managedPower.asleepWakesOnSend');
+            expect(screen.getTextContent()).toContain('managedMachines.actions.start');
+        });
+        expect(screen.findByTestId('browser-launchpad-card:recent:external_docs')).not.toBeNull();
+    });
+
+    it.each([
+        { local: true, running: false, refreshing: false, hint: true },
+        { local: false, running: false, refreshing: false, hint: false },
+        { local: true, running: true, refreshing: false, hint: false },
+        { local: true, running: false, refreshing: true, hint: false },
+    ])('guides a remembered local address when its Service is missing (%j)', async ({ local, running, refreshing, hint }) => {
+        const recent: BrowserLaunchpadRow = {
+            ...rows.at(-1)!,
+            target: local ? { ...externalTarget, url: 'http://localhost:5173/' } : externalTarget,
+        };
+        const screen = await renderScreen(<BrowserLaunchpad
+            rows={running ? [...serviceLaunchpadRows, recent] : [recent]}
+            platform="web"
+            refreshStatus={refreshing ? 'refreshing' : 'idle'}
+        />);
+        expect(screen.getTextContent().includes('browserLaunchpad.guidance.restartDevServer')).toBe(hint);
     });
 
     it('keeps rows visible while refreshing', async () => {

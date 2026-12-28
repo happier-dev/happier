@@ -11,10 +11,13 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import {
     CheckoutReachabilityLineView,
     CheckoutUnreachableState,
+    type CheckoutMachineScope,
     type CheckoutReachability,
 } from '@/components/workspaces/reachability/checkoutReachability';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import type { BrowserLaunchpadRow, BrowserLaunchpadSection } from '@/sync/domains/browser/targets';
+import { useSleepingMachine } from '@/components/settings/machines/managed/useSleepingMachine';
+import { selectLaunchpadServiceRowForAddress, type BrowserLaunchpadRow, type BrowserLaunchpadSection } from '@/sync/domains/browser/targets';
+import { readBrowserLoopbackAddressPort } from '@/sync/domains/browser/shell/address';
 import type { DesktopWebViewNativeAvailability } from '@/sync/domains/browser/adapters/desktopWebView';
 import { selectBrowserTargetAdapter } from '@/sync/domains/browser/adapters/selection';
 import { resolveExternalUrlTargetFromInput } from '@/sync/domains/browser/shell';
@@ -304,6 +307,7 @@ export function BrowserLaunchpad(props: Readonly<{
      * reach the launchpad says so once, in the same words as Local services and the Project.
      */
     machineReachability?: CheckoutReachability | null;
+    machine?: CheckoutMachineScope | null;
     /**
      * Whether the launchpad draws its own address entry. A host whose chrome already shows an address
      * bar turns it off, so a page never offers two address fields (DA3 D13); the launchpad keeps it
@@ -416,6 +420,11 @@ export function BrowserLaunchpad(props: Readonly<{
 
     const hasRows = resolvedRows.length > 0;
     const offline = props.machineReachability?.unreachable ? props.machineReachability : null;
+    const showDevServerHint = !offline && props.refreshStatus === 'idle' && (grouped.get('recent')?.some(({ target }) => {
+        const address = target?.kind === 'externalUrl' ? target.url
+            : target?.kind === 'localServicePreview' ? target.display?.addressLabel : undefined;
+        return Boolean(address && readBrowserLoopbackAddressPort(address) && !selectLaunchpadServiceRowForAddress(props.rows, address));
+    }) ?? false);
     const refreshReason = props.refreshStatus === 'error'
         ? resolveReasonCopy({ reasonCode: props.refreshError, kind: 'browserLaunchpad' })
         : null;
@@ -462,7 +471,7 @@ export function BrowserLaunchpad(props: Readonly<{
                 {!hasRows ? (
                     <View style={stylesheet.terminalState}>
                         {offline ? (
-                            <CheckoutUnreachableState reachability={offline} testID={`${testID}-offline`} />
+                            <BrowserLaunchpadOffline reachability={offline} machine={props.machine} testID={`${testID}-offline`} />
                         ) : props.agentBrowser ? (
                             <AgentBrowserPrerequisite testID={`${testID}-agent-browser`} {...props.agentBrowser} />
                         ) : props.refreshStatus === 'refreshing' ? (
@@ -496,7 +505,7 @@ export function BrowserLaunchpad(props: Readonly<{
                 ) : (
                     <>
                         {offline ? (
-                            <CheckoutReachabilityLineView reachability={offline} testID={`${testID}-offline`} />
+                            <BrowserLaunchpadOffline reachability={offline} machine={props.machine} testID={`${testID}-offline`} hasRows />
                         ) : props.refreshStatus !== 'idle' ? (
                             <View style={stylesheet.banner}>
                                 <ItemGroup>
@@ -523,6 +532,9 @@ export function BrowserLaunchpad(props: Readonly<{
                                     count={rows.length}
                                     first={section === firstSection && props.refreshStatus === 'idle'}
                                 />
+                                {section === 'recent' && showDevServerHint ? (
+                                    <SurfaceStateCard kind="empty" size="line" title={t('browserLaunchpad.guidance.restartDevServer')} />
+                                ) : null}
                                 {/* Flat rows under the label, as Local services draws the same rows (lab Lp): no second sheet. */}
                                 <ItemGroup
                                     header="none"
@@ -679,6 +691,24 @@ function BrowserSandboxPrerequisite(props: Readonly<{
             accessibilitySemantics="status"
         />
     );
+}
+
+function BrowserLaunchpadOffline(props: Readonly<{
+    reachability: CheckoutReachability;
+    machine?: CheckoutMachineScope | null;
+    testID: string;
+    hasRows?: boolean;
+}>): React.ReactElement {
+    const { reachability, testID, hasRows } = props;
+    const machine = reachability.gone || reachability.reachedThrough ? null : props.machine;
+    const waiting = useSleepingMachine(machine?.serverId ?? null, machine?.machineId ?? null, true);
+    if (waiting) {
+        return <SurfaceStateCard testID={testID} kind="unavailable" size={hasRows ? 'line' : undefined}
+            iconName="wifi-slash" title={waiting.title} reason={waiting.reason} action={waiting.action} />;
+    }
+    return hasRows
+        ? <CheckoutReachabilityLineView reachability={reachability} testID={testID} />
+        : <CheckoutUnreachableState reachability={reachability} testID={testID} />;
 }
 
 /**

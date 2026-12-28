@@ -15268,6 +15268,7 @@ const enBrowserLaunchpad = {
   guidance: {
     title: 'Nothing running yet',
     body: 'When a dev server starts in this workspace, its pages appear here. You can also type any address above.',
+    restartDevServer: 'If the page doesn’t load, start your dev server again.',
   },
   urlEntry: {
     label: 'Open an address',

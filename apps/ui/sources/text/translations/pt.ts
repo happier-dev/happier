@@ -14370,6 +14370,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     guidance: {
       title: 'Nada em execução ainda',
       body: 'Inicie um servidor de desenvolvimento e as portas localhost deste espaço de trabalho aparecerão aqui automaticamente. Você também pode digitar qualquer endereço acima.',
+      restartDevServer: 'Se a página não carregar, inicie o servidor de desenvolvimento novamente.',
     },
     urlEntry: {
       label: 'Abrir um endereço',

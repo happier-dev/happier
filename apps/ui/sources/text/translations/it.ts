@@ -14490,6 +14490,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     guidance: {
       title: 'Ancora nulla in esecuzione',
       body: 'Avvia un server di sviluppo e le porte localhost di questo spazio di lavoro appariranno qui automaticamente. Puoi anche digitare qualsiasi indirizzo sopra.',
+      restartDevServer: 'Se la pagina non si carica, riavvia il server di sviluppo.',
     },
     urlEntry: {
       label: 'Apri un indirizzo',

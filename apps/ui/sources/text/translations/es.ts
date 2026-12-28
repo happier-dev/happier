@@ -14260,6 +14260,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     guidance: {
       title: 'Aún no hay nada en ejecución',
       body: 'Inicia un servidor de desarrollo y los puertos localhost de este espacio de trabajo aparecerán aquí automáticamente. También puedes escribir cualquier dirección arriba.',
+      restartDevServer: 'Si la página no se carga, vuelve a iniciar tu servidor de desarrollo.',
     },
     urlEntry: {
       label: 'Abrir una dirección',

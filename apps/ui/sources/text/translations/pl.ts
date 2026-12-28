@@ -14090,6 +14090,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     guidance: {
       title: 'Nic jeszcze nie działa',
       body: 'Uruchom serwer deweloperski, a porty localhost tego obszaru roboczego pojawią się tutaj automatycznie. Możesz też wpisać dowolny adres powyżej.',
+      restartDevServer: 'Jeśli strona się nie wczytuje, uruchom ponownie serwer deweloperski.',
     },
     urlEntry: {
       label: 'Otwórz adres',
