@@ -1004,7 +1004,7 @@ it('censuses every active Session once when an older pinned Session is on a late
             request, token: credentials.token, scope: { scope, isCurrent: () => true },
             onSession: session => { observed.push(session.sessionId); },
         });
-        expect(observed).toEqual(sessionRows.toReversed().map(row => row.id));
+        expect(observed).toEqual([...sessionRows].reverse().map(row => row.id));
     }, 'plain-created');
 });
 

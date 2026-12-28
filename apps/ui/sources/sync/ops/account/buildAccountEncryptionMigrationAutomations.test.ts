@@ -12,7 +12,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext,
     deriveAutomationTriggerEvidenceEqualityKeyV1, type AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { AutomationOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1, deriveAutomationOccurrenceEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationOccurrenceEvidenceV1Schema, AutomationPluginEventOccurrenceEvidenceV1Schema, deriveAutomationOccurrenceKeyV1, deriveAutomationOccurrenceEvidenceEqualityTagV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { openAutomationTemplateStoredForMigrationV1, openAutomationTemplateStoredV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { parseAutomationRunExecutionRecipeV1, parseAutomationStoredDefinitionExecutionRecipeV1, serializeAutomationRunExecutionRecipeV1, serializeAutomationStoredDefinitionExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -123,7 +123,7 @@ describe('Account transition Automation recovery', () => {
     });
 
     it('keeps retained public Home monitor occurrences public through both mode changes', async () => {
-        const evidence = AutomationOccurrenceEvidenceV1Schema.parse({ v: 1, kind: 'pluginEvent',
+        const evidence = AutomationPluginEventOccurrenceEvidenceV1Schema.parse({ v: 1, kind: 'pluginEvent',
             eventRef: HOME_MONITOR_EVENT_REFS_V1.failed, sourceSelectorId: '11111111-1111-4111-8111-111111111111', occurrenceId: 'incident-a', occurredAt: 1234,
             payload: { transition: 'failed' } });
         const triggerId = AutomationTriggerIdSchema.parse('trigger-a');
