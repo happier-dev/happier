@@ -870,9 +870,17 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 	        const rowActions = ((): PendingRowAction[] => {
 	            const items: PendingRowAction[] = [];
                 if (!presentation.canMutate) return items;
-                if (reactionWake) return reactionUndo ? [{ id: 'undoReaction', title: t('common.undo'),
-                    icon: 'arrow-counter-clockwise', disabled: deliveryActionBusy,
-                    testID: `pendingMessages.undoReaction:${message.id}` }] : items;
+                const dismissDelivery: PendingRowAction | null = canManageQueue && isUncertainDelivery
+                    ? { id: 'dismissDelivery', testID: `pendingMessages.dismissDelivery:${message.id}`,
+                        title: t('session.pendingMessages.actions.dismiss'), icon: 'archive', disabled: deliveryActionBusy }
+                    : null;
+                if (reactionWake) {
+                    if (reactionUndo) items.push({ id: 'undoReaction', title: t('common.undo'),
+                        icon: 'arrow-counter-clockwise', disabled: deliveryActionBusy,
+                        testID: `pendingMessages.undoReaction:${message.id}` });
+                    if (dismissDelivery) items.push(dismissDelivery);
+                    return items;
+                }
                 if (text && !isContentLoading && !isHostOnboarding) {
                     items.push({
                         id: 'copy',
@@ -922,8 +930,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 	                        title: t('session.pendingMessages.actions.markHandled'), icon: 'checks', disabled: deliveryActionBusy,
 	                    });
 	                }
-	                if (isUncertainDelivery) {
-	                    items.push({ id: 'dismissDelivery', testID: `pendingMessages.dismissDelivery:${message.id}`, title: t('session.pendingMessages.actions.dismiss'), icon: 'archive', disabled: deliveryActionBusy });
+	                if (dismissDelivery) {
+	                    items.push(dismissDelivery);
 	                    if (canSendAsNew && !isHostOnboarding) items.push({ id: 'sendAsNew', testID: `pendingMessages.sendAsNew:${message.id}`, title: t('session.pendingMessages.actions.sendAsNew'), icon: 'paper-plane', disabled: deliveryActionBusy });
 	                } else {
 	                    items.push({ id: 'remove', title: t('common.remove'), icon: 'trash', disabled: deliveryActionBusy });

@@ -517,6 +517,29 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(pendingWrites).toEqual([]);
     });
 
+    it('dismisses the retained uncertain reaction without resending it ahead of its successor', async () => {
+        const wake: PendingMessage = {
+            ...queuedMessage('uncertain-wake', 1), localId: 'reaction:uncertain',
+            admittedReactionWake: { v: 1, emoji: '👍', quote: 'Ship it?',
+                target: { messageId: 'committed-1', equalityToken: 'A'.repeat(43) } },
+            source: 'server_pending', pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'delivery_outcome_uncertain',
+        };
+        const successor = queuedMessage('next-message', 2);
+        const Component = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(<Component sessionId="s1" serverId={homeA}
+            pendingMessages={[wake, successor]} discardedMessages={[]} />);
+        expect(screen.findByTestId('pendingMessages.row:next-message')).toBeTruthy();
+        expect(pendingWrites).toEqual([]);
+
+        await screen.pressByTestIdAsync('pendingMessages.message:uncertain-wake');
+        expect(screen.findByTestId('pendingMessages.sendNow:uncertain-wake')).toBeNull();
+        expect(screen.findByTestId('pendingMessages.sendAsNew:uncertain-wake')).toBeNull();
+        await screen.pressByTestIdAsync('pendingMessages.dismissDelivery:uncertain-wake');
+        await expectPendingMutation('delivery/dismiss', wake.localId!, 's1', homeA);
+        expect(pendingWrites).toHaveLength(1);
+    });
+
     it('canonical fixture control: the owner sends the retained original through the real Action and HTTP boundary', async () => {
         sessionValue = { active: true, activeAt: Date.now(), presence: 'online', thinking: false,
             runtimeActivityState: 'idle', runtimeActivityActiveCount: 0,
