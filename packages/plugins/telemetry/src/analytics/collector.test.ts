@@ -189,7 +189,7 @@ it('retains the independent publication key on entry and attributes the selected
         expect(await store.queryReferralChannels({ partition: 'environment:shop', since, until,
             attribution: { postKeys: ['target-linkedin', 'target-x', 'wrong-target'], goalEvents: ['subscription'] },
         })).toEqual({ rows: [{ channel: 'social_referrals', entries: 2 }], attribution: {
-            since, until, observedEntries: 3, posts: [
+            since, until, observedEntries: 3, lastEntryAt: since + 1, posts: [
                 { postKey: 'target-linkedin', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 0 }] },
                 { postKey: 'target-x', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 1 }] },
                 { postKey: 'wrong-target', siteClicks: 0, cohortLandings: 0, goals: [{ event: 'subscription', count: 0 }] },
@@ -202,7 +202,7 @@ it('retains the independent publication key on entry and attributes the selected
             });
             expect(await store.queryReferralChannels({ partition: 'environment:shop', since, until, attribution })).toEqual({
                 rows: [{ channel: 'social_referrals', entries: 2 }], attribution: {
-                    since, until, observedEntries: 3, posts: [
+                    since, until, observedEntries: 3, lastEntryAt: since + 1, posts: [
                         { postKey: 'target-linkedin', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 0 }] },
                         { postKey: 'target-x', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 1 }] },
                     ],

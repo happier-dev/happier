@@ -233,7 +233,8 @@ export const TELEMETRY_ANALYTICS_SCHEMAS_V1 = {
         hostedInput: projectZodProtocolSchema(referralChannelsInput.check(range())),
         result: projectZodProtocolSchema(z.strictObject({
             rows: z.array(z.strictObject({ channel: z.enum(referralChannels), entries: positive })),
-            attribution: z.optional(z.strictObject({ ...time, observedEntries: integer, hasMorePosts: z.optional(z.literal(true)), posts: z.array(z.strictObject({
+            attribution: z.optional(z.strictObject({ ...time, observedEntries: integer, lastEntryAt: z.optional(integer),
+                hasMorePosts: z.optional(z.literal(true)), posts: z.array(z.strictObject({
                 postKey: text, siteClicks: integer, cohortLandings: integer,
                 goals: z.array(z.strictObject({ event: text, count: integer })),
             })) })),

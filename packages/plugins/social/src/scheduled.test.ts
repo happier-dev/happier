@@ -1538,7 +1538,8 @@ describe('Social scheduled publication', () => {
                 .resolves.toMatchObject({ status: 'unsupported', siteVisits: goalFreeVisits });
             expect(fixture.materialize).not.toHaveBeenCalled();
             expect(grouped).toHaveBeenCalledExactlyOnceWith(goalFreeQuery);
-            grouped.mockResolvedValueOnce({ ok: true, result: { rows: [], attribution: { ...withoutGoal, observedEntries: 0 } } });
+            grouped.mockResolvedValueOnce({ ok: true, result: { rows: [], attribution: { ...withoutGoal, observedEntries: 0,
+                posts: [{ postKey, siteClicks: 0, cohortLandings: 0, goals: [] }] } } });
             await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, goalFreeInput, fixture.context(3000)))
                 .resolves.toMatchObject({ siteVisits: { status: 'unavailable' } });
             grouped.mockClear();
@@ -1559,7 +1560,7 @@ describe('Social scheduled publication', () => {
                     { scheduledPostId: input.scheduledPostId, siteVisits: { status: 'available', count: 0, asOf: 3000,
                         observedEntries: 3, goals: [{ event: 'signup', count: 0 }] } },
                     { scheduledPostId: 'second', siteVisits: { status: 'available', count: 12, asOf: 3000,
-                        observedEntries: 3, goals: [{ event: 'signup', count: 4 }] } },
+                        goals: [{ event: 'signup', count: 4 }] } },
                     { scheduledPostId: 'without-goal', siteVisits: goalFreeVisits },
                     { scheduledPostId: 'gone', siteVisits: { status: 'unavailable', code: 'scheduled_post_not_found' } },
                 ] });

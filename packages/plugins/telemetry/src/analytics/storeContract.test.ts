@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
+import { readPostSiteVisits } from '../../../social/src/posting.js';
+import { scheduledPosts } from '../../../social/src/postRecords.js';
+import { readWeeklyLearningDocument } from '../../../social/src/workflows.js';
 import { startOtlpReceiver } from '../otlp/receiver.js';
 import { createCaptureSqliteWalFixture } from '../testing/sqlite.js';
 import { createClickHouseAnalyticsStore } from './clickhouseStore.js';
@@ -399,7 +402,7 @@ function storeContract(open: () => Promise<StoreFixture>) {
         const input = { ...window(), attribution: { postKeys: ['target-linkedin', 'target-x'], goalEvents: ['subscription'] } };
         expect(await store.queryReferralChannels(input)).toEqual({
             rows: [{ channel: 'social_referrals', entries: 3 }],
-            attribution: { since: start, until: now, observedEntries: 3, posts: [
+            attribution: { since: start, until: now, observedEntries: 3, lastEntryAt: start + 3, posts: [
                 { postKey: 'target-linkedin', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 0 }] },
                 { postKey: 'target-x', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 1 }] },
             ] },
@@ -415,6 +418,69 @@ function storeContract(open: () => Promise<StoreFixture>) {
         ]);
         expect((await store.queryReferralChannels(input)).attribution?.posts[1]?.goals)
             .toEqual([{ event: 'subscription', count: 1 }]);
+    });
+
+    it('measures each publication window with one Analytics read per site', async () => {
+        const { store } = fixture;
+        const post = (id: string, daysAgo: number) => scheduledPosts.schema.parse({
+            id, account: { service: { pluginId: 'happier.social', localId: 'bluesky' }, accountId: 'test-account' },
+            publicToken: `post.${id}`, attributionSiteId: 'site-1',
+            parts: [{ text: `https://site.example/?happier_post=post.${id}` }],
+            scheduledAt: now - daysAgo * dayMs, automationId: null,
+            outcome: { status: 'published', publishedAt: now - daysAgo * dayMs,
+                posts: [{ id, url: `https://social.example/${id}` }] },
+        });
+        const older = post('older', 6);
+        const newer = post('newer', 3);
+        const signal = new AbortController().signal;
+        const read = async (rows: readonly (typeof older)[], legacy = false) => {
+            const readSiteAnalytics = vi.fn(async (_siteId: string, window: { since: number; until: number; postKeys: string[] }) => {
+                const { postKeys, ...time } = window;
+                const result = await store.queryReferralChannels({ ...time, partition,
+                    attribution: { postKeys, goalEvents: ['subscription'] } });
+                if (legacy && result.attribution) {
+                    const { since, until, observedEntries, posts } = result.attribution;
+                    return { ...result, attribution: { since, until, observedEntries, posts } };
+                }
+                return result;
+            });
+            const visits = await readPostSiteVisits(rows, { signal, invokedAtMs: now, readSiteAnalytics });
+            expect(readSiteAnalytics).toHaveBeenCalledTimes(1);
+            return visits;
+        };
+
+        await store.ingest(partition, [
+            { id: 'early-entry', at: now - 5 * dayMs, name: '$pageview' },
+            { id: 'later-goal', at: now - dayMs, name: 'subscription' },
+        ]);
+        expect((await read([newer])).get(newer.id)).toEqual({ status: 'unavailable' });
+        const early = await read([older, newer]);
+        expect(early.get(older.id)).toMatchObject({ status: 'available', count: 0, observedEntries: 1 });
+        expect.soft(early.get(newer.id)).toEqual({ status: 'unavailable' });
+        expect.soft((await read([older, newer], true)).get(newer.id)).toEqual({ status: 'unavailable' });
+
+        const document = await readWeeklyLearningDocument({}, {
+            invokedAtMs: now, signal,
+            async readPage() { return { rows: [older, newer].map(value => ({ value })), nextCursor: null }; },
+            async readMetrics() { return []; },
+            readSiteVisits: read,
+        });
+        expect.soft(document).toHaveProperty('markdown', expect.stringContaining('Site visits were measured for 1 of 2 eligible publications.'));
+        expect.soft(document).toHaveProperty('markdown', expect.stringContaining('https://social.example/newer · Provider metrics unavailable\n'));
+
+        await store.ingest(partition, [{ id: 'later-entry', at: now - 2 * dayMs + 123, name: '$pageview' }]);
+        expect((await read([newer])).get(newer.id)).toMatchObject({ status: 'available', count: 0, observedEntries: 1 });
+        const covered = await read([older, newer]);
+        expect(covered.get(older.id)).toMatchObject({ status: 'available', count: 0, observedEntries: 2 });
+        expect(covered.get(newer.id)).toMatchObject({ status: 'available', count: 0 });
+        const batchedNewer = covered.get(newer.id);
+        expect.soft(batchedNewer).not.toHaveProperty('observedEntries');
+
+        await store.ingest(partition, [{ id: 'tagged-entry', at: now - 2 * dayMs + 124, name: '$pageview',
+            properties: { happier_post: newer.publicToken! } }]);
+        for (const visits of [await read([newer]), await read([older, newer]), await read([older, newer], true)]) {
+            expect(visits.get(newer.id)).toMatchObject({ status: 'available', count: 1 });
+        }
     });
 
     it('attributes equal-time goals to the last landing across sequential ingests', async () => {

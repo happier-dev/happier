@@ -266,7 +266,7 @@ export async function reply(input: ProviderOperand & {
     return adapter.reply(parentCommentId ?? postId, prepared!, parentCommentId === undefined ? undefined : postId, context.invocationId);
 }
 
-export type SiteVisits = { status: 'available'; count: number; asOf: number; observedEntries: number;
+export type SiteVisits = { status: 'available'; count: number; asOf: number; observedEntries?: number;
     goals: readonly { event: string; count: number }[] }
     | { status: 'goal_required' }
     | { status: 'unavailable'; code?: string };
@@ -322,13 +322,17 @@ async function readSiteVisits(siteId: string, posts: readonly AttributedPost[], 
         const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.safeParse(result);
         if (!parsed.success) return every({ ...unavailableVisits, code: 'analytics_result_unavailable' });
         const attribution = parsed.data.attribution;
-        if (!attribution?.observedEntries) return every(unavailableVisits);
+        if (!attribution) return every(unavailableVisits);
+        const { since, lastEntryAt, observedEntries } = attribution;
         const byToken = new Map(attribution.posts.map(post => [post.postKey, post]));
-        return (publicToken: string): SiteVisits => {
+        return ({ publicToken, publishedAt }: AttributedPost): SiteVisits => {
             const measured = byToken.get(publicToken);
-            if (!measured) return unavailableVisits;
+            const sameWindow = publishedAt === since;
+            // Older Analytics responses only establish coverage for the whole window.
+            const covered = lastEntryAt === undefined ? sameWindow && observedEntries > 0 : lastEntryAt >= publishedAt;
+            if (!measured || (measured.siteClicks === 0 && !covered)) return unavailableVisits;
             return { status: 'available', count: measured.siteClicks, asOf: invokedAtMs,
-                observedEntries: attribution.observedEntries, goals: measured.goals };
+                ...(sameWindow ? { observedEntries } : {}), goals: measured.goals };
         };
     } catch (error) {
         signal.throwIfAborted();
@@ -347,7 +351,7 @@ async function siteVisits(
         const post = attributedPost(row, context.invokedAtMs);
         if (!post || !sameQualifiedConnectedAccountRef(account, row.account)
             || !recordedPosts(asObject(row.outcome)).some(({ id }) => id === postId)) return unavailableVisits;
-        return (await readSiteVisits(post.siteId, [post], machineSiteVisitReader(context)))(post.publicToken);
+        return (await readSiteVisits(post.siteId, [post], machineSiteVisitReader(context)))(post);
     } catch (error) {
         context.signal.throwIfAborted();
         if (!isPluginError(error)) throw error;
@@ -368,7 +372,7 @@ export async function readPostSiteVisits(rows: readonly SavedPostValue[], reader
     const visits = new Map(await Promise.all([...bySite].map(async ([siteId, group]) =>
         [siteId, await readSiteVisits(siteId, group, reader)] as const)));
     return new Map<string, SiteVisits>(posts.map(({ id, post }) =>
-        [id, post ? visits.get(post.siteId)!(post.publicToken) : unavailableVisits]));
+        [id, post ? visits.get(post.siteId)!(post) : unavailableVisits]));
 }
 
 export function readMachinePostSiteVisits(rows: readonly SavedPostValue[], context: PluginInvocationContext) {

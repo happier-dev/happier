@@ -15199,6 +15199,14 @@ aggregation and pagination. Speed sends it with the selected metric on the same
 read. Update the Home and collector with Speed so both strict readers accept the
 new field. Omitted devices continue to select all devices.
 
+Referral attribution optionally carries `lastEntryAt`, the latest pageview in
+the queried window in Unix milliseconds. Social uses it to distinguish a
+measured zero from unavailable visits for each publication in a batch. With
+an older result, tagged clicks establish coverage, and zero can only be
+measured for a publication whose window matches the whole result. Earlier
+strict 0.3 readers require matching Telemetry, Home, and client source when
+a response includes the field.
+
 Unreleased 0.3 Telemetry accepts optional `evidence: "application"` on
 `capture/trace/get` and `kind: "log"` on `capture/query/get`. These selections
 keep application detail reads within ordinary source admission. Requests that

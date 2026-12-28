@@ -36,7 +36,7 @@ export const referralChannelSql = `CASE
 
 export type ReferralAttributionRow = {
     kind: 'channel' | 'post'; channel: ReferralChannel | ''; postKey: string; event: string;
-    entries: number; actors: number; morePosts?: number;
+    entries: number; actors: number; lastEntryAt: number; morePosts?: number;
 };
 
 export function discoveredReferralPostLimit(attribution: NonNullable<ReferralQuery['attribution']>) {
@@ -48,10 +48,12 @@ export function projectReferralAttribution(input: ReferralQuery & { attribution:
     const channelRows: ReferralChannelRow[] = [];
     const byPost = new Map<string, Map<string, ReferralAttributionRow>>();
     let observedEntries = 0;
+    let lastEntryAt: number | undefined;
     let hasMorePosts = false;
     for (const row of rows) {
         if (row.kind === 'channel') {
             observedEntries += row.entries;
+            lastEntryAt = Math.max(lastEntryAt ?? row.lastEntryAt, row.lastEntryAt);
             if (row.channel) channelRows.push({ channel: row.channel, entries: row.entries });
         } else {
             hasMorePosts ||= Boolean(row.morePosts);
@@ -64,6 +66,7 @@ export function projectReferralAttribution(input: ReferralQuery & { attribution:
     const postKeys = input.attribution.postKeys ? [...new Set(input.attribution.postKeys)] : [...byPost.keys()].sort();
     return { ...projectReferralChannels(channelRows), attribution: {
         since: input.since, until: input.until, observedEntries,
+        ...(lastEntryAt === undefined ? {} : { lastEntryAt }),
         ...(hasMorePosts ? { hasMorePosts: true as const } : {}),
         posts: postKeys.map(postKey => {
             const events = byPost.get(postKey);
@@ -88,11 +91,12 @@ export function referralAttributionSql(source: string, distinctActors: string,
         FROM numbered
     ), observations AS (
         SELECT kind, CASE WHEN kind = 'channel' THEN ${referralChannelSql} ELSE '' END AS channel,
-            CASE WHEN kind = 'post' THEN attributedKey ELSE '' END AS postKey, name AS event, actor
+            CASE WHEN kind = 'post' THEN attributedKey ELSE '' END AS postKey, name AS event, actor, observedAt
         FROM attributed CROSS JOIN (SELECT 'channel' AS kind UNION ALL SELECT 'post' AS kind) AS projection
         WHERE (kind = 'channel' AND name = '${pageview}') OR (kind = 'post' AND (${selectedPost}))
     ), grouped AS (
-        SELECT kind, channel, postKey, event, COUNT(*) AS entries, ${distinctActors} AS actors
+        SELECT kind, channel, postKey, event, COUNT(*) AS entries, ${distinctActors} AS actors,
+            MAX(observedAt) AS lastEntryAt
         FROM observations GROUP BY kind, channel, postKey, event
     )`;
     if ('predicate' in selection) return `${groups} SELECT * FROM grouped`;
@@ -104,7 +108,7 @@ export function referralAttributionSql(source: string, distinctActors: string,
     ), bounded AS (
         SELECT *, MAX(postRank) OVER (PARTITION BY kind) > ${maximumPosts} AS morePosts FROM ranked
     )
-    SELECT kind, channel, postKey, event, entries, actors, morePosts FROM bounded
+    SELECT kind, channel, postKey, event, entries, actors, lastEntryAt, morePosts FROM bounded
     WHERE kind = 'channel' OR postRank <= ${maximumPosts}`;
 }
 

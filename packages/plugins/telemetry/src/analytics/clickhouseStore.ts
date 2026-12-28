@@ -454,7 +454,7 @@ export function createClickHouseAnalyticsStore(options: {
             const { attribution } = input;
             if (attribution) {
                 const { where, params } = selection(input);
-                const source = `SELECT name, at AS observedAt, (inserted_at, position) AS observedOrder, id AS observedId,
+                const source = `SELECT name, ${millisecond} AS observedAt, (inserted_at, position) AS observedOrder, id AS observedId,
                     actor_id AS actor, utm_medium, ${referrerHostname} AS host,
                     if(name = '${pageview}', JSONExtractString(properties['${ANALYTICS_PUBLICATION_CAMPAIGN_KEY}']), '') AS landingKey
                     FROM analytics_events FINAL WHERE ${where} AND (name = '${pageview}' OR has({goalEvents:Array(String)}, name))`;

@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { HostedAnalyticsQueryInputV1Schema } from './hostedAnalyticsQueryV1.js';
+import { HostedAnalyticsQueryInputV1Schema, HostedAnalyticsQueryResultV1Schema } from './hostedAnalyticsQueryV1.js';
 import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from './telemetryAnalyticsV1.js';
+
+it('preserves referral coverage through the hosted response with and without a timestamp', () => {
+  const attribution = { since: 1000, until: 2000, observedEntries: 1, posts: [] };
+  for (const coverage of [attribution, { ...attribution, lastEntryAt: 1234 }]) {
+    const response = { ok: true, result: { rows: [], attribution: coverage } };
+    expect(HostedAnalyticsQueryResultV1Schema.parse(response)).toEqual(response);
+  }
+});
 
 describe('HostedAnalyticsQueryInputV1Schema funnel steps contract', () => {
   const base = {
