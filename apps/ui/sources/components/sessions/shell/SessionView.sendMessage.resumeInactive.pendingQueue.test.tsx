@@ -218,12 +218,15 @@ vi.doUnmock('@/agents/registry/registryUiBehavior');
 
 vi.mock('@/components/sessions/transcript/AgentContentView', () => ({
     AgentContentView: (props: React.ComponentProps<typeof import('@/components/sessions/transcript/AgentContentView').AgentContentView>) =>
-        React.createElement('AgentContentView', props, queueComputerOffline || showQueueTranscript ? props.content : null, props.input ?? null),
+        React.createElement('AgentContentView', props, queueComputerOffline || showQueueTranscript || showFullTranscript ? props.content : null, props.input ?? null),
 }));
 vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
     SessionPaneHeader: () => null,
 }));
-vi.mock('@/components/sessions/transcript/ChatList', async () => {
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock());
+
+vi.mock('@/components/sessions/transcript/ChatList', async (importOriginal) => {
+    const { ChatList } = await importOriginal<typeof import('@/components/sessions/transcript/ChatList')>();
     const { PendingMessagesTranscriptBlock } = await import('@/components/sessions/pending/PendingMessagesTranscriptBlock');
     const { useSessionPendingMessages } = await import('@/sync/store/hooks');
     function PendingTranscript({ session, onEditPendingMessage }: ChatListProps) {
@@ -232,7 +235,7 @@ vi.mock('@/components/sessions/transcript/ChatList', async () => {
             pendingMessages={messages} discardedMessages={discarded} onEditPendingMessage={onEditPendingMessage} />;
     }
     return {
-        ChatList: (props: ChatListProps) => showQueueTranscript
+        ChatList: (props: ChatListProps) => showFullTranscript ? <ChatList {...props} /> : showQueueTranscript
             ? <PendingTranscript {...props} /> : React.createElement('QueueTestTranscript', props),
     };
 });
@@ -293,6 +296,8 @@ let homeShowsMachine = true;
 let replacementAgentInstalled = true;
 let queueComputerOffline = false;
 let showQueueTranscript = false;
+let showFullTranscript = false;
+let readStopRecordForTest: ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response | null>) | null = null;
 let focusedSocket: Socket | undefined;
 let homeSendResult: (localId: string) => HomeSendResult | Promise<HomeSendResult>;
 let resumeResponse: (call: RpcCall) => Promise<ResumeSessionResult>;
@@ -410,6 +415,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
     request: async (input, init) => {
         const url = new URL(String(input));
         const method = init?.method ?? 'GET';
+        if (url.pathname === "/v2/sessions/s1/system-records/record" && readStopRecordForTest) {
+            return readStopRecordForTest(input, init);
+        }
         const guestResponse = await guestResumeHttp?.request(input, init);
         if (guestResponse) return guestResponse;
         if (url.pathname === '/v1/machines/read-batch' && method === 'POST') {
@@ -744,6 +752,8 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         pendingReads.length = 0;
         queueComputerOffline = false;
         showQueueTranscript = false;
+        showFullTranscript = false;
+        readStopRecordForTest = null;
         rpcCalls.length = 0;
         providerBindingAnswer = null;
         sessionOpenDisabled = false;
@@ -2130,6 +2140,46 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await act(async () => { updateSession(patch); });
             expect(queueLine(screen)?.text).toBe(text);
             expect(findAgentInput(screen).props.placeholder).not.toBe('machineGuard.session.wakePlaceholder');
+        } finally { await screen.unmount(); }
+    });
+
+    it('says an idle stop once while its settled marker ends the transcript', async () => {
+        const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
+        const { buildSessionStopTranscriptEventV1 } = await import('@happier-dev/protocol/machines/guard/sessionGuardStateV1');
+        const { buildSessionStopSystemRecordLocalId } = await import('@happier-dev/protocol/sessions/system/records/activity/activitySystemRecordKinds');
+        const { SessionSystemRecordStoredSchema } = await import('@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes');
+        const { createSessionSystemRecordHttpFixture } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const at = Date.now() - 10_000;
+        const localId = buildSessionStopSystemRecordLocalId({ at });
+        const requested = { v: 1, status: 'requested', at, rule: 'idle_sessions', idleMs: 900_000 } as const;
+        const marker = normalizeRawMessage('stop-event', localId, at, {
+            role: 'agent', content: { type: 'event', id: localId, data: buildSessionStopTranscriptEventV1(requested) },
+        }, { seq: 1 });
+        const laterMessage = normalizeRawMessage('later-message', null, at + 1000, {
+            role: 'user', content: { type: 'text', text: 'Follow-up' },
+        }, { seq: 2 });
+        if (!marker || !laterMessage) throw new Error('Expected transcript fixtures to normalize');
+        const record = SessionSystemRecordStoredSchema.parse({
+            id: 'settled-stop', address: { owner: 'host', namespace: 'activity', kind: 'session_stop.v1', localId },
+            content: { t: 'plain', v: { ...requested, status: 'stopped' } },
+            revision: 'ssr1.AAAACHN5c3JlY18xAAAAAg', createdAt: new Date(at).toISOString(), updatedAt: new Date(at).toISOString(),
+        });
+        readStopRecordForTest = createSessionSystemRecordHttpFixture({ sessionId: 's1', records: [record] }).request;
+        updateSession({ metadataLayoutVersion: 1, active: false, presence: 0, ownerMetadataView: {
+            ...readSessionOwnerMetadataView(currentSession())!,
+            sessionGuardStateV1: { v: 1, kind: 'stopped', at, rule: requested.rule, idleMs: requested.idleMs },
+        } });
+        showFullTranscript = true;
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            expect(queueLine(screen)?.text).toBe('machineGuard.activity.because.idle_sessions');
+            await act(async () => { storage.getState().applyMessages('s1', [marker]); });
+            await expect.poll(() => screen.getTextContent()).toContain('machineGuard.session.markerIdle');
+            expect(queueLine(screen)).toBeUndefined();
+            expect(findAgentInput(screen).props.placeholder).toBe('machineGuard.session.wakePlaceholder');
+            await act(async () => { storage.getState().applyMessages('s1', [laterMessage]); });
+            expect(screen.getTextContent()).toContain('Follow-up');
+            expect(queueLine(screen)?.text).toBe('machineGuard.activity.because.idle_sessions');
         } finally { await screen.unmount(); }
     });
 

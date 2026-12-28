@@ -433,6 +433,9 @@ import { isPendingMessageForRecipient } from "@/sync/domains/pending/pendingMess
 import { isPendingTerminalTeamRefusal } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { resolveSessionGuardComposerState } from "@/components/sessions/shell/view/resolveSessionGuardComposerState";
 import { readSessionListGuardState } from "@/sync/domains/session/listing/sessionListRenderable";
+import { readSessionStopTranscriptRecordV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import { resolveSessionStopMarkerRecord } from '@/components/sessions/transcript/events/sessionStopMarker';
+import { useSessionStopRecord } from '@/components/sessions/transcript/events/useSessionStopRecord';
 import { keepMachineGuardWorkRunningViaAction } from "@/sync/domains/machines/guard/machineGuardRpc";
 import { useSessionReachableMachineTarget } from "@/components/sessions/shell/../model/useSessionMachineReachability";
 import { useSessionMachineControlTarget } from "@/components/sessions/shell/../model/useSessionMachineTarget";
@@ -6637,13 +6640,35 @@ export function useSessionComposerController({
         // Where a message only waits or is refused, no line may promise that it starts the Session.
         const messageStartsSession = nextMessageStartsSession(session, useSetting('sessionInactiveResumePolicy'), canOpenSession, sessionMachineRecord)
             && endedReasonText === null;
+        const guardState = React.useMemo(() => autoResumeAdmission === 'held_by_person' ? null
+            : readSessionListGuardState(JSON.parse(guardPresentationKey)), [autoResumeAdmission, guardPresentationKey]);
         const guardComposerState = React.useMemo(() => resolveSessionGuardComposerState({
-            guard: autoResumeAdmission === 'held_by_person' ? null : readSessionListGuardState(JSON.parse(guardPresentationKey)),
+            guard: guardState,
             messageStartsSession,
             sessionActive: session.active === true,
             resuming: sessionStatusResuming,
             nowMs: Date.now(),
-        }), [autoResumeAdmission, guardPresentationKey, messageStartsSession, session.active, sessionStatusResuming]);
+        }), [guardState, messageStartsSession, session.active, sessionStatusResuming]);
+        const idleStopAt = guardComposerState?.kind === 'stopped' && guardState?.kind === 'stopped'
+            && guardState.rule === 'idle_sessions' && transcriptSource.kind === 'app' && !isEmbedWindowContext()
+            ? guardState.at : null;
+        const tailStopMarker = useStorage((state) => {
+            if (idleStopAt === null) return null;
+            const transcript = state.sessionMessages[sessionId];
+            if (!transcript?.isLoaded) return null;
+            const tailId = transcript.messageIdsOldestFirst.at(-1);
+            const tail = tailId === undefined ? undefined : transcript.messagesById[tailId];
+            return tail?.kind === 'agent-event' ? tail : null;
+        }, { sessionMessages: idleStopAt === null ? [] : [sessionId] });
+        const tailStop = tailStopMarker ? readSessionStopTranscriptRecordV1(tailStopMarker.event) : null;
+        const requestedTailStop = tailStop?.at === idleStopAt && tailStop.rule === 'idle_sessions' ? tailStop : null;
+        const tailStopRecord = useSessionStopRecord({
+            serverId: transcriptSource.serverId,
+            sessionId: requestedTailStop ? sessionId : null,
+            at: requestedTailStop?.at ?? 0,
+        });
+        const idleStopShownInTranscript = requestedTailStop !== null
+            && resolveSessionStopMarkerRecord(requestedTailStop, tailStopRecord).status === 'stopped';
         const guardMachineId = controlMachineTarget?.machineId ?? null;
         const keepGuardedSessionRunning = React.useCallback(() => {
             if (!guardMachineId || !sessionAccountLifetime?.isCurrent()) return;
@@ -6775,7 +6800,8 @@ export function useSessionComposerController({
             sessionStatusColor: sessionStatus.statusColor,
             sessionStatusDotColor: sessionStatus.statusDotColor,
             sessionStatusPulsing: sessionStatus.isPulsing === true,
-            guard: { state: guardComposerState, attentionColor: theme.colors.state.attention.textForeground, quietColor: theme.colors.text.tertiary },
+            guard: { state: guardComposerState, idleStopShownInTranscript,
+                attentionColor: theme.colors.state.attention.textForeground, quietColor: theme.colors.text.tertiary },
             sessionUnservable: isAskHappierStatusOfferState(sessionStatus.state),
             machineOfflineText: machineReachability === 'unreachable'
                 ? machinePower ? `${pendingQueueMachineName} · ${machinePower.word}` : t('session.pendingActivation.queued_offline.title', { machine: pendingQueueMachineName })
@@ -6830,6 +6856,7 @@ export function useSessionComposerController({
             mainPendingCount,
             queuedAreNextTurnUpdates,
             guardComposerState,
+            idleStopShownInTranscript,
             messageStartsSession,
             theme.colors.state.attention.textForeground,
             theme.colors.text.tertiary,

@@ -151,7 +151,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     sessionStatusDotColor: string;
     sessionStatusPulsing: boolean;
     /** The guard's word for this Session (warning, stopped, waking), with the attention and quiet inks. */
-    guard?: Readonly<{ state: SessionGuardComposerState | null; attentionColor: string; quietColor: string }>;
+    guard?: Readonly<{ state: SessionGuardComposerState | null; idleStopShownInTranscript?: boolean; attentionColor: string; quietColor: string }>;
     /** The machine or runtime cannot serve this Session (`isAskHappierStatusOfferState`); that cause outranks the binding. */
     sessionUnservable?: boolean;
     /** The Machine this Session runs on is known to be offline: nothing there answers now. */
@@ -209,6 +209,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
                 countdownTo: guard.countdownTo, guardAction: guard.action, transitionKey: 'warning' };
         }
         if (guard.kind === 'stopped') {
+            if (input.guard.idleStopShownInTranscript) return null;
             return { text: guard.text, color: input.sessionStatusColor, dotColor: input.guard.quietColor, isPulsing: false, transitionKey: 'stopped' };
         }
         return { text: guard.text, color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: true, transitionKey: 'waking' };
