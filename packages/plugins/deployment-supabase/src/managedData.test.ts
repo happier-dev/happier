@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseDatabaseConnectionUrl } from '@happier-dev/databases/connection';
 import { createPluginHttpFixture, createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
@@ -32,7 +33,7 @@ const pair = { password: { ref: 'saved:password', resourceRevision: 1 },
 // https://api.supabase.com/api/v1-json. Responses deliberately include secret
 // echoes to prove that provider payloads never become ordinary Action output.
 async function host(respond: (request: HttpRequest) => unknown | Promise<unknown>, failSave?: string,
-  responseStatus?: number | ((request: HttpRequest) => number), readError?: unknown) {
+  responseStatus?: number | ((request: HttpRequest) => number), readError?: unknown, password = 'private:p@ss/word') {
   const requests: HttpRequest[] = [];
   const saved: { id: string; value: string; audience: unknown }[] = [];
   const secrets: SecretsService = {
@@ -41,7 +42,7 @@ async function host(respond: (request: HttpRequest) => unknown | Promise<unknown
       saved.push({ id, value: new TextDecoder().decode(input.bytes), audience: input.audience });
       return { ref: `saved:${input.label}`, resourceRevision: 1 };
     },
-    async readSavedSecret() { if (readError) throw readError; return 'private:p@ss/word'; },
+    async readSavedSecret() { if (readError) throw readError; return password; },
     async get() { throw new Error('Unexpected direct secret read'); },
     async set() { throw new Error('Unexpected direct secret write'); },
     async delete() { throw new Error('Unexpected secret deletion'); },
@@ -310,17 +311,28 @@ describe('activated Supabase managed data target', () => {
     } finally { await h.kit.dispose(); }
   });
 
-  it('uses both provider-proven pooler endpoints and saves only opaque refs', async () => {
+  it.each([{ suffix: 'escape-like text', stray: false }, { suffix: 'a stray percent sign', stray: true }])(
+    'saves usable pooler connection refs for a password with $suffix', async ({ stray }) => {
     const poolers = [{ db_host: 'aws-1-eu.pooler.supabase.com', db_port: 6543, db_user: 'postgres.parent-ref', db_name: 'postgres', pool_mode: 'transaction' },
       { db_host: 'aws-2-eu.pooler.supabase.com', db_port: 5432, db_user: 'postgres.parent-ref', db_name: 'postgres', pool_mode: 'session' }];
-    const h = await host(() => poolers);
+    const password = `synthetic:%21%2f${stray ? '%' : ''}@/end`;
+    const h = await host(() => poolers, undefined, undefined, undefined, password);
     try {
       const result = await h.kit.invokeAction('connections-save', { ...linked, ...pair });
+      expect(/postgresql:|synthetic|pooler\.supabase/u.test(JSON.stringify(result))).toBe(false);
       expect(result).toMatchObject({ status: 'complete', connections: { DATABASE_URL: { ref: 'saved:Application database', resourceRevision: 1 }, DIRECT_URL: { ref: 'saved:Migration database', resourceRevision: 1 } } });
-      expect(h.saved.map(item => new URL(item.value).hostname)).toEqual(['aws-1-eu.pooler.supabase.com', 'aws-2-eu.pooler.supabase.com']);
-      expect(h.saved.map(item => decodeURIComponent(new URL(item.value).password))).toEqual(['private:p@ss/word', 'private:p@ss/word']);
+      expect(h.saved.map(item => {
+        try {
+          const parsed = parseDatabaseConnectionUrl(item.value);
+          return { hostname: parsed.hostname, port: parsed.port, sslmode: parsed.options.sslmode, loginMatches: parsed.password === password };
+        } catch {
+          return { loginMatches: false };
+        }
+      })).toEqual([
+        { hostname: 'aws-1-eu.pooler.supabase.com', port: 6543, sslmode: 'require', loginMatches: true },
+        { hostname: 'aws-2-eu.pooler.supabase.com', port: 5432, sslmode: 'require', loginMatches: true },
+      ]);
       expect(h.saved.every(item => JSON.stringify(item.audience) === JSON.stringify(pair.audience))).toBe(true);
-      expect(JSON.stringify(result)).not.toMatch(/postgresql:|private|pooler\.supabase/u);
     } finally { await h.kit.dispose(); }
   });
 

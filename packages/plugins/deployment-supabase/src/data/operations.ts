@@ -1,3 +1,4 @@
+import { withDatabaseConnectionLogin } from '@happier-dev/databases/connection';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { sleepWithSignal } from '@happier-dev/plugin-sdk/async';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
@@ -220,9 +221,8 @@ export async function readSupabaseSessionPooler(input: Scope, database: string, 
 }
 function uri(endpoint: Pooler, password: string) {
   const url = poolerAddress(endpoint);
-  url.username = endpoint.user; url.password = password;
   url.searchParams.set('sslmode', 'require');
-  return url.href;
+  return withDatabaseConnectionLogin(url.href, endpoint.user, password);
 }
 // Management API v1 Get branch config reports the exact branch's startup status.
 async function waitForBranchConnectionConfig(branchRef: string, context: Context) {
