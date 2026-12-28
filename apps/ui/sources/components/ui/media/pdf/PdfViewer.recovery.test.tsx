@@ -378,7 +378,7 @@ describe('PDF rendered recovery', () => {
         </KeyboardShortcutProvider>, { createNodeMock: ({ props }) => props.dataSet ? container : null });
         const page = (index = 1) => container.querySelector<HTMLElement>(`[data-pdf-page="${index}"]`)!;
         await vi.waitFor(() => expect(page()).not.toBeNull());
-        const mountPage = (index: number) => notify([{ target: page(index), isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+        const mountPage = (index: number) => notify([{ target: page(index), isIntersecting: true } as unknown as IntersectionObserverEntry], {} as IntersectionObserver);
         return { screen, container, page, mountPage, openFind, execute };
     }
 

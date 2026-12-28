@@ -188,7 +188,7 @@ describe('canonical media stage opener', () => {
         try {
             const original = { uri: 'blob:marked-original', width: 100, height: 100, scale: 1 };
             await act(async () => { openMediaStage([{ kind: 'image', title: 'Marked.png', source: { enabled: true, source: { kind: 'uri', uri: 'blob:marked' } },
-                edit: { original: async () => original, commit: async () => ({ ok: true }), revert: async () => ({ ok: true }) } }]); });
+                edit: { original: async () => original, commit: async () => ({ ok: true, status: 'replaced' }), revert: async () => ({ ok: true, status: 'reverted' }) } }]); });
             await act(async () => screen.findByTestId('media-stage-image')!.props.onLoad({ source: { width: 100, height: 100 } }));
             await act(async () => screen.findByTestId('media-stage-annotate')!.props.onPress());
             const { annotator } = screen.findByType(StageAnnotateActions).props;
