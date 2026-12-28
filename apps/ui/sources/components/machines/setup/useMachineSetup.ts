@@ -101,6 +101,8 @@ export function useMachineSetup(
     online: boolean | null;
     /** Only Manage may read the plan; a Machine refuses anyone else, so nothing asks. */
     canCheck: boolean;
+    /** A nested Setup can follow only the operation this invocation accepts. */
+    resumeRetainedOperation?: boolean;
   }>,
 ) {
   const { serverId, machineId } = input;
@@ -142,7 +144,8 @@ export function useMachineSetup(
     reviewedSteps?: readonly MachineSetupReviewedStepV1[];
   }> | Readonly<{ scopeKey: string; operationId: null; actionId?: never; runId?: never; reviewedSteps?: never }> | null>(null);
   const reviewedSteps = review?.prepared?.facts.find(fact => fact.machineId === machineId && fact.homeId === homeId)?.review?.steps;
-  const retainedOperation = useMachineSetupActionOperation(binding ? { serverId, machineId, accountId: binding.accountId } : null);
+  const retainedOperation = useMachineSetupActionOperation(input.resumeRetainedOperation !== false && binding
+    ? { serverId, machineId, accountId: binding.accountId } : null);
   const currentAccepted = accepted?.scopeKey === scopeKey ? accepted : null;
   const operationId = currentAccepted ? currentAccepted.operationId : retainedOperation?.snapshot.operationId ?? null;
   const operation = useActionOperation({

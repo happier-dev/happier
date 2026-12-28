@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import {
   ExternalActionRequestEnvelopeV1Schema,
@@ -26,6 +27,7 @@ import {
   clearPluginAccountAvailabilityProjection,
   replacePluginAccountAvailabilityProjection,
 } from '@/sync/domains/plugins/availability/projection';
+import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 // test-policy-boundary: Metro's lazy module loader is substituted; the actual Action executor stays real.
@@ -82,7 +84,7 @@ const SETUP_SOURCES = [
   },
 ] as const;
 
-it('sets a kind up through Machine Setup: Continue plans its prerequisite sources for review and Install applies them', async () => {
+it('reviews and installs a kind’s own prerequisites after an earlier Machine Setup', async () => {
   onTestFinished(installBundledPluginUiDeclarationsForTests([]));
   onTestFinished(clearPluginAccountAvailabilityProjection);
   const serverId = await harness.addHome({
@@ -121,6 +123,13 @@ it('sets a kind up through Machine Setup: Continue plans its prerequisite source
   await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
     { ...machine, metadata: { ...machine.metadata!, platform: 'linux' } },
   ]);
+  onTestFinished(() => actionOperationStore.reset());
+  actionOperationStore.mergeSnapshots({ serverId, snapshots: [{
+    version: 1, operationId: 'previous-setup', revision: 1,
+    actionId: 'machines.setup.apply', state: 'succeeded',
+    scope: { accountId: 'owner', machineId: controller.machineId },
+    title: 'Earlier Machine Setup', createdAt: 100, settledAt: 200, cancellation: 'unsupported',
+  }] });
   const descriptor = {
     id: 'engine',
     title: 'Engine',
@@ -172,6 +181,7 @@ it('sets a kind up through Machine Setup: Continue plans its prerequisite source
     execute: async () => list,
     failure: () => null,
   });
+  let installed = false;
   await answerExternalActionAccountForHome(harness, serverId, {
     ...controller,
     actionId: 'machines.provisioners.check',
@@ -181,6 +191,7 @@ it('sets a kind up through Machine Setup: Continue plans its prerequisite source
       ManagedMachineActionInputSchemasV1['machines.provisioners.check'].parse(
         input,
       );
+      if (installed) return { available: true, prerequisites: [] };
       // The native check names its prerequisite's installer and the Setup sources that install it.
       return {
         available: false,
@@ -209,10 +220,9 @@ it('sets a kind up through Machine Setup: Continue plans its prerequisite source
     requesterInvocation: 'optional',
     execute: async (input) => {
       applied.push(input);
-      return { ok: false, errorCode: 'unavailable', error: 'unavailable' };
+      return { operationId: 'kind-setup' };
     },
-    failure: (result) => (result && typeof result === 'object' && 'ok' in result && result.ok === false
-      ? (result as { ok: false; errorCode: string; error: string }) : null),
+    failure: () => null,
   });
   harness.answer(serverId, '/v1/actions/machines.setup.plan', {
     select: (body) => {
@@ -279,16 +289,31 @@ it('sets a kind up through Machine Setup: Continue plans its prerequisite source
       await footer.update(setChrome.mock.calls.at(-1)![0].footer);
       await waitForHomeGovernance(async () => {
         await footer.update(setChrome.mock.calls.at(-1)![0].footer);
-        expect(
-          footer.findByTestId('machine-isolation-add.install')?.props.disabled,
-        ).not.toBe(true);
+        const install = footer.findByTestId('machine-isolation-add.install');
+        expect(install).not.toBeNull();
+        expect(install?.props.disabled).not.toBe(true);
       });
       await footer.pressByTestIdAsync('machine-isolation-add.install');
-      await waitForHomeGovernance(() =>
-        expect(
-          applied.length,
-        ).toBeGreaterThan(0),
-      );
+      await waitForHomeGovernance(async () => {
+        await footer.update(setChrome.mock.calls.at(-1)![0].footer);
+        expect(footer.findByTestId('machine-isolation-add.close')).not.toBeNull();
+      });
+      expect(applied).toHaveLength(1);
+      expect(JSON.stringify(applied[0])).toContain('fixture.recipes');
+
+      installed = true;
+      await act(async () => {
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [{
+          version: 1, operationId: 'kind-setup', revision: 1,
+          actionId: 'machines.setup.apply', state: 'succeeded',
+          scope: { accountId: 'owner', machineId: controller.machineId },
+          title: 'Install the sandbox prerequisites', createdAt: 300, settledAt: 400, cancellation: 'unsupported',
+        }] });
+      });
+      await waitForHomeGovernance(async () => {
+        await footer.update(setChrome.mock.calls.at(-1)![0].footer);
+        expect(footer.findByTestId('machine-isolation-add.setup-action')).not.toBeNull();
+      });
     } finally {
       await footer.unmount();
     }
