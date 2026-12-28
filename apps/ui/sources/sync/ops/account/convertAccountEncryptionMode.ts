@@ -539,6 +539,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                             proofSuite: 'ml-dsa-65', credentialKind: 'account', purpose: operation.kind,
                             locator: recoveryLocator,
                             challenge, expectedAudience, expectedAccountId: accountId,
+                            acceptAlternateOrigin: true,
                             readReportedAddress: () => readReportedHomeAddress(homeRequest),
                             continuation: { operation, credentialKind: 'account' },
                         });

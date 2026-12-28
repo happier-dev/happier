@@ -27,6 +27,11 @@ import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authori
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import {
+    ACCOUNT_RECOVERY_ROTATION_PATH_V1,
+    AccountRecoveryRotationResponseV1Schema,
+} from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { formatRecoveryKey, parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { withPasswordRecoveryEnvelope } from '@/auth/password/recoverPasswordEnvelopeSecret';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
@@ -538,6 +543,86 @@ async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
         alert.mockRestore();
     }
 }
+
+const alternateHomeUrl = 'https://encryption-settings-alternate.test';
+
+it.each(['same Home', 'another Home'] as const)('handles a Recovery Key replacement challenge at another address from the %s', async issuer => {
+    await withCurrentAccount(async ({ scope, credentials, request }, recoveryBackup) => {
+        if (!recoveryBackup) throw new Error('Expected the signed-in Recovery Key');
+        database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: alternateHomeUrl });
+        try {
+            const operations: string[] = [];
+            const candidate = await prepareAccountRecoveryKeyRotation({
+                async request(path, init, options) {
+                    const response = await request(path, init, options);
+                    if (path !== ACCOUNT_RECOVERY_ROTATION_PATH_V1) return response;
+                    const { operation } = JSON.parse(String(init?.body)) as { operation: string };
+                    operations.push(operation);
+                    if (operation !== 'challenge' || !response.ok) return response;
+                    const issued = AccountRecoveryRotationResponseV1Schema.parse(await response.json());
+                    if (issued.status !== 'challenge') throw new Error('Expected a replacement challenge');
+                    expect(issued.challenge.audience).toEqual({ origin: alternateHomeUrl, serverIdentityId: homeId });
+                    const audience = issuer === 'same Home' ? issued.challenge.audience
+                        : { ...issued.challenge.audience, serverIdentityId: 'srv_other_encryption_home' };
+                    return Response.json({ ...issued, challenge: { ...issued.challenge, audience } });
+                },
+                accountId: scope.accountId, homeId, homeOrigin: homeUrl, currentBackup: recoveryBackup, password: null,
+            });
+            if (issuer === 'same Home') {
+                await expect(candidate.commit()).resolves.toBe(true);
+                expect(operations).toEqual(['read', 'challenge', 'commit']);
+                expect(await serverAuth.verifyToken(credentials.token)).toBeNull();
+            } else {
+                await expect(candidate.commit()).rejects.toMatchObject({ code: 'home-identity-mismatch' });
+                expect(operations).toEqual(['read', 'challenge']);
+                expect((await serverAuth.verifyToken(credentials.token))?.userId).toBe(scope.accountId);
+            }
+        } finally {
+            database.resetEnv();
+        }
+    }, 'rotated');
+});
+
+it.each(['same Home', 'another Home'] as const)('handles an encryption-on challenge at another address from the %s', async issuer => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(false);
+            expect(migrations).toEqual([200]);
+            database.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: alternateHomeUrl });
+            let challenges = 0;
+            setRuntimeFetch(async (input, init) => {
+                const response = await homeFetch(input, init);
+                const path = new URL(String(input)).pathname;
+                if (path !== '/v1/auth/challenge' || init?.method !== 'POST' || !response.ok) return response;
+                const issued = KeyChallengeV2IssueResponseSchema.parse(await response.json());
+                expect(issued.audience).toEqual({ origin: alternateHomeUrl, serverIdentityId: homeId });
+                challenges += 1;
+                const audience = issuer === 'same Home' ? issued.audience
+                    : { ...issued.audience, serverIdentityId: 'srv_other_encryption_home' };
+                return Response.json({ ...issued, audience });
+            });
+            try {
+                await toggle(true, { closeRecovery() {} });
+                expect(challenges).toBe(1);
+                const stored = await db.account.findUniqueOrThrow({
+                    where: { id: fixture.scope.accountId }, select: { encryptionMode: true },
+                });
+                if (issuer === 'same Home') {
+                    expect(migrations).toEqual([200, 200]);
+                    expect(stored.encryptionMode).toBe('e2ee');
+                    expect(alert).not.toHaveBeenCalled();
+                } else {
+                    expect(migrations).toEqual([200]);
+                    expect(stored.encryptionMode).toBe('plain');
+                    expect(alert).toHaveBeenCalledOnce();
+                }
+            } finally {
+                setRuntimeFetch(homeFetch);
+                database.resetEnv();
+            }
+        });
+    }, 'rotated');
+});
 
 it('turns encryption off from Settings for an enrolled Account with purposes', async () => {
     await withCurrentAccount(async fixture => {

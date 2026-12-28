@@ -142,6 +142,7 @@ export async function prepareAccountRecoveryKeyRotation(input: Readonly<{
                     proofSuite: 'ml-dsa-65', purpose: operation.kind, credentialKind: 'account', locator,
                     challenge: issued.challenge, expectedAccountId: scope.accountId,
                     expectedAudience: { origin: homeOrigin, serverIdentityId: homeId },
+                    acceptAlternateOrigin: true,
                     readReportedAddress: () => readReportedHomeAddress(request),
                     continuation: { operation, credentialKind: 'account' },
                 }).finally(() => signingBackup.bytes.fill(0));
