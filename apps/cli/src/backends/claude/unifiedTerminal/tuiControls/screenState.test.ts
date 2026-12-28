@@ -470,6 +470,32 @@ describe('parseClaudeScreenState — dialogs and editors', () => {
     expect(isClaudeScreenReadyForInput(open)).toBe(false);
   });
 
+  it.each([
+    ['switch model', 'Switch model?', ['Yes, switch', 'No, go back'], true],
+    ['a different', 'Use the experimental cache?', ['No, keep current behavior', 'Yes, enable it'], false],
+  ] as const)('reads %s dialog that opened below a quoted one', (_name, title, [first, second], isSwitchModel) => {
+    const rows = [
+      ...Array.from({ length: 30 }, () => 'earlier output'),
+      '● The dialog looks like this:',
+      '  Switch model?',
+      '  ❯ 1. Yes, switch',
+      '    2. No, go back',
+      '',
+      '────────────────────',
+      `  ${title}`,
+      `  ❯ 1. ${first}`,
+      `    2. ${second}`,
+    ];
+    const state = parseClaudeScreenState(rows.join('\n'), { cursor: { x: 2, y: rows.length - 2 } });
+    expect(state.switchModelDialogVisible).toBe(isSwitchModel);
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(!isSwitchModel);
+    expect(state.visibleNumberedDialog?.options.map((option) => option.label)).toEqual([first, second]);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+
+    const withoutCursor = parseClaudeScreenState(rows.join('\n'));
+    expect(withoutCursor.unrecognizedConfirmationDialogVisible).toBe(true);
+  });
+
   it('detects the native permission prompt', () => {
     const state = parseClaudeScreenState(CLAUDE_2_1_170.permissionPrompt);
     expect(state.permissionPromptVisible).toBe(true);

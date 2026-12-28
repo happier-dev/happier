@@ -684,8 +684,11 @@ function isClippedWorkspaceTrustSelection(text: string): boolean {
 
 function resolveGenericNumberedDialog(
   text: string,
-  minimumOptionCount = 2,
+  minimumOptionCount: number,
+  cursorLine: number | null,
 ): Readonly<{
+  /** Screen rows from the end of an earlier quoted menu, so its title is not taken for this one's. */
+  ownText: string;
   dialog: ClaudeUnifiedGenericNumberedDialog;
   presentation: ClaudeUnifiedDialogSelectionPresentation;
 }> | null {
@@ -708,11 +711,13 @@ function resolveGenericNumberedDialog(
     });
   }
   if (current.length > 0) blocks.push(current);
-  // Ignore ordinary transcript lists, while keeping competing focused menus ambiguous.
+  // Ignore ordinary transcript lists. Competing focused menus stay ambiguous unless the cursor is on one.
   // The selected block owns both the options and the cursor.
   const focusedBlocks = blocks.filter((candidate) => candidate.some((option) => option.focused));
-  if (focusedBlocks.length !== 1) return null;
-  const block = focusedBlocks[0];
+  const blockIndex = focusedBlocks.length === 1
+    ? 0
+    : focusedBlocks.findIndex((candidate) => candidate.some((option) => option.focused && option.index === cursorLine));
+  const block = focusedBlocks[blockIndex];
   if (!block || block.length < minimumOptionCount || block.length > 9) return null;
   if (block.filter((candidate) => candidate.focused).length !== 1) return null;
   if (block.some((candidate, index) => candidate.number !== index + 1)) return null;
@@ -732,6 +737,7 @@ function resolveGenericNumberedDialog(
   });
   if (signature.length > 1_024) return null;
   return {
+    ownText: lines.slice((focusedBlocks[blockIndex - 1]?.at(-1)?.index ?? -1) + 1).join('\n'),
     dialog: {
       context,
       options: block.map((candidate) => ({ choice: String(candidate.number), label: candidate.label })),
@@ -853,7 +859,9 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   // Keep earlier draft rows out of chooser parsing too, while preserving screen line positions.
   const selectionText = blankDraftRows(text, draftRanges);
   const selectionTail = selectionText === text ? visibleTail : tailLines(selectionText, 30);
-  const numberedDialogCandidate = resolveGenericNumberedDialog(selectionTail, 1);
+  const selectionTailStart = selectionText.split('\n').length - selectionTail.split('\n').length;
+  const cursorLine = context?.cursor ? context.cursor.y - selectionTailStart : null;
+  const numberedDialogCandidate = resolveGenericNumberedDialog(selectionTail, 1, cursorLine);
   const selectionCandidate = resolveDialogSelectionPresentation(selectionTail, numberedDialogCandidate);
   const usageLimitSemanticMatch = USAGE_LIMIT_DIALOG_HEADING.test(visibleTail)
     && selectionCandidate !== null
@@ -910,11 +918,12 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   // fail-closed handling when cursor ownership is unavailable or remains on a real chooser.
   const activeComposerOwnsInput = hasComposer && composerState.cursorRelation !== null;
   const titledDialogMayBeOpen = visibleDialogSelection !== null && !activeComposerOwnsInput;
-  const switchModelDialogVisible = titledDialogMayBeOpen && SWITCH_MODEL_DIALOG.test(selectionTail);
+  const titleText = numberedDialog?.ownText ?? selectionTail;
+  const switchModelDialogVisible = titledDialogMayBeOpen && SWITCH_MODEL_DIALOG.test(titleText);
   const effortChangeDialogVisible = titledDialogMayBeOpen
-    && (EFFORT_CHANGE_DIALOG.test(selectionTail) || EFFORT_DEFAULT_NUDGE_DIALOG.test(selectionTail));
+    && (EFFORT_CHANGE_DIALOG.test(titleText) || EFFORT_DEFAULT_NUDGE_DIALOG.test(titleText));
   const effortChangeDialogTarget = effortChangeDialogVisible
-    ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(selectionTail)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(selectionTail)?.[1])?.toLowerCase() ?? null)
+    ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(titleText)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(titleText)?.[1])?.toLowerCase() ?? null)
     : null;
   const composerHasSlash = hasComposer && composerContent.startsWith('/');
   const slashPickerOpen = composerHasSlash && SLASH_SUGGESTION_LINE.test(text);
