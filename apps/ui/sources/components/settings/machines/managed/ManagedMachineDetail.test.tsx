@@ -1475,17 +1475,20 @@ describe('managed Machine detail', () => {
     it.each(['owned', 'shared', 'moved', 'different-home', 'fin-read-failed', 'other-focused-home', 'other-focused-bound',
         'unloaded-keep', 'unloaded-stop', 'unloaded-delete', 'unloaded-archived', 'unloaded-other-home',
         'unloaded-task-keep', 'unloaded-task-unrelated', 'unloaded-task-matching', 'unloaded-no-birth-bound',
-        'unloaded-task-birth-retry', 'unloaded-task-birth-run', 'unloaded-task-birth-demanded'] as const)('shows the Home retention rule for its exact birth in the Account/Home (%s)', async ownership => {
+        'unloaded-task-birth-retry', 'unloaded-task-birth-run', 'unloaded-task-birth-demanded',
+        'unloaded-saved-rule-birth-fails'] as const)('shows the Home retention rule for its exact birth in the Account/Home (%s)', async ownership => {
         const unloaded = ownership.startsWith('unloaded-');
         const task = ownership.startsWith('unloaded-task-');
         const conflicting = ownership === 'unloaded-task-unrelated' || ownership === 'unloaded-task-matching';
         const matching = ownership === 'unloaded-task-matching';
         const recovery = ownership === 'unloaded-task-birth-retry' || ownership === 'unloaded-task-birth-run'
             || ownership === 'unloaded-task-birth-demanded';
-        let birthAvailable = !recovery;
+        const editSavedRule = ownership === 'unloaded-saved-rule-birth-fails';
+        let birthAvailable = !recovery && !editSavedRule;
+        const retentionWrites: unknown[] = [];
         let birthReads = 0;
         const bound = ownership === 'other-focused-bound' || ownership === 'unloaded-stop' || ownership === 'unloaded-delete'
-            || ownership === 'unloaded-no-birth-bound' || conflicting;
+            || ownership === 'unloaded-no-birth-bound' || conflicting || editSavedRule;
         const target = await upsertAndActivateServer({ serverUrl: `https://managed-birth-${ownership}.test`, scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, `srv_managed_birth_${ownership}`);
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
@@ -1496,6 +1499,12 @@ describe('managed Machine detail', () => {
             controller: { machineId: ownership === 'moved' ? 'new-controller' : 'controller', installationId: 'installation' }, allocation: 'bound', creationState: 'active',
             enrolledMachineId: 'guest', resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-id' } },
             desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            ...(editSavedRule ? { reviewedFacts: {
+                launch: { provider, schemaVersion: 1, name: 'Born for Session', choices: {} },
+                optionStatus: 'current' as const, billing: { location: 'cloud' as const, stoppedBilling: 'billed' as const },
+                prerequisites: [], retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] as const },
+                retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false,
+            } } : {}),
             ...(bound && (!conflicting || matching) ? { creationScopeRetention: {
                 effect: ownership === 'unloaded-delete' ? 'delete' as const : 'stop' as const,
                 source: task ? { kind: 'run' as const, source: { kind: 'workflow_run' as const, runId: '11111111-1111-4111-8111-111111111111' } }
@@ -1524,6 +1533,20 @@ describe('managed Machine detail', () => {
         const request: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']> = async (input, init) => {
             const url = new URL(String(input));
             finRequests.push(url.pathname);
+            if (editSavedRule) {
+                if (url.pathname === '/v1/machines') return Response.json([{ ...createPlainMachineRowFixture({
+                    id: machine.controller.machineId, accountId: 'owner' }), installationId: machine.controller.installationId }]);
+                if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
+                const qualification = staticRetentionQualification(machine, url, init);
+                if (qualification) return qualification;
+                if (url.pathname === '/v1/actions/machines.managed.retention.update') {
+                    const envelope = readNativeControllerRequest(init);
+                    retentionWrites.push(envelope.input);
+                    return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, requestId: envelope.requestId,
+                        actionId: 'machines.managed.retention.update', execution: { ok: true, result: { ...machine,
+                            intentRevision: 2, creationScopeRetention: { ...machine.creationScopeRetention, effect: 'delete' } } } }));
+                }
+            }
             if (url.pathname === '/v1/machines/managed/actions/list') return Response.json({ machines: [machine] });
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
@@ -1581,6 +1604,11 @@ describe('managed Machine detail', () => {
             storage.setState({ profileScope: { serverId: focused.id, accountId: 'ambient-owner' } });
         }
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        if (editSavedRule) {
+            await publishMachineInventoryForTest({ serverId: target.id, accountId: 'owner' }, [createMachineFixture({
+                id: machine.controller.machineId, installationId: machine.controller.installationId, updatedAt: Date.now(),
+            })]);
+        }
         const beforeSourceRead = finRequests.length;
         try {
             screen = await renderScreen(<InjectedAuthProvider credentials={{ token: createAccountTokenForTests('owner', { currentAccount: true }) }}>
@@ -1648,6 +1676,17 @@ describe('managed Machine detail', () => {
                 if (ownership !== 'shared') {
                     await act(async () => rows[0]!.props.rule.onOpen());
                     expect((await import('expo-router')).router.push).not.toHaveBeenCalled();
+                    if (editSavedRule) {
+                        expect(birthReads).toBe(1);
+                        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+                        const menu = screen.tree.findAllByType(DropdownMenu).find(node => node.props.selectedId === 'stop');
+                        expect(menu?.props.items).toContainEqual(expect.objectContaining({ id: 'delete' }));
+                        await act(async () => { menu!.props.onSelect?.('delete'); });
+                        await waitForHomeGovernance(() => expect(retentionWrites, JSON.stringify(finRequests)).toEqual([{
+                            homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: 1,
+                            creationScopeRetention: { effect: 'delete' },
+                        }]));
+                    }
                 }
             }
         } finally {

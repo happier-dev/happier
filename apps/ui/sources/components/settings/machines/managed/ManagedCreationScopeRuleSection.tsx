@@ -64,7 +64,7 @@ function ScopeRuleReader(
     <ScopeRuleSection
       rule={rule ?? undefined}
       source={source}
-      canEdit={props.accountId === props.machine.custodianAccountId && birthRead.status === 'ready'}
+      canEdit={props.accountId === props.machine.custodianAccountId && (rule !== null || birthRead.status === 'ready')}
       readStatus={birthRead.status === 'pending' ? 'loading' : birthRead.status}
       onChange={props.onChange}
       disabled={props.disabled}
