@@ -89,6 +89,9 @@ describe('buildHappierRuntimeWarnings', () => {
       ],
     };
 
+    expect(buildHappierRuntimeWarnings({ installations, services, cliToolName: 'halpha' })).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: 'ORPHAN_DAEMON_SERVICE', repairCommands: ['halpha service repair --yes', 'halpha service list --json'] }),
+    ]));
     const warnings = buildHappierRuntimeWarnings({ installations, services });
     expect(warnings).toEqual(expect.arrayContaining([
       expect.objectContaining({

@@ -15,6 +15,7 @@ import { readDaemonStatusSnapshot } from '@/daemon/statusSnapshot';
 import { resolveBackgroundServiceRepairPlanForCurrentRuntime } from '@/diagnostics/backgroundServiceRepair/resolveBackgroundServiceRepairPlanForCurrentRuntime';
 import type { DaemonServiceMode } from '@/daemon/service/plan';
 
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { buildServiceRepairReport } from './buildServiceRepairReport';
 import type {
   AuthProfileEntry,
@@ -285,6 +286,7 @@ export async function resolveServiceRepairReport(params: Readonly<{
           installations,
           services,
           ...(daemonStatus ? { daemonStatus } : {}),
+          cliToolName: readCliToolName(),
         })
       : [];
   const discoveredServices = services?.services ?? [];
