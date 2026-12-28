@@ -259,6 +259,10 @@ export function mapOpenCodeRuntimeEvent(
       },
     } : {}) };
   }
+  if (event.kind === 'runtime-ended') {
+    return { kind: 'runtime-ended', cause: 'processExited', retryable: true,
+      diagnostic: projectOpenCodeRuntimeIssueDiagnostic(event.issue) };
+  }
   if (event.kind === 'turn-failed') {
     return {
       kind: 'turn-failed',

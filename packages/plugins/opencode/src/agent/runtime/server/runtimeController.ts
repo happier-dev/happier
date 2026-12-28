@@ -1520,33 +1520,32 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     if (v2Compaction) cancel(v2Compaction.compactionId, v2Compaction.trigger);
   };
 
-  const failTurnForTerminalService: OpenCodeManagedServerTurnInterruptionDeps['failTurnForTerminalService'] = async (snapshot, source) => {
+  const failTurnForTerminalService: OpenCodeManagedServerTurnInterruptionDeps['failTurnForTerminalService'] = async (snapshot, source, occurrenceEnded) => {
     cancelOpenProviderCompactions();
     const acceptance = pendingPromptAcceptance;
-    if (acceptance?.kind === 'resolving_identity' && ownsActiveHostTurn(acceptance.turnId)
-      && acceptance.acceptCompletedReply()) return;
-    const turnId = claimOpenCodeActiveTurnForTerminalEvent(state);
-    if (!turnId) return;
+    const acceptedCompletedReply = acceptance?.kind === 'resolving_identity' && ownsActiveHostTurn(acceptance.turnId)
+      && acceptance.acceptCompletedReply();
+    const turnId = acceptedCompletedReply ? null : claimOpenCodeActiveTurnForTerminalEvent(state);
+    if (!turnId && !occurrenceEnded) return;
     const emittedAtMs = Date.now();
     const details = snapshot.diagnostics.map(({ code, message }) => message || code);
-    const unresolvedInputIds = pendingPromptAcceptance?.turnId === turnId ? pendingPromptAcceptance.inputIds : undefined;
-    foregroundToolTracker.reset();
-    resetCurrentTurnObservations();
-    await publishOpenCodeTurnFailed({
-      publishRuntimeEvent,
-      scope: params.scope,
-      turnId,
-      emittedAtMs,
-      unresolvedInputIds,
-      issue: buildOpenCodeRuntimeIssue({
-        code: 'opencode_managed_server_unhealthy',
-        source,
-        message: formatOpenCodeServerPromptErrorMessage(
-          details.length > 0 ? details.join('\n') : `OpenCode managed server became ${snapshot.state}`,
-        ),
-        occurredAt: emittedAtMs,
-      }),
+    const issue = buildOpenCodeRuntimeIssue({
+      code: 'opencode_managed_server_unhealthy',
+      source,
+      message: formatOpenCodeServerPromptErrorMessage(
+        details.length > 0 ? details.join('\n') : `OpenCode managed server became ${snapshot.state}`,
+      ),
+      occurredAt: emittedAtMs,
     });
+    if (turnId) {
+      const unresolvedInputIds = pendingPromptAcceptance?.turnId === turnId ? pendingPromptAcceptance.inputIds : undefined;
+      foregroundToolTracker.reset();
+      resetCurrentTurnObservations();
+      await publishOpenCodeTurnFailed({ publishRuntimeEvent, scope: params.scope, turnId, emittedAtMs, unresolvedInputIds, issue });
+    }
+    if (occurrenceEnded) {
+      publishRuntimeEvent({ kind: 'runtime-ended', ...projectOpenCodeRuntimeScope(params.scope), emittedAtMs, issue });
+    }
   };
 
   // If the exact managed-service handle is lost mid-turn, reconcile once and fail unresolved work

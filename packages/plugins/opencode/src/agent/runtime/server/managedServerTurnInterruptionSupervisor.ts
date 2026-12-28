@@ -20,7 +20,7 @@ export type OpenCodeManagedServerTurnInterruptionDeps = Readonly<{
   logger: OpenCodeRuntimeContext['logger'];
   readActiveTurnSignal: () => AbortSignal | null;
   readManagedServiceSnapshot: () => ManagedServiceSnapshot | null;
-  failTurnForTerminalService: (snapshot: ManagedServiceSnapshot, source: ManagedServiceTerminalSource) => Promise<void>;
+  failTurnForTerminalService: (snapshot: ManagedServiceSnapshot, source: ManagedServiceTerminalSource, occurrenceEnded: boolean) => Promise<void>;
   reconcileLiveKnownToolStateFromHistory: (signal: AbortSignal) => Promise<void>;
   hasUnreconciledActiveLiveKnownToolWork: () => boolean;
   failActiveTurnDueToManagedServiceLoss: (input: Readonly<{ sanitizedPreview: string }>) => Promise<void>;
@@ -113,7 +113,10 @@ export function createOpenCodeManagedServerTurnInterruptionSupervisor(
       const terminal = current.state === 'failed' || current.state === 'stopped';
       const processExited = hasOpenCodeManagedProcessExited(current);
       if (processExited || (terminal && input?.statusRequestFailed)) {
-        return deps.failTurnForTerminalService(current, processExited ? 'agent_process_exit' : 'agent_session_error')
+        // Readbacks can settle the turn. Cleanup snapshots retain the exit diagnostic.
+        // The process owner's unhealthy push ends the occurrence.
+        return deps.failTurnForTerminalService(current, processExited ? 'agent_process_exit' : 'agent_session_error',
+          processExited && input?.snapshot?.state === 'unhealthy')
           .catch(error => {
             deps.logger.debug('[OpenCodeServer] managed-service terminal publication failed', { error });
           });

@@ -1603,7 +1603,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             && !recovery && !refusedTurn) {
             const attempt = new NativeRuntimeRecoveryAttempt();
             recovery = attempt;
-            recoverySettled = recoverNativeFailure(normalizedEvent, checkpointId, attempt, failedTurn);
+            const recoveryCheckpointId = checkpointId;
+            recoverySettled = attempt.start(() => recoverNativeFailure(normalizedEvent, recoveryCheckpointId, attempt, failedTurn));
             return;
         }
         settleEvent(normalizedEvent, refusedTurn, failedTurn);
@@ -1659,9 +1660,6 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             return;
         }
         if (event.kind === 'runtime-ended') {
-            // A correlated turn failure already owns recovery; native process
-            // exit can repeat that failure while the old runtime is retiring.
-            if (recovery) return;
             emitRunEvent({ kind: 'run-failed',
                 diagnostic: event.diagnostic ?? { code: 'agent_execution_run_ended', severity: 'error' } }, runtimeEndedDuringTurn);
             if (terminal) for (const listener of runtimeEventListeners) listener({
@@ -2007,11 +2005,18 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         ...(request.kind === 'resume' ? { providerConversationId: request.checkpointId } : {}),
                         publish: function publish(event, runtimeEndedDuringTurn = false) {
                             if (nativeRuntime !== opened) return;
-                            // Process exit follows the turn result and any recovery it already owns.
-                            if (event.kind === 'runtime-ended' && conversationTurnSettlement) {
+                            if (event.kind === 'runtime-ended') {
+                                // Let the turn and its recovery settle. A replacement occurrence
+                                // invalidates this exit; a declined recovery still needs it.
                                 const publishExit = () => publish(event, runtimeEndedDuringTurn);
-                                void conversationTurnSettlement.then(publishExit, publishExit);
-                                return;
+                                if (conversationTurnSettlement) {
+                                    void conversationTurnSettlement.then(publishExit, publishExit);
+                                    return;
+                                }
+                                if (recovery) {
+                                    recovery.afterSettled(publishExit);
+                                    return;
+                                }
                             }
                             if (event.kind === 'provider-session-id') observeVendorSessionId(request, event.providerSessionId);
                             if (event.kind === 'skill-usage' && opened.runtime.skillsDelivered !== false) {

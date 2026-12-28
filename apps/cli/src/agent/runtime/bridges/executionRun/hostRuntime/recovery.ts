@@ -21,6 +21,16 @@ type RecoveryProgress = RecoveryWaiting | Extract<ExecutionRunHostRuntimeEvent, 
 
 export class NativeRuntimeRecoveryAttempt extends AbortController {
     private waiting: RecoveryWaiting | null = null;
+    private settled: Promise<void> = Promise.resolve();
+
+    start(effect: () => Promise<void>): Promise<void> {
+        this.settled = Promise.resolve().then(effect);
+        return this.settled;
+    }
+
+    afterSettled(effect: () => void): void {
+        void this.settled.then(effect, effect);
+    }
 
     readWaiting(): RecoveryWaiting | null {
         return this.signal.aborted ? null : this.waiting;
@@ -253,7 +263,12 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                 }
                 observedProviderSessionId = providerSessionId = event.providerSessionId;
             }
-            if (recovery && event.kind === 'runtime-ended') return;
+            if (recovery && event.kind === 'runtime-ended') {
+                recovery.afterSettled(() => {
+                    if (admittedSource === source) publish(event);
+                });
+                return;
+            }
             const correlatedInput = 'inputIds' in event && event.inputIds.length === nativeInputIds.length
                 && event.inputIds.every(id => nativeInputIds.includes(id));
             if (correlatedInput && (event.kind === 'input-rejected' || event.kind === 'input-custody-unknown' || event.kind === 'input-delivery-failed')) {
@@ -278,7 +293,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
             if (event.kind === 'turn-failed' && event.turnId === nativeTurnId && activeInput && providerSessionId && !recovery) {
                 const attempt = new NativeRuntimeRecoveryAttempt();
                 recovery = attempt;
-                void recover(event, attempt);
+                void attempt.start(() => recover(event, attempt));
                 return;
             }
             if ((event.kind === 'turn-complete' || event.kind === 'turn-cancelled') && event.turnId === nativeTurnId) {
