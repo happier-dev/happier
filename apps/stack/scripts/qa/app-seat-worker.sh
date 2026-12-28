@@ -555,7 +555,6 @@ reload_seat() {
 
 restart_seat() {
   local checkout_guard
-  require_unused_seat_resources "$seat" "$label" || exit "$?"
   if systemctl --user is-active --quiet "$unit"; then
     systemctl --user stop "$unit" || fail "Could not stop $unit"
   fi

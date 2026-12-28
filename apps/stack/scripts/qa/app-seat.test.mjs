@@ -867,6 +867,13 @@ test('a refresh moves the running seat in place; a seat that is down starts agai
   writeFileSync(fixture.env.TEST_FAILED, '');
   writeFileSync(fixture.env.TEST_SERVICE_ARGS, '');
   writeFileSync(join(stackDir, 'env'), 'HAPPIER_PUBLIC_SERVER_URL=https://public.test:10000\n');
+  // A computer kept beside the seat still runs from its checkout, as it may while the seat is up.
+  const proc = join(fixture.root, 'proc');
+  mkdirSync(join(proc, '12345', 'fd'), { recursive: true });
+  for (const [file, text] of [['status', 'State:\tS\n'], ['cgroup', '0::/user.slice/kept-computer.service\n'],
+    ['cmdline', `node\0${join(seat, 'checkout', 'apps/cli/src/index.js')}\0`], ['maps', '']]) writeFileSync(join(proc, '12345', file), text);
+  symlinkSync(fixture.root, join(proc, '12345', 'cwd'));
+  fixture.env.HAPPIER_QA_SEAT_PROC_ROOT = proc;
   const revived = refresh('lane-a');
   assert.equal(revived.status, 0, revived.stderr);
   assert.equal(readFileSync(fixture.env.TEST_SERVICE_ARGS, 'utf8'), startedService, 'the service starts again with its flags');
