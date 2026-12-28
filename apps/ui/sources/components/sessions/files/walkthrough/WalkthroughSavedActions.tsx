@@ -91,7 +91,7 @@ export function useWalkthroughSavedActions(input: WalkthroughSavedActionsProps |
     const canGenerate = Boolean(input?.result.generator) && input?.canGenerate !== false;
     const revisionInput = (expectedRevision = props.result.revision) => ({ cwd: props.cwd, resultId: props.result.resultId, expectedRevision });
 
-    async function invoke(operation: () => Promise<ScmCommitPlanOperationResult>, options?: Readonly<{ rebaseDraft?: boolean }>) {
+    async function invoke(operation: () => Promise<ScmCommitPlanOperationResult>, options?: Readonly<{ rebaseDraft?: boolean; mergedStopId?: string }>) {
         if (pending.current || disabledReason) return;
         pending.current = true;
         setBusy(true);
@@ -108,10 +108,17 @@ export function useWalkthroughSavedActions(input: WalkthroughSavedActionsProps |
             // The transport validates the response. A later observation must not be replaced by an older response.
             if (response.result.revision < latest.current.result.revision) return;
             setFailure(null);
-            setDraft((current) => current ? {
-                ...current, expectedRevision: response.result.revision,
-                base: response.result.output.outputs?.walkthrough?.value ?? current.base,
-            } : null);
+            setDraft((current) => {
+                if (!current) return null;
+                const updated = response.result.output.outputs?.walkthrough?.value;
+                const mergedStop = options?.mergedStopId && current.stopId === options.mergedStopId
+                    ? updated?.stops.find((stop) => stop.id === options.mergedStopId)
+                    : undefined;
+                return {
+                    ...current, expectedRevision: response.result.revision, base: updated ?? current.base,
+                    ...(mergedStop ? { stopTitle: mergedStop.title, prose: mergedStop.explanationMarkdown } : {}),
+                };
+            });
             if (!options?.rebaseDraft) { setRefining(false); setDiscussing(false); setMessage(''); }
             latest.current.onResult(response.result);
         } finally {
@@ -124,7 +131,8 @@ export function useWalkthroughSavedActions(input: WalkthroughSavedActionsProps |
 
     function edit(command: ScmDiffSummaryResultEdit) {
         const input = revisionInput(draft?.expectedRevision);
-        return invoke(() => props.operations.edit({ ...input, edit: command }));
+        return invoke(() => props.operations.edit({ ...input, edit: command }),
+            command.kind === 'mergeStops' ? { mergedStopId: command.targetStopId } : undefined);
     }
 
     function openEdit() {
