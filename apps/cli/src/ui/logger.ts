@@ -242,14 +242,21 @@ async function pruneCurrentProcessLogsBestEffort(currentLogPath: string): Promis
     const keepCount = resolveDaemonLogKeepCount()
     if (keepCount === undefined) return
     const stderrLogPath = process.env[DAEMON_STDERR_LOG_PATH_ENV]
-    await pruneLogs({ dir: logsDir, suffix: DAEMON_LOG_SUFFIX, keepCount, keepPath: currentLogPath, keepPaths: stderrLogPath ? [stderrLogPath] : [] })
+    await pruneLogs({
+      dir: logsDir, suffix: DAEMON_LOG_SUFFIX, keepCount, keepPath: currentLogPath,
+      keepPaths: stderrLogPath ? [stderrLogPath] : [],
+      resolveKeepPaths: names => resolveLiveProcessLogKeepPaths(logsDir, names),
+    })
     return
   }
   const keepCount = resolveSessionLogKeepCount()
   if (keepCount === undefined) return
   await pruneLogs({
     dir: logsDir, suffix: LOG_FILE_SUFFIX, excludeSuffix: DAEMON_LOG_SUFFIX, keepCount, keepPath: currentLogPath,
-    keepPaths: [...resolveCrashedSessionLogKeepPaths(logsDir), ...resolveLiveProcessLogKeepPaths(logsDir)],
+    resolveKeepPaths: names => [
+      ...resolveCrashedSessionLogKeepPaths(logsDir, process.env, names),
+      ...resolveLiveProcessLogKeepPaths(logsDir, names),
+    ],
   })
 }
 

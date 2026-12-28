@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 
+import { spawnInlineNodeTestProcess } from '@/testkit/process/spawn';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 
@@ -741,7 +742,7 @@ describe('logger.debugLargeJson', () => {
         mkdirSync(logsDir, { recursive: true });
         for (let index = 0; index < 6; index += 1) {
             writeFileSync(
-                join(logsDir, `2026-06-30-10-${String(index).padStart(2, '0')}-00-pid-${index}-daemon.log`),
+                join(logsDir, `2026-06-30-10-${String(index).padStart(2, '0')}-00-pid-${2_147_483_647 - index}-daemon.log`),
                 `old ${index}\n`,
                 'utf8',
             );
@@ -759,6 +760,35 @@ describe('logger.debugLargeJson', () => {
             });
         } finally {
             process.argv = previousArgv;
+        }
+    });
+
+    it('keeps an idle sibling daemon log when pruning inactive daemon logs', async () => {
+        const previousArgv = process.argv;
+        const sibling = spawnInlineNodeTestProcess('setInterval(() => {}, 60_000)');
+        try {
+            process.argv = ['node', 'happier', 'daemon', 'start'];
+            process.env.HAPPIER_DAEMON_LOG_KEEP_COUNT = '0';
+            const logsDir = join(tempDir, 'logs');
+            mkdirSync(logsDir, { recursive: true });
+            const live = join(logsDir, `2026-06-30-10-00-00-pid-${sibling.pid}-daemon.log`);
+            const old = join(logsDir, '2026-06-30-09-00-00-pid-2147483647-daemon.log');
+            const stderr = join(logsDir, 'current-stderr-daemon.log');
+            vi.stubEnv('HAPPIER_DAEMON_STDERR_LOG_PATH', stderr);
+            for (const path of [live, old, stderr]) writeFileSync(path, 'diagnostic');
+            const { logger } = await import('@/ui/logger');
+            logger.warn('[TEST] current daemon log');
+            logger.flushSync();
+            await vi.waitFor(() => expect(existsSync(old)).toBe(false));
+            expect(existsSync(live)).toBe(true);
+            expect(existsSync(stderr)).toBe(true);
+            expect(existsSync(logger.getLogPath())).toBe(true);
+        } finally {
+            vi.unstubAllEnvs();
+            process.argv = previousArgv;
+            const exited = once(sibling, 'exit');
+            sibling.kill();
+            await exited;
         }
     });
 
