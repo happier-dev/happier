@@ -12,6 +12,8 @@ export type RoleRailItem = Readonly<{
     origin?: string;
     /** The first line of the role's instructions: what it is for. */
     purpose: string;
+    /** Everything the agent is told, as written; absent while the role cannot be resolved. */
+    instructions?: string;
     /** "Opus 5.5 · High"; absent when the role follows the default agent. */
     engineLabel?: string;
     engineIcon?: React.ReactNode;

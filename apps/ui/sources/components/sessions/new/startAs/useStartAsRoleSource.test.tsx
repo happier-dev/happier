@@ -7,14 +7,18 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
+import { readRoleInlineInstructionsV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
+import { t } from '@/text';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { useRoleCatalogEntryValue, useRoleDisplayName } from '@/components/roles/catalog/useRoleCatalog';
 import { NewSessionStartAsContent } from './NewSessionStartAsContent';
+import { StartAsDetailsBody } from './StartAsDetails';
 import { StartAsPicker } from './StartAsPicker';
-import type { StartAsSection } from './startAsPickerTypes';
+import type { StartAsRow, StartAsSection } from './startAsPickerTypes';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -139,6 +143,21 @@ describe('useStartAsRoleSource', () => {
       expect.objectContaining({ id: 'reviewer' }),
       expect.objectContaining({ id: backgroundRole }),
     ]) });
+    // A Role's details say what it is told, and that it only reads, instead of the composer's permission.
+    const readDetails = async (row: StartAsRow | undefined) => {
+      const details = await renderScreen(<StartAsDetailsBody row={row!}
+        composerFacts={[{ id: 'permission', label: t('newSession.startAs.permission'), value: 'Composer permission' }]} />);
+      const text = details.getTextContent();
+      await details.unmount();
+      return text;
+    };
+    const readsOnly = await readDetails(background.getCurrent().rows?.find(row => row.id === 'reviewer'));
+    expect(readsOnly).toContain(getPermissionModeLabel('read-only'));
+    expect(readsOnly).not.toContain('Composer permission');
+    expect(readsOnly).toContain(readRoleInlineInstructionsV1(BUILT_IN_ROLES_V1.reviewer.instructions).trim());
+    const writes = await readDetails(roleSource()?.rows?.find(row => row.id === roleB));
+    expect(writes).toContain('Composer permission');
+    expect(writes).toContain(t('roles.settings.instructionsTitle'));
     const selection = await renderHook(() => ({
       label: useRoleDisplayName(roleB, undefined, homeB, accountLifetime),
       launchRole: useRoleCatalogEntryValue(roleB, homeB, true, accountLifetime)?.role,
