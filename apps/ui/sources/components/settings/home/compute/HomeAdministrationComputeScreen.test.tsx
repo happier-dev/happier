@@ -375,29 +375,37 @@ describe('Cloud computers', () => {
         expect(sent('machines/stop')).toEqual([]);
     });
 
-    it.each(['settlement', 'return', 'in-flight More'] as const)('keeps the requested Running pages on %s', async (scenario) => {
+    it.each([
+        ['settlement', 2], ['return', 2], ['return', 20], ['in-flight More', 2],
+    ] as const)('keeps the requested Running pages on %s with %i pages', async (scenario, pageCount) => {
         const first: HomeComputeMachineV1 = { managedId: 'first', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
             providerId: 'first', size: 'small', status: 'starting', canStop: false, since: Date.now() };
-        const second = { ...first, managedId: 'second', status: 'running' as const, canStop: true };
+        const moreRows = Array.from({ length: pageCount - 1 }, (_, index) => ({
+            ...first, managedId: `machine-${index + 2}`, status: 'running' as const, canStop: true,
+        }));
+        const cursors = [null, ...moreRows.map((row) => row.managedId)];
+        const freshCursors = [null, ...moreRows.map((row) => `fresh-${row.managedId}`)];
         const home = await openHome({ read: { providers: twoProviders() } });
         const oldMore = createDeferred<void>();
         const refreshedMore = createDeferred<void>();
+        const hiddenAnswer = createDeferred<void>();
         let settled = false;
         harness.answer(home.serverId, `${PATH}/machines/list`, { select: async input => {
-            const { cursor } = input as { cursor: string | null };
-            if (!cursor) {
+            const { cursor = null } = input as { cursor?: string | null };
+            const pageIndex = (settled ? freshCursors : cursors).indexOf(cursor);
+            if (pageIndex === 0) {
+                if (settled && scenario === 'return') await hiddenAnswer.promise;
                 const current = settled ? { ...first, status: 'running', canStop: true } : first;
-                return { body: { items: [current], nextCursor: settled ? 'after-first-fresh' : 'after-first' } };
+                return { body: { items: [current], nextCursor: (settled ? freshCursors : cursors)[1] } };
             }
-            if (cursor === 'after-first-fresh') {
-                await refreshedMore.promise;
-                return { body: { items: [second], nextCursor: null } };
-            }
-            if (scenario === 'in-flight More') {
+            const row = moreRows[pageIndex - 1];
+            if (settled && scenario !== 'return') await refreshedMore.promise;
+            if (!settled && scenario === 'in-flight More') {
                 await oldMore.promise;
-                return { body: { items: [{ ...second, managedId: 'stale' }], nextCursor: null } };
+                return { body: { items: [{ ...row, managedId: 'stale' }], nextCursor: null } };
             }
-            return { body: { items: [second], nextCursor: null } };
+            const nextCursor = (settled ? freshCursors : cursors)[pageIndex + 1] ?? (scenario === 'return' ? 'last-page' : null);
+            return { body: { items: [row], nextCursor } };
         } });
         const tree = (visible: boolean) => <DestinationInstanceContext.Provider value={{
             tabId: 'compute', ref: { kind: 'settings', params: {} }, pathname: '/settings/home/compute',
@@ -407,12 +415,15 @@ describe('Cloud computers', () => {
         try {
             await appears(page, 'home-compute-tab:running');
             await page.pressByTestIdAsync('home-compute-tab:running');
-            await appears(page, 'home-compute-running-more');
-            await page.pressByTestIdAsync('home-compute-running-more');
-            if (scenario !== 'in-flight More') await appears(page, 'home-compute-machine:second');
-            expect(sent('machines/list').map(input => input.cursor ?? null)).toEqual([null, 'after-first']);
+            const more = 'home-compute-running-more';
+            for (const row of moreRows) {
+                await appears(page, more);
+                await page.pressByTestIdAsync(more);
+                if (scenario !== 'in-flight More') await appears(page, `home-compute-machine:${row.managedId}`);
+            }
+            const requestedCursors = () => sent('machines/list').map(input => input.cursor ?? null);
+            expect(requestedCursors()).toEqual(cursors);
 
-            if (scenario === 'return') await page.update(tree(false));
             settled = true;
             await act(async () => {
                 publishHomeAccountChangeWake(home.serverId, {
@@ -420,21 +431,34 @@ describe('Cloud computers', () => {
                 }, 'socket');
             });
             if (scenario === 'return') {
-                expect(sent('machines/list')).toHaveLength(2);
+                await waitForHomeGovernance(() => expect(requestedCursors()).toEqual([...cursors, null]));
+                await page.update(tree(false));
+                await act(async () => { hiddenAnswer.resolve(); });
+                expect(requestedCursors()).toEqual([...cursors, null]);
+                expect(ids(page)).not.toContain('home-compute-stop:first');
+                for (const row of moreRows) expect(ids(page)).toContain(`home-compute-machine:${row.managedId}`);
+                expect(page.findByTestId(more)?.props.disabled).toBe(true);
                 await page.update(tree(true));
+                await waitForHomeGovernance(() => expect(requestedCursors()).toEqual([...cursors, null, ...freshCursors]));
+            } else {
+                await waitForHomeGovernance(() => expect(requestedCursors()).toEqual([...cursors, ...freshCursors]));
+                if (scenario === 'settlement') expect(ids(page)).toContain('home-compute-machine:machine-2');
+                await act(async () => { refreshedMore.resolve(); });
             }
-            await waitForHomeGovernance(() => expect(sent('machines/list').map(input => input.cursor ?? null))
-                .toEqual([null, 'after-first', null, 'after-first-fresh']));
-            if (scenario !== 'in-flight More') expect(ids(page)).toContain('home-compute-machine:second');
-            await act(async () => { refreshedMore.resolve(); });
             await appears(page, 'home-compute-stop:first');
             if (scenario === 'in-flight More') await act(async () => { oldMore.resolve(); });
-            expect(ids(page)).toContain('home-compute-machine:second');
+            for (const row of moreRows) expect(ids(page)).toContain(`home-compute-machine:${row.managedId}`);
             expect(ids(page)).not.toContain('home-compute-machine:stale');
-            expect(ids(page)).not.toContain('home-compute-running-more');
+            if (scenario === 'return') {
+                expect(page.findByTestId(more)?.props.disabled).toBe(false);
+                expect(requestedCursors()).toEqual([...cursors, null, ...freshCursors]);
+            } else {
+                expect(ids(page)).not.toContain(more);
+            }
         } finally {
             oldMore.resolve();
             refreshedMore.resolve();
+            hiddenAnswer.resolve();
             await page.unmount();
         }
     });

@@ -3,8 +3,10 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TeamComputeMachinesListResultV1, TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
 
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { accountDisplayProfileFixture, collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
@@ -46,7 +48,7 @@ const machine = (managedId: string, name: string, more: Partial<Machine>): Machi
 } as Machine);
 
 /** A Team that keeps what is written to it, and refuses a change made against an older state. */
-async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<TeamComputeReadV1>; machines?: readonly Machine[] }> = {}) {
+async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<TeamComputeReadV1>; machines?: readonly Machine[]; beforeMachineChange?: () => Promise<void> }> = {}) {
   const serverId = await harness.addHome({ name: 'Acme', serverUrl: 'https://acme.example', accountId: 'account-nora', teamsEnabled: true });
   await harness.selectHomes([serverId]);
   harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({
@@ -73,11 +75,13 @@ async function openTeam(options: Readonly<{ manages?: boolean; read?: Partial<Te
     invalidProviders: read.invalidProviders?.filter(({ id }) => id !== providerId) }));
   let machines = [...options.machines ?? []];
   harness.answer(serverId, `${PATH}/machines/list`, { select: () => ({ body: { items: machines, nextCursor: null } }) });
-  harness.answer(serverId, `${PATH}/machines/stop`, { select: (input) => {
+  harness.answer(serverId, `${PATH}/machines/stop`, { select: async (input) => {
+    await options.beforeMachineChange?.();
     machines = machines.map((row) => row.managedId === (input as { managedId: string }).managedId ? { ...row, status: 'stopped', canStop: false } as Machine : row);
     return { body: { ok: true } };
   } });
-  harness.answer(serverId, `${PATH}/machines/delete`, { select: (input) => {
+  harness.answer(serverId, `${PATH}/machines/delete`, { select: async (input) => {
+    await options.beforeMachineChange?.();
     if (refusals.has('machines/delete')) return { status: 409, body: { error: refusals.get('machines/delete') } };
     machines = machines.filter((row) => row.managedId !== (input as { managedId: string }).managedId);
     return { body: { ok: true } };
@@ -190,20 +194,47 @@ describe('Team › Cloud computers', () => {
     expect(sent('providers/remove')).toEqual([{ teamId: 'team-1', expectedRevision: 3, providerId: 'broken' }]);
   });
 
-  it('stops one member’s computer and deletes another’s stopped one, each after one question', async () => {
+  it('settles Stop and Delete when the page hides and shows the results on return', async () => {
+    let answer = createDeferred<void>();
     const team = await openTeam({ read: { providers: [provider('first', boat)] },
-      machines: [machine('a', 'Ana', { estimatedCostUsd: 1.5 }), machine('b', 'Ben', { status: 'stopped', canStop: false } as Partial<Machine>)] });
-    const page = await team.open();
-    await appears(page, 'team-compute-machine:a');
-    expect(page.getTextContent()).toContain('$1.50');
-    await choose(page, 'a', 'stop');
-    await waitForHomeGovernance(() => expect(sent('machines/stop')).toEqual([{ teamId: 'team-1', managedId: 'a' }]));
-    expect(modal.spies.confirm.mock.calls.at(-1)!.slice(0, 2)).toEqual(['homeGovernance.compute.stopTitle(name=Ana)', 'homeGovernance.compute.stopBody']);
-    await choose(page, 'b', 'delete');
-    await waitForHomeGovernance(() => expect(ids(page)).not.toContain('team-compute-machine:b'));
-    expect(modal.spies.confirm.mock.calls.at(-1)!.slice(0, 2)).toEqual(['homeGovernance.compute.deleteTitle(name=Ben)', 'homeGovernance.compute.deleteBody']);
-    expect(sent('machines/delete')).toEqual([{ teamId: 'team-1', managedId: 'b', reviewedDependencies: true }]);
-    expect(modal.spies.confirm).toHaveBeenCalledTimes(2);
+      machines: [machine('a', 'Ana', { estimatedCostUsd: 1.5 }), machine('b', 'Ben', { status: 'stopped', canStop: false })],
+      beforeMachineChange: () => answer.promise });
+    const tree = (visible: boolean) => <DestinationInstanceContext.Provider value={{
+      tabId: 'team-compute', ref: { kind: 'settings', params: {} }, pathname: '/settings/teams/team-1/compute',
+      focused: visible, visible, isFocused: () => visible, stackOwned: true,
+    }}><TeamComputeScreen serverId={team.serverId} teamId="team-1" /></DestinationInstanceContext.Provider>;
+    const page = await renderScreen(tree(true));
+    try {
+      await appears(page, 'team-compute-machine:a');
+      expect(page.getTextContent()).toContain('$1.50');
+      await choose(page, 'a', 'stop');
+      await waitForHomeGovernance(() => expect(sent('machines/stop')).toEqual([{ teamId: 'team-1', managedId: 'a' }]));
+      expect(modal.spies.confirm.mock.calls.at(-1)!.slice(0, 2)).toEqual(['homeGovernance.compute.stopTitle(name=Ana)', 'homeGovernance.compute.stopBody']);
+      const beforeStop = sent('machines/list').length;
+      await page.update(tree(false));
+      await act(async () => { answer.resolve(); });
+      expect(sent('machines/list')).toHaveLength(beforeStop);
+      await page.update(tree(true));
+      await waitForHomeGovernance(() => expect(page.getTextContent(page.findByTestId('team-compute-machine:a')!))
+        .toContain(t('homeGovernance.compute.stopped')));
+      expect(sent('machines/list')).toHaveLength(beforeStop + 1);
+
+      answer = createDeferred<void>();
+      await choose(page, 'b', 'delete');
+      await waitForHomeGovernance(() => expect(sent('machines/delete')).toEqual([{ teamId: 'team-1', managedId: 'b', reviewedDependencies: true }]));
+      expect(modal.spies.confirm.mock.calls.at(-1)!.slice(0, 2)).toEqual(['homeGovernance.compute.deleteTitle(name=Ben)', 'homeGovernance.compute.deleteBody']);
+      const beforeDelete = sent('machines/list').length;
+      await page.update(tree(false));
+      await act(async () => { answer.resolve(); });
+      expect(sent('machines/list')).toHaveLength(beforeDelete);
+      await page.update(tree(true));
+      await waitForHomeGovernance(() => expect(ids(page)).not.toContain('team-compute-machine:b'));
+      expect(sent('machines/list')).toHaveLength(beforeDelete + 1);
+      expect(modal.spies.confirm).toHaveBeenCalledTimes(2);
+    } finally {
+      answer.resolve();
+      await page.unmount();
+    }
   });
 
   it('reads the list again when a computer changed before it could be deleted', async () => {

@@ -39,14 +39,15 @@ export function ComputeMachines(props: Readonly<{
   const { owner, read, title } = props;
   const { testID, subscribeMachineChanges } = owner;
   const phone = useDeviceType() === 'phone';
+  const visibility = useDestinationVisibilitySignal();
   const list = useHomePagedList<ComputeMachine>({
     key: owner.listKey,
     ...(owner.lifetime === undefined ? {} : { lifetime: owner.lifetime }),
     read: owner.listMachines,
+    canRefresh: visibility.get,
   });
   const { refresh } = list;
   const focus = useDestinationFocusSignal();
-  const visibility = useDestinationVisibilitySignal();
   React.useEffect(() => {
     let focused = focus.get();
     let visible = visibility.get();
@@ -63,11 +64,8 @@ export function ComputeMachines(props: Readonly<{
     return () => { stopFocus(); stopVisibility(); };
   }, [focus, refresh, visibility]);
   React.useEffect(() => {
-    if (!subscribeMachineChanges) return;
-    return subscribeMachineChanges(() => {
-      if (visibility.get()) refresh();
-    });
-  }, [refresh, subscribeMachineChanges, visibility]);
+    return subscribeMachineChanges?.(refresh);
+  }, [refresh, subscribeMachineChanges]);
   const [ending, setEnding] = React.useState<ReadonlySet<string>>(() => new Set());
   const end = async (machine: ComputeMachine, send: (managedId: string) => Promise<ComputeOutcome<unknown>>) => {
     setEnding((current) => new Set(current).add(machine.managedId));

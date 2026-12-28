@@ -65,10 +65,11 @@ export function useHomePagedList<Row, PageData = undefined>(input: Readonly<{
     key: string | null;
     read: (cursor: string | null) => Promise<HomeGovernanceQueryOutcome<HomePage<Row, PageData>>>;
     lifetime?: ServerAccountScopeLifetime | null;
+    canRefresh?: () => boolean;
     retained?: readonly Row[];
     observe?: (rows: readonly Row[] | null) => void;
 }>): HomePagedList<Row, PageData> {
-    const { key, retained } = input;
+    const { key, retained, canRefresh } = input;
     // The rows follow the Account's credential, not the reader bound to it: a return visit shows them under the
     // Account's own lifetime before its reader binds, and that hand-over is the same credential, so it reads once.
     const lifetime = input.lifetime ? readServerAccountScopeOwnerLifetime(input.lifetime) : input.lifetime;
@@ -98,7 +99,8 @@ export function useHomePagedList<Row, PageData = undefined>(input: Readonly<{
     }, [key, lifetime]);
 
     const load = React.useCallback((mode: 'reset' | 'reload' | 'refresh' | 'more') => {
-        if (!current) return;
+        const refreshAllowed = mode === 'refresh' ? canRefresh : undefined;
+        if (!current || refreshAllowed?.() === false) return;
         const previous = latest.current;
         const loadingMore = previous.status === 'loading_more';
         if (mode === 'more' && (previous.cursor === null || loadingMore || previous.status === 'refreshing')) return;
@@ -125,6 +127,8 @@ export function useHomePagedList<Row, PageData = undefined>(input: Readonly<{
                     publish({ ...(withdrawn ? EMPTY : latest.current), status: 'ready', failure: outcome.failure });
                     return;
                 }
+                // Keep the requested range (including any pending More) for the next visible refresh.
+                if (refreshAllowed?.() === false) return;
                 if (pages === 0) pageData = outcome.value.pageData;
                 for (const row of outcome.value.items) rows.push(row);
                 pages += 1;
@@ -135,7 +139,7 @@ export function useHomePagedList<Row, PageData = undefined>(input: Readonly<{
             publish({ rows, pageData, pages, status: 'ready', failure: null, readAt: Date.now(), cursor });
         };
         void readPages();
-    }, [current, lifetime, publish]);
+    }, [canRefresh, current, lifetime, publish]);
 
     React.useEffect(() => {
         load('reset');
