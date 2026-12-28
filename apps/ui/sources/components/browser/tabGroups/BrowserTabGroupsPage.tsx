@@ -85,13 +85,17 @@ type TabGroupPageInput = Readonly<{
 function useTabGroupPage(input: TabGroupPageInput) {
     const [preview, setPreview] = React.useState(() => ({ control: createBrowserControlState(), viewId: null as string | null }));
     const onBrowserEvent = React.useCallback((event: BrowserEventV1) => {
-        if (event.browserSessionId !== input.browserSessionId || (event.kind === 'viewOpened' && event.adapterKind !== 'userBrowserExtension')) return;
+        if (event.browserSessionId !== input.browserSessionId) return;
         setPreview(current => {
+            // A managed opening under an existing ID replaces that binding in discovery.
+            if (event.kind === 'viewOpened' && event.adapterKind !== 'userBrowserExtension'
+                && !current.control.viewsById[event.viewId]) return current;
             const control = applyBrowserControlEvent(current.control, event);
             if (control === current.control) return current;
-            const previous = current.viewId ? control.viewsById[current.viewId] : undefined;
+            const prior = current.viewId ? control.viewsById[current.viewId] : undefined;
+            const previous = prior?.adapterKind === 'userBrowserExtension' ? prior : undefined;
             const live = previous && readChromeTabEnd(previous) === null ? previous
-                : Object.values(control.viewsById).find(view => readChromeTabEnd(view) === null);
+                : Object.values(control.viewsById).find(view => view.adapterKind === 'userBrowserExtension' && readChromeTabEnd(view) === null);
             return { control, viewId: live?.viewId ?? previous?.viewId ?? null };
         });
     }, [input.browserSessionId]);

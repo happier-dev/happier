@@ -6,6 +6,8 @@ import { createMachineFixture, createSessionFixture, flushHookEffects, renderScr
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { seedPersistedHomeProfilesForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { t } from '@/text';
+import type { BrowserDaemonViewV1 } from '@happier-dev/protocol/browser/control/v1';
+import { reconcileBrowserDiscovery } from '@/components/browser/streamed/discovery';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 
 const modal = vi.hoisted(() => ({ alert: vi.fn() }));
@@ -326,6 +328,42 @@ describe('BrowserTabGroupsPage', () => {
             expect(picture()).toBe('data:image/png;base64,second-tab');
             await event(ended('second-tab'));
             expect(picture()).toBe('data:image/png;base64,second-tab');
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['managed first', 'alias first'])('follows the personal tab after managed takeover (%s)', async order => {
+        const browserSessionId = 'shared-group';
+        const { screen } = await renderPage([connected([{ ...auth, browserSessionId }])]);
+        let previous: readonly BrowserDaemonViewV1[] | undefined;
+        const rows = new Map<string, BrowserDaemonViewV1>();
+        const open = async (viewId: string, adapterKind: 'userBrowserExtension' | 'chromiumSidecar') => act(async () => {
+            const sourceId = `${adapterKind}-${viewId}`;
+            const target = { kind: 'externalUrl', targetId: viewId, url: 'https://example.test/' } as const;
+            rows.set(viewId, { browserSessionId, viewId, sourceId, target, adapterKind, platform: 'web',
+                captureSource: { v: 1, sourceId, sourceKind: 'browser', supportedCodecs: ['image.mjpeg'],
+                    inputMode: 'shared', sidebands: [], health: { status: 'available' } },
+                events: [{ kind: 'viewOpened', eventId: sourceId, occurredAt: 1, browserSessionId, viewId, target,
+                    platform: 'web', adapterKind, engineKind: 'streamedSurface',
+                    adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind, supportedTargetKinds: ['externalUrl'],
+                        supportedRenderEngines: ['streamedSurface'] }),
+                }],
+            });
+            const discovery = reconcileBrowserDiscovery(previous, [...rows.values()]);
+            previous = discovery.views;
+            for (const event of discovery.events) stream.byGroup.get(browserSessionId)!.onBrowserEvent!(event);
+        });
+        try {
+            await open('shared', 'userBrowserExtension');
+            const takeover = () => open('shared', 'chromiumSidecar');
+            const renamed = () => open('personal-alias', 'userBrowserExtension');
+            if (order === 'managed first') { await takeover(); await renamed(); }
+            else { await renamed(); await takeover(); }
+
+            expect(screen.findByTestId(`browser-tab-group-picture:${browserSessionId}`)?.props.source.uri)
+                .toBe('data:image/png;base64,personal-alias');
+            await screen.pressByTestIdAsync(`browser-tab-group:${browserSessionId}`);
+            const href = navigation.push.mock.lastCall?.[0];
+            expect(new URL(String(href), 'https://happier.test').searchParams.get('browserViewId')).toBe('personal-alias');
         } finally { await screen.unmount(); }
     });
 
