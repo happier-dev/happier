@@ -295,7 +295,19 @@ function AllMachinesIndexBody() {
     });
     // The same groups the list column draws (one list model): Your machines, Cloud, Created by Happier, Shared
     // with you, each Home. Retired created machines stay in the column's archive, not in the fleet.
-    const sections = React.useMemo(() => collection.sections.filter(section => !section.archived), [collection.sections]);
+    const { sections, connectingSections } = React.useMemo(() => {
+        const sections: MachineCollectionSection[] = [];
+        const connectingSections: { key: string; title: string }[] = [];
+        for (const section of collection.sections) {
+            if (section.archived) continue;
+            // The table narrows empty groups out once it has rows. Keep this Home's read status beside the fleet.
+            if (section.title && section.status === 'loading' && section.rows.length === 0) {
+                connectingSections.push({ key: section.key, title: section.title });
+            }
+            else sections.push(section);
+        }
+        return { sections, connectingSections };
+    }, [collection.sections]);
     // What each machine publishes (plan 20): the fleet sentence and Needs you first.
     const attention = useMachineAttention(viewModel.visibleMachineGroups);
     const { lookKeys, lookMembership, rankedMembership, entriesByKey } = attention;
@@ -366,7 +378,7 @@ function AllMachinesIndexBody() {
         axis: groupAxis,
         groupOf: (item: MachineIndexItem) => needsYouGrouped && item.kind === 'machine' && needsYouKeys.has(JSON.stringify([item.serverId, item.machineId]))
             ? NEEDS_YOU_GROUP : item.sectionKey,
-        // A Home without machines keeps its group, saying how it is (signed out, connecting).
+        // A Home without machines can still have a named group, for example when it is signed out.
         retainEmpty: viewModel.showMachinesGroupedByServer,
     }), [groupAxis, needsYouGrouped, needsYouKeys, viewModel.showMachinesGroupedByServer]);
     const model = useHappierCollection<MachineIndexItem>({
@@ -472,6 +484,7 @@ function AllMachinesIndexBody() {
 
     // With no machine to list there are no columns to head: the table's "Machine / Status" over nothing is dropped.
     const showsGrid = view === 'grid' || items.length === 0 && !answerPending;
+    const shownConnectingSections = holding ? [] : connectingSections;
     // The header, the table or grid, then the dashboard and configuration share the page column's edges (lab `F`, `FC`).
     // The page's scroller stands above the Collection, so the list windows its rows in it (`page-virtualized`).
     // The content column sits inside the Collection scope: the column draws no edge and says so after the scope
@@ -501,7 +514,9 @@ function AllMachinesIndexBody() {
                 {...(view === 'list' && shownLookKeys.length > 0 ? {} : { sheetAfter: 'line' as const })}
                 loading={answerPending}
                 empty={empty}
-                {...(unreadableGroups.length > 0 || offlineFoldable ? { footer: <>
+                {...(shownConnectingSections.length > 0 || unreadableGroups.length > 0 || offlineFoldable ? { footer: <>
+                    {shownConnectingSections.map(section => <SurfaceStateCard key={section.key} size="line" kind="loading"
+                        title={section.title} reason={t('status.connecting')} />)}
                     {unreadableGroups.map(group => <MachineHomeUnreadableRow key={group.serverId} group={group} compact={false} canRetry />)}
                     {offlineFoldable ? <SurfaceStateCard testID="machines.index.offline" size="line" kind="empty"
                         title={t('allMachines.offlineListCount', { count: offlineCount })}

@@ -283,10 +283,11 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
     let machineCount = 0;
     const sections = input.groups.flatMap((group): MachineCollectionSection[] => {
         // The enrolled roster alone cannot distinguish "Your machines" from "Created by Happier".
-        if (pendingMembership?.has(group.serverId)) return [];
-        const inventory = input.managedByServerId?.[group.serverId] ?? [];
+        const membershipPending = pendingMembership?.has(group.serverId);
+        if (membershipPending && !input.groupedByHome) return [];
+        const inventory = membershipPending ? [] : input.managedByServerId?.[group.serverId] ?? [];
         const sandboxCounts = projectHostMachineSandboxCounts(inventory);
-        const membership = selectMachineCollectionMembership(group.machines, inventory);
+        const membership = selectMachineCollectionMembership(membershipPending ? [] : group.machines, inventory);
         const { currentEnrolled, enrolledIds, managedByMachineId, standaloneManaged, archivedManaged } = membership;
         machineCount += membership.count;
         const names = resolveMachineDisplayNameParts([
@@ -430,7 +431,7 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                 title: input.groupedByHome
                     ? [group.serverName, ownershipTitle].filter(Boolean).join(' · ')
                     : ownershipTitle,
-                status: group.status,
+                status: membershipPending && group.status === 'idle' ? 'loading' : group.status,
                 ...(ownershipGroup.key === 'managedArchived' ? { archived: true } : {}),
                 rows,
             };
