@@ -11,7 +11,6 @@ import type { CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { t } from '@/text';
 import { useMachineEnvPresence } from '@/hooks/machine/useMachineEnvPresence';
-import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { SecretsList } from '@/components/secrets/SecretsList';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { ItemListStatic } from '@/components/ui/lists/ItemList';
@@ -22,7 +21,6 @@ import { resolveMachineReachability } from '@/sync/domains/machines/reachability
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
@@ -59,6 +57,8 @@ export type SecretRequirementModalProps = CustomModalInjectedProps & Readonly<{
      */
     secretEnvVarNames?: ReadonlyArray<string>;
     machineId: string | null;
+    /** Home of the launch Machine, independent of the Saved Secrets Account scope. */
+    machineServerId?: string;
     defaultSecretId: string | null;
     selectedSavedSecretId?: string | null;
     /**
@@ -170,20 +170,19 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
     }, [normalizedSecretEnvVarName, props.secretEnvVarNames]);
 
     const [activeEnvVarName, setActiveEnvVarName] = React.useState(() => normalizedSecretEnvVarName);
-    const activeServerId = Object.prototype.hasOwnProperty.call(props, 'accountScope')
-        ? props.accountScope?.serverId ?? '' : getActiveServerId();
-    const { binding } = useServerCredentialAccountScopeBinding(activeServerId);
-    const machineScope = binding?.isCurrent() && (!props.accountScope || areServerAccountScopesEqual(binding.scope, props.accountScope))
-        ? binding.scope : null;
+    const { machineServerId } = props;
+    const machineId = machineServerId ? props.machineId : null;
+    const { binding } = useServerCredentialAccountScopeBinding(machineId ? machineServerId : null);
+    const machineScope = binding?.isCurrent() ? binding.scope : null;
     const envPresence = useMachineEnvPresence(
-        props.machineId,
+        machineId,
         secretEnvVarNames,
-        { ttlMs: 2 * 60_000, serverId: activeServerId },
+        { ttlMs: 2 * 60_000, serverId: machineServerId },
     );
-    const machine = useServerScopedMachine(activeServerId, props.machineId ?? '');
+    const machine = useServerScopedMachine(machineServerId, machineId);
     const observedMachines = React.useMemo(() => machine ? [machine] : [], [machine]);
     const presenceNowMs = useMachinePresenceNowMs(observedMachines);
-    const reachabilityRevision = useMachineReachabilityRevision(Boolean(machine && machineScope), machineScope ?? undefined, props.machineId);
+    const reachabilityRevision = useMachineReachabilityRevision(Boolean(machine && machineScope), machineScope ?? undefined, machineId);
 
     const variant: SecretRequirementModalVariant = props.variant ?? 'requirement';
     const strictLaunch = variant === 'requirement' && props.strictLaunch === true;

@@ -10,6 +10,7 @@ import type { SerializedBackendTargetRouteParams } from '@/agents/backendCatalog
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
 import { getTempData } from '@/utils/sessions/tempDataStore';
+import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
 export function useSecretRequirementFlow(params: Readonly<{
@@ -184,6 +185,7 @@ export function useSecretRequirementFlow(params: Readonly<{
                 secretEnvVarName: targetEnvVarName,
                 secretEnvVarNames: satisfaction.items.map((i) => i.envVarName),
                 machineId: params.selectedMachineId ?? null,
+                machineServerId: params.routeContextParams.spawnServerId ?? getActiveServerId(),
                 defaultSecretId: params.secretBindingsByProfileId[profile.id]?.[targetEnvVarName] ?? null,
                 selectedSavedSecretId: selectedSavedSecretIdForProfile,
                 selectedSecretIdByEnvVarName: selectedSecretIdByEnvVarName,

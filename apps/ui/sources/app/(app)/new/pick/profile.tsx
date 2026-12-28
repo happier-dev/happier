@@ -78,6 +78,7 @@ export default React.memo(function ProfilePickerScreen() {
         || secretRequirementResultId.trim(),
     );
     const spawnServerId = resolveSpawnServerRouteParam(params.spawnServerId);
+    const machineEnvPresenceServerId = spawnServerId ?? getActiveServerId();
     const profilePreviewRequest = React.useRef<AbortController | null>(null);
     useFocusEffect(React.useCallback(() => () => {
         profilePreviewRequest.current?.abort();
@@ -287,6 +288,7 @@ export default React.memo(function ProfilePickerScreen() {
                 secretEnvVarName: requiredSecretName,
                 secretEnvVarNames: requiredSecretNames,
                 machineId: machineId ?? null,
+                machineServerId: machineEnvPresenceServerId,
                 defaultSecretId: secretBindingsByProfileId[profile.id]?.[requiredSecretName] ?? null,
                 defaultSecretIdByEnvVarName: secretBindingsByProfileId[profile.id] ?? null,
                 allowManage: true,
@@ -296,7 +298,7 @@ export default React.memo(function ProfilePickerScreen() {
             onRequestClose: () => handleResolve({ action: 'cancel' }),
             closeOnBackdrop: true,
         });
-    }, [dataId, machineId, params.draftId, params.newSessionHostDraftId, roundTripBackendParams, router, secretBindingsByProfileId, setParamsOnPreviousAndClose, setSecretBindingsByProfileId, spawnServerId]);
+    }, [dataId, machineEnvPresenceServerId, machineId, params.draftId, params.newSessionHostDraftId, roundTripBackendParams, router, secretBindingsByProfileId, setParamsOnPreviousAndClose, setSecretBindingsByProfileId, spawnServerId]);
 
     const handleProfilePress = React.useCallback(async (profile: AIBackendProfile) => {
         profilePreviewRequest.current?.abort();
@@ -367,8 +369,6 @@ export default React.memo(function ProfilePickerScreen() {
         return Array.from(names);
     }, [profiles]);
 
-    const activeServerId = getActiveServerId();
-    const machineEnvPresenceServerId = spawnServerId ?? activeServerId;
     const machineEnvPresence = useMachineEnvPresence(machineId ?? null, allRequiredSecretNames, { ttlMs: 5 * 60_000, serverId: machineEnvPresenceServerId });
 
     const getSecretMachineEnvOverride = React.useCallback((profile: AIBackendProfile) => {
