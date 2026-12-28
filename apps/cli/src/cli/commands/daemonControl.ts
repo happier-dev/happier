@@ -258,6 +258,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     steps.start('Starting daemon');
     let started = false;
     let latestInspection: DaemonRunningInspection | undefined;
+    let reportedHomeWait: string | undefined;
     let startProcessExited = () => false;
     try {
       const child = await spawnDetachedDaemonStartSync(spawnOptions);
@@ -271,14 +272,23 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           latestInspection = await inspectDaemonRunningStateAndCleanupStaleState();
           return latestInspection.status === 'running' && latestInspection.machineControlReady === true;
         },
-        shouldAbort: () => {
+        shouldAbort: async () => {
           if (startProcessExited()) return true;
           if (!latestInspection) return false;
           if (readDaemonStartBlockedByHome(latestInspection)) return true;
           // This command can report a pending start while the daemon retries Home.
           const route = latestInspection.status === 'starting' && 'state' in latestInspection
             ? latestInspection.state.homeRoute : undefined;
-          return route?.carrier === null && 'readinessRefusal' in route;
+          if (route?.carrier !== null) return false;
+          if ('readinessRefusal' in route) return true;
+          // A closed handshake can recover like an unreachable Home. Show the
+          // published reason now and keep the usual startup checkpoint.
+          if (!jsonRequested && reportedHomeWait === undefined
+            && 'certificateReason' in route && route.certificateReason === 'handshake_closed') {
+            reportedHomeWait = await formatPublishedDaemonHomeRoute(route);
+            steps.info(`  ${reportedHomeWait}`);
+          }
+          return false;
         },
         // Source loading may outlast the checkpoint before ownership is published.
         // Once it is published, a pending Home connection returns at the checkpoint.
@@ -342,7 +352,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
         } else {
           console.log(warn(homeWait ? 'The daemon is running and waits for its Home' : 'Daemon is still starting in the background'));
           console.log(`  ${kv('Home:', configuration.serverUrl)}`);
-          if (homeWait) console.log(`  ${homeWait}`);
+          if (homeWait && homeWait !== reportedHomeWait) console.log(`  ${homeWait}`);
           if (latestDaemonLog?.path) {
             console.log(`  ${kv('Latest daemon log:', latestDaemonLog.path)}`);
           }

@@ -13,7 +13,7 @@ import { expect, it, vi } from 'vitest';
 import { reloadConfiguration } from '@/configuration';
 import { toPowerShellStringLiteral } from '@/daemon/platform/windows/visibleConsoleSpawn';
 import { readDaemonState, writeStoredCredentialsForServerId } from '@/persistence';
-import { addServerProfile } from '@/server/serverProfiles';
+import { adoptServerProfileHomeConnectionDescriptor, addServerProfile } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
@@ -40,6 +40,9 @@ function runDaemon(env: NodeJS.ProcessEnv, ...args: string[]) {
 }
 
 it.each([
+  { name: 'gateway rejection (403)', state: { readinessRefusal: { status: 403, retryable: true } }, reason: 'The Home gateway refused the connection (HTTP 403). The reason is unknown.', remedy: 'Check this computer’s client certificate' },
+  { name: 'TLS close with a certificate', state: { certificateReason: 'handshake_closed' }, reason: 'The Home gateway closed the connection before the Home answered.', remedy: 'ask whoever runs the gateway.' },
+  { name: 'TLS close without a certificate', state: { waitingReason: 'home_unreachable' }, reason: 'Can’t reach this Home at its saved address.', remedy: 'This computer keeps trying and connects when the Home is back.' },
   { name: 'gateway rejection', state: { readinessRefusal: { status: 400, retryable: true } }, reason: 'The Home gateway refused the connection (HTTP 400)', remedy: 'Check this computer’s client certificate' },
   { name: 'missing file', state: { certificateReason: 'missing' }, reason: 'The configured Home certificate or private key file is missing.', remedy: 'happier server set --server-id' },
   { name: 'expired certificate', state: { certificateReason: 'expired' }, reason: 'The configured Home certificate chain is outside its validity period.', remedy: 'happier server set --server-id' },
@@ -47,6 +50,9 @@ it.each([
   const server = await createEphemeralTlsServerFixture();
   const clock = name === 'expired certificate' ? vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2020, 0, 1)) : undefined;
   const client = await createEphemeralTlsServerFixture({ usage: 'client' }).finally(() => clock?.mockRestore());
+  const closesTls = name.startsWith('TLS close');
+  const withoutCertificate = name === 'TLS close without a certificate';
+  const gatewayRejection = name.startsWith('gateway rejection');
   const [key, cert] = await Promise.all([readFile(server.privateKeyPath), readFile(server.leafCertificatePath)]);
   const clientFingerprint = new X509Certificate(await readFile(client.leafCertificatePath)).fingerprint256;
   const requests: string[] = [];
@@ -57,31 +63,44 @@ it.each([
     if (socket instanceof TLSSocket && !socket.authorized && socket.getPeerCertificate().fingerprint256 === clientFingerprint) {
       sawRejectedClientCertificate = true;
     }
-    reply.writeHead(400, { 'content-type': 'text/html' })
+    reply.writeHead(name === 'gateway rejection (403)' ? 403 : 400, { 'content-type': 'text/html' })
       .end('<html><head><title>400 The SSL certificate error</title></head><body><h1>400 Bad Request</h1><center>The SSL certificate error</center></body></html>');
+  });
+  let connections = 0;
+  gateway.prependListener('connection', socket => {
+    connections++;
+    if (closesTls) socket.destroy();
   });
   const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
     'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID']);
   try {
     await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
     const origin = `https://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
-    await withTempDir('happier-daemon-start-certificate-', async homeDir => {
+    await withTempDir('happier-daemon-start-home-', async homeDir => {
       scope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
         HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined, HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID: undefined });
       reloadConfiguration();
       const profile = await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: true,
-        clientCertificate: { origin, certificatePath: name === 'missing file' ? join(homeDir, 'missing.pem') : client.leafCertificatePath,
-          keyPath: client.privateKeyPath } });
+        ...(!withoutCertificate ? { clientCertificate: { origin,
+          certificatePath: name === 'missing file' ? join(homeDir, 'missing.pem') : client.leafCertificatePath,
+          keyPath: client.privateKeyPath } } : {}) });
+      if (withoutCertificate) {
+        await adoptServerProfileHomeConnectionDescriptor({
+          expectedProfileId: profile.id, observation: 'exact',
+          descriptor: { v: 1, revision: 1, homeServerIdentityId: 'srv_unreachable', canonicalServerUrl: origin,
+            endpoints: [{ kind: 'https', url: origin }] },
+        });
+      }
       await writeStoredCredentialsForServerId(profile.id, { token: 'fixture-stored-token', encryption: null });
       reloadConfiguration();
       const baseEnv = Object.fromEntries(Object.entries(process.env)
         .filter(([key]) => !key.startsWith('HAPPIER_') && key !== 'NODE_OPTIONS' && key !== 'DEBUG'));
-      const gatewayRejection = name === 'gateway rejection';
       const injectAddonFailure = gatewayRejection
         && SUPPORTED_IROH_NODE_TARGETS.some(target => target === `${process.platform}-${process.arch}`);
       // Model a launch outside the worker's jobs cgroup, which has no systemd user bus.
       // In the gateway case, simulate an I/O failure resolving the optional native artifact.
       const preload = join(homeDir, 'daemon-start-boundaries.mjs');
+      const checkpointFile = join(homeDir, 'report-startup');
       const detachedPidFile = join(homeDir, 'detached-daemon.pid');
       const recordWindowsPid = `[System.IO.File]::WriteAllText(${toPowerShellStringLiteral(detachedPidFile)}, [string]$p.Id);`;
       const readDetachedPid = async () => {
@@ -114,6 +133,11 @@ it.each([
         }
         // Record the actual daemon at the OS launch boundary, before it can publish state.
         if (process.argv.at(-2) === 'daemon' && process.argv.at(-1) === 'start') {
+          // Let the test release the existing reporting checkpoint after it has seen the pending state.
+          if (${closesTls}) {
+            const now = performance.now.bind(performance);
+            performance.now = () => now() + (fsSync.existsSync(${JSON.stringify(checkpointFile)}) ? 120001 : 0);
+          }
           const spawn = childProcess.spawn;
           childProcess.spawn = (file, args, options) => {
             const script = args?.at(-1);
@@ -153,36 +177,67 @@ it.each([
         return published;
       }, { timeout: startupWaitMs });
 
-      const foreground = runDaemon(env, 'start-sync');
-      let foregroundOutput = '';
-      for (const stream of [foreground.child.stdout, foreground.child.stderr]) {
-        stream?.on('data', data => { foregroundOutput += data.toString(); });
-      }
-      try {
-        expect((await expectPublishedRoute('start-sync')).pid).toBe(foreground.child.pid);
-        await vi.waitFor(() => expect(foregroundOutput).toContain(reason), { timeout: startupWaitMs });
-        expect(foreground.child.exitCode).toBeNull();
-        expectRemedy(foregroundOutput);
-        if (injectAddonFailure) {
-          expect(foregroundOutput).toContain('Fixture optional Iroh addon I/O failure');
-          expect.soft(foregroundOutput.indexOf('Fixture optional Iroh addon I/O failure'))
-            .toBeLessThan(foregroundOutput.indexOf(reason));
+      if (!closesTls) {
+        const foreground = runDaemon(env, 'start-sync');
+        let foregroundOutput = '';
+        for (const stream of [foreground.child.stdout, foreground.child.stderr]) {
+          stream?.on('data', data => { foregroundOutput += data.toString(); });
         }
-      } finally {
-        foreground.child.kill();
-        await foreground.result;
+        try {
+          expect((await expectPublishedRoute('start-sync')).pid).toBe(foreground.child.pid);
+          await vi.waitFor(() => expect(foregroundOutput).toContain(reason), { timeout: startupWaitMs });
+          expect(foreground.child.exitCode).toBeNull();
+          expectRemedy(foregroundOutput);
+          if (injectAddonFailure) {
+            expect(foregroundOutput).toContain('Fixture optional Iroh addon I/O failure');
+            expect.soft(foregroundOutput.indexOf('Fixture optional Iroh addon I/O failure'))
+              .toBeLessThan(foregroundOutput.indexOf(reason));
+          }
+        } finally {
+          foreground.child.kill();
+          await foreground.result;
+        }
       }
 
       requests.length = 0;
       sawRejectedClientCertificate = false;
       const background = runDaemon(env, 'start');
+      let startingOutput = '';
+      for (const stream of [background.child.stdout, background.child.stderr]) {
+        stream?.on('data', data => { startingOutput += data.toString(); });
+      }
       try {
         const published = await expectPublishedRoute('start');
+        if (closesTls || name === 'gateway rejection (403)') {
+          const status = await runDaemon(env, 'status').result;
+          expect(status.code).toBe(0);
+          expectRemedy(status.stdout);
+          expect(status.stdout).toContain(`Home connection: ${reason}`);
+        }
+        if (closesTls) {
+          const connectionCount = connections;
+          // More network traffic while the command is still waiting proves it did not stop the daemon.
+          await vi.waitFor(() => expect(connections).toBeGreaterThan(connectionCount), { timeout: 15_000 });
+          expect(background.child.exitCode).toBeNull();
+          expect(startingOutput).toContain('Starting daemon');
+          if (withoutCertificate) {
+            expect(startingOutput).not.toContain(reason);
+            expect(startingOutput).not.toMatch(/certificate/iu);
+          } else {
+            expect.soft(startingOutput).toContain(reason);
+          }
+          await writeFile(checkpointFile, '');
+        }
         const result = await background.result;
         // The parent reports pending startup before its configured reporting checkpoint.
         expect.soft(result.code).toBe(0);
         const output = result.stdout + result.stderr;
         expectRemedy(output);
+        if (closesTls) {
+          expect(output).toContain('The daemon is running and waits for its Home');
+          if (withoutCertificate) expect(output).not.toMatch(/certificate/iu);
+          else expect(output.split(reason)).toHaveLength(2);
+        }
         if (gatewayRejection) {
           expect.soft(output).toContain('This computer keeps trying this address.');
           expect(sawRejectedClientCertificate).toBe(true);
@@ -198,6 +253,7 @@ it.each([
         expect(() => process.kill(published.pid, 0)).not.toThrow();
       } finally {
         try {
+          if (closesTls) await writeFile(checkpointFile, '');
           await background.result;
         } finally {
           const pid = await readDetachedPid();
