@@ -4,6 +4,10 @@ import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEn
 import { createAgyBackgroundContinuationSource } from './agyBackgroundContinuationSource';
 import { resolveAgyAcpLaunch, resolveAgyMachineProfileDir } from './agyAcpLaunch';
 import { importLegacyAgyConversation } from './agyConversationStore';
+import {
+  createAgyRestrictedSettingsOverlay,
+  type AgyExecutionRunToolRestriction,
+} from './agyRestrictedSettingsOverlay';
 import { agySessionModelAdapter, withOfferedAgyThoughtLevels } from './modelControls';
 import { createAgySubagentWork } from './subagents/agySubagentWork';
 import { AgyTransport } from './transport';
@@ -11,6 +15,8 @@ import { AgyTransport } from './transport';
 export type AgyAcpBackendOptions = CatalogDefinedAcpBackendOptions & Readonly<{
   /** Enable `--sandbox` terminal restrictions on `agy acp` (used by restrictive headless execution runs). */
   sandbox?: boolean;
+  /** Enforce hard server-side `permissions.deny` rules via an ephemeral `--cli_dir_name` settings overlay. */
+  executionRunRestriction?: AgyExecutionRunToolRestriction;
 }>;
 
 export async function createAgyAcpBackend(options: AgyAcpBackendOptions): Promise<AgentBackend> {
@@ -29,12 +35,25 @@ export async function createAgyAcpBackend(options: AgyAcpBackendOptions): Promis
       const sandboxArgs = options.sandbox === true && !command.args.includes('--sandbox') && !launch.args.includes('--sandbox')
         ? ['--sandbox']
         : [];
+      const hasCliDirArg = command.args.includes('--cli_dir_name') || launch.args.includes('--cli_dir_name');
+      const restrictedOverlay = options.executionRunRestriction && !hasCliDirArg
+        ? await createAgyRestrictedSettingsOverlay({
+            profileDir,
+            restriction: options.executionRunRestriction,
+          })
+        : null;
       return {
         command: command.command,
-        args: [...command.args, ...launch.args, ...sandboxArgs],
+        args: [
+          ...command.args,
+          ...launch.args,
+          ...sandboxArgs,
+          ...(restrictedOverlay ? ['--cli_dir_name', restrictedOverlay.cliDirName] : []),
+        ],
         env: launch.env,
         unsetEnv: launch.unsetEnv,
         ...(launch.admitInitializedAgent ? { admitInitializedAgent: launch.admitInitializedAgent } : {}),
+        ...(restrictedOverlay ? { cleanup: restrictedOverlay.cleanup } : {}),
         requireListedSessionOnLoad: true,
         // Live-verified on agy 1.5.25: session/load replays the whole conversation, session/resume does not.
         preferSessionResume: true,

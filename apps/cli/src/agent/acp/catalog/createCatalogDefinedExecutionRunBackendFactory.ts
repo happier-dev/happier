@@ -27,20 +27,24 @@ export type CatalogExecutionRunBackendDefaults = CatalogDefinedAcpBackendOptions
   accountSettings?: Readonly<Record<string, unknown>> | null;
 }>;
 
-export type CatalogExecutionRunBackendOptions = Pick<
+export type CatalogExecutionRunBackendOptions<
+  TBackendOptions extends CatalogExecutionRunBackendDefaults = CatalogExecutionRunBackendDefaults,
+> = Pick<
   ExecutionRunModelOptions,
   'resolveSessionModelConfigUpdate' | 'resolveSessionConfigOptionUpdate'
 > & Readonly<{
   resolveCatalogBackendOptions?: (
     options: Parameters<ExecutionRunBackendFactory>[0],
     defaults: CatalogExecutionRunBackendDefaults,
-  ) => CatalogExecutionRunBackendDefaults & Readonly<{ sandbox?: boolean }>;
+  ) => TBackendOptions;
 }>;
 
-function createLazyCatalogExecutionRunBackend(
+function createLazyCatalogExecutionRunBackend<
+  TBackendOptions extends CatalogExecutionRunBackendDefaults = CatalogExecutionRunBackendDefaults,
+>(
   agentId: AgentId,
   options: Parameters<ExecutionRunBackendFactory>[0],
-  resolveCatalogBackendOptions?: CatalogExecutionRunBackendOptions['resolveCatalogBackendOptions'],
+  resolveCatalogBackendOptions?: CatalogExecutionRunBackendOptions<TBackendOptions>['resolveCatalogBackendOptions'],
 ): ConfigurableCatalogBackend {
   const handlers = new Set<AgentMessageHandler>();
   const registeredHandlers = new Set<AgentMessageHandler>();
@@ -189,9 +193,11 @@ function createLazyCatalogExecutionRunBackend(
 type ExecutionRunModelOptions = Parameters<typeof withExecutionRunBackendModelOptions>[1];
 
 /** `modelControls` is the provider's runtime model adapter, so runs map saved model ids as sessions do. */
-export function createCatalogDefinedExecutionRunBackendFactory(
+export function createCatalogDefinedExecutionRunBackendFactory<
+  TBackendOptions extends CatalogExecutionRunBackendDefaults = CatalogExecutionRunBackendDefaults,
+>(
   agentId: AgentId,
-  modelControls: CatalogExecutionRunBackendOptions = {},
+  modelControls: CatalogExecutionRunBackendOptions<TBackendOptions> = {},
 ): ExecutionRunBackendFactory {
   const modelConfig = getAgentModelConfig(agentId);
   const { resolveCatalogBackendOptions, ...modelOptionControls } = modelControls;

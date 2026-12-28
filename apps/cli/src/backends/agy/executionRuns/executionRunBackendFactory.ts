@@ -4,22 +4,34 @@ import { agyAcpRuntimeSessionModelAdapter } from '../acp/modelControls';
 /**
  * Headless `agy` execution-run factory.
  *
- * On `agy 1.6.4`, ACP `default` mode writes workspace files via `write_file`/`edit_file` without
- * emitting `session/request_permission` (even under `--sandbox`), whereas `--sandbox` blocks shell
- * writes at the OS level (`Read-only file system`) and ACP `plan` mode prevents workspace writes
- * while keeping `read_file` and trailing structured JSON output working. Restrictive headless runs
- * (`read_only`, `no_tools`, `plan`) therefore enforce both `plan` mode and `--sandbox` without
- * changing interactive `agy` sessions.
- *
- * Known `no_tools` provider boundary on `agy 1.6.4`: `read_file` runs internally without emitting
- * `session/request_permission`, so `no_tools` guarantees zero workspace writes rather than blocking
- * local reads.
+ * On `agy 1.6.4`, both ACP `default` and `plan` modes auto-allow workspace `write_file`/`edit_file`
+ * without emitting `session/request_permission` (even under `--sandbox`), because `--sandbox`
+ * restricts terminal commands only and `plan` mode is a prompt-level workflow instruction rather
+ * than a hard permission boundary. Restrictive headless runs (`read_only`, `no_tools`, `plan`)
+ * therefore enforce hard server-side `permissions.deny` rules via an ephemeral `--cli_dir_name`
+ * `settings.json` overlay plus `--sandbox`, leaving the user's `settings.json` and interactive
+ * `agy` sessions untouched.
  */
 export const executionRunBackendFactory = createCatalogDefinedExecutionRunBackendFactory('agy', {
   ...agyAcpRuntimeSessionModelAdapter,
-  resolveCatalogBackendOptions: (_options, defaults) => (
-    defaults.permissionMode === 'read-only' || defaults.permissionMode === 'plan'
-      ? { ...defaults, permissionMode: 'plan', sandbox: true }
-      : defaults
-  ),
+  resolveCatalogBackendOptions: (options, defaults) => {
+    const rawMode = String(options.permissionMode ?? '').trim().toLowerCase();
+    if (rawMode === 'no_tools') {
+      return {
+        ...defaults,
+        permissionMode: 'default',
+        sandbox: true,
+        executionRunRestriction: 'no_tools' as const,
+      };
+    }
+    if (defaults.permissionMode === 'read-only' || defaults.permissionMode === 'plan') {
+      return {
+        ...defaults,
+        permissionMode: 'plan',
+        sandbox: true,
+        executionRunRestriction: 'read_only' as const,
+      };
+    }
+    return defaults;
+  },
 });

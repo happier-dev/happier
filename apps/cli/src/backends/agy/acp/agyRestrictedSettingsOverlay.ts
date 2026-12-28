@@ -1,0 +1,114 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { AGY_APP_DATA_DIR } from './agyAcpLaunch';
+
+export type AgyExecutionRunToolRestriction = 'read_only' | 'no_tools';
+
+const READ_ONLY_DENY_RULES = ['write_file(*)'] as const;
+const READ_ONLY_ASK_RULES = ['command(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)'] as const;
+const NO_TOOLS_DENY_RULES = [
+  'read_file(*)',
+  'write_file(*)',
+  'command(*)',
+  'read_url(*)',
+  'execute_url(*)',
+] as const;
+const NO_TOOLS_ASK_RULES = ['mcp(*)'] as const;
+
+function asPlainObject(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function readExistingDenyRules(baseSettings: Readonly<Record<string, unknown>>): string[] {
+  const permissions = asPlainObject(baseSettings.permissions);
+  const deny = permissions?.deny;
+  if (!Array.isArray(deny)) return [];
+  return deny.filter((entry): entry is string => typeof entry === 'string');
+}
+
+function dedupeStrings(values: ReadonlyArray<string>): string[] {
+  return [...new Set(values)];
+}
+
+/**
+ * Overlay hard server-side permission rules onto a copy of the account's `agy` settings
+ * so restrictive headless execution runs (`read_only` / `no_tools`) cannot be bypassed
+ * by `agy 1.6.4`'s auto-allowed workspace `write_file`/`edit_file` in `default` or `plan` mode.
+ */
+export function buildAgyRestrictedSettings(
+  baseSettings: Readonly<Record<string, unknown>>,
+  restriction: AgyExecutionRunToolRestriction,
+): Record<string, unknown> {
+  const userDeny = readExistingDenyRules(baseSettings);
+  if (restriction === 'no_tools') {
+    return {
+      ...baseSettings,
+      agentMode: '',
+      toolPermission: 'strict',
+      permissions: {
+        allow: [],
+        ask: [...NO_TOOLS_ASK_RULES],
+        deny: dedupeStrings([...userDeny, ...NO_TOOLS_DENY_RULES]),
+      },
+    };
+  }
+  return {
+    ...baseSettings,
+    agentMode: '',
+    toolPermission: 'request-review',
+    permissions: {
+      allow: [],
+      ask: [...READ_ONLY_ASK_RULES],
+      deny: dedupeStrings([...userDeny, ...READ_ONLY_DENY_RULES]),
+    },
+  };
+}
+
+async function readUserSettingsBestEffort(settingsPath: string): Promise<Record<string, unknown>> {
+  try {
+    const raw = await readFile(settingsPath, 'utf8');
+    return asPlainObject(JSON.parse(raw)) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Create a per-launch `--cli_dir_name` overlay under `<profileDir>/antigravity-cli/`.
+ * `agy acp` resolves `--cli_dir_name` relative to its app-data directory while continuing
+ * to share the profile's OAuth credentials and conversation store.
+ */
+export async function createAgyRestrictedSettingsOverlay(params: Readonly<{
+  profileDir: string;
+  restriction: AgyExecutionRunToolRestriction;
+}>): Promise<Readonly<{
+  cliDirName: string;
+  overlayDir: string;
+  cleanup: () => Promise<void>;
+}>> {
+  const appDataDir = join(params.profileDir, AGY_APP_DATA_DIR);
+  const baseSettings = await readUserSettingsBestEffort(join(appDataDir, 'settings.json'));
+  const overlaid = buildAgyRestrictedSettings(baseSettings, params.restriction);
+  const cliDirName = `.happier-run-${randomUUID()}`;
+  const overlayDir = join(appDataDir, cliDirName);
+
+  await mkdir(overlayDir, { recursive: true, mode: 0o700 });
+  try {
+    await writeFile(join(overlayDir, 'settings.json'), JSON.stringify(overlaid, null, 2), { mode: 0o600 });
+  } catch (error) {
+    await rm(overlayDir, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+
+  return {
+    cliDirName,
+    overlayDir,
+    cleanup: async () => {
+      await rm(overlayDir, { recursive: true, force: true }).catch(() => {});
+    },
+  };
+}

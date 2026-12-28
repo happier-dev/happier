@@ -146,7 +146,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity ACP launch', () => {
 
   it('omits form elicitation capabilities for headless execution runs even with a permission handler', async () => {
     await withTempDir('agy-headless-elicit-', async dir => {
-      vi.stubEnv('GEMINI_HOME', '');
+      vi.stubEnv('GEMINI_HOME', join(dir, 'gemini'));
       const agy = await writeAgyFixture(dir, '1.6.4');
       vi.stubEnv('HAPPIER_AGY_PATH', agy);
       const backend = createExecutionRunBackend({

@@ -1,4 +1,4 @@
-import { chmod, readFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,13 +8,20 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 
 afterEach(() => vi.unstubAllEnvs());
 
-async function writeModeRecordingAgyFixture(dir: string): Promise<string> {
+async function writeModeRecordingAgyFixture(dir: string, appDataDir: string): Promise<string> {
   const script = writeAcpTestAgentScript({
     dir,
     fileName: 'agy-mode-probe',
     source: `#!${process.execPath}
       const fs = require('node:fs');
-      fs.appendFileSync(${JSON.stringify(join(dir, 'launches.jsonl'))}, JSON.stringify({ args: process.argv.slice(2) }) + '\\n');
+      const path = require('node:path');
+      const args = process.argv.slice(2);
+      const cliDirIndex = args.indexOf('--cli_dir_name');
+      const cliDirName = cliDirIndex >= 0 ? args[cliDirIndex + 1] : null;
+      const overlaidSettings = cliDirName
+        ? JSON.parse(fs.readFileSync(path.join(${JSON.stringify(appDataDir)}, cliDirName, 'settings.json'), 'utf8'))
+        : null;
+      fs.appendFileSync(${JSON.stringify(join(dir, 'launches.jsonl'))}, JSON.stringify({ args, overlaidSettings }) + '\\n');
       require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
         const request = JSON.parse(line);
         if (request.method === 'session/set_mode') {
@@ -44,19 +51,61 @@ async function writeModeRecordingAgyFixture(dir: string): Promise<string> {
   return script;
 }
 
+const READ_ONLY_EXPECTED_SETTINGS = {
+  model: 'Orchestrator (Neon)',
+  toolPermission: 'request-review',
+  agentMode: '',
+  permissions: {
+    allow: [],
+    ask: ['command(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)'],
+    deny: ['read_file(.env)', 'write_file(*)'],
+  },
+};
+
+const NO_TOOLS_EXPECTED_SETTINGS = {
+  model: 'Orchestrator (Neon)',
+  toolPermission: 'strict',
+  agentMode: '',
+  permissions: {
+    allow: [],
+    ask: ['mcp(*)'],
+    deny: [
+      'read_file(.env)',
+      'read_file(*)',
+      'write_file(*)',
+      'command(*)',
+      'read_url(*)',
+      'execute_url(*)',
+    ],
+  },
+};
+
 describe.skipIf(process.platform === 'win32')('agy executionRunBackendFactory', () => {
   it.each([
-    { permissionMode: 'read_only', expectedArgs: ['acp', '--sandbox'], expectedModes: ['plan'] },
-    { permissionMode: 'read-only', expectedArgs: ['acp', '--sandbox'], expectedModes: ['plan'] },
-    { permissionMode: 'no_tools', expectedArgs: ['acp', '--sandbox'], expectedModes: ['plan'] },
-    { permissionMode: 'plan', expectedArgs: ['acp', '--sandbox'], expectedModes: ['plan'] },
-    { permissionMode: 'workspace_write', expectedArgs: ['acp'], expectedModes: ['auto'] },
-    { permissionMode: 'yolo', expectedArgs: ['acp'], expectedModes: ['auto'] },
-    { permissionMode: 'full_access', expectedArgs: ['acp'], expectedModes: [] },
-  ] as const)('launches $permissionMode with args $expectedArgs and sets modes $expectedModes', async ({ permissionMode, expectedArgs, expectedModes }) => {
+    { permissionMode: 'read_only', restricted: 'read_only', expectedModes: ['plan'] },
+    { permissionMode: 'read-only', restricted: 'read_only', expectedModes: ['plan'] },
+    { permissionMode: 'plan', restricted: 'read_only', expectedModes: ['plan'] },
+    { permissionMode: 'no_tools', restricted: 'no_tools', expectedModes: [] },
+    { permissionMode: 'workspace_write', restricted: null, expectedModes: ['auto'] },
+    { permissionMode: 'yolo', restricted: null, expectedModes: ['auto'] },
+    { permissionMode: 'full_access', restricted: null, expectedModes: [] },
+  ] as const)('launches $permissionMode with the expected args, modes, and settings overlay', async ({ permissionMode, restricted, expectedModes }) => {
     await withTempDir('agy-exec-mode-', async (dir) => {
-      const agy = await writeModeRecordingAgyFixture(dir);
+      const home = join(dir, 'home');
+      const appDataDir = join(home, '.gemini', 'antigravity-cli');
+      await mkdir(appDataDir, { recursive: true });
+      const userSettingsPath = join(appDataDir, 'settings.json');
+      const originalUserSettings = JSON.stringify({
+        model: 'Orchestrator (Neon)',
+        toolPermission: 'always-proceed',
+        agentMode: 'auto',
+        permissions: { allow: ['command(*)'], deny: ['read_file(.env)'] },
+      });
+      await writeFile(userSettingsPath, originalUserSettings);
+
+      const agy = await writeModeRecordingAgyFixture(dir, appDataDir);
       vi.stubEnv('HAPPIER_AGY_PATH', agy);
+      vi.stubEnv('HOME', home);
       vi.stubEnv('GEMINI_HOME', '');
       const backend = createExecutionRunBackend({
         cwd: dir,
@@ -75,8 +124,18 @@ describe.skipIf(process.platform === 'win32')('agy executionRunBackendFactory', 
       const modes = await readFile(join(dir, 'modes.jsonl'), 'utf8')
         .then((raw) => raw.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)))
         .catch(() => []);
-      expect(launches).toEqual([{ args: expectedArgs }]);
+      if (restricted) {
+        expect(launches).toEqual([{
+          args: ['acp', '--sandbox', '--cli_dir_name', expect.stringMatching(/^\.happier-run-/)],
+          overlaidSettings: restricted === 'no_tools' ? NO_TOOLS_EXPECTED_SETTINGS : READ_ONLY_EXPECTED_SETTINGS,
+        }]);
+      } else {
+        expect(launches).toEqual([{ args: ['acp'], overlaidSettings: null }]);
+      }
       expect(modes).toEqual(expectedModes);
+      const remainingEntries = await readdir(appDataDir);
+      expect(remainingEntries.filter((entry) => entry.startsWith('.happier-run-'))).toEqual([]);
+      expect(await readFile(userSettingsPath, 'utf8')).toBe(originalUserSettings);
     });
   });
 

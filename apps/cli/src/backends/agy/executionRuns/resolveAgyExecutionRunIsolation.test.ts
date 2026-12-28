@@ -185,7 +185,16 @@ describe.skipIf(process.platform === 'win32')('agy execution-run connected-servi
 
       const launches = await readLaunches(dir);
       expect(launches).toEqual([{
-        args: ['acp', '--gemini-dir', parentProfile, '--app-data-dir', 'antigravity-cli', '--sandbox'],
+        args: [
+          'acp',
+          '--gemini-dir',
+          parentProfile,
+          '--app-data-dir',
+          'antigravity-cli',
+          '--sandbox',
+          '--cli_dir_name',
+          expect.stringMatching(/^\.happier-run-/),
+        ],
         geminiHome: parentProfile,
         selections: PARENT_SELECTIONS,
         materializedKeys: JSON.stringify(['GEMINI_HOME']),
@@ -193,6 +202,7 @@ describe.skipIf(process.platform === 'win32')('agy execution-run connected-servi
         fileTokenStorage: '1',
       }]);
       expect(await readdir(join(parentProfile, 'antigravity-cli', 'conversations'))).toEqual([]);
+      expect((await readdir(join(parentProfile, 'antigravity-cli'))).filter((entry) => entry.startsWith('.happier-run-'))).toEqual([]);
     });
   });
 });
