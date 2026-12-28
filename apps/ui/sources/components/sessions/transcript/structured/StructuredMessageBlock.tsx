@@ -2,6 +2,8 @@ import React from 'react';
 import type { reviewRunCommentsTargetFromFindings } from '@/sync/domains/reviews/comments/reviewRunComments';
 
 import type { MessageStructuredPresentationV1 } from '@happier-dev/protocol/sessions/messages/messageStructuredPresentationV1';
+import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import { ForgeEvidenceInputCard, projectForgeEvidenceFindText } from '../forgeEvidence/ForgeEvidenceInputCard';
 
 import type { Message } from "@happier-dev/session-core/messages";
 import { PluginSurfaceFallback, projectPluginSurfaceFallbackFindText } from '@/components/sessions/panes/PluginSurfaceFallback';
@@ -64,6 +66,10 @@ function isUnavailableStructuredTranscriptRecord(
 
 /** One admission/selection owner for both the rendered card and pre-mount Find. */
 function resolveStructuredMessagePresentation(message: Message, debugInformationEnabled = false) {
+    if (message.kind === 'user-text') {
+        const evidence = readSessionInputForgeEvidenceV1(message.meta);
+        if (evidence) return { kind: 'forge-evidence' as const, evidence };
+    }
     if (message.kind === 'tool-call') message = projectReviewToolMessage(message);
     if (hasStructuredPresentation(message)) return { kind: 'persisted' as const, message };
     if (isUnavailableStructuredTranscriptRecord(message, debugInformationEnabled)) return { kind: 'unavailable' as const };
@@ -89,6 +95,7 @@ export function projectStructuredMessageFindText(message: Message, context: Stru
     if (!presentation) return null;
     if (presentation.kind === 'persisted') return projectDeclarativeStructuredFindText(presentation.message.structuredPresentation.snapshot);
     if (presentation.kind === 'unavailable') return projectPluginSurfaceFallbackFindText();
+    if (presentation.kind === 'forge-evidence') return projectForgeEvidenceFindText(presentation.evidence);
     return presentation.entry.projectFindText(presentation.payload, { ...context, message });
 }
 
@@ -182,7 +189,10 @@ export function renderStructuredMessage(params: {
         ? <PersistedPluginStructuredMessage message={presentation.message} interaction={params.interaction} />
         : presentation.kind === 'unavailable'
             ? <StructuredUnavailableMessage />
-            : presentation.entry.render(presentation.payload, params);
+            : presentation.kind === 'forge-evidence'
+                ? <ForgeEvidenceInputCard evidence={presentation.evidence} testID={`transcript-forge-evidence:${params.message.id}`}
+                    sessionId={params.sessionId} serverId={params.serverId} />
+                : presentation.entry.render(presentation.payload, params);
     return rendered ? <StructuredFindMessageProvider messageId={params.message.id}>{rendered}</StructuredFindMessageProvider> : null;
 }
 

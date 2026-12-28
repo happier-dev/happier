@@ -57,8 +57,6 @@ import { useVoiceTurnInterrupted } from '@/voice/transcript/voiceTurnInterruptio
 import { VoiceAgentTurnV1Schema } from '@happier-dev/protocol/messages/structured/voiceAgentTurnV1';
 import { ConversationTurnV1Schema, readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { hasToolCarriedStructuredResultCard } from '@/components/sessions/transcript/structured/structuredToolResultCards';
-import { ForgeEvidenceInputCard } from '@/components/sessions/transcript/forgeEvidence/ForgeEvidenceInputCard';
-import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Text } from '@/components/ui/text/Text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -1125,20 +1123,15 @@ function UserTextBlock(props: {
   );
   const externalLabel = externalInput === null ? undefined : t('message.externalInput');
 
-  // Outside evidence delivered to the agent (a PR update, a CI failure) is drawn from its structured metadata
-  // (D-I12), as a standalone card instead of the rendered prompt in a bubble.
-  const forgeEvidence = React.useMemo(() => readSessionInputForgeEvidenceV1(props.message.meta), [props.message.meta]);
   // Row-local hover/focus state must not re-admit the message's structured content.
-  const structuredNode = React.useMemo(() => forgeEvidence !== null
-    ? <ForgeEvidenceInputCard evidence={forgeEvidence} testID={`transcript-forge-evidence:${props.message.id}`} sessionId={props.sessionId} serverId={props.serverId} />
-    : renderStructuredMessage({
-	    message: props.message,
-	    sessionId: props.sessionId,
-        serverId: props.serverId,
-        interaction: props.interaction,
-	    onJumpToAnchor: handleJumpToAnchor,
-	    debugInformationEnabled: props.messageDisplayCommon.debugInformationEnabled,
-	  }), [forgeEvidence, props.message, props.sessionId, props.serverId, props.interaction, handleJumpToAnchor,
+  const structuredNode = React.useMemo(() => renderStructuredMessage({
+    message: props.message,
+    sessionId: props.sessionId,
+    serverId: props.serverId,
+    interaction: props.interaction,
+    onJumpToAnchor: handleJumpToAnchor,
+    debugInformationEnabled: props.messageDisplayCommon.debugInformationEnabled,
+  }), [props.message, props.sessionId, props.serverId, props.interaction, handleJumpToAnchor,
     props.messageDisplayCommon.debugInformationEnabled]);
   const sessionMediaMeta = React.useMemo(() => readTranscriptDisplaySessionMediaMeta(props.message.meta, 'user'), [props.message.meta]);
   const isStructuredOnly = structuredNode != null;
