@@ -19,7 +19,8 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { describeKnownWorkflowRunFailure, describeWorkflowOperationProblem, describeWorkflowStepSignInRefusal, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeWorkflowOperationProblem, describeWorkflowStepSignInRefusal, describeWorkflowWorkspaceProblem, formatWorkflowActionInputIssueFields, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { listWorkflowActionInputIssueFieldsV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -371,6 +372,10 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
                 ? t('session.machineOfflineCannotResume') : null)
             // Private refusal details can identify the setting that needs review.
             ?? (reason?.details ? formatWorkflowReasonDetails(reason.details) : null)
+            ?? (params.progress.blockKind === 'action' && params.progress.reason.code === 'invalid_input'
+                ? formatWorkflowActionInputIssueFields(listWorkflowActionInputIssueFieldsV1(
+                    params.progress.validationIssues?.map(issue => issue.pointer) ?? [], 'action'))
+                : null)
             ?? contributedRemedy
             ?? startupRecovery?.cause
             ?? issue.summary

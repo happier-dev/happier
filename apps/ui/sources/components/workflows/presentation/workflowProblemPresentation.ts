@@ -14,6 +14,7 @@ import {
     type WorkflowReasonDetailsV1,
     type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { listWorkflowActionInputIssueFieldsV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import type { WorkflowDefinitionContentUnavailableReasonV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { MachinePoolResolveResultV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import type { ManagedWorkspaceTargetRequired } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -500,6 +501,9 @@ function resolveWorkflowProblemCopy(
             return { ...present(code, { ...workflowProblemShape('invalid_input'), repair: 'none' }),
                 message: t(issue.code === 'missing_reference' ? 'workflows.issue.fieldMissing' : 'workflows.issue.fieldInvalid', { field }) };
         }
+        const pointers = (failure.details?.issues ?? []).flatMap(issue => typeof issue.path === 'string' ? [issue.path] : []);
+        const message = formatWorkflowActionInputIssueFields(listWorkflowActionInputIssueFieldsV1(pointers, 'workflow'));
+        if (message) return { ...present(code, workflowProblemShape('invalid_input')), message };
     }
     const exactTurn = formatExactTurnAutomationError(error);
     if (exactTurn) return { ...present(code, workflowProblemShape('ineligible_state')), message: exactTurn.message };
@@ -771,6 +775,11 @@ export function formatWorkflowReasonDetails(details: WorkflowReasonDetailsV1): s
     return details.code === 'provider_secret_missing'
         ? presentMissingPresetSecret(details.missingPresetSecret)
         : t(`workflows.problem.conversationChecks.${details.reason}`);
+}
+
+export function formatWorkflowActionInputIssueFields(fields: readonly string[]): string | null {
+    return fields.length === 0 ? null
+        : fields.map(field => t('workflows.issue.fieldInvalid', { field: formatWorkflowFieldLabel(field) })).join(' ');
 }
 
 export function formatWorkflowVisibilityTeamFailure(code: string | null | undefined): string {

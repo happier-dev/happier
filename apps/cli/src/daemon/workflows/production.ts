@@ -25,7 +25,7 @@ import { WorkflowInvocationSettlementFailure } from './invocationSettlementFailu
 import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepProgress';
 
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
-import type { WorkflowValidationIssueCode } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
+import { listWorkflowActionInputIssueFieldsV1, type WorkflowValidationIssueCode } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { WorkflowPaidWorkSourceOutputV1Schema, applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, isWorkflowHoldAnsweredV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -2184,6 +2184,7 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   agentInstallErrorCode?: string;
   targetUnavailableAgentId?: WorkflowTargetUnavailableDiagnosticV1['agentId'];
   workflowInputReason?: WorkflowValidationIssueCode;
+  workflowActionInputFields?: readonly string[];
   /** The Trigger belongs to an Environment's Previews settings, where the person saves it again. */
   stage?: 'preview_source';
   /** No accepted snapshot or coordinator effects were committed by this claim. */
@@ -2975,9 +2976,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return refuseSourceRead('materialization', error);
       }
       if (!created.ok) {
-        const workflowInputReason = created.error.code === 'invalid_input' && 'issues' in created.error
-          ? created.error.issues?.find(issue => issue.code !== 'invalid_input')?.code : undefined;
+        const issues = created.error.code === 'invalid_input' && 'issues' in created.error ? created.error.issues ?? [] : [];
+        const workflowInputReason = issues.find(issue => issue.code !== 'invalid_input')?.code;
+        const fields = listWorkflowActionInputIssueFieldsV1(issues.map(issue => issue.path), 'workflow');
         return { ...refuse('materialization', created.error.code, created.error.blockId, created.error),
+          ...(fields.length === 0 ? {} : { workflowActionInputFields: fields }),
           ...(workflowInputReason === undefined ? {} : { workflowInputReason }) };
       }
       if (deploymentOccurrence.kind === 'available') {

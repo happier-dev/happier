@@ -389,6 +389,7 @@ export async function executeClaimedRun(params: {
         await settleUninitializedRun(result);
         if ('admission' in result && result.admission === 'refused') {
           const previewSaveRequired = result.reason === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 && result.stage === 'preview_source';
+          const issueFields = result.workflowActionInputFields === undefined ? '' : ` (${result.workflowActionInputFields.join(', ')})`;
           const refusalMessage = result.targetUnavailableReason === 'agent_not_installed'
             ? result.agentInstallErrorCode === undefined ? 'Selected Agent is not installed on this Machine (agent_not_installed)'
               : `Could not install the selected Agent on this Machine (${result.agentInstallErrorCode})`
@@ -398,7 +399,7 @@ export async function executeClaimedRun(params: {
                 : result.reason === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1
                   ? previewSaveRequired ? 'Open the Environment and change a Previews setting, for example turn Previews off and on.'
                     : 'Open the Trigger and save it.'
-                  : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.workflowInputReason ?? result.reason}`
+                  : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.workflowInputReason ?? result.reason}${issueFields}`
             );
           const failureCause: ActionFailureCauseV1 | undefined = result.targetUnavailableReason !== undefined ? {
             phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
