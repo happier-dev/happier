@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
+import { matchReviewEngineInventoryIdV1, selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { decidePickedReviewToolWritesV1, resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
@@ -112,13 +112,18 @@ export function readReviewLauncherSteps(input: Record<string, unknown>): readonl
         : [{ kind: 'review', reviewers: readReviewLauncherReviewers(input), instructions: '' }];
 }
 
+function readReviewLauncherChoiceForEngine(choices: readonly ExecutionRunLauncherBackendChoice[], engineId: string) {
+    const matchesEngine = matchReviewEngineInventoryIdV1(engineId);
+    return choices.find(item => matchesEngine({ engineId: item.reviewEngineId ?? item.backendId, value: item.targetKey }));
+}
+
 /** An explicit Profile resolves through the selected rows of the same inventory read. */
 export function readReviewInventoryItemForReviewer(
     inventory: ReviewEngineInventory | undefined,
     reviewer: Pick<ReviewEngineReviewerSelectionV1, 'engineId' | 'profileId' | 'profileSourceCustody'>,
     defaultItem?: ReviewEngineListItem,
 ): ReviewEngineListItem | undefined {
-    const matchesEngine = (item: ReviewEngineListItem) => item.engineId === reviewer.engineId || item.value === reviewer.engineId;
+    const matchesEngine = matchReviewEngineInventoryIdV1(reviewer.engineId);
     if (!reviewer.profileId) return defaultItem ?? inventory?.items.find(matchesEngine);
     const rows = inventory?.selectionItems ?? inventory?.items ?? [];
     return selectReviewEngineProfileRowV1(rows, { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody }, matchesEngine);
@@ -152,7 +157,7 @@ export function readReviewLauncherCostConsents(
 ) {
     return readReviewLauncherSteps(input).flatMap((step, stepIndex) => step.reviewers.flatMap((reviewer, reviewerIndex) => {
         if (reviewer.kind !== 'engine') return [];
-        const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
+        const choice = readReviewLauncherChoiceForEngine(choices, reviewer.engineId);
         const item = readReviewInventoryItemForReviewer(inventory, reviewer, choice?.reviewInventoryItem);
         const consent = item?.costConsent;
         if (!choice || !consent) return [];
@@ -183,7 +188,7 @@ export function readReviewLauncherFileChangers(
 ): string | null {
     const agents = new Set(readReviewLauncherSteps(input).flatMap(step => step.reviewers).flatMap(reviewer => {
         if (reviewer.kind !== 'engine') return [];
-        const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
+        const choice = readReviewLauncherChoiceForEngine(choices, reviewer.engineId);
         const role = roles.find(item => item.roleId === (reviewer.roleId ?? resolveExecutionRunImplicitRoleIdV1('review')));
         return choice?.agentCatalogEntry?.capabilities && decideReviewLauncherChoiceWrites(choice, role) === 'may_change_files' ? [choice.title] : [];
     }));

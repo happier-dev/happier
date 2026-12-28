@@ -13,6 +13,7 @@ export const CLAWPATCH_MANAGED_DEPENDENCY = 'review-executable';
 export type ClawpatchReviewResult = Readonly<{
   status: 'completed' | 'partial' | 'failed';
   nativeRunId: string | null;
+  nativeFailureCode?: string;
   coverage?: Readonly<{ reviewed: number; mapped: number; failed?: number; limited?: true }>;
   recoveredCount?: number;
   findings: readonly ReviewFinding[];
@@ -65,8 +66,8 @@ function readFailureReason(result: PluginProcessResult): string | undefined {
 }
 
 /** The failure a person reads: clawpatch's own reason, or where to look when it gave none. */
-export function clawpatchFailure(reason: string | undefined) {
-  return { code: 'clawpatch_review_failed', severity: 'error', message: reason
+export function clawpatchFailure(reason: string | undefined, code = 'clawpatch_review_failed') {
+  return { code, severity: 'error', message: reason
     ? `clawpatch could not finish: ${projectPluginFailureText(new Error(reason))}${/EACCES|permission denied/iu.test(reason)
       // Its state folder belongs to the user Happier runs as.
       ? '\nIf this computer runs sessions as a separate user, Hunts with clawpatch do not work there yet.' : ''}`
@@ -361,12 +362,15 @@ async function selectAndReview(input: RunClawpatchReviewInput, selectionDirector
   checkCancellation(input.signal);
   // Native 0.8.7 records one fatal error per failed slice. Finding drops
   // are recorded alongside them but do not mean the slice failed to run.
-  const failed = run.errors.filter(({ code }) => code !== 'schema-drop'
-    && code !== 'validation-drop' && code !== 'registry-verifier-drop').length;
+  const fatalErrors = run.errors.filter(({ code }) => code !== 'schema-drop'
+    && code !== 'validation-drop' && code !== 'registry-verifier-drop');
+  const failed = fatalErrors.length;
   const reviewed = run.claimedFeatureIds.length - failed;
-  return { status: run.status === 'failed' && failed > 0 && reviewed > 0 ? 'partial'
+  const status = run.status === 'failed' && failed > 0 && reviewed > 0 ? 'partial'
     : !succeeded(result) || run.status !== 'completed' ? 'failed'
-      : errors.length || scoped || reviewed < mappedCount ? 'partial' : 'completed',
+      : errors.length || scoped || reviewed < mappedCount ? 'partial' : 'completed';
+  const nativeFailureCode = status === 'failed' ? fatalErrors.find(({ code }) => code)?.code : undefined;
+  return { status, ...(nativeFailureCode ? { nativeFailureCode } : {}),
     ...(defaultHunt || failed > 0 || limited ? { coverage: { reviewed, mapped: limited ? eligibleCount : mappedCount,
       ...(failed ? { failed } : {}), ...(limited ? { limited: true } : {}) } } : {}),
     ...(defaultHunt ? { recoveredCount: mapped.filter(item => item.evidence.runId !== runId).length } : {}),

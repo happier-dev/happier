@@ -1,6 +1,6 @@
 import { isBackendTargetDisabledByAccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import type { AccountSettings } from '@happier-dev/protocol';
-import { ReviewEngineListItemSchema, ReviewEngineScopeSchema, REVIEW_ENGINE_SCOPE_UNSUPPORTED, type ReviewEngineListItem, type ReviewEngineProfileSelection, type ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
+import { matchReviewEngineInventoryIdV1, ReviewEngineListItemSchema, ReviewEngineScopeSchema, REVIEW_ENGINE_SCOPE_UNSUPPORTED, type ReviewEngineListItem, type ReviewEngineProfileSelection, type ReviewEngineScope } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -178,9 +178,9 @@ export async function buildReviewEngineInventoryItems(params: Readonly<{
       reviewScopes: [...ReviewEngineScopeSchema.options],
       ...(item.description ? { description: item.description } : {}),
     }));
-  const allowedEngineIds = params.engineIds ? new Set(params.engineIds) : null;
+  const allowedEngines = params.engineIds?.map(matchReviewEngineInventoryIdV1);
   const roster = [...agentItems, ...configuredItems]
-    .filter(item => !allowedEngineIds || allowedEngineIds.has(item.engineId) || allowedEngineIds.has(item.value));
+    .filter(item => !allowedEngines || allowedEngines.some(matches => matches(item)));
   const readiness = params.requireNativeStartReadiness !== false && roster.length > 0
     ? await params.readReadiness?.(roster.map(item => item.value)) : undefined;
   // A null reply records an unavailable observation. An omitted read leaves
@@ -220,13 +220,8 @@ export async function buildReviewEngineInventory(
     return params.includeDisabled ? [{ ...item, enabled: false, available: false, unavailableCode: REVIEW_ENGINE_SCOPE_UNSUPPORTED }] : [];
   };
   const items = roster.flatMap(forScope);
-  const rosterByEngineId = new Map<string, ActionReviewEngineInventoryItem>();
-  for (const row of roster) {
-    if (!rosterByEngineId.has(row.engineId)) rosterByEngineId.set(row.engineId, row);
-    if (!rosterByEngineId.has(row.value)) rosterByEngineId.set(row.value, row);
-  }
   const selectionItems = params.profileSelections.flatMap(selection => {
-    const item = rosterByEngineId.get(selection.engineId);
+    const item = roster.find(matchReviewEngineInventoryIdV1(selection.engineId));
     if (!item) return [];
     const { costConsent: _defaultCostConsent, ...selectionItem } = item;
     try {

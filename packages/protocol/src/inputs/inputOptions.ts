@@ -20,7 +20,6 @@ import { isWorkflowSavedDefinitionActionId } from '../actions/workflowSavedDefin
 import { DaemonProviderModelProjectionResponseV1Schema, getConnectedAccountModelObservationConfidence, isProviderSourceModelCatalogConfidenceUsable } from '../rpc/providers.js';
 import { resolveTeamCredentialModelOptionsV1 } from './teamCredentialModelOptions.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
-import { BackendTargetKeyV2InputSchema } from '../backends/targets/backendTargetRefV2.js';
 import { SessionDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
 import { buildCloudAgentInventoryDescriptorV1 } from '../sessions/metadata/runtimeDescriptorV1.js';
 import { isAgentStartReadinessBlockingV1, listAgentBackendsWithReadinessV1 } from '../actions/executor/agents/agentBackendReadiness.js';
@@ -32,7 +31,7 @@ import { resolveReviewNarratorPolicy, ReviewEngineCapabilitiesSchema, ReviewEngi
   SAVED_REVIEW_DECODER_INVENTORY_OPTIONS } from '../reviews/reviewEngines.js';
 import { ExecutionRunRetentionPolicySchema } from '../execution/runs/runPrimitives.js';
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
-import { resolveActionBackendTargetSelection, resolveExecutionBackendTargetSelectionForValue } from '../actions/resolveActionBackendTargetSelection.js';
+import { resolveActionBackendTargetSelection, tryNormalizeExecutionBackendOptionValue } from '../actions/resolveActionBackendTargetSelection.js';
 import { readRecord, readRecordListProperty, readNonEmptyString, isRecord, hasOwn } from './inputRecords.js';
 import { ARTIFACT_FOLDERS_OPTIONS_SOURCE_ID_V1, projectArtifactFolderChoicesV1 } from '../prompts/library/artifactFolderOptionsV1.js';
 import { ArtifactFolderListResultV1Schema } from '../prompts/library/promptFolderActionSchemasV1.js';
@@ -166,12 +165,7 @@ function isMachineAnswering(machine: Readonly<Record<string, unknown>>): boolean
   return machine.presence === 'online' || (machine.presence === undefined && machine.active === true);
 }
 
-export function tryNormalizeExecutionBackendOptionValue(value: string): string | null {
-  // Options carry durable identity, not a host-catalog routing decision.
-  const canonicalKey = BackendTargetKeyV2InputSchema.safeParse(value.trim());
-  if (canonicalKey.success) return canonicalKey.data;
-  return resolveExecutionBackendTargetSelectionForValue(value)?.backendTargetKey ?? null;
-}
+export { tryNormalizeExecutionBackendOptionValue } from '../actions/resolveActionBackendTargetSelection.js';
 
 export function readReviewNarratorOptions(value: unknown) {
   const items = readRecordListProperty(value, 'items').length > 0

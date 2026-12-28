@@ -553,7 +553,7 @@ describe('native clawpatch review', () => {
       const terminal = await new Promise<AgentExecutionRunEvent>(resolve => { runtime.watch(event => {
         if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve(event);
       }); });
-      expect(terminal).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'clawpatch_review_failed' } });
+      expect(terminal).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'provider-failed' } });
     } finally { await runtime.dispose(); }
   });
   it('preserves native findings and reports process cleanup failure', async () => {

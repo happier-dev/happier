@@ -400,6 +400,14 @@ describe('buildReviewEngineInventoryItems', () => {
     ]);
   });
 
+  it('finds a saved reviewer whose engine was stored under an equivalent name', async () => {
+    const inventory = await buildReviewEngineInventory({ engineIds: ['agent:claude'], includeDisabled: true,
+      profileSelections: [{ engineId: 'agent:claude', profileId: 'happier.agent.claude/missing' }] });
+    expect(inventory.items.map(item => item.engineId)).toEqual(['claude']);
+    expect(inventory.selectionItems).toEqual([expect.objectContaining({ engineId: 'claude' })]);
+    expect(await buildReviewEngineInventoryItems({ engineIds: ['acme.review/claude'], includeDisabled: true })).toEqual([]);
+  });
+
   it('admits enabled Agents with execution-run create support regardless of provenance or primary runtime', async () => {
     const sessions = (['claude', 'codex', 'opencode'] as const).map(id => projectManifestAgentContribution({
       pluginId: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[id].pluginId,

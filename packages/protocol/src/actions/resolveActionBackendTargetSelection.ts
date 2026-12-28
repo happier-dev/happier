@@ -1,4 +1,5 @@
 import {
+  BackendTargetKeyV2InputSchema,
   BackendTargetKeyV2Schema,
   BackendTargetRefV2Schema,
   buildBackendTargetKeyV2,
@@ -69,6 +70,13 @@ export function resolveExecutionBackendTargetSelectionForValue(value: string): A
   return selection.canonicalBackendTarget
     ? { ...selection, backendTargetKey: buildBackendTargetKeyV2(selection.canonicalBackendTarget) }
     : selection;
+}
+
+export function tryNormalizeExecutionBackendOptionValue(value: string): string | null {
+  // Options carry durable identity, not a host-catalog routing decision.
+  const canonicalKey = BackendTargetKeyV2InputSchema.safeParse(value.trim());
+  if (canonicalKey.success) return canonicalKey.data;
+  return resolveExecutionBackendTargetSelectionForValue(value)?.backendTargetKey ?? null;
 }
 
 function normalizeValue(value: unknown): string | null {

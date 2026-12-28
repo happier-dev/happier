@@ -1,4 +1,5 @@
 import { readRecord, hasOwn } from '../inputs/inputRecords.js';
+import { tryNormalizeExecutionBackendOptionValue } from '../actions/resolveActionBackendTargetSelection.js';
 import type { AccountSettings } from '../account/settings/accountSettings.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -73,6 +74,14 @@ export const ReviewEngineProfileSelectionSchema = lazyZodSchema(() => z.strictOb
 }));
 export type ReviewEngineProfileSelection = z.infer<typeof ReviewEngineProfileSelectionSchema>;
 
+/** Match inventory rows across saved and current names for the same backend target. */
+export function matchReviewEngineInventoryIdV1(engineId: string) {
+  const target = tryNormalizeExecutionBackendOptionValue(engineId);
+  const matches = (id: string | undefined) => id !== undefined && (id === engineId
+    || (target !== null && tryNormalizeExecutionBackendOptionValue(id) === target));
+  return (row: Readonly<{ engineId?: string; value?: string }>) => matches(row.value) || matches(row.engineId);
+}
+
 /** Match an addressed Profile. A legacy row without custody can only describe a single candidate. */
 export function selectReviewEngineProfileRowV1<Row extends Pick<ReviewEngineListItem, 'profileId' | 'profileSourceCustody'>>(
   rows: readonly Row[], selection: Pick<ReviewEngineProfileSelection, 'profileId' | 'profileSourceCustody'>,
@@ -145,7 +154,7 @@ export function refreshReviewNewRoundCostConsentV1(input: ReviewStartInput,
     const profileId = candidate.profileId ?? input.profileId;
     const items = 'items' in selection
       ? profileId ? selection.selectionItems ?? selection.items : selection.items : [selection];
-    const matchesEngine = (item: ReviewEngineListItem) => item.engineId === candidate.engineId || item.value === candidate.engineId;
+    const matchesEngine = matchReviewEngineInventoryIdV1(candidate.engineId);
     const item = 'items' in selection && profileId
       ? selectReviewEngineProfileRowV1(items, { profileId, profileSourceCustody: candidate.profileSourceCustody ?? input.profileSourceCustody }, matchesEngine)
       : items.find(matchesEngine);

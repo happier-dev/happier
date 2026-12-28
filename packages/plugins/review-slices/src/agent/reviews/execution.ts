@@ -109,7 +109,8 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
                 text: `${progress.phase === 'start' ? 'Started' : 'Finished'} slice ${progress.featureId} (${progress.index}/${progress.total}).\n` });
             },
           });
-          if (result.status === 'failed' && result.findings.length === 0) return { status: 'failed', diagnostic: clawpatchFailure(result.errors.map(error => error.message).join('\n') || undefined) };
+          if (result.status === 'failed' && result.findings.length === 0) return { status: 'failed',
+            diagnostic: clawpatchFailure(result.errors.map(error => error.message).join('\n') || undefined, result.nativeFailureCode) };
           const coverage = result.status !== 'failed' ? result.coverage : undefined;
           const failureCoverage = coverage?.failed
             ? `${coverage.failed.toLocaleString()} / ${(coverage.reviewed + coverage.failed).toLocaleString()}`
