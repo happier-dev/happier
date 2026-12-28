@@ -4,7 +4,10 @@ import { act } from 'react-test-renderer';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { setWorkflowFinalOutput } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
@@ -56,6 +59,41 @@ describe('workflow final output accessibility', () => {
         expect(onChange).toHaveBeenLastCalledWith(finalOutput);
         await act(async () => select().props.onSelect('none'));
         expect(onChange).toHaveBeenLastCalledWith(null);
+    });
+
+    it('resolves a quoted object key and dotted array index after reopening the result', async () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'mixed-path', name: 'Report', blocks: [{
+            kind: 'step', id: 'report-data', input: [], result: { kind: 'text' },
+            document: { text: 'Return the report data', references: [], attachments: [] },
+        }] });
+        const producer = { blockId: draft.blocks[0]!.id, scope: { kind: 'current' as const } };
+        const choice = { kind: 'result' as const, producer, path: [] };
+        for (const [spelling, path, value] of [
+            ['["42",0]', ['42', 0], { '42': ['selected'] }],
+            ['items.0', ['items', 0], { items: ['selected'] }],
+            ['["a.b"]', ['a.b'], { 'a.b': 'selected' }],
+            ['["[0]"]', ['[0]'], { '[0]': 'selected' }],
+        ] as const) {
+            const onChange = vi.fn();
+            const render = (value: WorkflowEditorDraft) =>
+                <WorkflowFinalOutputEditor draft={value} onChange={onChange} testIDPrefix="output" />;
+            const screen = await renderScreen(render(setWorkflowFinalOutput(draft, choice)));
+            await act(async () => screen.root.findByType(DropdownMenu).props.onOpenChange(true));
+            await act(async () => screen.changeTextByTestId('output-final-output-path', spelling));
+            const candidate = buildWorkflowDefinitionCandidate(setWorkflowFinalOutput(draft, onChange.mock.lastCall?.[0]));
+            const definition = WorkflowDefinitionV1Schema.parse(JSON.parse(JSON.stringify(candidate)));
+            await screen.unmount();
+
+            const reopenedDraft = buildWorkflowEditorDraftFromDefinition({ draftId: 'mixed-path', name: 'Report', definition });
+            const saved = reopenedDraft.finalOutput;
+            if (!saved) throw new Error('Expected the saved result reference');
+            expect.soft(saved.path).toEqual(path);
+            expect.soft(readWorkflowValuePathV1({ ...value }, saved.path)).toBe('selected');
+            const reopened = await renderScreen(render(reopenedDraft));
+            await act(async () => reopened.root.findByType(DropdownMenu).props.onOpenChange(true));
+            expect.soft(reopened.findByTestId('output-final-output-path')?.props.value).toBe(spelling);
+            await reopened.unmount();
+        }
     });
 
     it('lists Nothing with its mark, then the step results under one group (lab round 1116c sent-v-result)', async () => {

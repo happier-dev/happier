@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { WorkflowResultPathSchema, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -28,8 +28,25 @@ const FIXED_VALUE = '$fixed';
 
 /** One field-path parser for input and result bindings, including the workflow's final result. */
 function parseWorkflowFieldPath(value: string): (string | number)[] {
-    return value.trim().length === 0 ? []
+    const text = value.trim();
+    // An explicit path array can quote numeric and dotted object keys.
+    if (text.startsWith('[')) {
+        try {
+            const path = WorkflowResultPathSchema.safeParse(JSON.parse(text));
+            if (path.success) return path.data;
+        } catch {
+            // Keep legacy dotted entry available while typing a path.
+        }
+    }
+    return text.length === 0 ? []
         : value.split('.').filter(Boolean).map(part => /^(0|[1-9][0-9]*)$/u.test(part) ? Number(part) : part);
+}
+
+function formatWorkflowFieldPath(path: readonly (string | number)[]): string {
+    const dotted = path.join('.');
+    const parsed = parseWorkflowFieldPath(dotted);
+    return parsed.length === path.length && parsed.every((part, index) => part === path[index])
+        ? dotted : JSON.stringify(path);
 }
 
 export function WorkflowReferenceRawPathInput<Reference extends Extract<WorkflowValueReference, { kind: 'result' | 'input' }>>(props: Readonly<{
@@ -40,7 +57,7 @@ export function WorkflowReferenceRawPathInput<Reference extends Extract<Workflow
 }>): React.ReactElement {
     const sourceIdentity = props.reference.kind === 'result' ? props.reference.producer : props.reference.name;
     const source = JSON.stringify([sourceIdentity, props.reference.path ?? []]);
-    const pathText = (props.reference.path ?? []).join('.');
+    const pathText = formatWorkflowFieldPath(props.reference.path ?? []);
     const [buffer, setBuffer] = React.useState({ source, value: pathText });
     React.useEffect(() => {
         setBuffer(current => current.source === source ? current : { source, value: pathText });
