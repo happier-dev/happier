@@ -80,6 +80,24 @@ describe('ArtifactPassageThreadCard re-attachment', () => {
     }
   });
 
+  it('carries the document Home in the return link when opening an approval', async () => {
+    const previousState = storage.getState();
+    try {
+      const approval = buildDiscussionRequesterApprovalArtifact({ serverId: 'home', discussionId: 'thread-1',
+        originMessageId: root.id, requesterAccountId: 'alice', executionAccountId: 'ben' });
+      await act(async () => {
+        storage.setState({ isDataReady: true });
+        storage.getState().applyArtifacts([approval]);
+      });
+      const { screen } = await mount({ thread: thread({ state: 'exact', range: firstPassage.range }) });
+      await screen.pressByTestIdAsync('approval-requester-thread-open');
+      const opened = new URL(navigation.push.mock.lastCall?.[0], 'https://app.test');
+      expect(opened.searchParams.get('completionHref')).toBe('/artifacts/runbook?serverId=home');
+    } finally {
+      await act(async () => storage.setState(previousState));
+    }
+  });
+
   it('keeps the same person avatar identity in the Doc root and latest reply as in the Discussion', async () => {
     const source = thread({ state: 'exact', range: firstPassage.range });
     const actor = { v: 1 as const, accountId: 'ben', profile: { firstName: null, lastName: null, username: null, name: 'Ben', avatarUrl: null } };

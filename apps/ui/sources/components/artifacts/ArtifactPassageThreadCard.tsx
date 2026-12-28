@@ -172,8 +172,8 @@ export function ArtifactPassageThreadCard(
   }, [readAgentId, resolveSpeakerLabel, thread.proposal]);
   const testID = `artifact:passage-thread:${thread.id}`;
   const guestName = readDiscussionPublicGuest(root)?.name ?? null;
-  const returnHref = thread.passage ? artifactViewRoute(thread.passage.ref.artifactId)
-    : props.docRead.status === 'ready' ? artifactViewRoute(props.docRead.value.ref.artifactId) : undefined;
+  const returnHref = thread.passage ? artifactViewRoute(thread.passage.ref.artifactId, { serverId })
+    : props.docRead.status === 'ready' ? artifactViewRoute(props.docRead.value.ref.artifactId, { serverId }) : undefined;
   const proposalContent =
     thread.proposal?.content &&
     'kind' in thread.proposal.content &&
