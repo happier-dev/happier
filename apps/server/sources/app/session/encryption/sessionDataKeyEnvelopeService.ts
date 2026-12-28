@@ -43,7 +43,9 @@ import {
 } from "@/app/session/access/sessionAccess";
 import { readCollectiveSessionGrantIdsForAccountInTx } from "@/app/session/access/sessionAccessMembershipImpact";
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
+import { resourceGrantMembershipSqlPredicate } from "@/app/teams/resourceGrantAccess";
 import { inTx, type Tx } from "@/storage/inTx";
+import { storageSql } from "@/storage/storageSql";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { decodeSessionStoredContent, withSessionContentSelect } from "@/storage/sessionMachineStoredContent";
@@ -113,11 +115,53 @@ function hasCurrentDirectGrant(access: EffectiveSessionAccess | null | undefined
     return access?.capabilities.readTranscript === true && access.relationshipKinds.includes("direct");
 }
 
+/** Read the repair audience from the membership and grant recipient indexes. */
+async function readRecipientRepairAudienceInTx(tx: Tx, accountId: string): Promise<readonly string[]> {
+    const { sql: runtime, identifier: id, dialect } = storageSql();
+    const sql = runtime.sql;
+    const membership = resourceGrantMembershipSqlPredicate({
+        actorAccountId: accountId, membershipAlias: "m", accountAlias: "recipient", teamAlias: "t", principal: "member",
+    });
+    const accountStatus = EFFECTIVE_TEAM_MEMBERSHIP_WHERE.account.status;
+    const active = dialect === "postgres" ? sql`CAST(${accountStatus} AS ${id("AccountStatus")})` : sql`${accountStatus}`;
+    const directSharers = (grantTable: string, resourceTable: string, resourceId: string,
+        sharer: ReturnType<typeof sql>, liveResource = runtime.empty) => sql`
+        SELECT ${sharer} AS id FROM ${id(grantTable)} g
+        JOIN ${id(resourceTable)} r ON r.${id("id")} = g.${id(resourceId)}
+        WHERE g.${id("accountId")} = ${accountId} ${liveResource}`;
+
+    const rows = await tx.$queryRaw<{ id: string }[]>(sql`
+        SELECT sharer.${id("id")} AS id FROM (
+            SELECT peer.${id("accountId")} AS id FROM ${id("TeamMembership")} m
+            JOIN ${id("Account")} recipient ON recipient.${id("id")} = m.${id("accountId")}
+            JOIN ${id("Team")} t ON t.${id("id")} = m.${id("teamId")}
+            JOIN ${id("TeamMembership")} peer ON peer.${id("teamId")} = m.${id("teamId")}
+                AND peer.${id("status")} = m.${id("status")}
+            WHERE ${membership}
+            UNION ${directSharers("ArtifactGrant", "Artifact", "artifactId",
+                sql`COALESCE(r.${id("accountId")}, g.${id("createdByAccountId")})`, sql`AND r.${id("deletedAt")} IS NULL`)}
+            UNION ${directSharers("ArtifactSharedFolderGrant", "ArtifactSharedFolder", "folderId", sql`r.${id("accountId")}`)}
+            UNION ${directSharers("TaskGrant", "UserKVStore", "taskId", sql`r.${id("accountId")}`,
+                sql`AND r.${id("value")} IS NOT NULL`)}
+            UNION ${directSharers("DiscussionGrant", "Discussion", "discussionId", sql`r.${id("ownerAccountId")}`)}
+            UNION ${directSharers("SavedSecretAccountGrant", "SavedSecretResource", "resourceId", sql`r.${id("ownerAccountId")}`)}
+            UNION ${directSharers("PluginCollectionGrant", "PluginCollectionRow", "rowDbId", sql`r.${id("accountId")}`,
+                sql`AND r.${id("deletedAt")} IS NULL`)}
+            UNION
+            SELECT g.${id("sharedByUserId")} AS id FROM ${id("SessionShare")} g
+            WHERE g.${id("sharedWithUserId")} = ${accountId} AND g.${id("principalKind")} = 'account'
+        ) affected
+        JOIN ${id("Account")} sharer ON sharer.${id("id")} = affected.id
+        WHERE sharer.${id("status")} = ${active} AND sharer.${id("id")} <> ${accountId}
+    `);
+    return rows.map(row => row.id);
+}
+
 /**
- * Account key setup can make collective audiences sealable.
+ * Account key setup can make existing shares sealable.
  * Run after the Account mutation commits so it never holds its key-admission
  * locks while publishing. Apps discover resource repair work on the Team feed,
- * and daemons discover Session repair work on the share feed.
+ * and daemons discover collective Session repair work on the share feed.
  */
 export async function publishSessionRecipientReadinessWake(accountId: string): Promise<void> {
     await inTx(async tx => {
@@ -149,17 +193,8 @@ export async function publishSessionRecipientReadinessWake(accountId: string): P
             }
         }
         await markAccountProjectionChanges(tx, "share", shareRecipientsBySession);
-        const { team, ...membership } = EFFECTIVE_TEAM_MEMBERSHIP_WHERE;
-        const teammates = await tx.teamMembership.findMany({
-            where: {
-                ...membership,
-                accountId: { not: accountId },
-                team: { ...team, memberships: { some: { ...membership, accountId } } },
-            },
-            select: { accountId: true },
-        });
         await markAccountsChanged(tx, {
-            accountIds: teammates.map(teammate => teammate.accountId),
+            accountIds: await readRecipientRepairAudienceInTx(tx, accountId),
             entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1,
         });
     });

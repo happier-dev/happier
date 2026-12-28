@@ -44,7 +44,7 @@ describe("Session envelope due storage", () => {
         return session;
     }
 
-    it("lists a waiting direct recipient for its sharer until access is removed", async () => {
+    it("lists and wakes a direct Session sharer until access is removed", async () => {
         const owner = await createRotatedE2eeAccount();
         const recipient = await createRotatedE2eeAccount();
         await db.userRelationship.create({ data: { fromUserId: owner.accountId, toUserId: recipient.accountId, status: "friend" } });
@@ -57,8 +57,18 @@ describe("Session envelope due storage", () => {
         expect(await readDue(owner.accountId)).toEqual({ nextCursor: null, embeds: [], items: [{ sessionId: session.id,
             recipient: expect.objectContaining({ kind: "account", directGrantId: grant.id, accountId: recipient.accountId }) }] });
         expect(await readDue(recipient.accountId)).toEqual({ items: [], embeds: [], nextCursor: null });
+        const readRepairMark = () => db.accountChange.findFirst({
+            where: { accountId: owner.accountId, kind: "account", entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+            select: { cursor: true },
+        });
+        await publishSessionRecipientReadinessWake(recipient.accountId);
+        const mark = await readRepairMark();
+        expect(mark).toEqual({ cursor: expect.any(Number) });
+
         await db.sessionGrant.delete({ where: { id: grant.id } });
         expect(await readDue(owner.accountId)).toEqual({ items: [], embeds: [], nextCursor: null });
+        await publishSessionRecipientReadinessWake(recipient.accountId);
+        expect(await readRepairMark()).toEqual(mark);
     });
 
     afterAll(() => vi.unstubAllEnvs());
@@ -203,14 +213,12 @@ describe("Session envelope due storage", () => {
             encryptionMode: "e2ee",
         } });
         const team = await db.team.create({ data: { name: randomUUID() } });
-        await inTx(async tx => {
-            await admitTeamMemberInTx(tx, {
-                teamId: team.id, accountId: owner.accountId, role: "owner", historyAccess: "all_existing",
-            });
-            await admitTeamMemberInTx(tx, {
-                teamId: team.id, accountId: sharer.accountId, role: "member", historyAccess: "all_existing",
-            });
-        });
+        await inTx(tx => admitTeamMemberInTx(tx, {
+            teamId: team.id, accountId: owner.accountId, role: "owner", historyAccess: "all_existing",
+        }));
+        await inTx(tx => admitTeamMemberInTx(tx, {
+            teamId: team.id, accountId: sharer.accountId, role: "member", historyAccess: "all_existing",
+        }));
         const key = await sealResourceRecipientEnvelopeFixture(sharer.accountId, "artifact", randomBytes(32));
         const artifact = await db.artifact.create({ data: {
             id: randomUUID(), accountId: sharer.accountId, kind: "document",
@@ -238,6 +246,53 @@ describe("Session envelope due storage", () => {
             await expect.poll(() => teamWakes().sort(), { timeout: 10_000 })
                 .toEqual([owner.accountId, sharer.accountId].sort());
             expect(teamWakes()).not.toContain(outsider.accountId);
+        } finally {
+            emitUpdate.mockRestore();
+        }
+    });
+
+    it("wakes a direct Document sharer once for two current grants and skips retired or withdrawn shares", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
+        const sharer = await createRotatedE2eeAccount();
+        const formerSharer = await createRotatedE2eeAccount();
+        const retiringSharer = await createRotatedE2eeAccount();
+        const recoverySecret = randomBytes(32);
+        const { id: recipientAccountId } = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey, tweetnacl.sign.keyPair.fromSeed(recoverySecret)),
+            encryptionMode: "e2ee",
+        } });
+
+        const shareDocument = async (accountId: string) => {
+            const key = await sealResourceRecipientEnvelopeFixture(accountId, "artifact", randomBytes(32));
+            const artifact = await db.artifact.create({ data: {
+                id: randomUUID(), accountId, kind: "document",
+                header: randomBytes(32), body: randomBytes(32),
+                dataEncryptionKey: Buffer.from(decodeBase64(key.encryptedDataKey)),
+            } });
+            return db.artifactGrant.create({ data: {
+                artifactId: artifact.id, principalKind: "account", accountId: recipientAccountId,
+                createdByAccountId: accountId, accessLevel: "view",
+            } });
+        };
+        await shareDocument(sharer.accountId);
+        await shareDocument(sharer.accountId);
+        const withdrawn = await shareDocument(formerSharer.accountId);
+        await db.artifactGrant.delete({ where: { id: withdrawn.id } });
+        const retiring = await shareDocument(retiringSharer.accountId);
+        await db.artifact.update({ where: { id: retiring.artifactId }, data: { deletedAt: new Date() } });
+
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
+        try {
+            await enrollE2eeFixtureAccount(recipientAccountId, recoverySecret);
+            await expect.poll(() => emitUpdate.mock.calls.flatMap(([update]) => {
+                const body = update.payload.body;
+                return body.t === "account-change" && body.entityIds?.includes(TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)
+                    ? [update.userId] : [];
+            }), { timeout: 10_000 }).toEqual([sharer.accountId]);
+            expect(await db.accountChange.findMany({
+                where: { accountId: { in: [formerSharer.accountId, retiringSharer.accountId] },
+                    kind: "account", entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 },
+            })).toEqual([]);
         } finally {
             emitUpdate.mockRestore();
         }
