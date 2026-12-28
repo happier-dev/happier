@@ -24,6 +24,7 @@ export type DaemonMachineGuardRoutes = Readonly<{
   target: () => MachineResourceRpcTarget | null;
   guard: Pick<ReturnType<typeof createGuardWatch>, 'readView' | 'watch' | 'watchWarnings'>;
   activity: ActivityLog;
+  shutdownSignal?: AbortSignal;
   keepRunning: (input: Readonly<{ sessionId?: string; terminalId?: string }>, requester: GuardViewRequester,
     signal?: AbortSignal) => Promise<Readonly<{ status: 'kept' | 'not_pending' }>>;
   /** The existing Session metadata owner and native scope owner apply one override together. */
@@ -85,7 +86,8 @@ export function registerDaemonMachineGuardRpcHandlers(rpc: RpcHandlerRegistrar, 
   rpc.registerHandler(RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH, async (raw: unknown, context?: RpcHandlerContext) => {
     const request = MachineGuardActivityWatchInputV1Schema.parse(raw);
     const admitted = bindAdmission(request, context, false);
-    const answer = await parkWatch({ signal: context?.signal,
+    const signal = options.shutdownSignal ? AbortSignal.any([options.shutdownSignal, admitted.context.signal]) : admitted.context.signal;
+    const answer = await parkWatch({ signal,
       isNewer: () => request.since !== options.activity.revision(),
       subscribe: options.activity.subscribe, read: options.activity.revision });
     const result: MachineGuardActivityWatchResultV1 = answer.changed ? {

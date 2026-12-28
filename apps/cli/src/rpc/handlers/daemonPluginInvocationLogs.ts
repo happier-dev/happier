@@ -12,6 +12,7 @@ export type DaemonPluginInvocationLogTarget = Readonly<{
 }>;
 
 export type DaemonPluginInvocationLogReadHandlerOptions = Readonly<{
+    shutdownSignal?: AbortSignal;
     /**
      * Resolves the receiving daemon's live identity at request time.  The
      * requester provides the identity it selected, and this check prevents a
@@ -62,8 +63,10 @@ export function createDaemonPluginInvocationLogReadHandler(options: DaemonPlugin
 
         const admission = context?.machineAdmission;
         const account = admission && { accountId: admission.actorAccountId, includeUnattributed: isCustodianMachineAdmission(admission) };
+        const signal = context?.signal && options.shutdownSignal
+            ? AbortSignal.any([context.signal, options.shutdownSignal]) : context?.signal ?? options.shutdownSignal;
         const result = request.data.waitForChanges
-            ? await logger.waitForPluginInvocationLogRecords(request.data.query, context?.signal, account)
+            ? await logger.waitForPluginInvocationLogRecords(request.data.query, signal, account)
             : logger.readPluginInvocationLogRecords(request.data.query, account);
         throwIfAborted(context?.signal);
         if (request.data.waitForChanges) {

@@ -2573,6 +2573,7 @@ export class ApiMachineClient {
             // projection (master §3.5 "server disables X → daemon refuses"). Reuses the one fetch
             // source — no fresh probe path is introduced.
             daemonPluginInvocationLogs: {
+                shutdownSignal: this.lifecycleDependencies.managedActivity?.admissionDrain.shutdownSignal,
                 resolveCurrentTarget: async ({ signal }) => await resolveCurrentMachineExecutionOriginContext(signal),
             },
             daemonContributionRegistryProjection: {
@@ -4534,6 +4535,7 @@ export class ApiMachineClient {
 
     registerMachineGuardRoutes(options: DaemonMachineGuardRoutes): void {
         this.machineGuardLocalAction = registerDaemonMachineGuardRpcHandlers(this.rpcHandlerManager, { ...options,
+            shutdownSignal: this.lifecycleDependencies.managedActivity?.admissionDrain.shutdownSignal,
             dispatchUndoAction: options.dispatchUndoAction ?? (async (input, context) => {
                 const owner = this.externalActionIngressOwner;
                 const target = options.target();

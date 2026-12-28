@@ -14,6 +14,7 @@ export type DaemonAdmissionDrain = Readonly<{
     readSessionSpawnAdmission(): AdmissionDecision;
     isQuiescing(): boolean;
     isFinalShutdown(): boolean;
+    shutdownSignal: AbortSignal;
     isPublicationQuiescing(): boolean;
     /** Release withdraws only this caller's contribution and is idempotent. */
     beginTemporaryDrain(): () => void;
@@ -31,18 +32,19 @@ export function createDaemonAdmissionDrain(params: Readonly<{
     isPluginHandoffQuiescing?: () => boolean;
     isShutdownRequested?: () => boolean;
 }> = {}): DaemonAdmissionDrain {
-    let shuttingDown = false;
+    const shutdown = new AbortController();
     let temporaryDrains = 0;
     let retainedDrain = false;
     let unusedStop = false;
     const listeners = new Set<() => void>();
-    const isFinalShutdown = () => shuttingDown || params.isShutdownRequested?.() === true;
+    const isFinalShutdown = () => shutdown.signal.aborted || params.isShutdownRequested?.() === true;
     const isPublicationQuiescing = () => isFinalShutdown() || params.isPluginHandoffQuiescing?.() === true;
     const isQuiescing = () => retainedDrain || unusedStop || temporaryDrains > 0 || isPublicationQuiescing();
     const notify = () => { for (const listener of listeners) listener(); };
     return {
         isQuiescing,
         isFinalShutdown,
+        shutdownSignal: shutdown.signal,
         isPublicationQuiescing,
         readSessionSpawnAdmission: () => {
             if (isFinalShutdown()) return 'daemon_shutting_down';
@@ -79,8 +81,8 @@ export function createDaemonAdmissionDrain(params: Readonly<{
             for (const listener of listeners) listener();
         },
         beginShutdown: () => {
-            if (shuttingDown) return;
-            shuttingDown = true;
+            if (shutdown.signal.aborted) return;
+            shutdown.abort();
             notify();
         },
         notifyPluginHandoffChanged: () => { for (const listener of listeners) listener(); },
