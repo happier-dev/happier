@@ -2,7 +2,7 @@ import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
-const platformState = { os: 'ios' as 'ios' | 'web' };
+const platformState = { os: 'ios' as 'ios' | 'android' | 'web' };
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -27,6 +27,48 @@ vi.mock('react-native', async () => {
                     },
                 }
     );
+});
+
+describe('Android busy-send alert', () => {
+    it.each([
+        { offerApplyAndSteer: false, offerSteerWithoutApplying: false, count: 3 },
+        { offerApplyAndSteer: false, offerSteerWithoutApplying: true, count: 4 },
+        { offerApplyAndSteer: true, offerSteerWithoutApplying: true, count: 5 },
+    ])('can cancel a send with $count choices', async ({ count, ...choices }) => {
+        const { Modal } = await import('./ModalManager');
+        const { Alert } = await import('react-native');
+        const { confirmNonSteerableSend } = await import('@/components/sessions/agentInput/confirmNonSteerableSend');
+        const readHostedButtons = vi.fn<(buttons: NonNullable<Parameters<typeof Modal.alertAsync>[2]>) => void>();
+        const unregister = Modal.registerProvider({
+            showModal: config => {
+                if (config.type === 'alert' && config.buttons) readHostedButtons(config.buttons);
+                return 'busy-send';
+            },
+            hideModal: () => {},
+            hideAllModals: () => {},
+            updateCustomModalProps: () => {},
+        });
+        const alert = vi.mocked(Alert.alert);
+        alert.mockClear();
+        platformState.os = 'android';
+        try {
+            const result = confirmNonSteerableSend('mode_change_refused', choices);
+            // Android's native Alert only renders the first three choices.
+            const visibleButtons = count === 3
+                ? alert.mock.calls[0]?.[2]?.slice(0, 3)
+                : readHostedButtons.mock.calls[0]?.[0];
+            expect(visibleButtons).toHaveLength(count);
+            const cancel = visibleButtons?.find(button => button.style === 'cancel');
+            expect(cancel).toBeDefined();
+            cancel?.onPress?.();
+            await expect(result).resolves.toBe('cancel');
+            if (count > 3) expect(alert).not.toHaveBeenCalled();
+        } finally {
+            Modal.resolveAlert('busy-send');
+            unregister();
+            platformState.os = 'ios';
+        }
+    });
 });
 
 describe('Modal.prompt', () => {

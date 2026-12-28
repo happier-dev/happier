@@ -19,6 +19,11 @@ type ModalProviderRegistration = Readonly<{
 type ConfirmOptions = Parameters<IModal['confirm']>[2];
 type ConfirmWithToggleOptions = NonNullable<ConfirmOptions> & { toggle: ConfirmModalToggle };
 
+function usesHostedAlert(buttons: AlertButton[] | undefined): boolean {
+    // React Native's Android Alert renders at most three buttons.
+    return Platform.OS === 'web' || (Platform.OS === 'android' && (buttons?.length ?? 0) > 3);
+}
+
 class ModalManagerClass implements IModal {
     private showModalFn: ((config: ModalShowConfig) => string) | null = null;
     private hideModalFn: ((id: string) => void) | null = null;
@@ -99,8 +104,7 @@ class ModalManagerClass implements IModal {
     }
 
     alert(title: string, message?: string, buttons?: AlertButton[], options?: Parameters<IModal['alert']>[3]): void {
-        if (Platform.OS === 'web' || options?.commandBridge) {
-            // Scoped commands use the existing hosted dialog on every platform.
+        if (usesHostedAlert(buttons) || options?.commandBridge) {
             if (!this.showModalFn) {
                 console.error('ModalManager not initialized. Make sure ModalProvider is mounted.');
                 return;
@@ -122,7 +126,7 @@ class ModalManagerClass implements IModal {
     async alertAsync(title: string, message?: string, buttons?: AlertButton[], options?: Parameters<IModal['alertAsync']>[3]): Promise<void> {
         const signal = options?.signal;
         if (signal?.aborted) return;
-        if (Platform.OS === 'web' || options?.commandBridge || signal) {
+        if (usesHostedAlert(buttons) || options?.commandBridge || signal) {
             if (!this.showModalFn) {
                 console.error('ModalManager not initialized. Make sure ModalProvider is mounted.');
                 return;
