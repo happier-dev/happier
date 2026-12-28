@@ -234,7 +234,7 @@ describe('buildNewSessionAgentPickerOptions', () => {
         expect(byLabel.get('codex')?.subtitle).toBe('profiles.machineLogin.status.notLoggedIn');
     });
 
-    it('keeps every Agent row it draws by name in place when the first install check settles', () => {
+    it('puts Agents still being checked after the placed Agents without offering to select them', () => {
         const entry = (id: 'claude' | 'codex' | 'gemini' | 'opencode') => createEntry({
             backendId: id, kind: 'builtInAgent', title: id, providerId: id, catalogAgentId: id, builtInAgentId: id,
             capabilities: { session: { supported: true } },
@@ -270,18 +270,13 @@ describe('buildNewSessionAgentPickerOptions', () => {
         const before = build(false);
         const after = build(true);
         const ids = (options: typeof before) => options.map(option => option.id);
-        const named = before.filter(option => option.placementPending !== true);
-        // No row drawn by name moves when the check settles: its index before and after is the same.
-        expect(named.map(option => [option.label, ids(after).indexOf(option.id)]))
-            .toEqual(named.map(option => [option.label, ids(before).indexOf(option.id)]));
-        // The selected Agent shows by name while the others wait; unanswered rows wait last, under no heading.
-        expect(ids(named)).toEqual([claude.backendTargetKey, codex.backendTargetKey]);
-        expect(ids(before.filter(option => option.placementPending === true))).toEqual([gemini.backendTargetKey, opencode.backendTargetKey]);
+        expect(ids(before)).toEqual([claude.backendTargetKey, codex.backendTargetKey, gemini.backendTargetKey, opencode.backendTargetKey]);
+        expect(before.slice(2).map(option => [option.disabled, option.sectionLabel])).toEqual([[true, undefined], [true, undefined]]);
         expect(before.some(option => option.sectionId === 'notOnMachine')).toBe(false);
-        expect(after.some(option => option.placementPending === true)).toBe(false);
+        expect(after.find(option => option.id === gemini.backendTargetKey)?.sectionId).toBe('notOnMachine');
     });
 
-    it('keeps named rows in place when the picker opens after the selected Agent alone was checked', () => {
+    it('shows named rows for Agents that a completed selected-only check did not ask about', () => {
         const entry = (id: 'claude' | 'codex' | 'gemini' | 'opencode') => createEntry({
             backendId: id, kind: 'builtInAgent', title: id, providerId: id, catalogAgentId: id, builtInAgentId: id,
             capabilities: { session: { supported: true } },
@@ -318,11 +313,9 @@ describe('buildNewSessionAgentPickerOptions', () => {
         const before = build(false);
         const after = build(true);
         const ids = (options: typeof before) => options.map(option => option.id);
-        const named = before.filter(option => option.placementPending !== true);
-        expect(named.map(option => [option.label, ids(after).indexOf(option.id)]))
-            .toEqual(named.map(option => [option.label, ids(before).indexOf(option.id)]));
-        expect(ids(named)).toEqual([claude.backendTargetKey, codex.backendTargetKey]);
-        expect(after.some(option => option.placementPending === true)).toBe(false);
+        expect(ids(before)).toEqual([claude.backendTargetKey, codex.backendTargetKey, gemini.backendTargetKey, opencode.backendTargetKey]);
+        expect(before.some(option => option.placementPending === true || option.sectionId === 'notOnMachine')).toBe(false);
+        expect(after.find(option => option.id === gemini.backendTargetKey)?.sectionId).toBe('notOnMachine');
     });
 
     it('never holds or groups an Agent that can run in Cloud as not on this machine', () => {

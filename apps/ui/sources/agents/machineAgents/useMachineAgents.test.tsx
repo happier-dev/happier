@@ -2397,7 +2397,11 @@ describe('machine inventory lifecycle boundary', () => {
         const projection = createDeferred<unknown>();
         rpc.mockImplementation(async ({ method }: { method: string }) => method.includes('contributionRegistryProjection.describe')
             ? { protocolVersion: 1, projection: await projection.promise } : { jobs: [] });
-        const hook = await renderHook(() => useAgentCollection({ executionTarget: { serverId: server.id, machine }, agentEntries: [] } as never, ''));
+        const hook = await renderHook(() => useAgentCollection({
+            machineOnline: true,
+            projectionScope: { serverId: server.id, machineId: machine.id },
+            agentEntries: [],
+        }, ''));
         try {
             // No read has said which agents this Machine has, so a surface holds the places of what will arrive.
             expect(hook.getCurrent().detecting).toBe(true);

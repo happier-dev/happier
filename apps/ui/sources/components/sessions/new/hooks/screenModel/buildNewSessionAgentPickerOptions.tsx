@@ -19,6 +19,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 import { buildSessionAgentPickerOptions } from '@/components/sessions/agentPicker/buildSessionAgentPickerOptions';
 import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
+import { wasMachineAgentLastSeenAbsent } from '@/components/machines/agents/machineAgentPresentation';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { presentMachineAgentSetupRow, resolveMachineAgentRailGroup, resolveMachineAgentSetupRow, type MachineAgentSetupRow } from '@/components/sessions/agentPicker/machineAgentSetupRow';
@@ -225,19 +226,24 @@ export function buildNewSessionAgentPickerOptions(
                 serverId: params.capabilityServerId,
                 current: params.projectionCurrent,
             },
+            machineAgentScope: params.getBackendEntryMachineAgent && params.selectedMachineId
+                ? JSON.stringify([params.capabilityServerId, params.selectedMachineId, params.favoriteBackendTargetKeys ?? []]) : undefined,
             favoriteBackendTargetKeys: params.favoriteBackendTargetKeys ?? [],
             leadingOptions: favoriteOption ? [favoriteOption] : [],
             resolvePresentation: (entry) => {
                 const placement = params.getBackendEntryPlacementAvailability?.(entry);
+                const agent = params.getBackendEntryMachineAgent?.(entry) ?? null;
                 const group = params.getBackendEntryMachineAgent ? resolveMachineAgentRailGroup({
-                    agent: params.getBackendEntryMachineAgent(entry),
+                    agent,
                     inventoryStatus: params.machineAgentsStatus,
                     selected: entry.backendTargetKey === params.selectedBackendTargetKey,
                     cloudPreferred: placement?.preferred === 'cloud' && placement.provisional !== true,
                 }) : null;
                 if (group?.placementPending) {
-                    unavailableBackendReasonByKey?.set(entry.backendTargetKey, t('machineAgents.checkingAgents'));
-                    return { disabled: true, ...group };
+                    const status = t('machineAgents.checking');
+                    unavailableBackendReasonByKey?.set(entry.backendTargetKey, status);
+                    return { disabled: true, muted: true, accessibilityLabel: `${entry.title}, ${status}`,
+                        section: group.section };
                 }
                 // The rail is one narrow line per Agent; the start line names the place.
                 if (params.getBackendEntryPlaceRefusal?.(entry)) {
@@ -266,7 +272,14 @@ export function buildNewSessionAgentPickerOptions(
                         canManageMachine: params.canManageMachine,
                     });
                 }
-                // A last-known "not here" row keeps its group through a re-check or while the Machine is away.
+                if (group && wasMachineAgentLastSeenAbsent(agent)) {
+                    const subtitle = t('machineAgents.lastSeenNotInstalled');
+                    if (entry.backendTargetKey !== params.selectedBackendTargetKey) {
+                        unavailableBackendReasonByKey?.set(entry.backendTargetKey, subtitle);
+                        return null;
+                    }
+                    return { ...presentation, ...group, subtitle, accessibilityLabel: `${entry.title}, ${subtitle}` };
+                }
                 return group?.section ? { ...presentation, muted: true, section: group.section } : presentation;
             },
             resolveRailAction: ({ entry, favorite }) => (params.onToggleFavoriteBackendTarget ? {

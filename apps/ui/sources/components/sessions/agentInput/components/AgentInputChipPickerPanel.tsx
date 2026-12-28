@@ -1,5 +1,7 @@
 import React from "react";
 import { Platform, ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { MACHINE_AGENT_UNPLACED_SECTION } from '@/components/machines/agents/machineAgentPresentation';
+import { useMachineAgentRowOrder } from '@/components/machines/agents/useMachineAgentRowOrder';
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
@@ -46,10 +48,12 @@ export function AgentInputChipPickerPanel(
   const railFill = paintColor(theme.colors.background.canvas, theme.colors.surface.sectionTint);
   const railFades = useScrollEdgeFades({ enabledEdges: { top: true, bottom: true } });
   const styles = stylesheet;
-  const sections = React.useMemo(
-    () => buildAgentInputChipPickerSections(props.options),
-    [props.options],
-  );
+  const machineAgentScope = props.options.find(option => option.machineAgentScope)?.machineAgentScope ?? null;
+  const { primary, trailing } = useMachineAgentRowOrder(machineAgentScope, props.options, option => option.id, option => option.sectionId === MACHINE_AGENT_UNPLACED_SECTION);
+  const sections = React.useMemo(() => buildAgentInputChipPickerSections([
+    ...primary,
+    ...trailing.map(option => ({ ...option, sectionId: MACHINE_AGENT_UNPLACED_SECTION, sectionLabel: undefined })),
+  ]), [primary, trailing]);
   const detailed = React.useMemo(
     () => agentInputChipPickerHasDetailPane(props.options),
     [props.options],

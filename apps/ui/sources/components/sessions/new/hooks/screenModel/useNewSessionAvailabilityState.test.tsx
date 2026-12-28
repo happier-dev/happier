@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { MACHINE_AGENT_UNPLACED_SECTION } from '@/components/machines/agents/machineAgentPresentation';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { act } from 'react-test-renderer';
 import { CODEX_ACP_DEP_ID, INSTALLABLE_KEYS } from '@happier-dev/protocol/installables';
@@ -284,7 +285,7 @@ describe('machine launch readiness', () => {
             }
 
             const namedInPlace = () => buildPicker(hook.getCurrent()).agentPickerOptions
-                ?.filter(option => option.placementPending !== true)
+                ?.filter(option => option.sectionId !== MACHINE_AGENT_UNPLACED_SECTION)
                 .map(option => [option.id, option.sectionId]) ?? [];
             // Reopened, the picker first shows what this device last knew, while the machine is asked again.
             const settledMachineAgents = machineAgents;

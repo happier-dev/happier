@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -10,7 +10,15 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createDraftAcpBackend } from '@/components/settings/acpCatalog/createDraftAcpBackend';
 import { applyAcpCatalogSnapshot, getAcpCatalogSnapshot, resetAcpCatalogSnapshotsForTests } from '@/sync/store/settings/acpCatalogSnapshot';
 
-installUiListsCommonModuleMocks();
+const width = vi.hoisted(() => ({ value: 1440 }));
+installUiListsCommonModuleMocks({
+    reactNative: async () => {
+        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+        return createReactNativeWebMock({
+            useWindowDimensions: () => ({ width: width.value, height: 900, scale: 1, fontScale: 1 }),
+        });
+    },
+});
 installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storage');
 const { AgentCollectionList, resolveAgentGridCellState } = await import('./AgentCollectionList');
@@ -67,6 +75,27 @@ describe('Agents collection partial inventory', () => {
         expect(workingText).toContain('Working agent');
         expect(workingText).toContain('agent');
     });
+});
+
+describe('Agents collection render order', () => {
+    it.each([{ variant: 'page', windowWidth: 390 }, { variant: 'rail', windowWidth: 1440 }] as const)(
+        'appends a late catalog entry in the $variant at $windowWidth px', async ({ variant, windowWidth }) => {
+            width.value = windowWidth;
+            function Collection({ includeClaude }: { includeClaude: boolean }) {
+                const catalog = useAgentAdministrationCatalog({ loadProjection: false });
+                const codex = catalog.agentEntries.find(entry => entry.agentId === 'codex')!;
+                const claude = catalog.agentEntries.find(entry => entry.agentId === 'claude')!;
+                return <AgentCollectionList catalog={{ ...catalog, agentEntries: includeClaude ? [claude, codex] : [codex] }} variant={variant} />;
+            }
+            const screen = await renderScreen(<Collection includeClaude={false} />);
+            const visible = () => screen.root.findAll(node => typeof node.type === 'string'
+                && typeof node.props.testID === 'string' && node.props.testID.startsWith('settings-agents-collection.row.'))
+                .map(node => node.props.testID);
+            expect(visible()).toEqual(['settings-agents-collection.row.codex']);
+            await screen.update(<Collection includeClaude />);
+            expect(visible()).toEqual(['settings-agents-collection.row.codex', 'settings-agents-collection.row.claude']);
+        },
+    );
 });
 
 describe('Agents grid cell state', () => {

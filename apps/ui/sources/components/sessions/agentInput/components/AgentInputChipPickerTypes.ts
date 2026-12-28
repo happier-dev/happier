@@ -53,6 +53,8 @@ export type AgentInputChipPickerOption = Readonly<{
      * hold it as a skeleton at its own size, after the placed rows, outside keyboard focus.
      */
     placementPending?: true;
+    /** Machine whose inventory is driving the mounted Agent selector's row order. */
+    machineAgentScope?: string;
     sectionId?: string;
     sectionLabel?: string;
     detailTitle?: string;
