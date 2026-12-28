@@ -457,6 +457,7 @@ const PLUGIN_RUNTIME_KEYS = {
     'update-required': 'pluginRuntime.routeUnavailable',
     'invalid-response': 'pluginRuntime.responseInvalid',
     'projection-stale': 'pluginRuntime.viewNotCurrent',
+    telegram_webhook_chat_unavailable: 'plugins.channels.surface.bindingCreatePrivateChatOnly',
     event_retired: 'pluginRuntime.viewNotCurrent',
     'request-failed': 'pluginRuntime.transportUnavailable',
     'transport-error': 'pluginRuntime.transportUnavailable',

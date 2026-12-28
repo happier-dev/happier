@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 
 import { TELEGRAM_UPDATES_WEBHOOK_VERIFIER } from "@happier-dev/plugins-channel-telegram/hosted";
-import type { PluginWebhookDiscordInstallationScopeV1, PluginWebhookEndpointBindingV1, PluginWebhookEndpointSetupV1, PluginWebhookRoutingPolicyV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
+import { readTelegramAdmittedChatV1, type PluginWebhookDiscordInstallationScopeV1, type PluginWebhookEndpointBindingV1, type PluginWebhookEndpointSetupV1, type PluginWebhookRoutingPolicyV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, readPluginWebhookSenderPolicyKindV1, type PluginWebhookVerifierV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 
 import { createPluginWebhookIdentityFingerprintV1 } from "./checkIdDigest";
@@ -35,16 +35,6 @@ export function isPluginWebhookRoutingPolicyCompatibleV1(params: Readonly<{
     // Telegram's chat is typed at setup or chosen by the pairing message; both rules end in the same allow-list.
     if (policy === "telegramSenderPairingV1") return params.verifierKind === TELEGRAM_UPDATES_WEBHOOK_VERIFIER;
     return policy === readPluginWebhookSenderPolicyKindV1(params.verifierKind);
-}
-
-/** The one private chat or thread a Telegram endpoint admits, or null while it still waits for its pairing message. */
-export function readTelegramAdmittedChatV1(
-    policy: PluginWebhookRoutingPolicyV1,
-): Readonly<{ chatId: string; messageThreadId: string | null; allowedSenderIds: readonly string[] }> | null {
-    if (policy.kind === "telegramSenderAllowListV1") return policy;
-    if (policy.kind !== "telegramSenderPairingV1" || !("pairedChatId" in policy)) return null;
-    // In a private chat the person has the chat's own id.
-    return { chatId: policy.pairedChatId, messageThreadId: null, allowedSenderIds: [policy.pairedChatId] };
 }
 
 export type PluginWebhookPairedPolicyV1 = Extract<PluginWebhookRoutingPolicyV1, { pairedChatId: string }>;

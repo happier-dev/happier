@@ -640,8 +640,8 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         if (operationScope.signal.aborted) return { kind: 'unavailable' };
         const webhookEndpointUnavailable = webhookEndpointResult?.kind === 'unavailable';
         if (webhookEndpointUnavailable && (params.observationTransport === 'durablePush' || source.result.webhookDelivery === 'required')) {
-            const { failureCause } = webhookEndpointResult;
-            return { kind: 'unavailable', code: 'webhook_endpoint_unavailable', reason: 'webhook_endpoint_unavailable',
+            const { failureCause, reason } = webhookEndpointResult;
+            return { kind: 'unavailable', code: 'webhook_endpoint_unavailable', reason: reason ?? 'webhook_endpoint_unavailable',
                 ...(failureCause ? { failureCause } : {}) };
         }
         const webhookEndpoint = webhookEndpointResult?.kind === 'available' ? webhookEndpointResult.endpoint : null;

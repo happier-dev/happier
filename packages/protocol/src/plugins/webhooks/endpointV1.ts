@@ -159,6 +159,17 @@ export const PluginWebhookRoutingPolicyV1Schema = lazyZodSchema(() => asProtocol
   slackRoutingPolicyV1, discordRoutingPolicyV1, emailRoutingPolicyV1, linearRoutingPolicyV1,
 ])));
 export type PluginWebhookRoutingPolicyV1 = z.infer<typeof PluginWebhookRoutingPolicyV1Schema>;
+
+/** The chat or thread a Telegram endpoint admits, or null if there is no Telegram chat yet. */
+export function readTelegramAdmittedChatV1(
+    policy: PluginWebhookRoutingPolicyV1,
+): Readonly<{ chatId: string; messageThreadId: string | null; allowedSenderIds: readonly string[] }> | null {
+    if (policy.kind === "telegramSenderAllowListV1") return policy;
+    if (policy.kind !== "telegramSenderPairingV1" || !("pairedChatId" in policy)) return null;
+    // In a private chat the person has the chat's own id.
+    return { chatId: policy.pairedChatId, messageThreadId: null, allowedSenderIds: [policy.pairedChatId] };
+}
+
 export const PluginWebhookEditableRoutingPolicyV1Schema = lazyZodSchema(() => asProtocolZod(defineProtocolUnion([
   slackRoutingPolicyV1, discordRoutingPolicyV1, emailRoutingPolicyV1, linearRoutingPolicyV1,
 ])));

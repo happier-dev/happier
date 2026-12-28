@@ -2,6 +2,7 @@ import type { TelegramHostedStatusNotice } from '@happier-dev/plugins-channel-te
 import {
     PluginWebhookRoutingPolicyV1Schema,
     PluginWebhookTelegramStatusNoticeBindingV1Schema,
+    readTelegramAdmittedChatV1,
     type PluginWebhookTelegramStatusNoticeBindingV1,
 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { PluginWebhookHostedStatusNoticeOutcomeV1Schema } from '@happier-dev/protocol/plugins/webhooks/statusV1';
@@ -11,7 +12,6 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 
 import { markPluginWebhookAccountChangedInTxV1 } from './accountChange';
-import { readTelegramAdmittedChatV1 } from './routingKind';
 
 export type PluginWebhookHostedStatusNoticeJob = Readonly<{
     deliveryId: string;

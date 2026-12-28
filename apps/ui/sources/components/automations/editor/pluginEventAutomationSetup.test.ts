@@ -1003,6 +1003,49 @@ describe('Plugin Event Automation setup orchestration', () => {
         expect(buildPluginEventAutomationTriggerInput({ eligibleEvents: [event], draft: result.draft.draft,
             watcherOrigin: watcher.origin })?.observationTransport).toMatchObject({ kind: 'durablePush', setup: expectedSetup });
     });
+    it.each([
+        { selectedChatId: '-100456', policy: { kind: 'telegramSenderAllowListV1', chatId: '42',
+            messageThreadId: null, allowedSenderIds: ['42'] }, outcome: 'unavailable' },
+        { selectedChatId: '43', policy: { kind: 'telegramSenderAllowListV1', chatId: '42',
+            messageThreadId: null, allowedSenderIds: ['42'] }, outcome: 'unavailable' },
+        { selectedChatId: '42', policy: { kind: 'telegramSenderPairingV1' }, outcome: 'unavailable' },
+        { selectedChatId: '42', policy: { kind: 'telegramSenderPairingV1', pairedChatId: '42' }, outcome: 'configured' },
+        { selectedChatId: '42', policy: { kind: 'telegramSenderAllowListV1', chatId: '42',
+            messageThreadId: null, allowedSenderIds: ['42'] }, outcome: 'configured' },
+    ])('settles Telegram Workflow setup as $outcome for chat $selectedChatId under $policy', async ({ selectedChatId, policy, outcome }) => {
+        const base = durablePushEligibleEvent();
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            ...base, event: { ...base.event, automation: { ...base.event.automation,
+                source: { ...base.event.automation.source,
+                    sourceConfigSchema: { type: 'object', additionalProperties: false,
+                        properties: { v: { type: 'integer', const: 1 }, botId: { type: 'string' }, chatId: { type: 'string' } },
+                        required: ['v', 'botId', 'chatId'] },
+                },
+            } },
+        });
+        const existingEndpoint = { webhookEndpointId: WEBHOOK_ENDPOINT_ID, sourceInstanceId: 'telegram-bot:123' };
+        const result = await configurePluginEventAutomationSetup({
+            ...durablePushSetupParams(event),
+            observationTransport: 'checkpointedPull',
+            dispatch: async () => ({ ok: true, result: { v: 1, sourceInstanceId: `telegram:123:${selectedChatId}`,
+                sourceContractVersion: 3, sourceConfig: { v: 1, botId: '123', chatId: selectedChatId },
+                displayLabel: 'Telegram chat', webhookDelivery: 'required', webhookEndpoint: existingEndpoint } }),
+            ensureWebhookEndpoint: input => ensurePluginEventAutomationWebhookEndpoint({ ...input, executeAction: async () => ({
+                ...existingEndpoint, revision: 1, contribution: { pluginId: PLUGIN_ID, localId: WEBHOOK_LOCAL_ID },
+                targetMaterialization: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID },
+                publicUrl: 'https://home.example/webhook', readiness: 'ready', routing: 'accountEndpoint',
+                routingPolicy: policy, senderPolicyKind: 'telegramSenderAllowListV1', createdAt: 1_700_000_000_000,
+            }) }),
+        });
+        if (outcome === 'unavailable') {
+            expect(result).toMatchObject({ kind: 'unavailable', reason: 'telegram_webhook_chat_unavailable' });
+        } else {
+            expect(result).toMatchObject({ kind: 'configured', draft: { draft: {
+                source: { sourceConfig: { chatId: selectedChatId } },
+                observation: { kind: 'durablePush', webhookEndpointId: WEBHOOK_ENDPOINT_ID },
+            } } });
+        }
+    });
     it('passes the setup Action sender policy into endpoint admission', async () => {
         const base = durablePushEligibleEvent();
         const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
