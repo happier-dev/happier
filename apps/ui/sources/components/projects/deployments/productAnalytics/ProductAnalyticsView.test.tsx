@@ -75,7 +75,8 @@ const { ProductAnalyticsTab } = await import('./ProductAnalyticsTab');
 const { readProductLiveSnapshot, readProductMarkers } = await import('./productAnalyticsReads');
 const { createHostedAnalyticsReads, createTelemetryCaptureReads } = await import('../telemetryCaptureReads');
 const database = await import('@happier-dev/database-protocol');
-const { compareProductRegression, resolveDeploymentRegression } = await import('@happier-dev/plugins-telemetry/capture-views');
+const { compareProductRegression, productAnalyticsBreakdownLimit, resolveDeploymentRegression } =
+  await import('@happier-dev/plugins-telemetry/capture-views');
 const { formatProductMedian } = await import('./productAnalyticsFormat');
 const { readProductImpact } = await import('./productAnalyticsReads');
 const { applyProductConditionEdit, buildProductConditionModel } =
@@ -224,7 +225,7 @@ function productReads(options: Readonly<{
     input: Omit<Parameters<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>[0], 'partition' | 'dimension'>,
   ) => ReturnType<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>;
   beforeRead?: (actionId: string, input: unknown) => Promise<void>;
-  compare?: (funnelId: string | undefined) => unknown;
+  compare?: (funnelId: string | undefined, signal: AbortSignal | undefined) => unknown;
   recordedRelease?: string;
   readRelease?: (
     input: Omit<Parameters<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>[0], 'partition' | 'dimension'>,
@@ -240,7 +241,7 @@ function productReads(options: Readonly<{
     ] },
   ];
   const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
-  const reads = createTelemetryCaptureReads(async ({ actionId, input }) => {
+  const reads = createTelemetryCaptureReads(async ({ actionId, input, signal }) => {
     calls.push({ actionId, input });
     await options.beforeRead?.(actionId, input);
     if (actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1) {
@@ -306,7 +307,7 @@ function productReads(options: Readonly<{
     if (actionId === database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) {
       const funnelId = typeof input === 'object' && input && 'funnelId' in input
         && typeof input.funnelId === 'string' ? input.funnelId : undefined;
-      return options.compare?.(funnelId) ?? { status: 'inconclusive', reasons: ['previous_deployment_required'] };
+      return options.compare?.(funnelId, signal) ?? { status: 'inconclusive', reasons: ['previous_deployment_required'] };
     }
     if (actionId === database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1) {
       const parsed = schemas.export.input.parse(input);
@@ -364,8 +365,10 @@ describe('ProductAnalyticsView', () => {
     let compareFails = false;
     const readTrend = (window: { since: number; until: number; bucketMs: number }) =>
       store.queryTrend({ ...window, partition });
+    const readEventBreakdown = (window: { since: number; until: number; limit?: number; offset?: number }) =>
+      store.queryBreakdown({ limit: productAnalyticsBreakdownLimit, ...window, partition, dimension: { kind: 'event' } });
     const { reads, calls } = productReads({
-      compare: async () => {
+      compare: async (_funnelId, signal) => {
         if (compareFails) throw Object.assign(new Error('offline'), { code: 'telemetry_unavailable' });
         const until = Date.now();
         const comparison = await compareProductRegression({
@@ -375,11 +378,12 @@ describe('ProductAnalyticsView', () => {
           },
           kind: 'product',
           invokedAtMs: until,
+          signal: signal ?? new AbortController().signal,
           readTrend,
-          readEventBreakdown: window => store.queryBreakdown({ ...window, partition, limit: 10, dimension: { kind: 'event' } }),
+          readEventBreakdown,
           readProductWindow: async window => ({
             trend: await readTrend(window),
-            breakdowns: { path: null, referrer: null, event: null, browser: null, device: null },
+            breakdowns: { path: null, referrer: null, event: await readEventBreakdown(window), browser: null, device: null },
           }),
         });
         return JSON.parse(JSON.stringify(comparison));
@@ -1535,15 +1539,23 @@ describe('ProductAnalyticsView', () => {
     const previous = data.markers.find(marker => marker.id !== live.id)!;
     const before = { since: live.at - 60_000, until: live.at };
     const after = { since: live.at, until: live.at + 60_000 };
+    const readTrend = async (window: { since: number }) => ({
+      totalEvents: window.since < live.at ? 7 : 11, uniqueActors: 2, buckets: [],
+    });
+    const readEventBreakdown = async (window: { since: number }) => ({
+      rows: [{ key: '$pageview', events: (await readTrend(window)).totalEvents, uniqueActors: 2 }],
+      hasMore: false,
+    });
     const comparison = await compareProductRegression({
       resolved: { basis: { liveDeploymentId: live.id, previousDeploymentId: previous.id }, windows: [before, after] },
       kind: 'product',
       invokedAtMs: PRODUCT_ANALYTICS_NOW,
-      readTrend: async window => ({ totalEvents: window.since < live.at ? 7 : 11, uniqueActors: 2, buckets: [] }),
-      readEventBreakdown: async () => ({ rows: [], hasMore: false }),
+      signal: new AbortController().signal,
+      readTrend,
+      readEventBreakdown,
       readProductWindow: async window => ({
-        trend: { totalEvents: window.since < live.at ? 7 : 11, uniqueActors: 2 },
-        breakdowns: { path: null, referrer: null, event: null, browser: null, device: null },
+        trend: await readTrend(window),
+        breakdowns: { path: null, referrer: null, event: await readEventBreakdown(window), browser: null, device: null },
       }),
     });
     const reads = createTelemetryCaptureReads(async ({ actionId }) => {
@@ -1621,15 +1633,18 @@ describe('ProductAnalyticsView', () => {
       ])).toEqual({ accepted: 6 });
       const readTrend = (window: { since: number; until: number; bucketMs: number }) =>
         store.queryTrend({ ...window, partition });
+      const readEventBreakdown = (window: { since: number; until: number; limit?: number; offset?: number }) =>
+        store.queryBreakdown({ limit: productAnalyticsBreakdownLimit, ...window, partition, dimension: { kind: 'event' } });
       const comparison = await compareProductRegression({
         resolved,
         kind: 'product',
         invokedAtMs: invokedAt,
+        signal: new AbortController().signal,
         readTrend,
-        readEventBreakdown: window => store.queryBreakdown({ ...window, partition, limit: 10, dimension: { kind: 'event' } }),
+        readEventBreakdown,
         readProductWindow: async window => ({
           trend: await readTrend(window),
-          breakdowns: { path: null, referrer: null, event: null, browser: null, device: null },
+          breakdowns: { path: null, referrer: null, event: await readEventBreakdown(window), browser: null, device: null },
         }),
         readFunnel: window => store.queryFunnel({ ...window, partition, steps }),
       });
