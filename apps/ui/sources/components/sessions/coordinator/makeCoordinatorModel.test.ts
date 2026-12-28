@@ -81,6 +81,18 @@ describe('Make coordinator draft', () => {
         expect(draft.keep).toBe('list_pin');
     });
 
+    it('confirms without a follow rule when a projectless Session has Home suggestions off', () => {
+        const draft = buildMakeCoordinatorDraft({
+            serverId: SERVER,
+            sessionId: 's-new',
+            ownerMetadata: null,
+            settings: { ...SETTINGS, coordinationCoordinatorSuggestHomeRule: false },
+            ruleIds: { project: 'r-project', home: 'r-home' },
+            ruleCensus: null,
+        });
+        expect(buildMakeCoordinatorEnableInput(draft, { currentManagerSessionId: null }).ruleSuggestions).toEqual([]);
+    });
+
     it('pre-selects Managed by only when exactly one other session follows Home-wide', () => {
         const one = buildMakeCoordinatorDraft({
             serverId: SERVER,

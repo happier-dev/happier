@@ -39,7 +39,7 @@ export type MakeCoordinatorDraft = Readonly<{
 
 /**
  * The dialog's starting choices (C1 §6, lab P3 M/M2/M1): the project rule first and on, the Home-wide rule
- * second and off (on when the session has no project); the placement from Settings; Managed by only when exactly one other session follows Home-wide. Protocol owns every suggestion.
+ * second and off (on when the session has no project), when enabled in Settings; the placement from Settings; Managed by only when exactly one other session follows Home-wide. Protocol owns every suggestion.
  */
 export function buildMakeCoordinatorDraft(
     input: Readonly<{
@@ -64,34 +64,19 @@ export function buildMakeCoordinatorDraft(
         { ...workspaceRefResolutionContextV1(), projectKey: input.projectKey });
     const project = association.kind === 'resolved' ? association.projectKey : null;
     const scope = project ? 'project' : 'home';
-    // Both suggestions are prepared so the person can turn either on; the Settings switches decide which appear.
     const setup = prepareSessionCoordinatorSetupV1({
         serverId: input.serverId,
         sessionId: input.sessionId,
         scope,
         project,
-        settings: {
-            ...input.settings,
-            coordinationCoordinatorSuggestHomeRule: true,
-            coordinationCoordinatorSuggestProjectRule: project !== null,
-        },
+        settings: input.settings,
         ruleIds: input.ruleIds,
         ruleCensus: input.ruleCensus,
     });
-    const rules: MakeCoordinatorRuleDraft[] = setup.ruleSuggestions.flatMap(
-        (suggestion): MakeCoordinatorRuleDraft[] => {
-            const ruleScope =
-                suggestion.source.ruleId === input.ruleIds.project ? 'project' : 'home';
-            const offered =
-                ruleScope === 'project'
-                    ? input.settings.coordinationCoordinatorSuggestProjectRule
-                    : input.settings.coordinationCoordinatorSuggestHomeRule ||
-                        scope === 'home';
-            return offered
-                ? [{ scope: ruleScope, suggestion, enabled: ruleScope === scope }]
-                : [];
-        },
-    );
+    const rules = setup.ruleSuggestions.map((suggestion): MakeCoordinatorRuleDraft => {
+        const ruleScope = suggestion.source.ruleId === input.ruleIds.project ? 'project' : 'home';
+        return { scope: ruleScope, suggestion, enabled: ruleScope === scope };
+    });
     return {
         project,
         projectInferenceScope: association.kind === 'resolved' && association.ref ? input.workspaceRefsScope ?? null : null,
