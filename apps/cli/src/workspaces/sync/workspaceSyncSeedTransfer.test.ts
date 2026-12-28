@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -12,6 +13,7 @@ import { createScmBackendRegistry } from '@/scm/registry';
 import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
 import { readWorkspaceSyncRootObjectIdentity } from './workspaceSyncRootIdentity';
 import { writeTransferPayloadSourceToFile } from '@/machines/transfer/transferPayloadFileSink';
+import { resolveTransferPayloadManifestHash } from '@/machines/transfer/transferPayloadSource';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
@@ -465,9 +467,19 @@ describe('workspace sync seed transfer', () => {
       transferId: envelope.blobTransferIds[digest]!,
       requestBody: {},
     });
-    expect(blob.kind).toBe('file');
-    expect(blob.kind === 'file' ? await readFile(blob.filePath, 'utf8') : null).toBe('hello seed');
-    expect(prepared.onDemandScope.allowTransferId('copy-1:blob:not-authorized')).toBe(false);
+    const readStream = vi.spyOn(fs, 'createReadStream');
+    try {
+      expect(blob.kind).toBe('file');
+      expect(await resolveTransferPayloadManifestHash(blob)).toBe(digest);
+      expect(readStream).not.toHaveBeenCalled();
+      expect(blob.kind === 'file' ? await readFile(blob.filePath, 'utf8') : null).toBe('hello seed');
+      expect(prepared.onDemandScope.allowTransferId('copy-1:blob:not-authorized')).toBe(false);
+    } finally {
+      readStream.mockRestore();
+      await blob.dispose?.();
+      await prepared.payloadSource.dispose?.();
+      await rm(source, { recursive: true, force: true });
+    }
   });
 
   it('materializes the received SCM artifact envelope through the canonical target owner', async () => {

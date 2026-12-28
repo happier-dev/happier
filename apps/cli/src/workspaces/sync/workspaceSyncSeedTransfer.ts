@@ -259,6 +259,7 @@ export async function createWorkspaceSyncSeedExport(input: Readonly<{
         }
         return createFileTransferPayloadSource({
           filePath,
+          manifestHash: digest,
           ...(built.blobProvider?.disposeBlobFilePath
             ? { dispose: async () => await built.blobProvider?.disposeBlobFilePath?.(digest) }
             : {}),
