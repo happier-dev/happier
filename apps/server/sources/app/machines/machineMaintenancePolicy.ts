@@ -5,10 +5,9 @@ import {
     evaluateMaintenanceWindowV1,
     MachineMaintenancePolicyV1Schema,
     type MachineMaintenanceFailureV1,
-    type MachineMaintenanceGrantsV1,
     type MachineMaintenancePolicyV1,
     type MaintenanceWindowEvaluationV1,
-    type MaintenanceWindowV1,
+    type MachineMaintenanceSetInputV1,
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
@@ -85,18 +84,14 @@ export async function readMachineMaintenancePolicyInTx(
  */
 export async function setMachineMaintenancePolicyInTx(
     tx: Tx,
-    input: Readonly<{
-        actorAccountId: string;
-        machineId: string;
-        window: MaintenanceWindowV1 | null;
-        grants: MachineMaintenanceGrantsV1;
-    }>,
+    input: Readonly<MachineMaintenanceSetInputV1 & { actorAccountId: string }>,
 ): Promise<MachineMaintenanceReadResultV1> {
     const machine = await tx.machine.findUnique({
         where: { id: input.machineId },
         select: {
             id: true,
             accountId: true,
+            maintenancePolicyV1: true,
             revokedAt: true,
             replacedByMachineId: true,
         },
@@ -111,11 +106,12 @@ export async function setMachineMaintenancePolicyInTx(
     if (role !== 'manage') {
         return { ok: false, error: 'machine_access_denied' };
     }
-    const policy = MachineMaintenancePolicyV1Schema.parse({
+    const current = parseStoredMaintenancePolicy(machine.maintenancePolicyV1);
+    const policy: MachineMaintenancePolicyV1 = {
         v: 1,
-        window: input.window,
-        grants: input.grants,
-    });
+        window: input.window === undefined ? current.window : input.window,
+        grants: { ...current.grants, ...input.grants },
+    };
     await tx.machine.update({
         where: { id: machine.id },
         data: { maintenancePolicyV1: policy as Prisma.InputJsonValue },

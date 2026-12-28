@@ -48,13 +48,10 @@ export function registerMachineMaintenanceRoutes(app: Fastify): void {
             },
         },
     }, async (request, reply) => {
-        const { machineId, window, grants } = request.body;
         const result = await inTx(tx => setMachineMaintenancePolicyInTx(tx, {
+            ...request.body,
             actorAccountId: request.userId,
-            machineId,
-            window,
-            grants,
-        }));
+        }), { isolationLevel: 'Serializable' });
         return reply.code(result.ok ? 200 : result.error === 'machine_unavailable' ? 404 : 403).send(result);
     });
 }

@@ -7,10 +7,10 @@ import {
   MachineMaintenanceGetResultV1Schema,
   MachineMaintenanceSetResultV1Schema,
   MaintenanceWindowV1Schema,
-  type MachineMaintenanceGrantsV1,
   type MachineMaintenanceJobKindV1,
   type MachineMaintenancePolicyModeV1,
   type MachineMaintenancePolicyV1,
+  type MachineMaintenanceSetInputV1,
   type MaintenanceWindowV1,
 } from '@happier-dev/protocol/machines/maintenanceWindowV1';
 
@@ -34,7 +34,7 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { readCachedDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 
-type WindowKindChoice = 'off' | 'daily' | 'weekly';
+type WindowKindChoice = 'off' | MaintenanceWindowV1['schedule']['kind'];
 
 type MaintenanceState = Readonly<{
   targetKey: string | null;
@@ -62,12 +62,11 @@ function resolveLocalTimeZone(): string {
 }
 
 function readWindowKind(window: MaintenanceWindowV1 | null): WindowKindChoice {
-  if (!window) return 'off';
-  return window.schedule.kind === 'weekly' ? 'weekly' : 'daily';
+  return window?.schedule.kind ?? 'off';
 }
 
 function buildWindowForChoice(
-  choice: WindowKindChoice,
+  choice: Exclude<WindowKindChoice, 'once'>,
   current: MaintenanceWindowV1 | null,
 ): MaintenanceWindowV1 | null {
   if (choice === 'off') return null;
@@ -317,7 +316,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
   );
 
   const persist = React.useCallback(
-    async (nextWindow: MaintenanceWindowV1 | null, nextGrants: MachineMaintenanceGrantsV1): Promise<boolean> => {
+    async (edit: Omit<MachineMaintenanceSetInputV1, 'machineId'>): Promise<boolean> => {
       if (!binding || !binding.isCurrent() || !props.canManage || !targetKey) return false;
       saveAbortRef.current?.abort();
       const controller = new AbortController();
@@ -336,8 +335,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
             MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
             {
               machineId: props.machineId,
-              window: nextWindow,
-              grants: nextGrants,
+              ...edit,
             },
             {
               surface: 'ui',
@@ -402,9 +400,9 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
   const handleWindowKind = React.useCallback(
     (choice: WindowKindChoice) => {
       const current = latestPolicy.current;
-      if (!current || choice === readWindowKind(current.window)) return;
+      if (!current || choice === 'once' || choice === readWindowKind(current.window)) return;
       setEditing(false);
-      void persist(buildWindowForChoice(choice, current.window), current.grants);
+      void persist({ window: buildWindowForChoice(choice, current.window) });
     },
     [persist],
   );
@@ -413,18 +411,20 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
     (kind: MachineMaintenanceJobKindV1, mode: MachineMaintenancePolicyModeV1) => {
       const current = latestPolicy.current;
       if (!current || current.grants[kind] === mode) return;
-      void persist(current.window, { ...current.grants, [kind]: mode });
+      void persist({ grants: { [kind]: mode } });
     },
     [persist],
   );
 
+  const hasOnceWindow = effectiveState.policy?.window?.schedule.kind === 'once';
   const windowOptions = React.useMemo(
     (): ReadonlyArray<SegmentedChoiceOption<WindowKindChoice>> => [
       { id: 'off', label: t('machineMaintenance.windowOff') },
       { id: 'daily', label: t('machineMaintenance.windowDaily') },
       { id: 'weekly', label: t('machineMaintenance.windowWeekly') },
+      ...(hasOnceWindow ? [{ id: 'once' as const, label: t('bugReports.composer.frequencySeverity.frequency.once') }] : []),
     ],
-    [],
+    [hasOnceWindow],
   );
 
   const grantOptions = React.useMemo(
@@ -494,7 +494,7 @@ export const MachineMaintenanceSection = React.memo(function MachineMaintenanceS
             initial={effectiveState.policy.window}
             onCancel={() => setEditing(false)}
             onSave={async (window) => {
-              const saved = await persist(window, latestPolicy.current?.grants ?? effectiveState.policy!.grants);
+              const saved = await persist({ window });
               if (saved) setEditing(false);
               return saved;
             }}

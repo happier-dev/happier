@@ -14219,6 +14219,11 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the Machine maintenance write accepts individual fields.
+An omitted window or grant keeps its current stored value. A null window
+removes the schedule. Older Apps can continue to send the full policy.
+Apps that send field edits require a Home with the updated Action schema.
+
 In unreleased 0.3, the Review inventory can carry optional plugin text in
 `costConsent.text`. Current Apps display the existing consent strings with
 daemons that omit it. Earlier strict development readers require a matching

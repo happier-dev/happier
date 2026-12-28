@@ -96,18 +96,40 @@ it('persists maintenanceWindowV1 and standing grants on Machine, enforces access
         expect(await db.accountChange.findFirst({ where: { accountId: owner.id, kind: 'machine', entityId: machineId } }))
             .not.toBeNull();
 
-        // 3. Read back persisted policy
-        const readBack = await app.inject({
-            method: 'POST',
-            url: '/v1/machines/maintenance/get',
-            headers: { 'x-test-user-id': owner.id },
-            payload: { machineId },
+        // 3. Read back persisted policy.
+        const readPolicy = async () => {
+            const response = await app.inject({
+                method: 'POST', url: '/v1/machines/maintenance/get',
+                headers: { 'x-test-user-id': owner.id }, payload: { machineId },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return MachineMaintenanceGetResultV1Schema.parse(response.json()).policy;
+        };
+        expect(await readPolicy()).toEqual({ v: 1, window: policyInput.window, grants: policyInput.grants });
+
+        // Both editors opened the policy above. Each sends only the field its person edited.
+        const save = async (edit: object) => {
+            const response = await app.inject({
+                method: 'POST', url: '/v1/machines/maintenance/set',
+                headers: { 'x-test-user-id': owner.id }, payload: { machineId, ...edit },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return MachineMaintenanceSetResultV1Schema.parse(response.json()).policy;
+        };
+        await save({ grants: { reboot: 'ask' } });
+        await save({ grants: { osUpdates: 'automatic' } });
+        expect(await readPolicy()).toEqual({
+            v: 1, window: policyInput.window,
+            grants: { reboot: 'ask', osUpdates: 'automatic', happierUpdates: 'off' },
         });
-        expect(readBack.statusCode, readBack.body).toBe(200);
-        expect(MachineMaintenanceGetResultV1Schema.parse(readBack.json()).policy).toEqual({
-            v: 1,
-            window: policyInput.window,
-            grants: policyInput.grants,
+        expect(await save({ window: null })).toEqual({
+            v: 1, window: null, grants: { reboot: 'ask', osUpdates: 'automatic', happierUpdates: 'off' },
+        });
+        expect(await save({ grants: { osUpdates: 'off' } })).toEqual({
+            v: 1, window: null, grants: { reboot: 'ask', osUpdates: 'off', happierUpdates: 'off' },
+        });
+        expect(await save({ window: policyInput.window, grants: policyInput.grants })).toEqual({
+            v: 1, window: policyInput.window, grants: policyInput.grants,
         });
 
         // 4. Cross-person refusal for outsider on both get and set

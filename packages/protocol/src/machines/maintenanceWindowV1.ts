@@ -200,9 +200,9 @@ export type MachineMaintenanceGetResultV1 = z.infer<typeof MachineMaintenanceGet
 
 export const MachineMaintenanceSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: trimmedId(),
-  window: z.nullable(MaintenanceWindowV1Schema),
-  grants: MachineMaintenanceGrantsV1Schema,
-}));
+  window: z.optional(z.nullable(MaintenanceWindowV1Schema)),
+  grants: z.optional(z.partial(MachineMaintenanceGrantsV1Schema)),
+}).check(z.refine(input => input.window !== undefined || Object.keys(input.grants ?? {}).length > 0)));
 export type MachineMaintenanceSetInputV1 = z.infer<typeof MachineMaintenanceSetInputV1Schema>;
 
 export const MachineMaintenanceSetResultV1Schema = lazyZodSchema(() => z.strictObject({
