@@ -50,7 +50,7 @@ export function resolveSessionSwitcherPanelMotion(params: Readonly<{
 export function resolveSessionSwitcherRowReveal(ghost: number, rowIndex: number): number {
     'worklet';
     const eased = 1 - (1 - unit(ghost)) * (1 - unit(ghost));
-    return unit(eased * 2.2 - rowIndex * 0.1);
+    return unit(eased * 2.2 - rowIndex * 0.1 * (1 - eased));
 }
 
 /**
