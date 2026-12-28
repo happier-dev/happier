@@ -321,9 +321,6 @@ function LegacyProfileEditFormReady({
         for (const entry of resolvedBackendEntries) {
             out[resolveProfileBackendTargetKeyForEntry(entry)] = isProfileCompatibleWithResolvedBackendEntry(profile, entry);
         }
-        if (resolvedBackendEntries.length > 0 && resolvedBackendEntries.every((entry) => out[resolveProfileBackendTargetKeyForEntry(entry)] !== true)) {
-            out[resolveProfileBackendTargetKeyForEntry(resolvedBackendEntries[0]!)] = true;
-        }
         return out;
     });
 
@@ -334,13 +331,13 @@ function LegacyProfileEditFormReady({
             for (const entry of resolvedBackendEntries) {
                 const profileTargetKey = resolveProfileBackendTargetKeyForEntry(entry);
                 if (typeof next[profileTargetKey] !== 'boolean') {
-                    next[profileTargetKey] = profile.isBuiltIn ? false : entry.kind === 'builtInAgent';
+                    next[profileTargetKey] = isProfileCompatibleWithResolvedBackendEntry(profile, entry);
                     changed = true;
                 }
             }
             return changed ? next : prev;
         });
-    }, [profile.isBuiltIn, resolvedBackendEntries]);
+    }, [profile, resolvedBackendEntries]);
 
     const [defaultBackendTargetKey, setDefaultBackendTargetKey] = React.useState<string | null>(profile.defaultBackendTargetKey ?? null);
     const [authMode, setAuthMode] = React.useState<AIBackendProfile['authMode']>(profile.authMode);

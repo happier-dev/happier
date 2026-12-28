@@ -169,6 +169,37 @@ describe('ProfileEditForm backend targets', () => {
         expect(screen.findByType(ProfileNameSection).props.name).toBe('Unsaved edit');
     });
 
+    it('keeps every visible Agent excluded when the only allowed one is hidden and the profile is renamed', async () => {
+        const saveRef = { current: null as null | (() => boolean) };
+        const onSave = vi.fn((_: AIBackendProfile) => true);
+        const profile = { ...buildProfile(), compatibility: {},
+            compatibilityByTargetKey: { 'agent:happier.agent.codex/codex': false, [buildBackendTargetKeyV2({ kind: 'backend', backendId: 'custom-backend', configuredBackendId: 'custom-backend', sourceKind: 'configured' })]: false, 'agent:happier.agent.gemini/gemini': true } };
+        const screen = await renderScreen(React.createElement(ProfileEditForm, {
+            profile, machineId: null, onSave, onCancel: vi.fn(), saveRef,
+        }));
+        await act(async () => screen.findByType(ProfileNameSection).props.onChangeName('Renamed'));
+        expect(saveRef.current?.()).toBe(true);
+        expect(onSave.mock.calls[0]?.[0].name).toBe('Renamed');
+        expect(onSave.mock.calls[0]?.[0].compatibilityByTargetKey).toEqual({ 'agent:happier.agent.codex/codex': false, [buildBackendTargetKeyV2({ kind: 'backend', backendId: 'custom-backend', configuredBackendId: 'custom-backend', sourceKind: 'configured' })]: false, 'agent:happier.agent.gemini/gemini': true });
+    });
+
+    it('gives an Agent that arrives later the profile\'s own answer', async () => {
+        const [{ getStorage }, , catalog] = await loadProfileEditFormCatalogFixtureOwners();
+        const scope = getStorage().getState().settingsScope;
+        if (!scope) throw new Error('Expected the profile editor fixture scope');
+        const saveRef = { current: null as null | (() => boolean) };
+        const onSave = vi.fn((_: AIBackendProfile) => true);
+        const late = (id: string) => buildBackendTargetKeyV2({ kind: 'backend', backendId: id, configuredBackendId: id, sourceKind: 'configured' });
+        const base = buildProfile();
+        const profile = { ...base, compatibilityByTargetKey: { ...base.compatibilityByTargetKey, [late('allowed')]: true, [late('excluded')]: false } };
+        await renderScreen(React.createElement(ProfileEditForm, { profile, machineId: null, onSave, onCancel: vi.fn(), saveRef }));
+        await act(async () => catalog.applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 2, record: { ...catalogRecord,
+            definitions: [...catalogRecord.definitions, ...['allowed', 'excluded'].map(id => ({ ...catalogRecord.definitions[0]!, id, name: id, title: id }))],
+        } }, true));
+        expect(saveRef.current?.()).toBe(true);
+        expect(onSave.mock.calls[0]?.[0].compatibilityByTargetKey).toMatchObject({ [late('allowed')]: true, [late('excluded')]: false });
+    });
+
     it('renders configured ACP backends as editable backend rows and persists target compatibility changes', async () => {
         capture.reset();
         const saveRef = { current: null as null | (() => boolean) };
