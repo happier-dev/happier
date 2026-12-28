@@ -5,11 +5,11 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
 import type { Disposable, PluginWorkItemV1, PluginWorkItemsFindLinkedRequestV1, PluginWorkItemsFindLinkedResultV1, PluginWorkItemTransitionInputV1, PluginWorkItemsWatchRequestV1, PluginWorkItemsResolveRequestV1, PluginWorkItemsResolveResultV1, PluginWorkItemsRuntime } from '@happier-dev/plugin-sdk';
 import { buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1,
-    TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageTaskWriteResultV1Schema,
+    isInternalTaskReferenceV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageTaskWriteResultV1Schema,
     triageTaskStatusCategoryV1, type TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageEntryRefV1, TriageEntryLocatorV1, TriageGetInputV1 } from '@happier-dev/triage-protocol/v1';
 import { reobserveTriageEntry } from '../actions/reobserveEntry.js';
-import { TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 } from '../actions/tasksProtocol.js';
+import { TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, type TriageTransitionTaskActionInputV1 } from '../actions/tasksProtocol.js';
 import type { TriageReadSourceSessionLinksInputV1 } from '../actions/sessionLinksProtocol.js';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { renderSourceQualifiedId } from '../corpus/identity/components.js';
@@ -19,7 +19,7 @@ import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
 import { createTriageSourceSessionRelations } from '../sessions/sourceSessionRelations.js';
 import { observeTriageSourceSessionLinks } from '../sessions/sessionLinksObservation.js';
 import { buildTriageRouteSubPathV1, TRIAGE_ROUTE_DEFAULT_LENS_V1 } from '../ui/navigation/location.js';
-import { isInternalTaskConfiguredInstanceV1 } from '../internalTasks/configuration.js';
+import { INTERNAL_TASK_SOURCE_RECORD_V1, isInternalTaskConfiguredInstanceV1 } from '../internalTasks/configuration.js';
 import { getInternalTasks, readPassInternalTaskList } from '../internalTasks/source.js';
 
 type WorkItemContext = Pick<TriageDataActionContext, 'services' | 'signal' | 'invokedAtMs'>;
@@ -79,16 +79,21 @@ export async function observeTriageWorkItems(request: PluginWorkItemsWatchReques
 }
 
 export async function transitionTriageWorkItem(request: PluginWorkItemTransitionInputV1, context: TriageDataActionContext): Promise<TriageTaskWriteResultV1> {
-    const current = (await readWorkItems({ serverId: request.serverId, itemIds: [request.itemId] }, context, { includeLinkedSessions: false })).get(request.itemId);
-    if (current === undefined || !current.transitionIds.includes(request.transitionId)) {
-        throw new PluginError({ code: 'unsupportedOperation', effectAttempted: false });
+    const entryRef = readTriageEntryRouteSegmentV1(request.itemId);
+    const transition = { v: 1 as const, transitionId: request.transitionId };
+    let input: TriageTransitionTaskActionInputV1;
+    if (entryRef !== null && isInternalTaskReferenceV1(entryRef)) {
+        input = { ...transition, entryRef, sourceInstanceId: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId };
+    } else {
+        const current = (await readWorkItems({ serverId: request.serverId, itemIds: [request.itemId] }, context, { includeLinkedSessions: false })).get(request.itemId);
+        if (current === undefined || !current.transitionIds.includes(request.transitionId)) {
+            throw new PluginError({ code: 'unsupportedOperation', effectAttempted: false });
+        }
+        input = { ...transition, entryRef: current.entryRef, sourceInstanceId: current.sourceInstanceId, lastKnownLocator: current.locator };
     }
     const result = TriageTaskWriteResultV1Schema.parse(await context.services.actions.execute({
         pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
-    }, {
-        v: 1, entryRef: current.entryRef, sourceInstanceId: current.sourceInstanceId,
-        lastKnownLocator: current.locator, transitionId: request.transitionId,
-    }, { signal: context.signal }));
+    }, input, { signal: context.signal }));
     switch (result.kind) {
         case 'applied':
             return result;

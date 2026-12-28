@@ -8,7 +8,7 @@ import { buildTriageEntryRouteSegmentV1, TriageSourceDescriptorV1Schema } from '
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../manifest.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
-import { findLinkedTriageWorkItems, resolveTriageWorkItems } from './runtime.js';
+import { findLinkedTriageWorkItems, resolveTriageWorkItems, TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1 } from './runtime.js';
 
 describe('internal task Work Items batch', () => {
     it('shares one 1,000-Task surface read across Board Session-set discovery and resolution', async () => {
@@ -23,7 +23,7 @@ describe('internal task Work Items batch', () => {
                 foreign: { title: 'Other Home', linkedAt: 4, session: { ...scope, serverId: 'other-home', sessionId: 'foreign' } } },
         }));
         const rows = new Map<string, { value: unknown; version: number }>(todos.map(todo => [`todo.${todo.id}`, { value: todo, version: 1 }]));
-        let inventories = 0, bodiesOpened = 0, exactReads = 0;
+        let inventories = 0, bodiesOpened = 0, exactReads = 0, transitions = 0;
         const port: AccountJsonKvCollectionPort = {
             read: async key => { if (key.startsWith('todo.') && key !== 'todo.index') exactReads++;
                 return structuredClone(rows.get(key) ?? { value: null, version: -1 }); },
@@ -33,13 +33,24 @@ describe('internal task Work Items batch', () => {
                 bodiesOpened += selected.length;
                 return selected.map(([key, row]) => ({ key, ...structuredClone(row) }));
             },
-            mutate: async () => { throw new Error('A Board read must not mutate tasks'); },
+            mutate: async mutations => {
+                const results = mutations.map(({ key, value, version }) => {
+                    expect(['todo.task-0', 'todo.index']).toContain(key);
+                    expect(rows.get(key)?.version ?? -1).toBe(version);
+                    rows.set(key, { value: structuredClone(value), version: version + 1 });
+                    return { key, version: version + 1 };
+                });
+                return { success: true, results };
+            },
         };
         // Replace only the host Action transport and Account persistence. Real
         // task semantics, source registration, admission and qualification run.
-        const actions = { execute: async (id: string, input: unknown) => executeInternalTaskAction({
-            actionId: InternalTaskActionIdSchema.parse(id), input, scope, port, requireCurrent: () => {}, createId: () => 'unused',
-        }) } as unknown as PluginServices['actions'];
+        const actions = { execute: async (id: string, input: unknown) => {
+            if (id === 'tasks.internal.transition') transitions++;
+            return executeInternalTaskAction({
+                actionId: InternalTaskActionIdSchema.parse(id), input, scope, port, requireCurrent: () => {}, createId: () => 'unused',
+            });
+        } } as unknown as PluginServices['actions'];
         const { collections } = createTestkitCorpusCollections();
         const storage = { account: { collection: (definition: { id: string }) => {
             if (definition.id === 'source-instances') return collections.sourceInstances;
@@ -91,6 +102,22 @@ describe('internal task Work Items batch', () => {
                 expect({ inventories, bodiesOpened, exactReads }).toEqual({ inventories: 2, bodiesOpened: 2_000, exactReads: 0 });
             };
             await kit.invokeAction('sources/read-configured-v1', { v: 1 }, { surface: 'agent' });
+
+            expect(transitions).toBe(0);
+            const beforeTransition = { inventories, bodiesOpened };
+            const input = { serverId: scope.serverId, itemId: itemIds[0]!, transitionId: 'completed' };
+            await expect(kit.invokeAction(TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1, input, { surface: 'ui' }))
+                .resolves.toMatchObject({ kind: 'applied', observation: { localRef: { entryId: 'task-0' },
+                    snapshot: { state: { completionReason: 'completed' } } } });
+            expect({ inventories, bodiesOpened }).toEqual(beforeTransition);
+            expect(transitions).toBe(1);
+            expect(rows.get('todo.task-0')).toMatchObject({ version: 3, value: { state: 'completed' } });
+
+            await expect(kit.invokeAction(TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1,
+                { ...input, transitionId: 'unknown-state' }, { surface: 'ui' }))
+                .rejects.toMatchObject({ data: { code: 'unsupportedTransition', effectAttempted: false } });
+            expect({ inventories, bodiesOpened }).toEqual(beforeTransition);
+            expect(transitions).toBe(1);
         } finally { await kit.dispose(); }
     });
 });
