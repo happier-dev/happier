@@ -10069,7 +10069,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.metric": "应用指标",
   "plugins.telemetry.widgets.metric.beforeDeploy": "上次部署前为 {value}",
   "plugins.telemetry.widgets.metric.description": "应用性能和产品分析",
-  "plugins.telemetry.widgets.metric.funnelNoTrend": "漏斗转化率以数值显示。",
   "plugins.telemetry.widgets.moreRoutes": "还有 {count} 项",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "请求",

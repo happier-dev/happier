@@ -10069,7 +10069,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.telemetry.widgets.metric": "Метрика приложения",
   "plugins.telemetry.widgets.metric.beforeDeploy": "до последнего развёртывания: {value}",
   "plugins.telemetry.widgets.metric.description": "Производительность приложения и продуктовая аналитика",
-  "plugins.telemetry.widgets.metric.funnelNoTrend": "Конверсия воронки доступна в виде числа.",
   "plugins.telemetry.widgets.moreRoutes": "Ещё {count}",
   "plugins.telemetry.widgets.p95": "p95",
   "plugins.telemetry.widgets.requests": "Запросы",
