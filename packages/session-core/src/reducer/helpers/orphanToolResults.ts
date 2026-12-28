@@ -7,6 +7,7 @@ const MAX_TOTAL_ORPHAN_TOOL_RESULTS = 1_000;
 
 export type BufferedToolResult = {
   key: string;
+  sidechainId?: string;
   createdAt: number;
   meta?: MessageMeta;
   toolResult: ToolResultUpdate;
@@ -165,8 +166,14 @@ export function bufferOrphanToolResult(params: Readonly<{
     keyIndex.set(result.key, bucket.results.length);
     bucket.results.push(result);
     meta.totalResults += 1;
-  } else if (result.toolResult.toolOutputAvailability?.status === 'expired') {
-    bucket.results[existingIndex] = result;
+  } else {
+    const previous = bucket.results[existingIndex]!.toolResult;
+    const next = result.toolResult;
+    if (previous.toolOutputAvailability?.status !== 'expired' &&
+      (next.toolOutputAvailability?.status === 'expired' ||
+        (next.rowUpdatedAt !== undefined && next.rowUpdatedAt > (previous.rowUpdatedAt ?? -Infinity)))) {
+      bucket.results[existingIndex] = result;
+    }
   }
 
   if (bucket.results.length > MAX_ORPHAN_TOOL_RESULTS_PER_TOOL) {
@@ -192,18 +199,25 @@ export function bufferOrphanToolResult(params: Readonly<{
 export function drainOrphanToolResults(params: Readonly<{
   state: OrphanToolResultState;
   toolUseId: string;
+  sidechainId?: string;
 }>): BufferedToolResult[] | null {
-  const { state, toolUseId } = params;
+  const { state, toolUseId, sidechainId } = params;
   const bucket = state.orphanToolResults.get(toolUseId);
   if (!bucket) return null;
 
-  state.orphanToolResults.delete(toolUseId);
-  const meta = orphanToolResultMetaByMap.get(state.orphanToolResults);
-  if (meta && meta.trackedMapSize === state.orphanToolResults.size + 1) {
-    meta.totalResults = Math.max(0, meta.totalResults - bucket.results.length);
-    meta.trackedMapSize = state.orphanToolResults.size;
+  const results = bucket.results.filter(result => result.sidechainId === sidechainId);
+  if (results.length === 0) return null;
+
+  const meta = syncOrphanToolResultMeta(state.orphanToolResults);
+  if (results.length === bucket.results.length) {
+    state.orphanToolResults.delete(toolUseId);
+  } else {
+    bucket.results = bucket.results.filter(result => result.sidechainId !== sidechainId);
+    bucketKeyIndexByBucket.delete(bucket);
   }
-  return [...bucket.results].sort((a, b) => {
+  meta.totalResults -= results.length;
+  meta.trackedMapSize = state.orphanToolResults.size;
+  return results.sort((a, b) => {
     if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
     return a.key.localeCompare(b.key);
   });

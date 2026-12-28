@@ -11,6 +11,12 @@ import {
 import type { ToolResultUpdate } from "./toolResultUpdateTypes.js";
 import { readMcpAppToolResultReference } from './readMcpAppToolResultReference.js';
 
+export function isApprovedToolResultPlaceholder(message: ReducerMessage): boolean {
+  const { tool } = message;
+  return message.toolResultSeq === undefined && tool?.state === 'completed' &&
+    tool.result === 'Approved' && tool.permission?.status === 'approved';
+}
+
 export function applyToolResultUpdateToReducerMessage(params: Readonly<{
   message: ReducerMessage;
   messageId: string;
@@ -45,10 +51,12 @@ export function applyToolResultUpdateToReducerMessage(params: Readonly<{
   const correctsDetachedResult = toolResult.sourceMessageId !== undefined &&
     toolResult.sourceMessageId === message.tool.toolOutputMessageId && toolResult.rowUpdatedAt !== undefined &&
     toolResult.rowUpdatedAt > (message.tool.toolOutputUpdatedAt ?? -Infinity);
-  const isApprovedPlaceholder =
-    message.tool.state === 'completed' &&
-    message.tool.result === 'Approved' &&
-    message.tool.permission?.status === 'approved';
+  const inlineRevisionAt = !availability && toolResult.isAuthoritativeUpdate === true &&
+    resultSeq !== undefined && resultSeq === previousSeq ? toolResult.rowUpdatedAt : undefined;
+  if (inlineRevisionAt !== undefined && message.tool.toolOutputUpdatedAt !== undefined &&
+    inlineRevisionAt <= message.tool.toolOutputUpdatedAt) return;
+  const isInlineRevision = inlineRevisionAt !== undefined;
+  const isApprovedPlaceholder = isApprovedToolResultPlaceholder(message);
   const isRuntimeTerminalResult =
     meta?.source === 'runtime' &&
     meta.runtimeEventKind === 'tool-result';
@@ -62,6 +70,7 @@ export function applyToolResultUpdateToReducerMessage(params: Readonly<{
     !isApprovedPlaceholder &&
     !isRuntimeTerminalResult &&
     !correctsDetachedResult &&
+    !isInlineRevision &&
     !expired
   ) {
     return;
@@ -89,10 +98,27 @@ export function applyToolResultUpdateToReducerMessage(params: Readonly<{
     return;
   }
 
-  message.tool.state = toolResult.is_error ? 'error' : 'completed';
-  message.tool.result = availability || correctsDetachedResult
+  const nextState = toolResult.is_error ? 'error' : 'completed';
+  const nextResult = availability || correctsDetachedResult
     ? toolResult.content
     : mergeExistingStdStreamsIntoFinalResultIfMissing(message.tool.result, toolResult.content);
+  const resultPermission = toolResult.permissions;
+  const previousPermission = message.tool.permission;
+  const nextPermission = resultPermission ? {
+    ...previousPermission,
+    id: toolResult.tool_use_id,
+    status: resultPermission.result,
+    date: resultPermission.date,
+    mode: resultPermission.mode,
+    allowedTools: resultPermission.allowedTools,
+    decision: resultPermission.decision || previousPermission?.decision,
+  } : previousPermission;
+  if (isInlineRevision && !message.tool.toolOutputAvailability && nextState === message.tool.state &&
+    sameStrictJsonValue(nextResult, message.tool.result) &&
+    sameStrictJsonValue(nextPermission, previousPermission, { omitUndefinedObjectMembers: true })) return;
+
+  message.tool.state = nextState;
+  message.tool.result = nextResult;
   const mcpApp = expired ? undefined : readMcpAppToolResultReference(message.tool);
   if (mcpApp) message.tool.mcpApp = mcpApp;
   else delete message.tool.mcpApp;
@@ -109,29 +135,7 @@ export function applyToolResultUpdateToReducerMessage(params: Readonly<{
   }
   message.tool.completedAt = resultCreatedAt;
 
-  if (toolResult.permissions) {
-    if (message.tool.permission) {
-      const existingDecision = message.tool.permission.decision;
-      message.tool.permission = {
-        ...message.tool.permission,
-        id: toolResult.tool_use_id,
-        status: toolResult.permissions.result,
-        date: toolResult.permissions.date,
-        mode: toolResult.permissions.mode,
-        allowedTools: toolResult.permissions.allowedTools,
-        decision: toolResult.permissions.decision || existingDecision,
-      };
-    } else {
-      message.tool.permission = {
-        id: toolResult.tool_use_id,
-        status: toolResult.permissions.result,
-        date: toolResult.permissions.date,
-        mode: toolResult.permissions.mode,
-        allowedTools: toolResult.permissions.allowedTools,
-        decision: toolResult.permissions.decision,
-      };
-    }
-  }
+  if (nextPermission) message.tool.permission = nextPermission;
 
   changed.add(messageId);
 }

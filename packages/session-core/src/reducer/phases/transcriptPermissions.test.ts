@@ -145,6 +145,45 @@ describe('linked AgentState approvals without a matching call', () => {
         })]);
     });
 
+    it.each([
+        { order: 'pending', output: 'written' },
+        { order: 'answered', output: 'written' },
+        { order: 'answered before result', output: 'written' },
+        { order: 'answered before result', output: 'Approved' },
+    ] as const)(
+        'settles a late scoped call with output $output when the approval is $order', ({ order, output }) => {
+            const state = createReducer();
+            const scope = { turnId, sidechainId };
+            const id = namespaceSidechainCallId({ sidechainId, toolCallId });
+            const outcome = row(3, { type: 'tool-result', callId: id, output, sidechainId });
+            const request = { ...linkedRequest, ...scope };
+            const approval = AgentStateSchema.parse(order === 'pending' ? {
+                requests: { [requestId]: request },
+            } : {
+                completedRequests: { [requestId]: { ...request, status: 'approved', completedAt: 150 } },
+            });
+            if (order !== 'answered before result') reducer(state, [outcome], null);
+            reducer(state, [], approval, [], { mainHistoryStartLoaded: true });
+            const [placeholder] = projectSidechainMessages(state, sidechainId);
+            expect(placeholder).toMatchObject({
+                tool: { permission: { id: requestId, status: order === 'pending' ? 'pending' : 'approved' } },
+            });
+            if (order === 'answered before result') {
+                reducer(state, [outcome], null);
+                expect(toolRows(projectSidechainMessages(state, sidechainId))).toMatchObject([
+                    { state: 'completed', result: output },
+                ]);
+            }
+
+            reducer(state, [nativeCall(2, scope)], null);
+            expect(projectSidechainMessages(state, sidechainId)).toMatchObject([{
+                id: placeholder!.id,
+                realID: 'row-2',
+                tool: { state: 'completed', result: output, permission: { id: requestId } },
+            }]);
+        },
+    );
+
     it.each(['Session', 'attached Run'] as const)('keeps a completed %s approval whose call never arrived', surface => {
         const scope = surface === 'Session' ? {} : { sidechainId };
         const completed = AgentStateSchema.parse({ completedRequests: {

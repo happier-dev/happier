@@ -2,15 +2,15 @@ import type { ToolCall } from "../../messages/messageTypes.js";
 import type { TracedMessage } from "../reducerTracer.js";
 import type { ReducerMessage, ReducerState } from "../reducer.js";
 import { getSidechainThinkingMergeCursor, setSidechainThinkingMergeCursor } from "../helpers/mergeCursors.js";
-import { applyToolResultUpdateToReducerMessage } from "../helpers/applyToolResultUpdateToReducerMessage.js";
 import { normalizeThinkingChunk, unwrapThinkingText } from "../helpers/thinkingText.js";
+import { isApprovedToolResultPlaceholder } from "../helpers/applyToolResultUpdateToReducerMessage.js";
 import { readStreamSegmentMetaV1 } from "../helpers/streamSegmentMeta.js";
 import { upsertStreamSegmentSnapshotMessage } from "../helpers/upsertStreamSegmentSnapshotMessage.js";
 import { restoreSubagentToolFromSyntheticInterruption } from "../helpers/subagentInterruption.js";
 import { isTranscriptRowStrictlyOlder, normalizeTranscriptSeq } from "../../messages/transcriptOrdering.js";
 import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndApplyOrphanToolResultsToMessage.js";
 import { createEventRow, isVisibleTurnCancellation } from "./modeSwitchEvents.js";
-import { toToolResultUpdate, markSidechainParentsChanged, resolveSidechainParentMessageId, resolveSidechainPermissionMirror, resolveSidechainToolMessage } from "./toolResults.js";
+import { applySidechainToolResult, markSidechainParentsChanged, resolveSidechainParentMessageId, resolveSidechainToolMessage } from "./toolResults.js";
 import { readTranscriptIndex } from "../helpers/transcriptIndex.js";
 import { readRuntimeFullToolSnapshotKind, updatesAppliedToolCall } from "../helpers/runtimeToolSnapshot.js";
 import { canExtendSidechainMessage, findSidechainMergeTarget, insertSidechainMessageInChronology, moveSidechainMessageToItsPlace } from "../helpers/sidechainChronology.js";
@@ -39,10 +39,18 @@ export function runSidechainsPhase(params: Readonly<{
         const streamSegmentLocalId = streamSegmentMeta?.segmentLocalId ?? msg.localId;
         const isStreamSegment = Boolean(streamSegmentKind && streamSegmentLocalId);
 
-        // Skip if we already processed this message (durable stream segments are upserts and must be applied
-        // repeatedly, and live updates of one running tool share its id).
         const updatesTool = updatesAppliedToolCall(msg);
-        if (!isStreamSegment && !updatesTool && state.messageIds.has(msg.id)) continue;
+        if (!isStreamSegment && !updatesTool && state.messageIds.has(msg.id)) {
+            // The tracer admits revised results even when the stored row id is unchanged.
+            if (msg.role === 'agent') {
+                for (const [contentIndex, content] of msg.content.entries()) {
+                    if (content.type === 'tool-result') {
+                        applySidechainToolResult(state, msg, sidechainId, content, contentIndex, changed);
+                    }
+                }
+            }
+            continue;
+        }
 
         // Mark as processed
         state.messageIds.set(msg.id, msg.id);
@@ -106,7 +114,7 @@ export function runSidechainsPhase(params: Readonly<{
             }
         } else if (msg.role === 'agent') {
             // Process agent content in sidechain
-            for (const c of msg.content) {
+            for (const [contentIndex, c] of msg.content.entries()) {
                 if (c.type === 'text') {
                     if (streamSegmentKind === 'assistant' && streamSegmentLocalId) {
                         const nextText = String(c.text ?? '');
@@ -284,11 +292,14 @@ export function runSidechainsPhase(params: Readonly<{
                             existingTool.tool.name = c.name;
                             existingTool.tool.input = c.input;
                             existingTool.tool.description = c.description;
-                            if (existingTool.tool.permission?.status === 'approved' && existingTool.tool.state === 'completed') {
+                            if (isApprovedToolResultPlaceholder(existingTool)) {
                                 existingTool.tool.state = 'running';
                                 existingTool.tool.completedAt = null;
                                 existingTool.tool.result = undefined;
                             }
+                            drainAndApplyOrphanToolResultsToMessage({
+                                state, toolUseId: c.id, messageId: existingTool.id, sidechainId, changed,
+                            });
                         } else if (updatesTool || isStoredSnapshot) existingTool.tool.input = c.input;
                         else existingTool.realID = msg.id;
                         const storedSeq = normalizeTranscriptSeq(msg.seq);
@@ -349,41 +360,11 @@ export function runSidechainsPhase(params: Readonly<{
 
                     // Map sidechain tool separately to avoid overwriting permission mapping
                     state.sidechainToolIdToMessageId.set(c.id, mid);
+                    drainAndApplyOrphanToolResultsToMessage({
+                        state, toolUseId: c.id, messageId: mid, sidechainId, changed,
+                    });
                 } else if (c.type === 'tool-result') {
-                    // Apply the scoped child result and its permission-only mirror.
-                    const toolResult = toToolResultUpdate(c, msg);
-
-                    // Update the sidechain tool message
-                    const sidechainMessageId = resolveSidechainToolMessage(state, c.tool_use_id, sidechainId)?.messageId;
-                    if (sidechainMessageId != null) {
-                        const sidechainMessage = state.messages.get(sidechainMessageId);
-                        if (sidechainMessage && sidechainMessage.tool) {
-                            applyToolResultUpdateToReducerMessage({
-                                message: sidechainMessage,
-                                messageId: sidechainMessageId,
-                                toolResult,
-                                resultCreatedAt: msg.createdAt,
-                                meta: msg.meta,
-                                changed,
-                            });
-                        }
-                    }
-
-                    // Also update the main permission message if it exists
-                    const permissionMessageId = resolveSidechainPermissionMirror(state, c.tool_use_id);
-                    if (permissionMessageId != null) {
-                        const permissionMessage = state.messages.get(permissionMessageId);
-                        if (permissionMessage?.tool?.permission) {
-                            applyToolResultUpdateToReducerMessage({
-                                message: permissionMessage,
-                                messageId: permissionMessageId,
-                                toolResult,
-                                resultCreatedAt: msg.createdAt,
-                                meta: msg.meta,
-                                changed,
-                            });
-                        }
-                    }
+                    applySidechainToolResult(state, msg, sidechainId, c, contentIndex, changed);
                 }
             }
         }
@@ -409,7 +390,6 @@ export function runSidechainsPhase(params: Readonly<{
         const sidechain = resolveSidechainToolMessage(state, toolUseId);
         if (!sidechain) continue;
         drainAndApplyOrphanToolResultsToMessage({ state, toolUseId, messageId: sidechain.messageId, changed });
-        stateChanged = true;
     }
     return stateChanged;
 }

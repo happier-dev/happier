@@ -17,6 +17,13 @@ export type StreamSegmentMetaV1 = Readonly<{
   textGeneration: number;
 }>;
 
+export function isOlderStreamSegmentSnapshot(incomingMeta: unknown, currentMeta: unknown): boolean {
+  const incomingUpdatedAt = readStreamSegmentMetaV1(incomingMeta)?.updatedAtMs;
+  if (incomingUpdatedAt == null) return false;
+  const currentUpdatedAt = readStreamSegmentMetaV1(currentMeta)?.updatedAtMs;
+  return currentUpdatedAt != null && incomingUpdatedAt < currentUpdatedAt;
+}
+
 export function readStreamSegmentMetaV1(meta: unknown): StreamSegmentMetaV1 | null {
   if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
   const segment = (meta as Record<string, unknown>).happierStreamSegmentV1;

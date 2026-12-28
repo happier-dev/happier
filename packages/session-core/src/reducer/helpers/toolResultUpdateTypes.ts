@@ -22,5 +22,6 @@ export type ToolResultUpdate = {
   toolOutputAvailability?: SessionMessageToolOutputAvailability;
   sourceMessageId?: string;
   rowUpdatedAt?: number;
+  isAuthoritativeUpdate?: boolean;
 };
 

@@ -6,10 +6,11 @@ export function drainAndApplyOrphanToolResultsToMessage(params: Readonly<{
   state: ReducerState;
   toolUseId: string;
   messageId: string;
+  sidechainId?: string;
   changed: Set<string>;
 }>): void {
-  const { state, toolUseId, messageId, changed } = params;
-  const orphanResults = drainOrphanToolResults({ state, toolUseId });
+  const { state, toolUseId, messageId, sidechainId, changed } = params;
+  const orphanResults = drainOrphanToolResults({ state, toolUseId, sidechainId });
   if (!orphanResults) return;
 
   const message = state.messages.get(messageId);
