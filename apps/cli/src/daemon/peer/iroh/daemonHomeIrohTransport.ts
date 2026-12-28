@@ -499,7 +499,7 @@ async function prepareDaemonHomeIrohTransportOnce(
       if (!named) return false;
       if (error instanceof DaemonHomeReadinessError
         && ((error.probe.status === 'auth_failed' && error.probe.reasonCode === HOME_IDENTITY_MISMATCH_FAILURE_CODE)
-          || error.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE || isMissingDaemonHomeCertificate(error))) return false;
+          || error.code === HOME_IDENTITY_MISMATCH_FAILURE_CODE)) return false;
       if (classifyDaemonHomeCarrierFailure(error).fallbackAllowed) return false;
       throw error;
     }

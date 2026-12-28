@@ -501,20 +501,22 @@ async function withProfileUsage(profile: ServerProfile, usedAt?: number): Promis
 
 type ServerProfileWithIdentity = ServerProfile & Readonly<{ verifiedHomeIdentityId?: string | null }>;
 
-export async function getServerProfile(
-  identifierRaw: string,
-  options?: Readonly<{ includeVerifiedHomeIdentity: true }>,
-): Promise<ServerProfileWithIdentity> {
+async function readServerProfileEntry(identifierRaw: string) {
   const identifier = asStringId(identifierRaw);
   const servers = (await readSettings()).servers ?? {};
   const resolvedId = findProfileIdByIdentifier(servers, identifier);
   if (!resolvedId) {
     throw Object.assign(new Error(`Server profile not found: ${identifier}`), { code: 'invalid_arguments' });
   }
-  const profile = coerceProfile(servers[resolvedId]);
-  if (!profile) {
-    throw new Error(`Server profile is invalid: ${resolvedId}`);
-  }
+  const entry = servers[resolvedId];
+  return { servers, entry, profile: requireProfileProjection(entry, resolvedId) };
+}
+
+export async function getServerProfile(
+  identifierRaw: string,
+  options?: Readonly<{ includeVerifiedHomeIdentity: true }>,
+): Promise<ServerProfileWithIdentity> {
+  const { servers, profile } = await readServerProfileEntry(identifierRaw);
   const profileWithUsage = await withProfileUsage(profile);
   return options?.includeVerifiedHomeIdentity
     ? { ...profileWithUsage, verifiedHomeIdentityId: resolveSavedServerProfileHomeIdentityId(servers, profile.id) }
@@ -1198,16 +1200,27 @@ export async function setServerProfileClientCertificate(opts: Readonly<{
   assertCurrent?: () => Promise<void>;
 }>): Promise<Readonly<{ profile: ServerProfile; homeUnavailable: boolean }>> {
   await opts.assertCurrent?.();
-  const profile = await getServerProfile(opts.serverId);
+  const { entry, profile } = await readServerProfileEntry(opts.serverId);
   let homeUnavailable = false;
   const { resolveServerProfileApiUrl } = await import('@/configuration/serverSelection');
-  const targetUrl = resolveServerProfileApiUrl(profile);
+  const resolveCertificateUrl = (row: typeof entry, projected: ServerProfile): string => {
+    const saved = resolveObservedServerProfileUrls(row, undefined);
+    const origin = projected.clientCertificate?.origin;
+    if (origin) {
+      // Files belong to the literal TLS origin they were configured for.
+      const current = [saved.localServerUrl, row.serverUrl, projected.serverUrl]
+        .find(url => url && readHomeHttpsOrigin(url) === origin);
+      if (current) return resolveServerProfileApiUrl({ serverUrl: current });
+    }
+    return resolveServerProfileApiUrl(saved);
+  };
+  const targetUrl = resolveCertificateUrl(entry, profile);
   const files = opts.credential ? prepareHomeClientCertificateFiles(
     targetUrl, opts.credential.certificatePath, opts.credential.keyPath,
   ) : undefined;
 
   if (files) {
-    assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', profile.serverUrl);
+    assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', targetUrl);
     const [{ prepareHomeCertificateTrial }, { probeServerVersion }] = await Promise.all([
       import('@/utils/proxy/resolveHomeTransportForUrl'), import('@/server/serverTest'),
     ]);
@@ -1231,7 +1244,7 @@ export async function setServerProfileClientCertificate(opts: Readonly<{
     if (!raw) throw Object.assign(new Error('The saved profile is no longer available.'), { code: 'invalid_arguments' });
     const saved = requireProfileProjection(raw, profile.id);
     if (files && (
-      resolveServerProfileApiUrl(saved) !== targetUrl
+      resolveCertificateUrl(raw, saved) !== targetUrl
       || saved.homeConnectionDescriptor?.homeServerIdentityId !== profile.homeConnectionDescriptor?.homeServerIdentityId
     )) throw new HomeClientCertificateUnavailableError('invalid_configuration');
     if (isDeepStrictEqual(saved.clientCertificate, files)) return current;

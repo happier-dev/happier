@@ -8,8 +8,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ServerSetEnvelopeSchema } from '@happier-dev/protocol';
 
 import { configuration, reloadConfiguration } from '@/configuration';
-import { writeCredentialsTokenOnlyForServerId } from '@/persistence';
-import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, setServerProfileEndpointsById } from '@/server/serverProfiles';
+import { updateSettings, writeCredentialsTokenOnlyForServerId } from '@/persistence';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, setServerProfileClientCertificate, setServerProfileEndpointsById } from '@/server/serverProfiles';
 import { spawnDetachedDaemonStartSync } from '@/daemon/runtime/spawnDetachedDaemonStartSync';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -195,6 +196,109 @@ describe('Home endpoint publication → server set → daemon launch', () => {
       }
     });
   });
+
+  it.each(['saved address', 'explicit local address', 'announced address', 'announced address with a local override', 'locked Home policy'] as const)(
+    'configures a certificate by profile ID with the %s', async route => {
+      await withTempDir('happier-home-replace-route-', async homeDir => {
+        const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+          'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY']);
+        const previousExitCode = process.exitCode;
+        const output = captureConsoleLogAndMuteStdout();
+        const fixture = await createEphemeralTlsServerFixture();
+        const previousPolicy = configuration.organizationPolicy;
+        const trusted = getCACertificates('default');
+        const requests: string[] = [];
+        const gateway = createHttpsServer({
+          key: await readFile(fixture.privateKeyPath), cert: await readFile(fixture.leafCertificatePath),
+        }, (request, response) => {
+          requests.push(request.headers.host ?? '');
+          response.end(JSON.stringify({ version: '1.0.0' }));
+        });
+        try {
+          await new Promise<void>(resolve => gateway.listen(0, '127.0.0.1', resolve));
+          const address = gateway.address();
+          if (!address || typeof address === 'string') throw new Error('Gateway did not bind');
+          const saved = `https://127.0.0.1:${address.port}`;
+          const announced = route === 'locked Home policy' ? 'https://company.example' : `https://localhost:${address.port}`;
+          scope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+            HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
+            NO_PROXY: '127.0.0.1,localhost' });
+          reloadConfiguration();
+          setDefaultCACertificates([...trusted, await readFile(fixture.caCertificatePath, 'utf8')]);
+
+          const id = 'certificate-home';
+          const replacesAnnounced = route === 'announced address' || route === 'announced address with a local override';
+          const hasLocalOverride = route === 'explicit local address' || route === 'announced address with a local override'
+            || route === 'locked Home policy';
+          const certificate = { certificatePath: fixture.leafCertificatePath, keyPath: fixture.privateKeyPath };
+          await setServerProfileEndpointsById({
+            id, name: 'Certificate Home', serverUrl: replacesAnnounced || hasLocalOverride ? announced : saved,
+            ...(hasLocalOverride && !replacesAnnounced ? { localServerUrl: saved } : {}),
+            webappUrl: announced, use: false,
+          });
+          const previousCertificate = replacesAnnounced
+            ? await createEphemeralTlsServerFixture({ usage: 'client' })
+            : undefined;
+          try {
+            if (previousCertificate) {
+              await setServerProfileClientCertificate({ serverId: id, credential: {
+                certificatePath: previousCertificate.leafCertificatePath, keyPath: previousCertificate.privateKeyPath,
+              } });
+              expect(requests.splice(0)).toEqual([new URL(announced).host]);
+              // Model a persisted pairing address from before the announced route was adopted.
+              await updateSettings(current => ({
+                ...current,
+                servers: { ...current.servers, [id]: {
+                  ...current.servers![id], serverUrl: saved, ...(hasLocalOverride ? { localServerUrl: saved } : {}),
+                } },
+              }));
+            }
+            await adoptServerProfileHomeConnectionDescriptor({
+              expectedProfileId: id, observation: 'exact',
+              descriptor: { v: 1, revision: 1, homeServerIdentityId: 'srv_certificate_home',
+                canonicalServerUrl: announced, endpoints: [{ kind: 'https', url: announced }] },
+            });
+            expect((await getServerProfile(id)).serverUrl).toBe(announced);
+
+            if (route === 'locked Home policy') {
+              Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
+                schemaVersion: 1, organization: 'Example', home: { url: announced, locked: true },
+              })) });
+              await expect(setServerProfileClientCertificate({ serverId: id, credential: certificate })).rejects.toMatchObject({
+                code: 'organization_policy_locked',
+              });
+              expect(requests).toEqual([]);
+              expect((await getServerProfile(id)).clientCertificate).toBeUndefined();
+              return;
+            }
+
+            await handleServerCommand(['set', '--server-id', id, '--client-certificate', certificate.certificatePath,
+              '--client-key', certificate.keyPath, '--json']);
+            expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_set', data: { used: false } });
+            const chosen = replacesAnnounced ? announced : saved;
+            expect(requests).toEqual([new URL(chosen).host]);
+            reloadConfiguration();
+            expect(await getServerProfile(id)).toMatchObject({
+              serverUrl: announced, clientCertificate: { origin: chosen, ...certificate },
+              ...(hasLocalOverride ? { localServerUrl: saved } : {}),
+            });
+          } finally {
+            await previousCertificate?.cleanup();
+          }
+        } finally {
+          setDefaultCACertificates(trusted);
+          Object.defineProperty(configuration, 'organizationPolicy', { value: previousPolicy });
+          output.restore();
+          process.exitCode = previousExitCode;
+          scope.restore();
+          reloadConfiguration();
+          gateway.closeAllConnections();
+          await new Promise(resolve => gateway.close(resolve));
+          await fixture.cleanup();
+        }
+      });
+    },
+  );
 
   it.each(['ready', 'missing', 'invalid'] as const)(
     'counts certificate trial requests when Home features are %s', async features => {

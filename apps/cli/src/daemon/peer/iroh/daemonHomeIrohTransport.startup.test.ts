@@ -127,10 +127,10 @@ describe('daemon saved sign-in route', () => {
     return id;
   }
 
-  it.each(['offline', 'different Home', 'certificate missing'] as const)(
+  it.each(['offline', 'different Home'] as const)(
     'uses the announced route when the named saved route fails with %s',
     async failure => {
-      const address = failure === 'certificate missing' ? 'https://saved.example.test' : saved;
+      const address = saved;
       const id = await signInAt(address);
       if (failure === 'offline') {
         envScope.patch({ HAPPIER_SERVER_URL: address });
@@ -145,7 +145,6 @@ describe('daemon saved sign-in route', () => {
       const fetchBoundary = vi.fn<typeof fetch>(async url => {
         if (String(url) === announced + '/v1/features') return features();
         if (failure === 'different Home') return features('srv_wrong');
-        if (failure === 'certificate missing') throw new HomeClientCertificateUnavailableError('missing');
         throw new TypeError('Connection refused');
       });
       vi.stubGlobal('fetch', fetchBoundary);
@@ -162,6 +161,53 @@ describe('daemon saved sign-in route', () => {
         const env = buildDaemonOwnedSpawnChildEnv();
         expect(env.HAPPIER_PUBLIC_SERVER_URL).toBe(profile.serverUrl);
         expect(env.HAPPIER_LOCAL_SERVER_URL).toBe(announced);
+      } finally {
+        await transport.release();
+      }
+    },
+  );
+
+  it.each(['environment', 'prefix'] as const)(
+    'reports missing files at the named saved route and retries there (%s)',
+    async source => {
+      const address = 'https://saved.example.test';
+      await signInAt(address);
+      if (source === 'environment') {
+        envScope.patch({ HAPPIER_SERVER_URL: address });
+        reloadConfiguration();
+      } else {
+        await applyEphemeralServerSelectionFromPrefixArgs(['--server-url', address, 'daemon', 'start-sync']);
+      }
+
+      let filesAvailable = true;
+      const fetchBoundary = vi.fn<typeof fetch>(async url => {
+        if (String(url) === address + '/v1/features' && !filesAvailable) {
+          throw new HomeClientCertificateUnavailableError('missing');
+        }
+        return features();
+      });
+      vi.stubGlobal('fetch', fetchBoundary);
+      axiosGet.mockResolvedValue({ status: 200 });
+      const transport = await prepareDaemonHomeIrohTransport({
+        runtime: null, profile: await resolveCurrentDaemonHomeProfile(), token,
+      });
+      try {
+        expect(resolveServerHttpBaseUrl()).toBe(address);
+        filesAvailable = false;
+        fetchBoundary.mockClear();
+        await expect(transport.reacquire()).resolves.toMatchObject({
+          status: 'server_unreachable',
+          failure: { code: 'client_certificate_unavailable', reason: 'missing', retryable: true },
+        });
+        expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([address + '/v1/features']);
+        expect(resolveServerHttpBaseUrl()).toBe(address);
+
+        filesAvailable = true;
+        await expect(transport.reacquire()).resolves.toEqual({ status: 'ready' });
+        expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([
+          address + '/v1/features', address + '/v1/features',
+        ]);
+        expect(resolveServerHttpBaseUrl()).toBe(address);
       } finally {
         await transport.release();
       }
@@ -304,6 +350,47 @@ describe('daemon saved sign-in route', () => {
       }
     },
   );
+
+  it('waits for named HTTPS certificate files at startup even when the announced address and peer are available', async () => {
+    const address = 'https://saved.example.test';
+    await signInAt(address, true);
+    envScope.patch({ HAPPIER_SERVER_URL: address });
+    reloadConfiguration();
+
+    const observeUnavailable = vi.fn();
+    const fetchBoundary = vi.fn<typeof fetch>(async url => {
+      if (String(url) === address + '/v1/features' && !observeUnavailable.mock.calls.length) {
+        throw new HomeClientCertificateUnavailableError('missing');
+      }
+      return features();
+    });
+    vi.stubGlobal('fetch', fetchBoundary);
+    axiosGet.mockResolvedValue({ status: 200 });
+    const ensureHomeTunnel = vi.fn(async () => ({
+      runtimeOrigin: nativeOrigin, observedPath: 'direct' as const,
+      homeServerIdentityId: 'srv_expected', endpointId: 'a'.repeat(64), status: 'ready' as const,
+      isConnectionActive: async () => true, release: async () => {},
+    }));
+    const transport = await prepareDaemonHomeIrohTransport({
+      token, applicationCarrierEligibility: 'automatic', profile: await resolveCurrentDaemonHomeProfile(),
+      runtime: { ensureHomeTunnel }, observeUnavailable,
+    });
+    try {
+      expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+        status: 'server_unreachable',
+        failure: { code: 'client_certificate_unavailable', reason: 'missing', retryable: true },
+      }));
+      expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([
+        address + '/v1/features', address + '/v1/features',
+      ]);
+      expect(ensureHomeTunnel).not.toHaveBeenCalled();
+      expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([address + '/v1/auth/ping']);
+      expect(transport.carrier).toBe('standard');
+      expect(resolveServerHttpBaseUrl()).toBe(address);
+    } finally {
+      await transport.release();
+    }
+  });
 
   it('keeps Iroh for request approval and for a missing certificate at the announced gateway', async () => {
     await signInAt(saved, true);
