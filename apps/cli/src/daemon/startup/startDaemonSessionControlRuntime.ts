@@ -9603,13 +9603,90 @@ export async function startDaemonSessionControlRuntime(
                 accountContext,
                 serviceId: runtimeAuthServiceKey,
                 reason: input.classification.kind,
-                applyGeneration: async (generation) =>
-                  await buildRuntimeAuthApplication({
-                    commitAccountSwitchEvents: !input.quotaObserved,
-                  })({
-                    ...generation,
+                applyGeneration: async (generation): Promise<ConnectedServiceAuthGroupGenerationApplyResult> => {
+                  const application = trackedRecoverySession && !modelSourceRefusal
+                    ? await readSessionApplicationScope(trackedRecoverySession, runtimeAuthServiceKey)
+                    : null;
+                  if (application?.status !== 'supported' || application.scope !== 'shared_group_auth_surface'
+                    || !generation.activeProfileId) {
+                    return await buildRuntimeAuthApplication({
+                      commitAccountSwitchEvents: !input.quotaObserved,
+                    })({ ...generation, serviceId: runtimeAuthServiceKey });
+                  }
+
+                  const target = {
                     serviceId: runtimeAuthServiceKey,
-                  }),
+                    groupId: generation.groupId,
+                    profileId: generation.activeProfileId,
+                    generation: generation.generation,
+                    credentialRevision: generation.credentialRevision ?? null,
+                  };
+                  const runtime = (accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
+                    .getBySessionId(input.sessionId);
+                  const fromProfileId = runtime?.activeBindings.find(binding => binding.serviceId === runtimeAuthServiceKey
+                    && binding.groupId === generation.groupId)?.profileId ?? input.classification.profileId;
+                  const consumption = await consumeCommittedAuthGroupGeneration({
+                    committedGeneration: buildConnectedServiceAuthGroupCommittedGenerationFact({
+                      decisionId: buildConnectedServiceAuthGroupTargetEpochIdentity(target),
+                      provenance: 'runtime_failure',
+                      decisionCommittedTarget: target,
+                    }),
+                    switchReason: 'automatic_runtime_failure',
+                    sessions: [{ sessionId: input.sessionId, activity: 'live', fromProfileId }],
+                    executionAuthority: 'runtime_recovery',
+                    ...(input.signal ? { signal: input.signal } : {}),
+                  });
+                  const recipient = consumption.resultsBySessionId[input.sessionId];
+                  if (consumption.outcome !== 'adopted_current'
+                    || recipient?.reconciliationDisposition !== 'converged' || !recipient.providerAdoptedTarget) {
+                    return connectedServiceAuthGroupGenerationApplyFailure({
+                      errorCode: consumption.outcome === 'superseded_by_newer_truth'
+                        ? 'credential_revision_superseded'
+                        : recipient?.errorCode ?? 'generation_apply_not_confirmed',
+                      serviceId: runtimeAuthServiceKey,
+                      failurePhase: 'shared_generation_application',
+                    });
+                  }
+
+                  const { proof, ...adopted } = recipient.providerAdoptedTarget;
+                  let accountSwitchPublished = false;
+                  if (!input.quotaObserved && fromProfileId && fromProfileId !== adopted.profileId) {
+                    await commitConnectedServiceAccountSwitchSessionEventWithNotification({
+                      sessionId: input.sessionId,
+                      logContext: 'automatic',
+                      onAccountSwitchPublished: () => { accountSwitchPublished = true; },
+                      event: {
+                        type: 'connected_service_account_switch',
+                        serviceId: runtimeAuthServiceKey,
+                        groupId: adopted.groupId,
+                        generation: adopted.generation,
+                        fromProfileId,
+                        toProfileId: adopted.profileId,
+                        reason: input.classification.kind,
+                        mode: 'hot_apply',
+                      },
+                    }).catch(() => logger.debug('[Connected Services] Could not publish the automatic account switch'));
+                  }
+                  return {
+                    ok: true,
+                    mode: 'hot_apply',
+                    materializedTargetByServiceId: { [runtimeAuthServiceKey]: adopted },
+                    ...(adopted.credentialRevision && proof.credentialFingerprint ? {
+                      verificationByServiceId: {
+                        [runtimeAuthServiceKey]: {
+                          ...proof,
+                          proofStrength: 'exact',
+                          generationApplication: {
+                            ...adopted,
+                            credentialRevision: adopted.credentialRevision,
+                            credentialFingerprint: proof.credentialFingerprint,
+                          },
+                        },
+                      },
+                    } : {}),
+                    ...(accountSwitchPublished ? { publishedAccountSwitchServiceIds: [runtimeAuthServiceKey] } : {}),
+                  };
+                },
               })
             : null;
         const qualifiedRuntimeAuthSwitchCoordinator: NonNullable<

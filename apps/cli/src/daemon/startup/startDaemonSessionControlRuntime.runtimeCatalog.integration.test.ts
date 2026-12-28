@@ -20199,7 +20199,7 @@ describe('startDaemonSessionControlRuntime', () => {
         ] as const).flatMap(agent => (['idle pool edited', 'idle pool key changed'] as const)
             .map(scenario => ({ scenario, ...agent }))),
         ...(['idle', 'active turn', 'Claude sign-in manually moved', 'Home moves Claude sign-in',
-            'Home moves Claude sign-in with a blocked peer'] as const).map(scenario => ({
+            'Home moves Claude sign-in with a blocked peer', 'Claude sign-in moves after a refusal'] as const).map(scenario => ({
             scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude',
             localId: 'claude-subscription', legacyService: 'claude-subscription' as const,
         })),
@@ -20264,7 +20264,8 @@ describe('startDaemonSessionControlRuntime', () => {
         const piRequestTime = agent === 'pi' && (legacyService === 'claude-subscription' || legacyService === 'openai-codex');
         const manualSignInMove = scenario === 'Claude sign-in manually moved';
         const blockedPeer = scenario === 'Home moves Claude sign-in with a blocked peer';
-        const homeSignInMove = scenario === 'Home moves Claude sign-in' || blockedPeer;
+        const automaticSignInMove = scenario === 'Claude sign-in moves after a refusal';
+        const homeSignInMove = scenario === 'Home moves Claude sign-in' || blockedPeer || automaticSignInMove;
         const claudeSignIn = manualSignInMove || homeSignInMove;
         const staleRestart = scenario === 'automatic move with a stale restart';
         const oauthCredential = legacyService === 'openai-codex' || claudeSignIn;
@@ -20415,6 +20416,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const peer: TrackedSession = { ...tracked, trackingKey: mintSessionTrackingKey(), happySessionId: peerSessionId,
             spawnOptions: { ...tracked.spawnOptions!, existingSessionId: peerSessionId } };
         let pool: { accountId: string | null; generation: number } = { accountId: accountA, generation: accountChangeWake ? 2 : 1 };
+        let poolRuntimeStateRevision = 1;
         const otherGroupId = 'another-pool';
         let otherPool = changesOtherPool ? { accountId: accountA, generation: 1 } : null;
         let accountChangePublished = false;
@@ -20460,9 +20462,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 if (!current) return { status: 404, data: null };
                 return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
                     v: 1, ref: { service, groupId: requestedGroupId }, incarnation: `fixture-${requestedGroupId}`, displayName: 'Anthropic',
-                    policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
+                    policy: automaticSignInMove ? { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true, strategy: 'priority' }
+                        : DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
                     activeConnectedAccountId: current.accountId, generation: current.generation,
-                    runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 2,
+                    runtimeStateRevision: poolRuntimeStateRevision, state: {}, createdAt: 1, updatedAt: 2,
                     members: [accountA, accountB].map((connectedAccountId, priority) => ({
                         v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
                     })),
@@ -20765,7 +20768,7 @@ describe('startDaemonSessionControlRuntime', () => {
             Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
         }
         let unregisterPredecessorSecrets: (() => Promise<void>) | undefined;
-        if (scenario === 'second move after reattachment' || piRecovery || hotApply) {
+        if (scenario === 'second move after reattachment' || piRecovery || hotApply || automaticSignInMove) {
             const registryLease = acquireAuthoritativePluginRuntimeRegistryLeaseMock.getMockImplementation()!;
             acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(async (...args) => {
                 const lease = await registryLease(...args);
@@ -20777,14 +20780,36 @@ describe('startDaemonSessionControlRuntime', () => {
                 readTrustedCaller: async () => runnerBirth, registerTranscriptSecrets: () => {},
             });
         }
+        const fixtureCredentials = { token: 'token-daemon', encryption: null };
+        const fixtureApi = { push: () => ({}), getAccountEncryptionMode: async () => 'plain' as const } as never;
+        const unexpectedRefresh = async (): Promise<never> => { throw new Error('Unexpected refresh transport'); };
+        const refreshCoordinator = automaticSignInMove ? new ConnectedServiceRefreshCoordinator({
+            api: fixtureApi, credentials: fixtureCredentials, machineIdProvider: () => 'machine-claude-hand-move',
+            activeServerDir: join(home, 'server'), baseDir: home, refreshWindowMs: 60_000, refreshLeaseMs: 60_000, now: Date.now,
+            qualifiedConnectedAccountRuntime: {
+                resolvePeerClass: () => 'advertised_v4',
+                readCredential: (await import('@/api/client/qualifiedConnectedAccountApi')).readQualifiedConnectedAccountCredentialV4,
+                establishedRuntimeOwner: {
+                    invokeWithReceipt: (async (input: { account: { accountId: string } }) => ({
+                        result: { status: 'connected' },
+                        basis: {
+                            credentialRevision: signedInCredentials.get(input.account.accountId)?.credentialRevision,
+                            credentialConfigurationRevision: null, isCurrent: () => true,
+                        },
+                    })) as unknown as NonNullable<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]['qualifiedConnectedAccountRuntime']>['establishedRuntimeOwner']['invokeWithReceipt'],
+                    admitCredentialSeal: unexpectedRefresh,
+                },
+                mutateCredentialHealth: unexpectedRefresh, acquireRefreshLease: unexpectedRefresh, mutateCredential: unexpectedRefresh,
+            },
+        }) : null;
         const terminalSwitchAttempts: unknown[] = [];
         const startRuntime = (trackedSessionsByKey: Map<SessionTrackingKey, TrackedSession>,
             connectedServiceRuntimeRegistry: ConnectedServiceRuntimeRegistry,
             activatePurposeBindings?: Parameters<typeof startDaemonSessionControlRuntime>[0]['activatePurposeBindings'],
         ) => startDaemonSessionControlRuntime({
-            machineId: 'machine-claude-hand-move', credentials: { token: 'token-daemon', encryption: null },
+            machineId: 'machine-claude-hand-move', credentials: fixtureCredentials,
             api: (activatePurposeBindings || sharedClaudeHome
-                ? { getAccountEncryptionMode: async () => 'plain' } : {}) as never,
+                ? fixtureApi : {}) as never,
             connectedServicesMaterializationBaseDir: home,
             daemonSessionMutationCustody: {
                 async stageTranscriptEvent({ data }) {
@@ -20793,7 +20818,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     return { persisted: true, delivered: true };
                 },
             },
-            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            getConnectedServiceRefreshCoordinator: () => refreshCoordinator, getConnectedServiceQuotasCoordinator: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'advertised',
             connectedServiceRuntimeRegistry, trackedSessionsByKey, activatePurposeBindings,
             spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
@@ -20833,7 +20858,8 @@ describe('startDaemonSessionControlRuntime', () => {
         const trackedSessions = new Map([[tracked.trackingKey, tracked]]);
         if (blockedPeer) trackedSessions.set(peer.trackingKey, peer);
         const runtime = await startRuntime(trackedSessions, registry,
-            scenario === 'second move after reattachment' || piRecovery || hotApply ? accounts.activatePurposeBindings : undefined);
+            scenario === 'second move after reattachment' || piRecovery || hotApply || automaticSignInMove
+                ? accounts.activatePurposeBindings : undefined);
         onTestFinished(() => runtime.stopControlServer());
         try {
             const authorizeRetainedTurn = async (inputId: string, seq: number) => {
@@ -20995,32 +21021,69 @@ describe('startDaemonSessionControlRuntime', () => {
                 pending.length = 0;
                 await sendNativePrompt('before pool move', 1);
 
-                resetInMemoryAccountSettingsContextForTests();
-                onTestFinished(resetInMemoryAccountSettingsContextForTests);
-                getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
-                setActiveAccountSettingsSnapshot({
-                    scopeKey: resolveAccountSettingsScopeKeyForToken('token-daemon'), source: 'network', settingsVersion: 1,
-                    loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
-                });
-                const client = new ApiMachineClient('token-daemon', {
-                    id: 'machine-claude-hand-move', encryptionMode: 'plain',
-                    metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
-                });
-                onTestFinished(() => client.shutdown());
-                const socket = createApiSessionSocketStub();
-                client['socket'] = socket as never;
-                client['installSocketEventHandlers'](socket as never, client['activeTransportGeneration']);
-                client.onConnectedServicesProjection(runtime.reconcileConnectedServicesProjection);
+                if (automaticSignInMove) {
+                    const { handleConnectedServiceRuntimeAuthFailureForSession } = await vi.importActual<
+                        typeof import('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession')
+                    >('../connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession');
+                    const recovery = handleConnectedServiceRuntimeAuthFailureForSessionMock;
+                    const previousRecovery = recovery.getMockImplementation()!;
+                    recovery.mockImplementation(handleConnectedServiceRuntimeAuthFailureForSession);
+                    onTestFinished(() => { recovery.mockImplementation(previousRecovery); });
 
-                pool = { accountId: accountB, generation: 2 };
-                accountChangePublished = true;
-                socket.trigger('update', { id: 'pool-change', seq: 1, createdAt: 1, body: { t: 'account-change' } });
-                await vi.waitFor(() => {
-                    expect(logger.debug).toHaveBeenCalledWith(
-                        '[API MACHINE] Connected service Account page', expect.objectContaining({ phase: 'settled', nextCursor: 1 }),
+                    const readPoolResponse = () => axios.get(
+                        'http://home.test/v4/connect/qualified/group?group=' + encodeURIComponent(JSON.stringify({ service, groupId })),
                     );
-                });
-                expect(homeRead).toHaveBeenCalledWith(expect.stringContaining('/v2/changes?'), expect.anything());
+                    const updateRuntimeState = vi.spyOn(axios, 'patch').mockImplementation(async url => {
+                        expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/group/runtime-state');
+                        poolRuntimeStateRevision += 1;
+                        return await readPoolResponse();
+                    });
+                    const commitAccount = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                        expect(new URL(String(url)).pathname).toBe('/v4/connect/qualified/group/active-account');
+                        expect(body).toMatchObject({ connectedAccountId: accountB, expectedGeneration: 1 });
+                        pool = { accountId: accountB, generation: 2 };
+                        poolRuntimeStateRevision += 1;
+                        return await readPoolResponse();
+                    });
+                    onTestFinished(() => { updateRuntimeState.mockRestore(); commitAccount.mockRestore(); });
+                    const recover = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].handleConnectedServiceRuntimeAuthFailure!;
+                    const result = await recover({
+                        sessionId, switchesThisTurn: 0,
+                        classification: { kind: 'usage_limit', source: 'structured_provider_error',
+                            serviceId, groupId, profileId: await readClaudeVendorAccount!(), quotaScope: 'account',
+                            resetsAtMs: Date.now() + 60_000, planType: null, rateLimits: null },
+                    });
+                    expect(result, JSON.stringify(result)).toMatchObject({ status: 'switch_attempted', result: {
+                        status: 'switched', activeProfileId: accountB, mode: 'hot_apply',
+                    } });
+                } else {
+                    resetInMemoryAccountSettingsContextForTests();
+                    onTestFinished(resetInMemoryAccountSettingsContextForTests);
+                    getActiveAccountSettingsSnapshotMock.mockImplementation(() => getActiveAccountSettingsSnapshotActual.current?.() ?? null);
+                    setActiveAccountSettingsSnapshot({
+                        scopeKey: resolveAccountSettingsScopeKeyForToken('token-daemon'), source: 'network', settingsVersion: 1,
+                        loadedAtMs: 1, settings: AccountSettingsSchema.parse({}), settingsSecretsReadKeys: [], rawSettings: {},
+                    });
+                    const client = new ApiMachineClient('token-daemon', {
+                        id: 'machine-claude-hand-move', encryptionMode: 'plain',
+                        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+                    });
+                    onTestFinished(() => client.shutdown());
+                    const socket = createApiSessionSocketStub();
+                    client['socket'] = socket as never;
+                    client['installSocketEventHandlers'](socket as never, client['activeTransportGeneration']);
+                    client.onConnectedServicesProjection(runtime.reconcileConnectedServicesProjection);
+
+                    pool = { accountId: accountB, generation: 2 };
+                    accountChangePublished = true;
+                    socket.trigger('update', { id: 'pool-change', seq: 1, createdAt: 1, body: { t: 'account-change' } });
+                    await vi.waitFor(() => {
+                        expect(logger.debug).toHaveBeenCalledWith(
+                            '[API MACHINE] Connected service Account page', expect.objectContaining({ phase: 'settled', nextCursor: 1 }),
+                        );
+                    });
+                    expect(homeRead).toHaveBeenCalledWith(expect.stringContaining('/v2/changes?'), expect.anything());
+                }
                 await sendNativePrompt('after pool move', 2);
                 await sendNativePrompt('after pool move again', 3);
                 expect(vendor.mock.calls).toEqual([
