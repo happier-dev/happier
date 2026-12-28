@@ -4,6 +4,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { resolveMachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionServerStartSpawnDraftV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { backendTargetKeysMatch } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { WorkflowSessionAuthoringSelection, WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
@@ -87,20 +88,24 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
         selectedMachineId: selectedTarget.machineId,
         scope: selectActiveServerAccountScopeForServer(accountScope, selectedTarget.serverId),
     }).status === 'ready';
-    const [directory, setDirectory] = React.useState(() => (
-        seededDirectory ?? selectedPlacementCandidate?.rootPath ?? machine?.metadata?.homeDir ?? ''
-    ));
-    const [directoryEdited, setDirectoryEdited] = React.useState(false);
-    const noFolderSelected = !directoryEdited && seededDirectoryIntent?.kind === 'managed';
+    const [directoryChoice, setDirectoryChoice] = React.useState<SessionDirectoryIntentV1>();
+    const homeDirectory = machine?.metadata?.homeDir?.trim();
+    const directoryIntent = directoryChoice ?? seededDirectoryIntent
+        ?? (homeDirectory ? { kind: 'path' as const, path: homeDirectory } : undefined);
+    const directory = directoryIntent?.kind === 'path' ? directoryIntent.path.trim() : '';
     // A row reads as selected only while the working directory is that checkout; the chosen Machine and Home outlive it.
     const directoryCandidateIndex = findSessionServerStartCandidateForDirectory({
         candidates: props.seed.candidates, target: selectedTarget, directory,
     });
     const [error, setError] = React.useState(false);
+    const changeDirectoryIntent = React.useCallback((next: SessionDirectoryIntentV1) => {
+        setError(false);
+        setDirectoryChoice(next);
+    }, []);
     const catalogFacts = useSessionAuthoringControlFacts({
         machineId: selectedTarget.machineId,
         serverId: selectedTarget.serverId,
-        directory: directory.trim() || null,
+        directory: directory || null,
         requireWorkspaceWriteDenial: props.requireWorkspaceWriteDenial,
     });
     const agentTargets = catalogFacts.agentTargets ?? [];
@@ -144,8 +149,8 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     const organization = useNewSessionOrganizationPlacement({
         serverId: selectedTarget.serverId,
         executionTarget: selectedTarget,
-        directory: directory.trim(),
-        directoryKind: noFolderSelected ? 'managed' : 'path',
+        directory,
+        directoryKind: directoryIntent?.kind ?? 'path',
         initialPlacement: existingDraft?.organizationPlacement ?? null,
         initialPlacementServerId: existingDraft?.executionTarget.serverId,
         reconcileWorkspace: organizationScopeEdited,
@@ -160,12 +165,6 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     const folderResolved = retainedFolderId === null
         || organization.folderTargets.some((folder) => folder.folderId === retainedFolderId);
 
-    React.useEffect(() => {
-        if (!directory.trim() && (props.seed.directory ?? machine?.metadata?.homeDir)) {
-            setDirectory(props.seed.directory ?? machine?.metadata?.homeDir ?? '');
-        }
-    }, [directory, machine?.metadata?.homeDir, props.seed.directory]);
-
     const canSubmit = machineReady
         && facts.agentCatalog.phase === 'ready'
         && selection.agentTarget != null
@@ -173,10 +172,10 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
         // This surface only authors a recipe. Keeping an unchanged placement does
         // not invoke the feature-gated Session creation path.
         && (organization.valid || !organizationScopeEdited)
-        && (directory.trim().length > 0 || noFolderSelected);
+        && (directory.length > 0 || directoryIntent?.kind === 'managed');
     const resolveDraft = React.useCallback((): SessionServerStartSpawnDraftV1 | null => {
         const agentTarget = selection.agentTarget;
-        if (!agentTarget || !canSubmit) return null;
+        if (!agentTarget || !directoryIntent || !canSubmit) return null;
         try {
             const now = Date.now();
             const permissionMode = isPermissionMode(selection.permissionMode)
@@ -184,8 +183,8 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
                 : props.seed.permissionMode ?? existingDraft?.permissionMode ?? 'default';
             const authoringDraft = existingDraft ? null : buildNewSessionAuthoringDraftFromResolvedInputs({
                 executionTarget: { kind: 'machine', target: selectedTarget },
-                directory: directory.trim(),
-                directoryKind: noFolderSelected ? 'managed' : 'path',
+                directory,
+                directoryKind: directoryIntent.kind,
                 checkoutCreationDraft: null,
                 prompt: '',
                 displayText: '',
@@ -221,8 +220,7 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
                 edits: {
                     executionTarget: selectedTarget,
                     agentTarget,
-                    ...(directoryEdited || !existingDraft ? { directory: noFolderSelected
-                        ? { kind: 'managed' } : { kind: 'path', path: directory.trim() } } : {}),
+                    directory: directoryIntent,
                     permissionMode,
                     ...(changed('modelSelection') ? { modelSelection: selection.modelSelection ?? undefined } : {}),
                     ...(changed('teamCredentialBindings') ? { teamCredentialBindings: selection.teamCredentialBindings } : {}),
@@ -244,11 +242,12 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
             setError(true);
             return null;
         }
-    }, [canSubmit, directory, directoryEdited, edited, existingDraft, noFolderSelected, organization.placement, props, selectedTarget, selection]);
+    }, [canSubmit, directory, directoryIntent, edited, existingDraft, organization.placement, props, selectedTarget, selection]);
     // The candidate this draft names stays drawn even when its Machine is no longer a launch choice.
     const placementRows = useSessionPlacementCandidateRows(props.seed.candidates, directoryCandidateIndex < 0 ? undefined : directoryCandidateIndex);
-    return { canSubmit, resolveDraft, selectedTarget, machineReady, machine, directory, directoryEdited, noFolderSelected, setDirectory,
-        setDirectoryEdited, directoryCandidateIndex, setSelectedCandidateIndex, error, setError, facts, agentTargets,
+    return { canSubmit, resolveDraft, selectedTarget, machineReady, machine, directory, directoryIntent,
+        directoryEdited: directoryChoice !== undefined, changeDirectoryIntent,
+        directoryCandidateIndex, setSelectedCandidateIndex, error, setError, facts, agentTargets,
         selection, changeFields, changeField, organization, folderMenuOpen, setFolderMenuOpen, folderOptions,
         retainedFolderId, folderResolved, folderChoosable, showFolder,
         placementRows };

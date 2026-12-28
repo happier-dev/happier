@@ -724,8 +724,10 @@ describe('mounted Session server-start recipe composer', () => {
                 }
                 if (!fresh) expect(dialog.findByTestId('server-start-draft-folder')).not.toBeNull();
                 await dialog.pressByTestIdAsync('agent-input-path-chip');
-                expect(dialog.findByType(NewSessionPathSelectionContent).props.machineBrowse).toEqual({ enabled: true, machineId: 'machine-1', serverId });
-                if (!managed) expect(dialog.findByType(NewSessionPathSelectionContent).props.selectedPath).toBe(fresh ? '/tmp' : '/repo');
+                const picker = dialog.findByType(NewSessionPathSelectionContent);
+                expect(picker.props.machineBrowse).toEqual({ enabled: true, machineId: 'machine-1', serverId });
+                expect(picker.props.selectedPath).toBe(managed ? '' : fresh ? '/tmp' : '/repo');
+                expect(picker.props.noFolderOption?.selected).toBe(managed);
                 if (fresh) {
                     await act(async () => {
                         dialog.findAllByType(SessionAuthoringControls)[0]!.props.onChangeFields({
@@ -986,6 +988,54 @@ describe('mounted Session server-start recipe composer', () => {
             await reopened.screen.unmount();
         },
     );
+
+    it.each(['fields', 'chips'] as const)('saves and reopens No folder through the %s presentation', async (presentation) => {
+        const draft = recipe();
+        async function open(savedDraft: SessionServerStartSpawnDraftV1) {
+            if (presentation === 'fields') return await mount(savedDraft);
+            const onResolve = vi.fn<(value: SessionServerStartSpawnDraftV1 | null) => void>();
+            const screen = await renderScreen(<SessionServerStartDraftRecipeEditor
+                seed={{ existingDraft: savedDraft }} target={savedDraft.executionTarget}
+                accountLifetime={fixtureAccountLifetime()} onResolve={onResolve} />);
+            return { screen, submit: async () => {
+                await waitForHomeGovernance(() => expect(
+                    screen.findByTestId('participant-recipe-save')?.props.disabled,
+                ).toBe(false));
+                await screen.pressByTestIdAsync('participant-recipe-save');
+                expect(onResolve).toHaveBeenCalledOnce();
+                return SessionServerStartSpawnDraftV1Schema.parse(onResolve.mock.calls[0]![0]);
+            } };
+        }
+        const updateHome = async (homeDir: string) => {
+            await act(async () => {
+                const machine = storage.getState().machines['machine-1']!;
+                storage.getState().applyMachines([{
+                    ...machine, metadata: { ...machine.metadata!, homeDir }, metadataVersion: machine.metadataVersion + 1,
+                }], true, { sourceServerId: serverId });
+            });
+        };
+        await updateHome('');
+        const editing = await open(draft);
+        await waitForHomeGovernance(() => expect(editing.screen.findByTestId('agent-input-path-chip')).not.toBeNull());
+        await editing.screen.pressByTestIdAsync('agent-input-path-chip');
+        await editing.screen.pressByTestIdAsync('path-selection-list:path-root:option:no-folder');
+        await updateHome('/home/late');
+        await waitForHomeGovernance(() => expect(editing.screen.findByType(SessionServerStartDraftComposerBody)
+            .props.model.machine.metadata.homeDir).toBe('/home/late'));
+        const saved = await editing.submit();
+        expect(saved.directory).toEqual({ kind: 'managed' });
+        await editing.screen.unmount();
+
+        const reopened = await open(saved);
+        await waitForHomeGovernance(() => expect(reopened.screen.findByTestId('agent-input-path-chip')).not.toBeNull());
+        await reopened.screen.pressByTestIdAsync('agent-input-path-chip');
+        const picker = reopened.screen.findByType(NewSessionPathSelectionContent);
+        expect(picker.props.noFolderOption?.selected).toBe(true);
+        expect(picker.props.selectedPath).toBe('');
+        await act(async () => { picker.props.onSubmitSelectedPath('/elsewhere'); });
+        expect((await reopened.submit()).directory).toEqual({ kind: 'path', path: '/elsewhere' });
+        await reopened.screen.unmount();
+    });
 
     it('applies explicit Folder removal and directory changes to a managed recipe', async () => {
         const draft = SessionServerStartSpawnDraftV1Schema.parse({ ...recipe(), directory: { kind: 'managed' } });

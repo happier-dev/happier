@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import { StyleSheet } from 'react-native-unistyles';
 import { SessionAuthoringControls } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import type { SessionAuthoringFieldId } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
@@ -47,7 +48,7 @@ export function SessionServerStartDraftComposerBody(props: Readonly<{
     model: SessionServerStartDraftRecipe;
     presentation?: 'fields' | 'chips';
     showPlacement?: boolean;
-    onMoveMachine?: (machineId: string, directory: string) => void;
+    onMoveMachine?: (machineId: string, directoryIntent: SessionDirectoryIntentV1 | undefined) => void;
 }>) {
     const machineCatalogReason = resolveRecipeCatalogMachineReason(props.model.facts.agentCatalog.failureReason);
     const showPlacementWarning = !props.model.machineReady && !machineCatalogReason;
@@ -59,13 +60,11 @@ export function SessionServerStartDraftComposerBody(props: Readonly<{
 
 /** The recipe's folder through the shared folder chip: a typed or picked path, no folder, or a saved project. */
 function useRecipeFolderChoice(model: SessionServerStartDraftRecipe) {
-    const { setDirectory, setDirectoryEdited, setError, setSelectedCandidateIndex, placementRows } = model;
-    const changeDirectory = React.useCallback((next: string) => {
-        setError(false);
-        setDirectory(next);
-        setDirectoryEdited(true);
-    }, [setDirectory, setDirectoryEdited, setError]);
-    const clearDirectory = React.useCallback(() => changeDirectory(''), [changeDirectory]);
+    const { changeDirectoryIntent, setSelectedCandidateIndex, placementRows } = model;
+    const changeDirectory = React.useCallback((path: string) => {
+        changeDirectoryIntent({ kind: 'path', path: path.trim() });
+    }, [changeDirectoryIntent]);
+    const clearDirectory = React.useCallback(() => changeDirectoryIntent({ kind: 'managed' }), [changeDirectoryIntent]);
     const placementCandidates = React.useMemo(() => placementRows.length === 0 ? undefined : {
         rows: placementRows,
         onSelect: (candidate: (typeof placementRows)[number]['candidate']) => {
@@ -132,17 +131,17 @@ function ComposerChips(props: Readonly<{
     showPlacement: boolean;
     machineCatalogReason: string | null;
     showPlacementWarning: boolean;
-    onMoveMachine?: (machineId: string, directory: string) => void;
+    onMoveMachine?: (machineId: string, directoryIntent: SessionDirectoryIntentV1 | undefined) => void;
 }>) {
-    const { selectedTarget, machine, directory, error, facts,
+    const { selectedTarget, machine, directory, directoryIntent, error, facts,
         agentTargets, selection, changeFields, changeField } = props.model;
     const agentsReady = facts.agentCatalog.phase === 'ready' && agentTargets.length > 0;
     const { showPlacementWarning } = props;
     const { onMoveMachine } = props;
     // Another Machine restarts the recipe there (it belongs to a Machine), keeping its folder.
     const moveMachine = React.useCallback((next: Machine) => {
-        if (next.id !== selectedTarget.machineId) onMoveMachine?.(next.id, directory.trim());
-    }, [directory, onMoveMachine, selectedTarget.machineId]);
+        if (next.id !== selectedTarget.machineId) onMoveMachine?.(next.id, directoryIntent);
+    }, [directoryIntent, onMoveMachine, selectedTarget.machineId]);
     const { changeDirectory, clearDirectory, placementCandidates } = useRecipeFolderChoice(props.model);
     return (
         <View testID="server-start-draft-chips" style={styles.chips}>

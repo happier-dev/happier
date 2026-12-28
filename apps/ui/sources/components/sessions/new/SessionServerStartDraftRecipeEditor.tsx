@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionServerStartSpawnDraftV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { LaunchProfileSaveNotice } from '@/components/settings/profiles/LaunchProfileSaveNotice';
@@ -39,9 +40,9 @@ function RecipeEditor(props: RecipeEditorProps & Readonly<{
     const model = useSessionServerStartDraftRecipe(props);
     const { onMove, target } = props;
     const permissionMode = model.selection.permissionMode;
-    const move = React.useCallback((machineId: string, directory: string) => onMove({ ...target, machineId }, {
+    const move = React.useCallback((machineId: string, directoryIntent: SessionDirectoryIntentV1 | undefined) => onMove({ ...target, machineId }, {
         ...(isPermissionMode(permissionMode) ? { permissionMode } : {}),
-        ...(directory ? { directory } : {}),
+        ...(directoryIntent ? { directoryIntent } : {}),
     }), [onMove, permissionMode, target]);
     const [presetName, setPresetName] = React.useState<string | null>(null);
     const [refusal, setRefusal] = React.useState<LaunchProfileSaveRefusal | null>(null);
