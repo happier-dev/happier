@@ -82,7 +82,7 @@ it('verifies a private release after the authenticated asset API redirects to an
     response.end(bytes);
   });
   const apiRequests: string[] = [];
-  let downloadOrigin = '';
+  const downloadOrigin = 'https://downloads.example.test';
   const apiServer = http.createServer((request, response) => {
     if (request.headers.authorization !== 'Bearer fixture-private-release') return void response.writeHead(404).end();
     const path = request.url ?? '';
@@ -107,12 +107,13 @@ it('verifies a private release after the authenticated asset API redirects to an
     if (!address || typeof address === 'string') throw new Error('Missing fixture address');
     return `http://127.0.0.1:${address.port}`;
   };
-  downloadOrigin = await listen(downloadServer);
+  const localDownloadOrigin = await listen(downloadServer);
   const apiOrigin = await listen(apiServer);
   vi.spyOn(https, 'request').mockImplementation((url, options, callback) => {
     const requested = new URL(String(url));
-    expect(requested.origin).toBe('https://api.github.com');
-    return http.request(new URL(requested.pathname, apiOrigin), options, callback);
+    expect(['https://api.github.com', downloadOrigin]).toContain(requested.origin);
+    const local = requested.origin === downloadOrigin ? localDownloadOrigin : apiOrigin;
+    return http.request(new URL(requested.pathname, local), options, callback);
   });
   syncBuiltinESMExports();
   vi.stubEnv(override, undefined);
