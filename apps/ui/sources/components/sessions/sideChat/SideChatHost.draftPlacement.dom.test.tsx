@@ -31,10 +31,12 @@ vi.mock('@/utils/system/sentry', async (importOriginal) => ({
 const scope = vi.hoisted(() => ({ serverId: 'home', accountId: 'acct-1' }));
 const viewport = vi.hoisted(() => ({ width: 1440 }));
 
-vi.mock('react-native', async () => ({
-  ...await vi.importActual<typeof import('react-native-web')>('react-native-web'),
-  useWindowDimensions: () => ({ width: viewport.width, height: 940, scale: 1, fontScale: 1 }),
-}));
+vi.mock('react-native', async () => {
+  const native = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+  const readDimensions = () => ({ width: viewport.width, height: 940, scale: 1, fontScale: 1 });
+  return { ...native, Dimensions: { get: readDimensions, addEventListener: native.Dimensions.addEventListener.bind(native.Dimensions) },
+    useWindowDimensions: readDimensions };
+});
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('react-native-reanimated', async () => {
@@ -117,7 +119,7 @@ import { SESSION_DRAFT_ROUTE_MUTATE } from '@happier-dev/protocol/drafts/session
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { restoreServerAccountForTest, configureConnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { restoreServerAccountForTest, configureConnectedServerSocketBoundary, deliverServerSocketUpdate } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -712,16 +714,17 @@ async function withSeedLifecycle(
   accountId: string,
   synced: boolean,
   test: (harness: Awaited<ReturnType<typeof mountSeedLifecycle>>) => Promise<void>,
+  showWorkflowEditor = false,
 ) {
-  const harness = await mountSeedLifecycle(accountId, synced);
+  const harness = await mountSeedLifecycle(accountId, synced, showWorkflowEditor);
   try { await test(harness); } finally { await harness.dispose(); }
 }
 
 const otherWorkflow = { kind: 'workflow', id: 'release-workflow-after-update' };
-const initialWorkflow = { kind: 'workflow', id: 'release-workflow-before-update' };
+const initialWorkflow = { kind: 'workflow', id: '00000000-0000-4000-8000-000000000005' };
 const ambientSocialPost = { kind: 'happier.social/scheduled-post', id: 'ambient-post' };
 
-async function mountSeedLifecycle(accountId: string, synced: boolean) {
+async function mountSeedLifecycle(accountId: string, synced: boolean, showWorkflowEditor: boolean) {
   const homes = createHomeGovernanceHarness();
   installHomeGovernanceBoundaries(homes);
   const serverUrl = `https://${accountId}.test`;
@@ -729,6 +732,35 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
   homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
   homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
   const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: synced } } } });
+  let workflowEditor: React.ReactElement | null = null;
+  let onWorkflowRoute = showWorkflowEditor;
+  if (showWorkflowEditor) {
+    const [{ WorkflowEditorHostScreen }, { createWorkflowDefinitionFixture },
+      { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent }, { WorkflowDefinitionArtifactHeaderV1Schema },
+      { tryWriteServerEnabledBitInPlace }] = await Promise.all([
+      import('@/components/workflows/screens/WorkflowEditorHostScreen'),
+      import('@/dev/testkit/fixtures/workflowRunFixtures'),
+      import('@happier-dev/protocol/storage/artifactStoredContent'), import('@happier-dev/protocol/workflows/workflowDefinitionV1'),
+      import('@happier-dev/protocol/features/serverEnabledBit'),
+    ]);
+    if (!tryWriteServerEnabledBitInPlace(features, 'workflows', true)) throw new Error('Undeclared Workflow feature');
+    const definitionId = initialWorkflow.id;
+    homes.artifacts(serverId).replaceStoredRow({
+      id: definitionId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+      header: encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({
+        kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 },
+        metadata: { title: 'Release checklist' }, previewSteps: [],
+      })),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({
+        kind: 'workflow-definition.v1', definition: createWorkflowDefinitionFixture({ defaults: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        } }),
+      }) }),
+      dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
+      seq: 1, createdAt: 1, updatedAt: 1,
+    });
+    workflowEditor = <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />;
+  }
   homes.answer(serverId, '/v1/features', { body: features });
   homes.answer(serverId, '/v1/features/authenticated', { body: features });
   const remoteRecords = new Map<string, SessionDraftRecordV2>();
@@ -800,21 +832,29 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
   }
   const container = document.body.appendChild(document.createElement('div'));
   let root = createRoot(container);
-  const heldStart = createDeferred<void>();
+  const heldStart = createDeferred<Awaited<ReturnType<SessionSpawnNewActionExecutor>> | undefined>();
   const submitted: {
     text: string | undefined;
     sessionId: string;
     creationKey: string;
     route: Parameters<SessionSpawnNewActionExecutor>[0]['sideChatUiRouteV1'];
   }[] = [];
+  const createdByKey = new Map<string, string>();
   const spawn: SessionSpawnNewActionExecutor = async input => {
-    const sessionId = `created-from-${accountId}-${submitted.length + 1}`;
+    const previous = createdByKey.get(input.creationKey);
+    const sessionId = previous ?? `created-from-${accountId}-${submitted.length + 1}`;
     submitted.push({ text: input.initialInput?.text, sessionId, creationKey: input.creationKey, route: input.sideChatUiRouteV1 });
-    if (submitted.length === 1) await heldStart.promise;
-    registerSession(createSessionFixture({ id: sessionId, serverId, metadata: {
-      path: '/Users/tester/project', host: 'runner', sideChatUiRouteV1: input.sideChatUiRouteV1,
-    } }));
-    return { ok: true, result: { type: 'success', disposition: 'created', sessionId,
+    if (submitted.length === 1) {
+      const response = await heldStart.promise;
+      if (response) return response;
+    }
+    if (!previous) {
+      createdByKey.set(input.creationKey, sessionId);
+      registerSession(createSessionFixture({ id: sessionId, serverId, metadata: {
+        path: '/Users/tester/project', host: 'runner', sideChatUiRouteV1: input.sideChatUiRouteV1,
+      } }));
+    }
+    return { ok: true, result: { type: 'success', disposition: previous ? 'rejoined' : 'created', sessionId,
       executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
       initialInput: { status: 'accepted', localId: `input-${sessionId}` } } };
   };
@@ -824,10 +864,12 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
       <lifecycleSpawn.Provider value={spawn}>
         <CurrentRouteLocationProvider value={accountId === 'workflow-pin-update'
           ? { pathname: '/workflows/' + otherWorkflow.id, params: { id: otherWorkflow.id } }
-          : { pathname: '/', params: {} }}>
+          : { pathname: onWorkflowRoute ? '/workflows/' + initialWorkflow.id : '/', params: {} }}>
           <MainAppTabStateProvider><AppPaneProvider>
             <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
-              <CurrentUiContextProvider><SideChatHost enabled><Capture /><SideChatTitleStripLauncherSlot /></SideChatHost></CurrentUiContextProvider>
+              <CurrentUiContextProvider><SideChatHost enabled><Capture /><SideChatTitleStripLauncherSlot />
+                {onWorkflowRoute && workflowEditor}
+              </SideChatHost></CurrentUiContextProvider>
             </PluginSurfaceFocusEligibilityProvider>
           </AppPaneProvider></MainAppTabStateProvider>
         </CurrentRouteLocationProvider>
@@ -944,27 +986,170 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
     await act(async () => sync.consumeSessionRealtimeUpdateForHome({
       serverId, credentials: account.credentials, encryption: null, isCurrent: () => lifetime.isCurrent(),
       update: { id: 'record-pin-changed', seq: 2, createdAt: 2,
-        body: { t: 'update-session', id: changed.id, metadataLayoutVersion: 1,
+        body: { t: 'update-session', id: changed.id, metadataLayoutVersion: 1, archivedAt: session.archivedAt,
           metadata: { version: session.metadataVersion, value: session.metadata },
           ownerMetadata: { value: ownerMetadata } } },
     }));
   };
+  const deleteSession = async (sessionId: string) => {
+    delete registeredSessions[sessionId];
+    sessionHttp.replaceSession(sessionId);
+    const socket = syncSockets.find(candidate => candidate.id === readSideChatRendererId());
+    if (!socket) throw new Error('Missing current sync socket');
+    await act(async () => deliverServerSocketUpdate(socket, {
+      id: 'session-deleted', seq: 3, createdAt: 3, body: { t: 'delete-session', sid: sessionId },
+    }));
+  };
+  const editWithAgent = () => container.querySelector<HTMLElement>('[data-testid="workflow-editor-edit-with-agent"]');
+  const pressWorkflowEdit = async () => {
+    await vi.waitFor(() => expect(editWithAgent()).toBeTruthy(), { timeout: 5000 });
+    await act(async () => {
+      editWithAgent()!.click();
+      await vi.dynamicImportSettled();
+    });
+  };
   try { await render(); } catch (error) { await dispose(); throw error; }
   return { open, editor, draftId, draft, draftTarget, edit, send, heldStart, submitted, waitForSession, reconnectRenderer,
-    scope: draftScope, registerSession, existingAction, openFromSession, pushSession, container, openSocialSideChat,
+    scope: draftScope, registerSession, existingAction, openFromSession, pushSession, deleteSession, container, openSocialSideChat,
+    editWithAgent, pressWorkflowEdit,
+    async setWorkflowRoute(isWorkflow: boolean) { onWorkflowRoute = isWorkflow; await render(); },
+    sideChats: () => context?.presentation?.read() ?? [],
+    collapseSession: (id: string) => act(async () => { context?.presentation?.collapse(id); }),
     publishSocialRecord: (record: typeof lifecycleRecord | null) => setSocialRecord(record),
     readCurrentRecord: () => currentUiReader?.readCurrentRecordRef?.(draftScope),
     readHistoryRequests: () => homes.requests.filter(({ path }) => path === SESSION_RECORD_HISTORY_PATH_V1).map(({ input }) => input),
     selectedWorkflows: () => [initialWorkflowSession?.sessionId ?? null, otherWorkflowSession?.sessionId ?? null],
     expectFresh, remoteRecord: (id: string) => remoteRecords.get(canonicalSessionDraftAddressV2(draftTarget(id).address)),
     dispose, reload: async () => {
-      await flushSessionDraftLocally(draftTarget(draftId()));
+      if (editor()) await flushSessionDraftLocally(draftTarget(draftId()));
       await act(async () => root.unmount());
       resetSessionDraftRepositoryForTests();
       root = createRoot(container);
       await render();
     } };
 }
+
+it.each(['accepted', 'refused'] as const)('reopens the Workflow editor’s existing Side Chat while its first Send starts (%s)', async outcome => {
+  await withSeedLifecycle(`workflow-repeat-edit-${outcome}`, false, async h => {
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+    await h.edit(editedLifecyclePrompt);
+    await h.send();
+    await vi.waitFor(() => expect(h.submitted).toMatchObject([{ text: editedLifecyclePrompt }]));
+    const waitingEditor = h.editor();
+    const waitingDraftId = h.draftId();
+    expect(waitingEditor?.disabled).toBe(true);
+
+    await h.pressWorkflowEdit();
+
+    expect(h.editor(), 'the same waiting editor is brought forward').toBe(waitingEditor);
+    expect(h.draft(waitingDraftId)?.input).toBe(editedLifecyclePrompt);
+    expect(h.editor()?.disabled).toBe(true);
+    expect(h.submitted).toHaveLength(1);
+    if (outcome === 'refused') {
+      await act(async () => h.heldStart.resolve({ ok: true, result: { type: 'error', code: 'machine_offline', retryable: true } }));
+      await vi.waitFor(() => expect(h.editor()?.disabled).toBe(false));
+      await h.pressWorkflowEdit();
+      expect(h.editor()).toBe(waitingEditor);
+      expect(h.draft(waitingDraftId)?.input).toBe(editedLifecyclePrompt);
+      await h.send();
+      await vi.waitFor(() => expect(h.submitted[1]?.text).toBe(editedLifecyclePrompt));
+    } else {
+      await act(async () => h.heldStart.resolve(undefined));
+    }
+    const sessionId = await h.waitForSession(outcome === 'accepted' ? 0 : 1);
+    await vi.waitFor(() => expect(h.selectedWorkflows()).toEqual([sessionId, null]));
+  }, true);
+}, 30_000);
+
+it.each([false, true])('edits a Workflow again after Send, route return, and reload (sync enabled: %s)', async synced => {
+  await withSeedLifecycle(`workflow-sent-reopen-${synced}`, synced, async h => {
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+    const firstDraftId = h.draftId();
+    const seedPrompt = h.draft()?.input;
+    expect(seedPrompt).toBeTruthy();
+    await h.edit(editedLifecyclePrompt);
+    await h.send();
+    await vi.waitFor(() => expect(h.submitted[0]?.text).toBe(editedLifecyclePrompt));
+    await act(async () => h.heldStart.resolve(undefined));
+    const firstSessionId = await h.waitForSession(0);
+    expect(h.draft(firstDraftId)?.input ?? '').toBe('');
+    if (synced) expect(h.remoteRecord(firstDraftId)?.content).toBeNull();
+
+    await h.collapseSession(firstSessionId);
+    expect(h.sideChats()).toMatchObject([{ address: { sessionId: firstSessionId }, collapsed: true }]);
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.sideChats()).toMatchObject([{ address: { sessionId: firstSessionId }, collapsed: false }]));
+    expect(h.selectedWorkflows()[0]).toBe(firstSessionId);
+    expect(h.editor()).toBeNull();
+    expect(h.submitted).toHaveLength(1);
+
+    await h.setWorkflowRoute(false);
+    expect(h.editWithAgent()).toBeNull();
+    await h.collapseSession(firstSessionId);
+    await h.setWorkflowRoute(true);
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.sideChats()).toMatchObject([{ address: { sessionId: firstSessionId }, collapsed: false }]));
+    expect(h.selectedWorkflows()[0]).toBe(firstSessionId);
+    expect(h.editor()).toBeNull();
+    expect(h.submitted).toHaveLength(1);
+
+    await h.reload();
+    expect(h.sideChats()).toEqual([]);
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()?.disabled).toBe(false));
+    expect(h.draft()?.input).toBe(seedPrompt);
+    expect(h.draft()?.launchUserAttemptId ?? null).toBeNull();
+    await h.send();
+    const secondSessionId = await h.waitForSession(1);
+    expect(secondSessionId).not.toBe(firstSessionId);
+    expect(h.submitted[1]).toMatchObject({ text: seedPrompt!.trim(), route: { recordPin: initialWorkflow } });
+    expect(h.submitted[1]?.creationKey).not.toBe(h.submitted[0]?.creationKey);
+    expect(h.selectedWorkflows()[0]).toBe(secondSessionId);
+  }, true);
+}, 30_000);
+
+it.each(['archived', 'deleted'] as const)('edits a Workflow again when its authoring Session is %s', async state => {
+  await withSeedLifecycle(`workflow-sent-${state}`, false, async h => {
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()).toBeTruthy());
+    const seedPrompt = h.draft()?.input;
+    expect(seedPrompt).toBeTruthy();
+    await h.edit(editedLifecyclePrompt);
+    await h.send();
+    await vi.waitFor(() => expect(h.submitted[0]?.text).toBe(editedLifecyclePrompt));
+    await act(async () => h.heldStart.resolve(undefined));
+    const firstSessionId = await h.waitForSession(0);
+    const firstSession = storage.getState().sessions[firstSessionId]!;
+
+    if (state === 'archived') {
+      await h.pushSession({ ...firstSession, archivedAt: 2 });
+      await vi.waitFor(() => expect(storage.getState().sessions[firstSessionId]?.archivedAt).toBe(2));
+      await h.collapseSession(firstSessionId);
+      await h.pressWorkflowEdit();
+      await vi.waitFor(() => expect(h.sideChats()).toMatchObject([{ address: { sessionId: firstSessionId }, collapsed: false }]));
+      expect(h.selectedWorkflows()[0]).toBe(firstSessionId);
+      expect(h.editor()).toBeNull();
+      expect(h.submitted).toHaveLength(1);
+      await h.reload();
+    } else {
+      await h.deleteSession(firstSessionId);
+      await vi.waitFor(() => expect(storage.getState().sessions[firstSessionId]).toBeUndefined());
+    }
+    expect(h.sideChats()).toEqual([]);
+    await h.pressWorkflowEdit();
+    await vi.waitFor(() => expect(h.editor()?.disabled).toBe(false));
+    expect(h.draft()?.input).toBe(seedPrompt);
+    expect(h.draft()?.launchUserAttemptId ?? null).toBeNull();
+    await h.send();
+    const secondSessionId = await h.waitForSession(1);
+    expect(secondSessionId).not.toBe(firstSessionId);
+    expect(h.submitted[1]).toMatchObject({ text: seedPrompt!.trim(), route: { recordPin: initialWorkflow } });
+    expect(h.submitted[1]?.creationKey).not.toBe(h.submitted[0]?.creationKey);
+    expect(h.selectedWorkflows()[0]).toBe(secondSessionId);
+  }, true);
+}, 30_000);
 
 it('sends attachment review from the selected Social post and reopens its History row with Reclaim', async () => {
   const { default: socialPosts } = await import('@happier-dev/plugins-social/happier-plugin-ui/social-posts-native');
