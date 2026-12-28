@@ -380,6 +380,10 @@ const withTerminal = (
             if (decision === 'yes') {
               await hook({ hook_event_name: 'PostToolUse', ...tool, tool_use_id: requestId, tool_response: { stdout: 'SOURCE_PERMISSION_REPROMPT_671' } });
             } else if (decision === 'no') {
+              await row({ type: 'declined-call', call: {
+                id: requestId, name: 'Bash', fromHost: false, madeElsewhere: false,
+                at: new Date().toISOString(), input: { command, description: 'Write a file' },
+              }, message: 'The user does not want to proceed with this tool use.', markers: [] });
               await row({ type: 'user', toolUseResult: 'User rejected tool use', toolDenialKind: 'user-rejected',
                 toolDenialBeforeRun: true, toolDenialByPerson: true, message: { role: 'user', content: [
                   { type: 'tool_result', tool_use_id: requestId, is_error: true,
@@ -1309,6 +1313,7 @@ it.each(['Session', 'attached kept Run'])('settles Claude 2.1.358 Bash No withou
           const state = createReducer();
           const { messages } = reducer(state, rows, visibleAgentState, [], { mainHistoryStartLoaded: true });
           const transcript = sidechainId ? projectSidechainMessages(state, sidechainId) : messages;
+          expect(JSON.stringify(transcript)).not.toContain('Agent emitted an unsupported content block.');
           expect(transcript.filter(row => row.kind === 'tool-call' && row.tool.name === 'Bash')).toMatchObject([{
             tool: { id: requestId, input: { command: 'touch termno-test-marker' },
               permission: { status: 'denied', decision: 'denied' } },
