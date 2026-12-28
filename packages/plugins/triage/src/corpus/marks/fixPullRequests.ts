@@ -116,6 +116,10 @@ export async function readFixPullRequestSources(input: Readonly<{
 /** The PR's lifecycle as the fix link reads it. */
 export type { TriageFixPullRequestStatusV1, TriageFixPullRequestV1 } from '@happier-dev/triage-protocol/v1';
 export type TriageFixPullRequestPresentationV1 = TriageEntryPresentationStateV1;
+type FixPullRequestObservation = Readonly<{
+    presentation: TriageFixPullRequestPresentationV1;
+    sourceContext?: TriageFixPullRequestV1['sourceContext'];
+}>;
 
 export type TriageResolvedFixPullRequestsV1 = Readonly<{
     /** Ranked: open, merged, unknown, then closed; a user link before a derived one; newest first. */
@@ -129,8 +133,8 @@ export type TriageResolvedFixPullRequestsV1 = Readonly<{
 /** Private projection input: mounted facts or source-qualified exact reads, never caller-authored wire data. */
 export type TriageFixPullRequestProjectionV1 = Readonly<{
     workflowSubjectOf(entryRef: TriageEntryRefV1): TriageSourceWorkflowSubjectV1 | null;
-    presentationOf(entryRef: TriageEntryRefV1): TriageFixPullRequestPresentationV1 | null
-        | Promise<TriageFixPullRequestPresentationV1 | null>;
+    observationOf(entryRef: TriageEntryRefV1): FixPullRequestObservation | null
+        | Promise<FixPullRequestObservation | null>;
     readNativeCandidates?(): Promise<Readonly<{
         candidates: readonly Omit<TriageFixPullRequestV1, 'origins'>[];
         incomplete: boolean;
@@ -160,14 +164,14 @@ export async function readResolvedFixPullRequests(input: Readonly<{
     // Let the canonical resolver filter, dismiss and deduplicate before any live source read.
     const candidates = resolveFixPullRequests(sources, {
         workflowSubjectOf: input.projection.workflowSubjectOf,
-        presentationOf: () => null,
+        observationOf: () => null,
     }).candidates;
     const nativeKeys = new Set(sources.native?.map((candidate) => JSON.stringify(entryReferenceComponents(candidate.entryRef))));
-    const presentations = await Promise.all(candidates.map(async ({ entryRef }) => {
+    const observations = await Promise.all(candidates.map(async ({ entryRef }) => {
         if (nativeKeys.has(JSON.stringify(entryReferenceComponents(entryRef)))) return null;
         if (input.projection.workflowSubjectOf(entryRef) !== 'pullRequest') return null;
         try {
-            return await input.projection.presentationOf(entryRef);
+            return await input.projection.observationOf(entryRef);
         } catch {
             // Source reachability cannot erase a durable relationship; cancellation still aborts the read.
             throwIfAborted(input.signal);
@@ -175,12 +179,12 @@ export async function readResolvedFixPullRequests(input: Readonly<{
         }
     }));
     throwIfAborted(input.signal);
-    const presentationsByEntry = new Map(candidates.map(({ entryRef }, index) => [
-        JSON.stringify(entryReferenceComponents(entryRef)), presentations[index] ?? null,
+    const observationsByEntry = new Map(candidates.map(({ entryRef }, index) => [
+        JSON.stringify(entryReferenceComponents(entryRef)), observations[index] ?? null,
     ]));
     const resolved = resolveFixPullRequests(sources, {
         workflowSubjectOf: input.projection.workflowSubjectOf,
-        presentationOf: (entryRef) => presentationsByEntry.get(JSON.stringify(entryReferenceComponents(entryRef))) ?? null,
+        observationOf: (entryRef) => observationsByEntry.get(JSON.stringify(entryReferenceComponents(entryRef))) ?? null,
     });
     return native?.nativeFailure === undefined ? resolved : { ...resolved, nativeFailure: native.nativeFailure };
 }
@@ -220,8 +224,7 @@ export function resolveFixPullRequests(
     projection: Readonly<{
         /** The kind's declared workflow subject, from the admitted source descriptors. */
         workflowSubjectOf(entryRef: TriageEntryRefV1): TriageSourceWorkflowSubjectV1 | null;
-        /** The PR's presentation state in the reader's projection, or `null` when not projected. */
-        presentationOf(entryRef: TriageEntryRefV1): TriageFixPullRequestPresentationV1 | null;
+        observationOf(entryRef: TriageEntryRefV1): FixPullRequestObservation | null;
     }>,
 ): TriageResolvedFixPullRequestsV1 {
     const dismissed = new Set(sources.dismissed.map((entryRef) => JSON.stringify(entryReferenceComponents(entryRef))));
@@ -233,11 +236,13 @@ export function resolveFixPullRequests(
     for (const link of sources.linked) {
         const subject = projection.workflowSubjectOf(link.entryRef);
         if (isKnownNonPullRequestSubject(subject)) continue;
+        const observation = subject === null ? null : projection.observationOf(link.entryRef);
         const draft: Draft = {
             candidate: {
                 entryRef: link.entryRef,
                 origins: ['user'],
-                status: statusOf(subject === null ? null : projection.presentationOf(link.entryRef)),
+                status: statusOf(observation?.presentation ?? null),
+                ...(observation?.sourceContext === undefined ? {} : { sourceContext: observation.sourceContext }),
                 display: { title: link.displayAtLink.title, scopeLabel: link.displayAtLink.scopeLabel },
             },
             user: true,
@@ -258,11 +263,13 @@ export function resolveFixPullRequests(
             existing.candidate = { ...existing.candidate, origins: ['user', 'session'] };
             continue;
         }
+        const observation = projection.observationOf(coLinked.entryRef);
         const draft: Draft = {
             candidate: {
                 entryRef: coLinked.entryRef,
                 origins: ['session'],
-                status: statusOf(projection.presentationOf(coLinked.entryRef)),
+                status: statusOf(observation?.presentation ?? null),
+                ...(observation?.sourceContext === undefined ? {} : { sourceContext: observation.sourceContext }),
                 display: { displayPath: coLinked.displayPath },
             },
             user: false,

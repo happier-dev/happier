@@ -420,7 +420,7 @@ function createHarness(options: Readonly<{ tasks?: boolean; details?: boolean; c
                 projection: {
                     workflowSubjectOf: ref => admitted.find(source => source.contributor.pluginId === ref.source.pluginId
                         && source.contributor.contributionId === ref.source.localId)?.descriptor.kinds.find(kind => kind.id === ref.kindId)?.workflowSubject ?? null,
-                    presentationOf: async () => null,
+                    observationOf: async () => null,
                 },
             });
         }

@@ -1953,7 +1953,7 @@ describe('opening a row into the source detail', () => {
             entryRef, observedAtMs: 4_000, locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer(),
         } } satisfies TriageEntryDetailInputSourceV1;
         const fixInput = { entryRef, display: { title: 'Example', scopeLabel: 'example/repository' },
-            workflowSubjectOf: () => 'issue' as const, presentationOf: () => null };
+            workflowSubjectOf: () => 'issue' as const, observationOf: () => null };
         const surface = defineUiSurface(() => {
             const detail = useTriageEntryDetail(input);
             const fix = useTriageFixPullRequests(fixInput);
@@ -2597,7 +2597,7 @@ describe('opening a row into the source detail', () => {
         const input = { entryRef: {
             source: SOURCE, kindId: 'issue', collisionScope: 'example/repository', entryId: '17',
         }, display: { title: 'Example issue', scopeLabel: 'example/repository' },
-            workflowSubjectOf: () => 'issue' as const, presentationOf: () => null };
+            workflowSubjectOf: () => 'issue' as const, observationOf: () => null };
         const initial = { ...surfaceContext(), machineConnectionPending: true, machineExecutionReady: false };
         // Fixed input identities isolate the shared read lifecycle from list
         // refreshes or descriptor replacement that could independently reread.

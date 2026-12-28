@@ -109,7 +109,7 @@ describe('off-page fix PR Account lifetime', () => {
     } finally { await fixture.kit.dispose(); }
   });
 
-  it('waits for the native Dependabot fix PR and forwards its qualified selection to the host', async () => {
+  it.each(['native', 'user', 'session'] as const)('opens an off-page %s fix and forwards its exact selection to detail', async (origin) => {
     const fixture = createTriageSourceV1Fixture();
     const source = { pluginId: 'happier.scm.forge.github', localId: 'github-forge' };
     const alertRef = { source, kindId: 'dependabot-alert', collisionScope: 'github:1424792902', entryId: '1' };
@@ -124,7 +124,7 @@ describe('off-page fix PR Account lifetime', () => {
         observedAtMs: observation.observedAtMs, outcome: { kind: 'present', locator,
           snapshot: observation.snapshot, viewer: observation.viewer } } });
     if (row === null) throw new Error('Expected the selected Dependabot alert');
-    const primary = { entryRef: pullRequestRef, origins: ['native'], status: 'open', display: { title: 'Dependency fix' },
+    const primary = { entryRef: pullRequestRef, origins: [origin], status: 'open', display: { title: 'Dependency fix' },
       sourceContext: { sourceInstanceId, sourceInstanceRowId, lastKnownLocator: locator } };
     const answer = TriageReadFixPullRequestsResultV1Schema.parse({ v: 1, candidates: [primary], primary, incomplete: false });
     const context = createSurfaceContextFixture();
