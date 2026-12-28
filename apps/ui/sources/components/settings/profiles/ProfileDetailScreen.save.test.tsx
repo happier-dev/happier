@@ -102,7 +102,7 @@ async function setupAcknowledgedSave(options: Readonly<{
         navigation.dispatch.mockClear();
         alerts.mockClear();
         routeParams.cloneFromProfileId = undefined;
-        const acknowledgement = createDeferred<Response>();
+        let acknowledgement = createDeferred<Response>();
         const catalogRelease = createDeferred<void>();
         const displayRefreshStarted = createDeferred<void>();
         const displayRefreshRelease = createDeferred<void>();
@@ -230,7 +230,10 @@ async function setupAcknowledgedSave(options: Readonly<{
             catalog: () => getProfileCatalogSnapshot(scope),
             writtenId: () => writtenId,
             writtenRecord: () => writtenRecord,
-            acknowledge: () => acknowledgement.resolve(Response.json({ status: 'updated', revision: writtenRevision, cursor: 1, referenceGuardRevision: 3 })),
+            acknowledge: () => {
+                acknowledgement.resolve(Response.json({ status: 'updated', revision: writtenRevision, cursor: 1, referenceGuardRevision: 3 }));
+                acknowledgement = createDeferred<Response>();
+            },
             refuse: () => acknowledgement.resolve(Response.json({ status: 'conflict', revision: 1 })),
             /** Another window saved first: the row the Home holds moves on, and so does its revision. */
             changeElsewhere: (record: ProfileRecordV1) => {
@@ -1331,6 +1334,59 @@ describe('Profile editor acknowledged save', () => {
         await act(async () => { refresh = save.refreshWhilePending(); });
         await act(async () => { save.loadCatalog(); await refresh; });
         expect(screen.tree.findByTestId('profile-slim-name')).toBeNull();
+    });
+
+    it.each([
+        { kind: 'new', laterDescription: 'Reads papers and books' },
+        { kind: 'composer', laterDescription: 'Reads papers and books' },
+        { kind: 'saved', laterDescription: 'Reads papers and books' },
+        { kind: 'saved', laterDescription: '' },
+    ])('keeps edits made during a $kind Preset save (later description: "$laterDescription")', async ({ kind, laterDescription }) => {
+        const source = { ...createEmptyCustomProfile(), name: 'Research' };
+        const save = await setupAcknowledgedSave(kind === 'saved' ? { initialRecord: {
+            v: 1, id: source.id, definition: { kind: 'inline', profile: source },
+            enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
+        } } : {});
+        const screen = await renderScreen(kind === 'composer'
+            ? <HeaderHeightContext.Provider value={0}><ProfileEditScreen /></HeaderHeightContext.Provider>
+            : <ProfileDetailScreen target={kind === 'saved'
+                ? { kind: 'profile', profileId: source.id } : { kind: 'draft', cloneFrom: null }} />);
+        const saveButton = kind === 'composer' ? 'profile-edit-save' : 'settings.profiles.detail.save';
+        await act(async () => {
+            screen.tree.changeTextByTestId('profile-slim-name', 'Research');
+            screen.tree.changeTextByTestId('profile-slim-description', 'Reads papers');
+        });
+        await act(async () => { screen.tree.pressByTestId(saveButton); });
+        await vi.waitFor(() => expect(save.writtenRecord()?.definition).toMatchObject({
+            kind: 'inline', profile: { description: 'Reads papers' },
+        }));
+        const id = save.writtenId()!;
+        await act(async () => { screen.tree.changeTextByTestId('profile-slim-description', laterDescription); });
+        await act(async () => { save.acknowledge(); });
+        await vi.waitFor(() => expect(save.catalog()?.data?.find(row => row.record.id === id)?.revision)
+            .toBe(kind === 'saved' ? 2 : 1));
+        expect(navigation.replace).not.toHaveBeenCalled();
+        expect(navigation.back).not.toHaveBeenCalled();
+        expect(navigation.dispatch).not.toHaveBeenCalled();
+        expect(screen.findByTestId('profile-slim-description')?.props.value).toBe(laterDescription);
+        expect(navigation.dirty).toBe(true);
+        await act(async () => { navigation.beforeRemove?.({ data: { action: { type: 'GO_BACK' } } }); });
+        await act(async () => {
+            alerts.mock.calls.at(-1)?.[2]?.find(button => button.text === t('common.keepEditing'))?.onPress?.();
+        });
+        expect(navigation.dispatch).not.toHaveBeenCalled();
+        await act(async () => { screen.tree.pressByTestId(saveButton); });
+        await vi.waitFor(() => {
+            const definition = save.writtenRecord()?.definition;
+            expect(definition?.kind).toBe('inline');
+            if (definition?.kind !== 'inline') throw new Error('Expected the written inline Preset');
+            expect(definition.profile.id).toBe(id);
+            expect(definition.profile.description ?? '').toBe(laterDescription);
+        });
+        await act(async () => { save.acknowledge(); });
+        await vi.waitFor(() => expect(save.catalog()?.data?.find(row => row.record.id === id)?.revision)
+            .toBe(kind === 'saved' ? 3 : 2));
+        expect(navigation.dirty).toBe(false);
     });
 
     it('keeps the real detail draft dirty until its row HTTP acknowledgement, then selects the created profile', async () => {

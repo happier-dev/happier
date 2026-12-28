@@ -3,12 +3,13 @@ import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/p
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
 
 import { ProfileEditForm, type ProfileEditFormProps } from './ProfileEditForm';
-import { SlimProfileEditForm, type SlimProfileEditFormProps } from './SlimProfileEditForm';
+import { SlimProfileEditForm, type AcknowledgePresetSave, type SlimProfileEditFormProps } from './SlimProfileEditForm';
 
 export type LaunchProfileEditFormProps = Omit<ProfileEditFormProps, 'profile' | 'onSave' | 'header'>
     & Pick<SlimProfileEditFormProps, 'scope' | 'folderChanged' | 'sourcePresetName' | 'teamId'> & Readonly<{
     profile: AiLaunchProfile;
-    onSave: (profile: AiLaunchProfile, secretBindings?: ProfileRecordV1['secretBindings']) => boolean | Promise<boolean>;
+    onSave: (profile: AiLaunchProfile, secretBindings?: ProfileRecordV1['secretBindings'],
+        acknowledge?: AcknowledgePresetSave) => boolean | Promise<boolean>;
     /** The page head. A Preset edits its name and description there; an older Launch profile keeps them as fields. */
     renderHeader?: (identity: Parameters<NonNullable<SlimProfileEditFormProps['renderHeader']>>[0] | null) => React.ReactNode;
 }>;

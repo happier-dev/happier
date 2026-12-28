@@ -30,7 +30,7 @@ import { LegacyProfileMigrationConflictFlow } from '@/components/profiles/migrat
 import { LegacyProfileMigrationFlow } from '@/components/profiles/migration/LegacyProfileMigrationFlow';
 import { resolveProfileMigrationConflict } from '@/components/profiles/migration/status';
 import { useSetupPlacementMachineMissing } from '@/components/profiles/edit/SlimProfilePlacementFields';
-import type { PresetIdentityEditor } from '@/components/profiles/edit/SlimProfileEditForm';
+import type { AcknowledgePresetSave, PresetIdentityEditor } from '@/components/profiles/edit/SlimProfileEditForm';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { useProfilesListModel } from '@/components/profiles/useProfilesListModel';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
@@ -341,11 +341,12 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
     const mountedRef = useMountedRef();
     // A save made on the way out (the unsaved-changes prompt) only saves; the exit continues.
     const savingForExitRef = React.useRef(false);
-    // Reset on an acknowledged save or discard, and on a peer revision whenever the form is pristine.
+    // A catalog publication during a save must wait for the form to acknowledge its submitted values.
+    const savesInFlight = React.useRef(0);
     const [saveGeneration, setSaveGeneration] = React.useState(0);
     const currentReceipt = JSON.stringify([profile.profileRecordRevision, profile.revision?.headerVersion, profile.revision?.bodyVersion]);
     const [editorReceipt, setEditorReceipt] = React.useState(currentReceipt);
-    if (!isDirty && editorReceipt !== currentReceipt) setEditorReceipt(currentReceipt);
+    if (!isDirty && savesInFlight.current === 0 && editorReceipt !== currentReceipt) setEditorReceipt(currentReceipt);
     const [migrationView, setMigrationView] = React.useState<MigrationView>(null);
     const draftTitle = useCollectionDraftTitle();
     const [savedNameStore] = React.useState<HappierCollectionDraftTitleStore>(() => createHappierCollectionDraftTitleStore());
@@ -408,7 +409,8 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         });
     }, [accountScope, artifactRevision, credentialLifetime, discardEditorDraft, draftId, profile.artifactId, profile.id, rowRevision]);
 
-    const handleSave = React.useCallback(async (next: AiLaunchProfile, secretBindings?: ProfileRecordV1['secretBindings']): Promise<boolean> => {
+    const handleSave = React.useCallback(async (next: AiLaunchProfile, secretBindings?: ProfileRecordV1['secretBindings'],
+        acknowledge?: AcknowledgePresetSave): Promise<boolean> => {
         const lifetime = credentialLifetime ?? captureActiveServerAccountScopeLifetime();
         const savingForExit = savingForExitRef.current;
         const bindings = secretBindings === undefined ? props.draftSecretBindings : {
@@ -417,8 +419,9 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
         };
         let result: Awaited<ReturnType<typeof saveLaunchProfile>>;
         setSaveRefusal(null);
+        savesInFlight.current += 1;
         try {
-            const owner = isDraft ? createOwner : undefined;
+            const owner = isDraft && next.profileRecordRevision === undefined && !next.artifactId ? createOwner : undefined;
             const body = owner && isLaunchProfileV2(next) ? await prepareTeamArtifactDraft({
                 body: next, owner, scope: accountScope, collect: collectPresetTeamReferencesV1,
                 parse: value => createStoredReadSchema(LaunchProfileV2Schema).parse(value),
@@ -426,13 +429,16 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             }) : next;
             if (!body) return false;
             result = await saveLaunchProfile(body, bindings, props.legacyCloneSource, owner);
+            if (!result || !mountedRef.current || !lifetime?.isCurrent()
+                || !areServerAccountScopesEqual(lifetime.scope, accountScope)) return false;
+            const hasLaterEdits = isLaunchProfileV2(result.profile) && (acknowledge?.(result.profile) ?? false);
+            isDirtyRef.current = hasLaterEdits;
+            setIsDirty(hasLaterEdits);
+            if (hasLaterEdits) return false;
         } finally {
+            savesInFlight.current -= 1;
             if (mountedRef.current) setPendingApproval(null);
         }
-        if (!result || !mountedRef.current || !lifetime?.isCurrent()
-            || !areServerAccountScopesEqual(lifetime.scope, accountScope)) return false;
-        isDirtyRef.current = false;
-        setIsDirty(false);
         if (savingForExit) return true;
         if (props.fromDraftId && writeNewSessionPresetToRepository({ scope: lifetime.scope,
             draftId: props.fromDraftId, profileId: result.profile.id })) {
@@ -445,7 +451,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             if (returnMode === 'dispatch') router.back();
         } else if (teamReturnHref) {
             leaveTo(teamReturnHref, 'ProfileDetail.saved');
-        } else if (result.created) {
+        } else if (result.created || isDraft) {
             // A new profile, or a built-in saved as a copy: the collection selects what was saved.
             leaveTo(profileRoute(result.profile.id), 'ProfileDetail.saved');
         } else {

@@ -50,6 +50,8 @@ export type PresetIdentityEditor = Readonly<{
     onChangeDescription: (description: string) => void;
 }>;
 
+export type AcknowledgePresetSave = (profile: LaunchProfileV2 & AiLaunchProfileSourceV1) => boolean;
+
 export type SlimProfileEditFormProps = Readonly<{
     profile: LaunchProfileV2 & AiLaunchProfileSourceV1;
     /** The Account and Home whose Agents, Machines and Crews the choices come from. */
@@ -58,7 +60,8 @@ export type SlimProfileEditFormProps = Readonly<{
     folderChanged?: boolean;
     /** The Preset a composer draft came from: a value still as that Preset has it says so. */
     sourcePresetName?: string;
-    onSave: (profile: LaunchProfileV2, secretBindings?: ProfileRecordV1['secretBindings']) => boolean | Promise<boolean>;
+    onSave: (profile: LaunchProfileV2, secretBindings?: ProfileRecordV1['secretBindings'],
+        acknowledge?: AcknowledgePresetSave) => boolean | Promise<boolean>;
     draftSecretBindings?: ProfileRecordV1['secretBindings'];
     legacyCloneSource?: ProfileLegacyCloneSourceV1;
     onCancel: () => void;
@@ -104,9 +107,11 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     }), [automations, checkout, codingPromptBehaviorOverrides, description, extraEnvironmentVariables, name,
         requirements.derivedEnvVarRequirements, setup, startsAs, toolCalls]);
     const edited = JSON.stringify([draft, requirements.profileSecretBindings]);
-    const initial = React.useRef(edited).current;
-    const opened = React.useRef({ draft, bindings: JSON.stringify(requirements.profileSecretBindings) }).current;
-    React.useEffect(() => { onDirtyChange?.(edited !== initial); }, [edited, initial, onDirtyChange]);
+    const bindingSnapshot = JSON.stringify(requirements.profileSecretBindings);
+    const baseline = React.useRef({ profile: initialProfile, edited, draft, bindings: bindingSnapshot });
+    const latestEdit = React.useRef(edited);
+    React.useLayoutEffect(() => { latestEdit.current = edited; }, [edited]);
+    React.useEffect(() => { onDirtyChange?.(edited !== baseline.current.edited); }, [edited, onDirtyChange]);
 
     const pin = setup.placement && typeof setup.placement === 'object' && 'fixed' in setup.placement ? setup.placement : null;
     const pinHere = pin && serverId && areServerProfileIdentifiersEquivalent(pin.fixed.serverId, serverId) ? pin : null;
@@ -144,7 +149,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
         () => getAllAgentProviderOwnedEnvironmentKeys(daemonProjection.inputs?.pluginProjectionV2?.agentsById ?? null),
         [daemonProjection.inputs?.pluginProjectionV2?.agentsById],
     );
-    const { profileSecretBindings, readPrivateSecretBindingsForSave, notifySaveUnavailable, updateSourceRequirement } = requirements;
+    const { readPrivateSecretBindingsForSave, notifySaveUnavailable, updateSourceRequirement } = requirements;
     const currentProfile = props.profile;
     const handleSave = React.useCallback((options?: Readonly<{ ontoCurrent?: boolean }>) => {
         const secretBindings = readPrivateSecretBindingsForSave();
@@ -152,16 +157,20 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
             notifySaveUnavailable();
             return false;
         }
-        const base = options?.ontoCurrent ? currentProfile : initialProfile;
+        const opened = baseline.current;
+        const base = options?.ontoCurrent ? currentProfile : opened.profile;
         const result = buildSlimProfileSave(base, options?.ontoCurrent ? rebaseSlimProfileDraft(opened.draft, draft, base) : draft,
             Date.now, reservedEnvironmentVariableNames);
         if (result.status === 'error') {
             Modal.alert(t('common.error'), result.field === 'name' ? t('profiles.nameRequired') : result.message);
             return false;
         }
-        const keepsBindings = options?.ontoCurrent && JSON.stringify(profileSecretBindings) === opened.bindings;
-        return onSave(result.profile, keepsBindings ? undefined : secretBindings);
-    }, [currentProfile, draft, initialProfile, notifySaveUnavailable, onSave, opened, profileSecretBindings,
+        const keepsBindings = options?.ontoCurrent && bindingSnapshot === opened.bindings;
+        return onSave(result.profile, keepsBindings ? undefined : secretBindings, profile => {
+            baseline.current = { profile, edited, draft, bindings: bindingSnapshot };
+            return latestEdit.current !== edited;
+        });
+    }, [bindingSnapshot, currentProfile, draft, edited, notifySaveUnavailable, onSave,
         readPrivateSecretBindingsForSave, reservedEnvironmentVariableNames]);
 
     const readOnly = props.readOnlyContent != null;

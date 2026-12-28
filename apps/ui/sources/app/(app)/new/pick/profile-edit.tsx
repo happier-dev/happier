@@ -9,6 +9,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { LaunchProfileEditForm } from '@/components/profiles/edit';
+import type { AcknowledgePresetSave } from '@/components/profiles/edit/SlimProfileEditForm';
 import { layout } from '@/components/ui/layout/layout';
 import { useSettingsSelector } from '@/sync/domains/state/storage';
 import { getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
@@ -27,7 +28,7 @@ import { useAcpCatalogForServer } from '@/sync/store/useAcpCatalog';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
 import { resolveSpawnServerRouteParam } from '@/components/sessions/new/navigation/spawnServerRouteParam';
-import { readAiLaunchProfileCollection, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
+import { isLaunchProfileV2, readAiLaunchProfileCollection, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
@@ -197,16 +198,18 @@ export default React.memo(function ProfileEditScreen() {
     });
 
     const saveLaunchProfile = useSaveLaunchProfile();
-    const handleSave = async (savedProfile: AiLaunchProfile, secretBindings?: ProfileRecordV1['secretBindings']): Promise<boolean> => {
+    const handleSave = async (savedProfile: AiLaunchProfile, secretBindings?: ProfileRecordV1['secretBindings'],
+        acknowledge?: AcknowledgePresetSave): Promise<boolean> => {
         if (!profile) return false;
         const lifetime = captureActiveServerAccountScopeLifetime();
         const saved = await saveLaunchProfile(savedProfile, secretBindings ?? draftSecretBindings,
             draft.status === 'ready' ? draft.legacyCloneSource : undefined);
         if (!saved || !mountedRef.current || !lifetime?.isCurrent()
             || !areServerAccountScopesEqual(lifetime.scope, profileScope)) return false;
-        // Prevent the unsaved-changes guard from triggering on a successful save.
-        isDirtyRef.current = false;
-        setIsDirty(false);
+        const hasLaterEdits = isLaunchProfileV2(saved.profile) && (acknowledge?.(saved.profile) ?? false);
+        isDirtyRef.current = hasLaterEdits;
+        setIsDirty(hasLaterEdits);
+        if (hasLaterEdits) return false;
         // Pass the saved profile back to the previous picker route (unmount-safe). A new profile
         // (including "Save as" from a built-in) is selected the same way, so /new never stacks on /new.
         const returnMode = setNewSessionPickerReturnParams({
