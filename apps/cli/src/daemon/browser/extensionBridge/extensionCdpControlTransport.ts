@@ -124,6 +124,7 @@ export type ExtensionBridgeAttachedTabInventoryItem = Readonly<{
 }>;
 
 export type ExtensionBridgeConnectionEvent =
+  | Readonly<{ nativeHostChanged: true }>
   | Readonly<{ connected: false }>
   | Readonly<{ connected: true; attachedTabs?: readonly ExtensionBridgeAttachedTabInventoryItem[] }>;
 
@@ -183,6 +184,7 @@ export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTra
   detachAll(scope?: BrowserSidecarCdpCommandScope): Promise<void>;
   subscribeLifecycle(listener: (event: ExtensionBridgeTabLifecycleEvent) => void): () => void;
   subscribeConnection(listener: (event: ExtensionBridgeConnectionEvent) => void): () => void;
+  notifyNativeHostChanged(): void;
   subscribeCaptures(listener: ExtensionBridgeCaptureListener): () => void;
   /** Internal ingress called by the authenticated controlServer.ts route. */
   attachBridgeWriter(writer: BridgeConnection['write'], stream?: BridgeEventStream): () => void;
@@ -699,6 +701,9 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       return () => {
         connectionListeners.delete(listener);
       };
+    },
+    notifyNativeHostChanged() {
+      emitConnection({ nativeHostChanged: true });
     },
     subscribeCaptures(listener) {
       captureListeners.add(listener);

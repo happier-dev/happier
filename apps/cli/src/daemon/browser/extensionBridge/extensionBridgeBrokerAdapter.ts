@@ -372,6 +372,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
   });
 
   const unsubscribeBridgeConnection = input.bridge.subscribeConnection((event) => {
+    if ('nativeHostChanged' in event) return;
     if (!event.connected) {
       for (const bound of [...viewsByKey.values()]) endBoundView(bound, 'extension_disconnected');
       return;

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveInstalledFirstPartyComponentPaths, resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
 import { FeaturesResponseSchema, type RuntimeActionExecuteArgs } from '@happier-dev/protocol';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions';
@@ -243,6 +243,29 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     } finally {
       handler.dispose();
     }
+  });
+
+  it('publishes native host changes to an already open status watch without a browser peer', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-bridge-watch-'));
+    tempDirs.push(homeDir);
+    const custodianAccountId = 'acct-custodian-watch';
+    const bridge = createExtensionCdpControlTransport({ custodianAccountId });
+    const handler = createExtensionBridgeActionHandler({ bridge, custodianAccountId,
+      hostExecutablePath: '/usr/local/bin/happier', homeDir, platform: 'linux' });
+    const context = createBrowserRuntimeActionContext({ actorAccountId: custodianAccountId, custodianAccountId, sessionId: 'sess-watch' });
+    const cycle = async (before: 'not_installed' | 'disconnected', action: 'browser.bridge.installHost' | 'browser.bridge.removeHost',
+      after: 'not_installed' | 'disconnected') => {
+      let observed: unknown;
+      const known = { status: before, attachedTabCount: 0, supportsCdpAutomation: false } as const;
+      expect(await handler.execute('browser.bridge.status', {}, context)).toEqual(known);
+      void handler.watchStatus({ known }, context).then(value => { observed = value; }, () => {});
+      await expect(handler.execute(action, {}, context)).resolves.toMatchObject({ status: after === 'disconnected' ? 'installed' : 'removed' });
+      await vi.waitFor(() => expect(observed).toMatchObject({ status: after }));
+    };
+    try {
+      await cycle('not_installed', 'browser.bridge.installHost', 'disconnected');
+      await cycle('disconnected', 'browser.bridge.removeHost', 'not_installed');
+    } finally { handler.dispose(); bridge.dispose(); }
   });
 
   it('executes the browser.bridge.* actions end-to-end through runtimeActionExecutor with strict custody and capture redaction', async () => {

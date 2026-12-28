@@ -244,6 +244,7 @@ export function createExtensionBridgeActionHandler(
             ...(options.homeDir ? { homeDir: options.homeDir } : {}),
             ...(options.platform ? { platform: options.platform } : {}),
           });
+          options.bridge.notifyNativeHostChanged();
           return {
             status: 'installed',
             writtenPaths: installed.written.length > 0
@@ -266,6 +267,7 @@ export function createExtensionBridgeActionHandler(
         }
         try {
           const { removed } = await uninstallNativeHostManifests({ homeDir: options.homeDir, platform: options.platform });
+          options.bridge.notifyNativeHostChanged();
           return { status: 'removed', removedPaths: removed.map((target) => target.manifestPath) };
         } catch (error) {
           return {
