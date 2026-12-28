@@ -42,6 +42,9 @@ describe('AE.P02 retained CLI credential', () => {
       serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
     const actor = await fixture.createAccount('actor');
     const machine = await fixture.enrollDaemon(actor, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+    // A typed command is the person's own yes. This person asks to be asked first for this one, so it waits for an Approval.
+    expect(await actor.executeAsPerson('actions.policy.set', { actionId: 'account.name.set', audience: 'cli', mode: 'ask_first' }))
+      .toMatchObject({ ok: true, result: { mode: 'ask_first' } });
     const retained = createCliActionExecutorFromCredentials({ credentials: actor.credentials,
       serverId: fixture.serverId, serverIdentityId: fixture.serverId, serverApiUrl: fixture.actionServerApiUrl,
       machineId: machine.target.machineId });
@@ -63,7 +66,7 @@ describe('AE.P02 retained CLI credential', () => {
     await waitFor(async () => (await readApproval(baseline.artifactId)).status === 'executed',
       { failFast: true, context: 'Retained CLI executor warms its empty index through a successful Account effect' });
 
-    const secondAuth = await createTestTerminalAuth(fixture.server.baseUrl, actor.auth);
+    const secondAuth = await createTestTerminalAuth(fixture.server.baseUrl, actor.auth, actor.terminalProofSuite);
     expect(secondAuth.token).not.toBe(actor.credentials.token);
     const credentials = decodeStoredCredentials(buildTestAccountCliAuthCredentials({ auth: secondAuth, mode: 'dataKey' }));
     if (!credentials) throw new Error('Second terminal credentials unavailable');
