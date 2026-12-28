@@ -1,4 +1,5 @@
 import type { TriageEntryRefV1, TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol/v1';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiResourceProjectionSnapshot } from '@happier-dev/plugin-ui';
 
 import { triageEntryRowKey, type TriageListRowV1 } from '../../projection/listWindow.js';
@@ -12,7 +13,9 @@ export type { TriageSessionLinkedEntrySummaryV1 } from './linkedEntrySummary.js'
 export type TriageSessionLinkedEntryPresentationV1 =
     | Readonly<{ kind: 'reading' }>
     | Readonly<{ kind: 'linked'; displayPath: string; entryRef: TriageEntryRefV1;
-        sourceInstanceId?: TriageSourceSessionLinkV1['sourceInstanceId']; entry: TriageSessionLinkedEntrySummaryV1 | null }>
+        sourceInstanceId?: TriageSourceSessionLinkV1['sourceInstanceId'];
+        sourceInstanceRowId?: TriageSourceSessionLinkV1['sourceInstanceRowId'];
+        locator?: TriageSourceSessionLinkV1['locator']; entry: TriageSessionLinkedEntrySummaryV1 | null }>
     | Readonly<{ kind: 'nativePullRequest'; displayPath: string; url?: string }>
     | Readonly<{ kind: 'unlinked' }>
     | Readonly<{ kind: 'unreadable' }>;
@@ -74,10 +77,15 @@ export function projectTriageSessionLinkedEntries(input: Readonly<{
         const retained = priorRows.get(key);
         if (retained?.linkedAtMs === link.linkedAtMs && retained.presentation.kind === 'linked'
             && retained.presentation.displayPath === link.displayPath && retained.presentation.entry === entry
-            && retained.presentation.sourceInstanceId === link.sourceInstanceId) return retained;
+            && retained.presentation.sourceInstanceId === link.sourceInstanceId
+            && retained.presentation.sourceInstanceRowId === link.sourceInstanceRowId
+            && (retained.presentation.locator === link.locator || (retained.presentation.locator !== undefined
+                && link.locator !== undefined && pluginJsonValuesEqual(retained.presentation.locator, link.locator)))) return retained;
         return { key, linkedAtMs: link.linkedAtMs,
             presentation: { kind: 'linked', displayPath: link.displayPath, entryRef: link.entryRef, entry,
-                ...(link.sourceInstanceId === undefined ? {} : { sourceInstanceId: link.sourceInstanceId }) } };
+                ...(link.sourceInstanceId === undefined ? {} : { sourceInstanceId: link.sourceInstanceId }),
+                ...(link.sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId: link.sourceInstanceRowId }),
+                ...(link.locator === undefined ? {} : { locator: link.locator }) } };
     });
     // Configured relations supply detail when they name this same forge item.
     // The binding remains visible when the source cannot supply a row.

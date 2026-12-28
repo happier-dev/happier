@@ -291,6 +291,7 @@ async function mountCockpit(
     statusFixture?: Readonly<{
         scope: PluginUiEphemeralSharedScope; readStatus: () => Promise<TriagePullRequestStatusV1 | null>;
         sibling?: ReactElement; onStatusWatch?: () => void;
+        unbound?: boolean; readSourceStatus?: (input: unknown) => Promise<TriagePullRequestStatusV1>;
     }>,
     sourceOccurrencePresent = true,
     listEntries?: () => Promise<unknown>,
@@ -382,7 +383,7 @@ async function mountCockpit(
                         const status = await statusFixture.readStatus();
                         const bytes = new TextEncoder().encode(JSON.stringify({ kind: 'ready',
                             sessionId: 'sessionId' in target ? target.sessionId : SESSION_ID,
-                            pullRequests: [{ bindingId: 'binding-1', revision: 1,
+                            pullRequests: statusFixture.unbound ? [] : [{ bindingId: 'binding-1', revision: 1,
                                 link: { provider: 'github', repository: 'example/repository', number: 42,
                                     url: 'https://github.com/example/repository/pull/42' },
                                 watch: { policy: { mode: 'notify', archiveAfterMerge: false },
@@ -417,6 +418,9 @@ async function mountCockpit(
                 } } : {}),
                 executeAction: async ({ action, input }) => {
                     actionCalls.push({ action: String(action), input });
+                    if (String(action) === 'entries/read-pull-request-status-v1' && statusFixture?.readSourceStatus !== undefined) {
+                        return await statusFixture.readSourceStatus(input) as never;
+                    }
                     if (String(action) === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 && readExactEntry !== undefined) return await readExactEntry(input) as never;
                     if (String(action) === 'sessions/unlink-entry-v1' && executeUnlink !== undefined) return await executeUnlink(input) as never;
                     if (String(action) === 'sessions/read-source-links-v1') {
@@ -875,6 +879,41 @@ describe('expanded PR status from the exact linked source observation', () => {
             expect(refresh).toHaveLength(machine === 'off' ? 0 : 1);
             await act(async () => { await fixture.dispose(); });
         }
+    });
+
+    it('reads an unbound merge request from its exact configured source only while expanded', async () => {
+        const scope = createTriageEphemeralSharedScopeFixture();
+        const entryRef = { ...linkRow().entryRef, kindId: 'merge-request' };
+        const sourceInstanceId = '11111111-1111-4111-8111-111111111111';
+        const sourceInstanceRowId = 'configured-forge-row';
+        const locator = { v: 1 as const, displayPath: 'example/repository!42',
+            webUrl: 'https://gitlab.example.com/example/repository/-/merge_requests/42' };
+        const harness = createDataHarness({ snapshot: { status: 'ready', rows: [] } });
+        const sourceRead = 'entries/read-pull-request-status-v1';
+        let checkName = 'Pipeline';
+        const fixture = await mountCockpit(harness, { kind: 'session', sessionId: SESSION_ID }, null, true, null, {
+            scope, unbound: true, readStatus: async () => null,
+            readSourceStatus: async () => ({
+                kind: 'status', observedAtMs: 100, branch: null, merge: null, review: null, facts: [],
+                checks: { state: 'complete', passed: 0, failed: 1, pending: 0, total: 1, incomplete: false,
+                    rows: [{ id: 'pipeline', name: checkName, state: 'failed' }] },
+            }),
+        }, true, undefined, async () => ({ kind: 'complete', links: [{
+            entryRef, sessionId: SESSION_ID, linkedAtMs: 10, displayPath: locator.displayPath,
+            sourceInstanceId, sourceInstanceRowId, locator,
+        }] }));
+        expect(actionCalls.filter(call => call.action === sourceRead)).toEqual([]);
+        expect(actionCalls.filter(call => call.action === 'resources/session-pull-request-status-v1')).toEqual([]);
+        await openRow(fixture, locator.displayPath);
+        await expect(fixture.getByText('Pipeline')).resolves.toBeDefined();
+        expect(actionCalls.filter(call => call.action === sourceRead)).toEqual([{
+            action: sourceRead, input: { v: 1, entryRef, sourceInstanceId, sourceInstanceRowId, lastKnownLocator: locator },
+        }]);
+        await openRow(fixture, locator.displayPath);
+        checkName = 'Updated pipeline';
+        await openRow(fixture, locator.displayPath);
+        await expect(fixture.getByText('Updated pipeline')).resolves.toBeDefined();
+        expect(actionCalls.filter(call => call.action === sourceRead)).toHaveLength(2);
     });
 
     it('loads only on expansion and retains source facts across collapse and failed refresh, then recovers', async () => {

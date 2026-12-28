@@ -366,7 +366,7 @@ function LinkedEntryRow(props: Readonly<{
     refreshRevision: number;
 }>): React.ReactElement {
     const baseEntry = entryOf(props.row);
-    const statusRead = useLinkedPullRequestStatus(baseEntry, props.expanded, props.refreshRevision);
+    const statusRead = useLinkedPullRequestStatus(baseEntry, props.expanded, props.refreshRevision, props.row.presentation);
     const entry = React.useMemo(() => baseEntry === null || statusRead.status === null ? baseEntry
         : applyTriageSessionPullRequestStatus(baseEntry, statusRead.status), [baseEntry, statusRead.status]);
     const row = React.useMemo(() => props.row.presentation.kind !== 'linked' || entry === baseEntry ? props.row
