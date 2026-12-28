@@ -4,7 +4,7 @@ import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { createRenderCommitCounter, createSessionListRenderableSessionFixture, flattenTestStyle, installBrowserStorageLockBoundary, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRenderCommitCounter, createSessionFixture, createSessionListRenderableSessionFixture, flattenTestStyle, installBrowserStorageLockBoundary, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { HorizontalSafeArea } from '@/components/navigation/safeArea/horizontalSafeAreaGeometry';
 import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -20,8 +20,9 @@ import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { openWorkspaceHrefOrElse } from './workspaceActionRuntime';
 import { registerMountedTabUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
+import type { BugReportDiagnosticsPreviewArtifact } from '@/components/settings/bugReports/BugReportDiagnosticsPreviewModal';
 
-const route = vi.hoisted(() => ({ pathname: '/', fixturePluginBody: false }));
+const route = vi.hoisted(() => ({ pathname: '/', fixturePluginBody: false, reportSession: null as ReturnType<typeof createSessionFixture> | null }));
 
 // Observe the React SDK boundary without replacing any shell, selector or title logic.
 // A tab row has exactly one external-store hook, in useDocumentTabItem.
@@ -53,6 +54,9 @@ vi.mock('react', async importOriginal => {
 });
 
 installPanelCommonModuleMocks();
+// Render search rows at the native recycler boundary, where the test renderer has no viewport.
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock());
 vi.mock('@/utils/web/reactDomCjs', async () =>
     (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
 const { HorizontalSafeAreaProvider, ScreenSafeAreaFrame, useHorizontalSafeArea, useScreenSafeAreaBackdrop, useScreenSafeAreaBleed } =
@@ -68,11 +72,13 @@ vi.mock('@/modal', async () => {
 // Expo's module-loader boundary supplies stateful page bodies; the shell and sidebar stay real.
 const routeModuleKeys = ['./(app)/index.tsx', './(app)/projects/[workspaceRefId]/index.tsx',
     './(app)/settings/appearance.tsx', './(app)/settings/connected-services/index.tsx',
+    './(app)/settings/report-issue.tsx',
     './(app)/machines/index.tsx', './(app)/settings/machines/index.tsx',
     './(app)/settings/machines/_layout.tsx', './(app)/settings/machines/presets/new.tsx',
     './(app)/settings/machines/presets/[presetId].tsx'];
 registerWorkspaceRouteContext(Object.assign((key: string) => {
     if (!routeModuleKeys.includes(key)) throw new Error(`Unexpected shell route: ${key}`);
+    if (key === './(app)/settings/report-issue.tsx') return import('@/app/(app)/settings/report-issue');
     if (key === './(app)/settings/machines/_layout.tsx') return import('@/app/(app)/settings/machines/_layout');
     if (key.endsWith('/machines/index.tsx')) return { WorkspaceRouteBody: PresetCollectionEntry };
     if (key.includes('/machines/presets/')) return { WorkspaceRouteBody: PresetRouteProbe };
@@ -115,7 +121,9 @@ function StatefulRouteBody(props: Readonly<{ plugin?: true }>) {
     return React.createElement('StatefulRouteBodyProbe', { tabId, mount, draft, viewport, setDraft, setViewport, safeArea, bleed, focused, windowEligible, plugin: props.plugin === true });
 }
 // The Session body is the shell's lazily loaded page module, the same loader boundary as the route bodies above.
-vi.mock('@/components/sessions/shell/SessionDestinationBody', () => ({ SessionDestinationBody: () => React.createElement(StatefulRouteBody, {}) }));
+vi.mock('@/components/sessions/shell/SessionDestinationBody', () => ({ SessionDestinationBody: () => route.reportSession
+    ? <SessionHeaderActionMenu sessionId={route.reportSession.id} session={route.reportSession} />
+    : <StatefulRouteBody /> }));
 // Match the existing route-module loader boundary while keeping the retained shell and instance host real.
 vi.mock('@/components/appShell/plugins/PluginAppPageScreen', async importOriginal => {
     const actual = await importOriginal<typeof import('@/components/appShell/plugins/PluginAppPageScreen')>();
@@ -149,6 +157,7 @@ const loadProduction = () => Promise.all([
     import('@/sync/domains/state/shellColumnUiState'),
 ]);
 let production!: Awaited<ReturnType<typeof loadProduction>>;
+let SessionHeaderActionMenu!: typeof import('@/components/sessions/actions/SessionHeaderActionMenu')['SessionHeaderActionMenu'];
 let MachinePresetsPage!: (typeof import('@/components/settings/machines/presets/MachinePresetsIndex'))['MachinePresetsPage'];
 let useMachinesDoor!: (typeof import('@/components/machines/page/machinesDoor'))['useMachinesDoor'];
 let DestinationInstanceHost!: (Awaited<ReturnType<typeof loadProduction>>)[2]['DestinationInstanceHost'];
@@ -179,6 +188,7 @@ let baseline: ReturnType<(Awaited<ReturnType<typeof loadProduction>>)[7]['storag
 beforeEach(() => {
     route.pathname = '/';
     route.fixturePluginBody = false;
+    route.reportSession = null;
     baseline = production[7].storage.getState();
     // A new entry: replacing '/' over an entry the shell admitted keeps that entry's address (the router's mirror does so).
     window.history.pushState(null, '', '/');
@@ -303,6 +313,65 @@ function measureCanvas(screen: Awaited<ReturnType<typeof renderScreen>>, width: 
     screen.findByTestId('split-canvas-host')?.props.onLayout(event);
     screen.findByTestId('split-canvas-leaf-interaction-surface-group:1')?.props.onLayout(event);
 }
+
+describe('WorkspaceShell issue reports', () => {
+    it.each(['rail', 'search'] as const)('clears Session diagnostics when the Settings %s opens a general report', async entry => {
+        ({ SessionHeaderActionMenu } = await import('@/components/sessions/actions/SessionHeaderActionMenu'));
+        const sessionId = 'report-session-a';
+        const screen = await renderWorkspace(createWorkspaceState({ id: 'report-source',
+            target: { kind: 'session', params: { id: sessionId } }, pinned: false, preview: false,
+        }), undefined, { seed: serverId => {
+            route.reportSession = createSessionFixture({ id: sessionId, serverId });
+        } });
+        const trigger = 'session-header-action-menu-trigger';
+        await settle(() => expect(screen.findByTestId(trigger)).not.toBeNull());
+        await act(async () => screen.findByTestId(trigger)!.props.onClick({ stopPropagation() {} }));
+        const reportOption = 'dropdown-option-header_reportIssue';
+        await settle(() => expect(screen.findByTestId(reportOption)).not.toBeNull());
+        await screen.pressByTestIdAsync(reportOption);
+        await settle(() => expect(screen.findByTestId('bug-report-remove-session')).not.toBeNull());
+
+        const showModal = vi.mocked(production[8].Modal.show);
+        async function preview() {
+            showModal.mockClear();
+            await screen.pressByTestIdAsync('bug-report-preview-diagnostics');
+            const config = showModal.mock.calls.find(([modal]) => modal.chrome?.testID === 'bug-report-diagnostics-preview-modal')?.[0];
+            expect(config).toBeDefined();
+            return (config?.props as { artifacts: BugReportDiagnosticsPreviewArtifact[] }).artifacts;
+        }
+        const sessionSummary = 'selected-session-summary.json';
+        const reportTabId = stateOf(screen).groups['group:1'].activeTabId;
+        const routeParams = stateOf(screen).tabs[reportTabId].target.params;
+        expect(routeParams.sessionId).toBe(sessionId);
+        expect(screen.getTextContent()).toContain(sessionId.slice(0, 12));
+        const sessionArtifact = (await preview()).find(artifact => artifact.filename === sessionSummary);
+        expect(sessionArtifact).toBeDefined();
+        expect(JSON.parse(sessionArtifact!.content)).toMatchObject({ serverId: routeParams.serverId, accountId: 'alice' });
+        await act(async () => screen.changeTextByTestId('bug-report-title', 'Retained report draft'));
+
+        if (entry === 'search') {
+            const { loadSettingsPagePresentation } = await import('@/components/settings/catalog/loadSettingsPagePresentation');
+            await act(async () => {
+                // This fixture presents translation keys in place of localized labels.
+                screen.changeTextByTestId('settings-sidebar.searchInput', 'reportIssue');
+                await loadSettingsPagePresentation();
+            });
+        }
+        const generalReport = `settings-sidebar.${entry === 'search' ? 'searchResult' : 'item'}.reportIssue`;
+        await settle(() => expect(screen.findByTestId(generalReport)).not.toBeNull());
+        await screen.pressByTestIdAsync(generalReport);
+        await settle(() => {
+            const state = stateOf(screen);
+            expect(state.groups['group:1'].activeTabId).toBe(reportTabId);
+            expect(state.tabs[reportTabId].target.params.sessionId).toBeUndefined();
+        });
+        expect(screen.findByTestId('bug-report-title')?.props.value).toBe('Retained report draft');
+        const generalArtifacts = await preview();
+        expect(generalArtifacts.map(artifact => artifact.filename)).toContain('app-context.json');
+        expect.soft(generalArtifacts.map(artifact => artifact.filename)).not.toContain(sessionSummary);
+        expect(screen.findByTestId('bug-report-remove-session') === null).toBe(true);
+    });
+});
 
 describe('WorkspaceShell Machines preset entries', () => {
     it.each(['new', 'edit'] as const)('opens the real preset %s entry beside the Machines column', async operation => {
