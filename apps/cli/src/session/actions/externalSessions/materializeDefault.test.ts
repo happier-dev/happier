@@ -12,8 +12,12 @@ import type {
 } from '@happier-dev/protocol';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createAgentExternalSessionsExecutionSurface } from '@/agent/runtime/registry/agentExternalSessionsExecutionSurface';
-import { createBoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
-import type { ExternalSessionTranscriptReadAfter } from '@/session/external/providerOps';
+import {
+  createBoundedAgentExternalSessionsContribution,
+  EXTERNAL_SESSIONS_INVOCATION_POLICY,
+} from '@/session/external/agentExternalSessionsInvocation';
+import type { ExternalSessionExecutionSurface, ExternalSessionTranscriptReadAfter } from '@/session/external/providerOps';
+import { openCursorHistory } from './cursorHistory.test-support';
 import type {
   AgentExternalSessionsContribution,
   AgentExternalSessionsManagedEndpointRead,
@@ -180,7 +184,7 @@ function createRealContributionProviderOps(input: Readonly<{
     cursor?: string;
     direction: 'older' | 'newer';
     maxBytes: number;
-    maxItems: number;
+    maxItems?: number;
   }>) => {
     const result = await input.contribution.pageTranscript({
       ...invocation(request.maxBytes),
@@ -188,7 +192,7 @@ function createRealContributionProviderOps(input: Readonly<{
       remoteSessionId: input.remoteSessionId,
       direction: request.direction,
       ...(request.cursor ? { cursor: request.cursor } : {}),
-      maxItems: request.maxItems,
+      maxItems: request.maxItems ?? EXTERNAL_SESSIONS_INVOCATION_POLICY.pageTranscript.maxItems,
     });
     if (!result.ok) throw new Error(result.message);
     return {
@@ -202,14 +206,14 @@ function createRealContributionProviderOps(input: Readonly<{
   const readAfterTranscript = vi.fn(async (request: Readonly<{
     cursor: string;
     maxBytes: number;
-    maxItems: number;
+    maxItems?: number;
   }>) => {
     const result = await input.contribution.readAfterTranscript({
       ...invocation(request.maxBytes),
       source: input.source,
       remoteSessionId: input.remoteSessionId,
       cursor: request.cursor,
-      maxItems: request.maxItems,
+      maxItems: request.maxItems ?? EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxItems,
     });
     if (!result.ok) throw new Error(result.message);
     readAfterValues.push(result.value);
@@ -230,7 +234,7 @@ async function runRealContributionMaterialization(input: Readonly<{
   qualifiedIdentity: LinkedExternalSessionQualifiedIdentityV1;
   remoteSessionId: string;
   source: AgentExternalSessionSource;
-}>) {
+}>, transcriptOps?: Pick<ExternalSessionExecutionSurface, 'pageTranscript' | 'readAfterTranscript'>) {
   const providerOps = createRealContributionProviderOps(input);
   readCredentialsMock.mockResolvedValue({
     token: 'token',
@@ -266,10 +270,7 @@ async function runRealContributionMaterialization(input: Readonly<{
       pluginOccurrenceId: 'contribution-1',
       retirementSignal: new AbortController().signal,
     },
-    providerOps: {
-      pageTranscript: providerOps.pageTranscript,
-      readAfterTranscript: providerOps.readAfterTranscript,
-    },
+    providerOps: transcriptOps ?? providerOps,
   });
   prepareItemMock.mockImplementation(async ({ item }: { item: { id: string } }) => ({
     localId: `history:${item.id}`,
@@ -420,6 +421,29 @@ afterEach(async () => {
 });
 
 describe('default external session materialize capture', () => {
+  it('publishes the text and tool call from the last native record during import', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-cursor-import-'));
+    roots.push(homeDir);
+    const history = await openCursorHistory(homeDir);
+    try {
+      history.writeAnswer();
+      const { result, acceptedItems } = await runRealContributionMaterialization(
+        { ...history, id: 'cursor-history' },
+        history.providerOps,
+      );
+      expect(result).toMatchObject({
+        ok: true, progress: { status: 'completed', checkpoint: { importedItemCount: 3 } },
+      });
+      expect(acceptedItems.map(({ content }) => JSON.stringify(content))).toEqual([
+        expect.stringContaining('First question'),
+        expect.stringContaining('Recorded answer'),
+        expect.stringContaining('call-1'),
+      ]);
+    } finally {
+      history.close();
+    }
+  });
+
   it('refuses a confirmed link replacement when admitting an import', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-materialize-link-replaced-'));
     roots.push(activeServerDir);
@@ -793,7 +817,7 @@ describe('default external session materialize capture', () => {
     const pageTranscript = vi.fn(async (request: Readonly<{
       cursor?: string;
       direction: 'older' | 'newer';
-      maxItems: number;
+      maxItems?: number;
     }>) => {
       const result = await contribution.pageTranscript({
         ...invocation(),
@@ -801,7 +825,7 @@ describe('default external session materialize capture', () => {
         remoteSessionId,
         direction: request.direction,
         ...(request.cursor ? { cursor: request.cursor } : {}),
-        maxItems: request.maxItems,
+        maxItems: request.maxItems ?? EXTERNAL_SESSIONS_INVOCATION_POLICY.pageTranscript.maxItems,
       });
       if (!result.ok) throw new Error(result.message);
       return {
@@ -814,14 +838,14 @@ describe('default external session materialize capture', () => {
     });
     const readAfterTranscript = vi.fn(async (request: Readonly<{
       cursor: string;
-      maxItems: number;
+      maxItems?: number;
     }>) => {
       const result = await contribution.readAfterTranscript({
         ...invocation(),
         source: piSource,
         remoteSessionId,
         cursor: request.cursor,
-        maxItems: request.maxItems,
+        maxItems: request.maxItems ?? EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxItems,
       });
       if (!result.ok) throw new Error(result.message);
       return result.value;
@@ -1039,7 +1063,7 @@ describe('default external session materialize capture', () => {
     const pageTranscript = vi.fn(async (request: Readonly<{
       cursor?: string;
       direction: 'older' | 'newer';
-      maxItems: number;
+      maxItems?: number;
     }>) => {
       const result = await contribution.pageTranscript({
         ...invocation(),
@@ -1047,7 +1071,7 @@ describe('default external session materialize capture', () => {
         remoteSessionId,
         direction: request.direction,
         ...(request.cursor ? { cursor: request.cursor } : {}),
-        maxItems: request.maxItems,
+        maxItems: request.maxItems ?? EXTERNAL_SESSIONS_INVOCATION_POLICY.pageTranscript.maxItems,
       });
       if (!result.ok) throw new Error(result.message);
       return {
@@ -1060,14 +1084,14 @@ describe('default external session materialize capture', () => {
     });
     const readAfterTranscript = vi.fn(async (request: Readonly<{
       cursor: string;
-      maxItems: number;
+      maxItems?: number;
     }>) => {
       const result = await contribution.readAfterTranscript({
         ...invocation(),
         source: ohMyPiSource,
         remoteSessionId,
         cursor: request.cursor,
-        maxItems: request.maxItems,
+        maxItems: request.maxItems ?? EXTERNAL_SESSIONS_INVOCATION_POLICY.readAfterTranscript.maxItems,
       });
       if (!result.ok) throw new Error(result.message);
       return result.value;
@@ -1621,7 +1645,7 @@ describe('default external session materialize capture', () => {
     let stagedItemsBeforeSecondSourceRead: number | null = null;
     const pageTranscript = vi.fn(async (input: Readonly<{
       cursor?: string;
-      maxItems: number;
+      maxItems?: number;
     }>) => {
       if (input.cursor === 'older-1') {
         const [record] = await listExternalSessionOperationRecords(activeServerDir);
@@ -1642,7 +1666,7 @@ describe('default external session materialize capture', () => {
           truncated: false,
         };
       }
-      if (input.maxItems === 1) {
+      if (input.maxItems === undefined) {
         return uncursoredPageReads < 2
           ? {
             items: [],
@@ -1825,8 +1849,8 @@ describe('default external session materialize capture', () => {
     loadLinkedExternalSessionMock.mockResolvedValue({ ok: true, session: linked });
 
     let appendVisible = false;
-    const pageTranscript = vi.fn(async (input: Readonly<{ maxItems: number }>) => ({
-      items: input.maxItems === 1
+    const pageTranscript = vi.fn(async (input: Readonly<{ maxItems?: number }>) => ({
+      items: input.maxItems === undefined
         ? [{ id: appendVisible ? 'appended-after-ack' : 'initial' }]
         : [{ id: 'initial' }],
       nextCursor: null,
@@ -2352,7 +2376,7 @@ describe('default external session materialize capture', () => {
 
     const pageTranscript = vi.fn(async (input: Readonly<{
       cursor?: string;
-      maxItems: number;
+      maxItems?: number;
       maxBytes: number;
     }>) => {
       if (input.maxBytes < 128) {
@@ -2368,7 +2392,7 @@ describe('default external session materialize capture', () => {
           truncated: false,
         };
       }
-      if (input.maxItems === 1) {
+      if (input.maxItems === undefined) {
         return {
           items: [{ id: 'appended' }],
           nextCursor: null,
@@ -2533,7 +2557,6 @@ describe('default external session materialize capture', () => {
       .toEqual(['tail-1', 'tail-2', 'tail-2']);
     expect(pageTranscript).toHaveBeenLastCalledWith(expect.objectContaining({
       direction: 'older',
-      maxItems: 1,
       maxBytes: 512 * 1024,
     }));
     expect(serverOrder).toEqual([
@@ -2546,8 +2569,8 @@ describe('default external session materialize capture', () => {
       sourceReadRoots: transcriptMediaReadRoots,
     }));
 
-    pageTranscript.mockImplementation(async (input: Readonly<{ maxItems: number }>) => (
-      input.maxItems === 1
+    pageTranscript.mockImplementation(async (input: Readonly<{ maxItems?: number }>) => (
+      input.maxItems === undefined
         ? {
           items: [{ id: 'rewritten' }],
           nextCursor: null,
@@ -2603,7 +2626,6 @@ describe('default external session materialize capture', () => {
     readAfterTranscript.mockResolvedValue({ outcome: 'already_current' });
     pageTranscript.mockImplementation(async (input: Readonly<{
       cursor?: string;
-      maxItems: number;
     }>) => {
       if (input.cursor === 'older-unavailable') {
         throw new Error('source disappeared');
@@ -2649,8 +2671,8 @@ describe('default external session materialize capture', () => {
       .filter(([command]) => command.kind !== 'inspect'))
       .toHaveLength(serverCallsBeforeRewrite);
 
-    pageTranscript.mockImplementation(async (input: Readonly<{ maxItems: number }>) => ({
-      items: input.maxItems === 1 ? [] : [{ id: 'media-failure' }],
+    pageTranscript.mockImplementation(async (input: Readonly<{ maxItems?: number }>) => ({
+      items: input.maxItems === undefined ? [] : [{ id: 'media-failure' }],
       nextCursor: null,
       tailCursor: 'tail-media-failure',
       hasMore: false,

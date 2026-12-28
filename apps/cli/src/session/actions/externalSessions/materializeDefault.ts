@@ -689,7 +689,6 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
           remoteSessionId: current.linked.remoteSessionId,
           direction: 'older',
           maxBytes: CAPTURE_MAX_BYTES,
-          maxItems: 1,
         }));
         if (currentPage.truncated) {
           throw new ExternalSessionMaterializeSourceInterruptionError(
@@ -705,7 +704,6 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         remoteSessionId: current.linked.remoteSessionId,
         cursor: sourceSnapshotEvidenceRef,
         maxBytes: CAPTURE_MAX_BYTES,
-        maxItems: 1,
       }), 'External session transcript source could not be revalidated before continuation.');
       requireContinuousReadAfter(readAfter, sourceSnapshotEvidenceRef);
     },
@@ -848,7 +846,6 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         remoteSessionId: linked.remoteSessionId,
         direction: 'older',
         maxBytes: CAPTURE_MAX_BYTES,
-        maxItems: 1,
       }))).tailCursor === null;
       yield {
         groupId: `historical-final-validation:${catchUpIndex}`,
@@ -973,7 +970,6 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
           remoteSessionId: current.linked.remoteSessionId,
           cursor: finalTail,
           maxBytes: CAPTURE_MAX_BYTES,
-          maxItems: 1,
         }), 'External session transcript source could not be read before finalization.');
         requireContinuousReadAfter(continuity, finalTail);
         yield {
@@ -1064,7 +1060,6 @@ export function createDefaultExternalSessionMaterializeActionExecutor(input: Rea
         remoteSessionId: current.linked.remoteSessionId,
         direction: 'older',
         maxBytes: CAPTURE_MAX_BYTES,
-        maxItems: 1,
       }));
       const requiredDiagnostics = finalPage.diagnostics?.filter((diagnostic) => diagnostic.severity === 'required') ?? [];
       if (finalPage.truncated && requiredDiagnostics.length === 0) {

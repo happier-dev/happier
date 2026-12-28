@@ -110,7 +110,6 @@ async function assertSourceContinuity(input: Readonly<{
     remoteSessionId: input.remoteSessionId,
     cursor: input.cursor,
     maxBytes: 512 * 1024,
-    maxItems: 1,
   }).catch(() => null);
   if (continuity?.outcome === 'advanced' || continuity?.outcome === 'read_failed') {
     assertTakeoverSourceRecordsReadable(continuity.diagnostics);

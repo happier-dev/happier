@@ -151,7 +151,7 @@ export type ExternalSessionProviderOps = Readonly<{
     direction: 'older' | 'newer';
     cursor?: string;
     maxBytes: number;
-    maxItems: number;
+    maxItems?: number;
     /**
      * Optional caller-owned absolute ceiling for a larger admission that spans
      * several provider calls. The generation wrapper preserves this deadline.
@@ -166,7 +166,7 @@ export type ExternalSessionProviderOps = Readonly<{
     remoteSessionId: string;
     cursor: string;
     maxBytes: number;
-    maxItems: number;
+    maxItems?: number;
     deadlineAtMs?: number;
     allowProviderFallback?: boolean;
     signal?: AbortSignal;

@@ -985,6 +985,7 @@ describe('useExternalSessionRuntime', () => {
     await setActive(true);
     await vi.waitFor(() => expect(runningSessionFollows).toHaveLength(1));
     expect(runningSessionFollows[0]?.params).toMatchObject({ sessionId: 'session-1', waitForChanges: true });
+    expect(runningSessionFollows[0]?.params).not.toHaveProperty('maxItems');
     const before = reads();
     runningSessionFollows[0]!.answer();
     await vi.waitFor(() => expect(runningSessionFollows).toHaveLength(2));

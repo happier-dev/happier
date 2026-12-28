@@ -346,7 +346,6 @@ export function createDefaultExternalSessionMaterializeStartActionExecutor(
         remoteSessionId: linked.remoteSessionId,
         direction: 'older',
         maxBytes: 512 * 1024,
-        maxItems: 1,
       });
       const sourceSnapshotEvidenceRef = JSON.stringify({
         qualifiedIdentity,

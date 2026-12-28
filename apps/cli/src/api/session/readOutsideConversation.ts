@@ -67,7 +67,7 @@ export function readOutsideConversation(params: Readonly<{
             if (readOptionalString(input, 'cursor') === 'tail') {
                 // The native page reader owns the concrete position at the end of the conversation.
                 if (!params.readAddress()) return { items: [], nextCursor: null, truncated: false };
-                const page = await this.pageOlder({ ...input, cursor: undefined, maxItems: 1 }, lifetime);
+                const page = await this.pageOlder({ maxBytes: input.maxBytes, signal: input.signal }, lifetime);
                 return { items: [], nextCursor: page.tailCursor, truncated: false };
             }
             const { request, cursor, recorded, signal } = prepare(rawInput);

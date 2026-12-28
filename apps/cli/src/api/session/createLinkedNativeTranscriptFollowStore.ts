@@ -94,13 +94,14 @@ export function createLinkedNativeTranscriptFollowStore(
             const signal = input.signal instanceof AbortSignal
                 ? AbortSignal.any([input.signal, lifetime.signal]) : lifetime.signal;
             const requestedCursor = readOptionalString(input, 'cursor');
+            const byteLimit = typeof input.maxBytes === 'number' ? { maxBytes: input.maxBytes } : {};
             const limits = {
-                ...(typeof input.maxBytes === 'number' ? { maxBytes: input.maxBytes } : {}),
+                ...byteLimit,
                 ...(typeof input.maxItems === 'number' ? { maxItems: input.maxItems } : {}),
             };
             if (!cursor && requestedCursor && requestedCursor !== 'tail') cursor = requestedCursor;
             if (!cursor) {
-                const page = await reader.page({ ...limits, maxItems: 1 }, signal);
+                const page = await reader.page(byteLimit, signal);
                 if (!page.ok) throw createActionExecuteFailureError(page);
                 cursor = page.tailCursor ?? null;
                 if (!cursor) throw createActionExecuteFailureError({
