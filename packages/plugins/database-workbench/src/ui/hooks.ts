@@ -403,22 +403,27 @@ export function useDatabaseConsoleParameters(targetKey: string, mode: ConsoleExe
     const subscribeSlots = useCallback((listener: () => void) => {
         const unsubscribeText = controller.text.subscribe(listener);
         const unsubscribeSelection = controller.selection.subscribe('selection', listener);
-        return () => { unsubscribeText(); unsubscribeSelection(); };
+        const unsubscribeSaved = controller.saved.subscribe('saved', listener);
+        return () => { unsubscribeText(); unsubscribeSelection(); unsubscribeSaved(); };
     }, [controller]);
     const getSlots = useMemo(() => {
         let lastText: string | undefined;
         let lastSelection: ReturnType<typeof controller.selection.get> | undefined;
+        let lastSaved: ReturnType<typeof controller.saved.get> | undefined;
         let groups: ReturnType<typeof controller.selectedStatements> = [];
         return () => {
             const text = controller.text.get().sql;
             const selection = controller.selection.get('selection');
-            if (text === lastText && selection === lastSelection) return groups;
+            const saved = controller.saved.get('saved');
+            if (text === lastText && selection === lastSelection && saved === lastSaved) return groups;
             lastText = text;
             lastSelection = selection;
+            lastSaved = saved;
             const next = controller.selectedStatements(mode);
-            if (next.length !== groups.length || next.some(({ statementIndex, slots }, at) => {
+            if (next.length !== groups.length || next.some(({ statementIndex, slots, savedQuery }, at) => {
                 const previous = groups[at]!;
-                return statementIndex !== previous.statementIndex || slots.length !== previous.slots.length
+                return statementIndex !== previous.statementIndex || savedQuery !== previous.savedQuery
+                    || slots.length !== previous.slots.length
                     || slots.some((slot, index) => slot.index !== previous.slots[index]!.index
                         || slot.placeholder !== previous.slots[index]!.placeholder);
             })) groups = next;

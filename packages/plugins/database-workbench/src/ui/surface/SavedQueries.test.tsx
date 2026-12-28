@@ -733,6 +733,36 @@ describe('saved queries in the Console', () => {
     });
   });
 
+  it.each([1, 2])('uses the saved default for untouched Console parameters when changing slot %s', async slot => {
+    const sql = 'SELECT ?1 AS period, ?2 AS region';
+    const { control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });
+    const text = (value: string) => ({ type: 'text', value });
+    const original = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Report range', connectionRef, sql, parameters: [
+        { name: '?1', defaultValue: text('monthly') },
+        { name: '?2', defaultValue: text('north') },
+      ],
+    }));
+    const console = instance.console(targetKey);
+    await act(async () => { await console.openSaved({ ...original, sql }); });
+    await settle();
+
+    const run = async (period: string, region: string) => {
+      await act(async () => control.press('Run'));
+      await settle();
+      expect(console.execution.get('run').result).toMatchObject({
+        ok: true, provenance: { savedQuery: { revision: original.revision } },
+        results: [{ rows: [{ cells: [text(period), text(region)] }] }],
+      });
+    };
+    await act(async () => typeInto(`Value of ?${slot}`, 'override'));
+    await run(slot === 1 ? 'override' : 'monthly', slot === 2 ? 'override' : 'north');
+
+    const otherSlot = slot === 1 ? 2 : 1;
+    await act(async () => typeInto(`Value of ?${otherSlot}`, ''));
+    await run(slot === 1 ? 'override' : '', slot === 2 ? 'override' : '');
+  });
+
   it('keeps the saved default when editing the statement around an unchanged parameter', async () => {
     const sql = 'SELECT ?1 AS original';
     const { page, control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });

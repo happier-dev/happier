@@ -22,7 +22,7 @@ import { projectConsoleBindSlots, readConsoleStatementLayout, selectConsoleState
 import { parameterInput, readConsoleParameter, type ConsoleParameterInput } from './consoleParameters.js';
 import { databaseActionSettlement } from './actionSettlement.js';
 import { workbenchTargetKey } from '../targetIdentity.js';
-import { normalizeSavedQuerySql, savedQueryRef, type SavedQuery } from './savedQueries.js';
+import { normalizeSavedQuerySql, savedQueryBadge, savedQueryRef, type SavedQuery } from './savedQueries.js';
 
 type ConsoleReadRequest = DatabaseReadStatementInputV1 | DatabaseStatementReadSavedQueryInputV1;
 
@@ -87,7 +87,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     let originalTarget: DatabaseDescriptorV1['target'] | undefined;
     let requestedOffset = 0;
     let draft: { sql: string; engine: string; layout: ReturnType<typeof readConsoleStatementLayout> } | undefined;
-    function selectedStatements(mode: ConsoleExecution['mode']) {
+    function selectedStatements(mode: ConsoleExecution['mode'], includeSavedOperand = false) {
         const sql = text.get().sql;
         const { engine } = instance.target(targetKey);
         const selected = selection.get('selection');
@@ -96,9 +96,21 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             draft = { sql, engine, layout };
         }
         const { layout } = draft;
-        return selectConsoleStatements(sql, selected, mode, () => layout).map(statement => ({
-            ...statement, ...projectConsoleBindSlots(statement, engine, layout),
-        }));
+        const held = saved.get('saved');
+        return selectConsoleStatements(sql, selected, mode, () => layout).map(statement => {
+            const { slots, unmatched } = projectConsoleBindSlots(statement, engine, layout);
+            const savedQuery = mode === 'read' && (includeSavedOperand || slots.length > 0)
+                && held && savedQueryBadge(held, sql) !== 'edited'
+                && (selected.start === selected.end || normalizeSavedQuerySql(statement.sql) === held.sql)
+                ? held : null;
+            return {
+                ...statement, unmatched, savedQuery,
+                slots: savedQuery ? slots.map((slot, position) => {
+                    const value = savedQuery.parameters[position]?.defaultValue;
+                    return value ? { ...slot, defaultInput: parameterInput(value) } : slot;
+                }) : slots,
+            };
+        });
     }
     function readDemand(target: DatabaseDescriptorV1['target'], signal: AbortSignal) {
         instance.client.retryReadDemand?.(target);
@@ -132,8 +144,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 const sql = text.get().sql;
                 const descriptor = instance.target(targetKey);
                 const { target } = descriptor;
-                const selected = selection.get('selection');
-                const statements = selectedStatements(explainMode ? 'read' : mode);
+                const statements = selectedStatements(explainMode ? 'read' : mode, !explainMode);
                 if (!statements.length) {
                     // Preserve the execution lexer's refusal for an unfinished unselected draft.
                     instance.statementRanges(sql, descriptor.engine);
@@ -157,12 +168,8 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 }
                 const operands: DatabaseStatementV1[] = statements.map((statement, index) => ({ sql: statement.sql,
                     parameters: (values[index] ?? []).filter((value): value is DatabaseValueV1 => value !== undefined) }));
-                const held = saved.get('saved');
                 // The saved-query Action resolves the pinned revision and its connection itself.
-                const savedOperand = !explainMode && mode === 'read' && held?.sql !== undefined
-                    && normalizeSavedQuerySql(sql) === held.sql
-                    && (selected.start === selected.end || normalizeSavedQuerySql(statements[0]!.sql) === held.sql)
-                    ? held : null;
+                const savedOperand = explainMode ? null : statements[0]!.savedQuery;
                 const demandMatches = !savedOperand || workbenchTargetKey(target) === workbenchTargetKey({
                     kind: 'connection', ...savedOperand.connectionRef,
                 });
