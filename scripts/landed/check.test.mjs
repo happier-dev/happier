@@ -148,6 +148,40 @@ test('names new type errors with the commit that made them, and never calls an u
 
 });
 
+test('an interrupted reading leaves the one before as it was, and says so until the next complete one', async t => {
+  const { write, commit, start, types, entry } = repository(t);
+  const says = (messages, ending = '') => {
+    write('apps/ui/messages', messages.map(([file, error]) => `${file}(1,1): error TS1: ${error}\n`).join('') + ending);
+    write('apps/ui/package.json', JSON.stringify({ name: 'ui', scripts: { typecheck: 'cat messages; test ! -s messages' } }));
+  };
+  says([['src/one.ts', 'One']]);
+  start();
+  const complete = structuredClone((await types()).packages['apps/ui']);
+  says([['src/two.ts', 'Two'], ['src/three.ts', 'Three']], '[typecheck-failure] compiler: exit=unavailable signal=SIGTERM reason=compiler-signal project=tsconfig.source.json\n');
+  commit('feat: go on', 'TWO');
+  // The large ones wait between two readings. This one is due again.
+  const due = () => { entry.packages['apps/ui'].began = 0; };
+  due();
+  const cut = await types();
+  write('notes.md', 'x\n');
+  commit('docs: unrelated', 'THREE');
+  const later = await types();
+  for (const now of [cut, later]) {
+    const page = render({ types: now }, { restart: 'R' });
+    const own = now.packages['apps/ui'];
+    assert.deepEqual(Object.values(now.failures).map(({ text }) => text), ['apps/ui/src/one.ts(1): TS1: One']);
+    assert.deepEqual([own.sha, own.seconds, own.projects], [complete.sha, complete.seconds, complete.projects]);
+    assert.match(page, new RegExp(`\\| apps/ui \\| 1 \\| 0 \\| [^\\n]*\\| ${complete.sha.slice(0, 11)}, tried ${cut.sha.slice(0, 11)} and interrupted, see below`, 'u'));
+    assert.match(page, new RegExp(`- not run: types of apps/ui: tried ${cut.sha.slice(0, 11)}, interrupted after \\d+ s on right, 2 errors seen until then: [^\\n]*SIGTERM`, 'u'));
+  }
+  says([]);
+  commit('fix: repair all', 'FOUR');
+  due();
+  const repaired = await types();
+  assert.deepEqual([repaired.failures, repaired.packages['apps/ui'].reason], [{}, undefined]);
+  assert.doesNotMatch(render({ types: repaired }, { restart: 'R' }), /tried|SIGTERM/u);
+});
+
 test('an error that another package\'s check reports is left out, until the own check reports it or if there is none', async t => {
   const { write, commit, start, types } = repository(t);
   const typecheck = 'cat messages; test ! -s messages';
@@ -283,7 +317,7 @@ test('without the database clients a reading is no result, whatever its compiler
   commit('fix: break the clients', 'ONE');
   const without = await types();
   assert.deepEqual(without.failures, {});
-  assert.match(render({ types: without }, { restart: 'R' }), /not run: types of packages\/a: the database clients could not be generated/u);
+  assert.match(render({ types: without }, { restart: 'R' }), /not run: types of packages\/a: tried \w{11}, interrupted after \d+ s: the database clients could not be generated/u);
 });
 
 test('an error stays the same one on another worker', () => {

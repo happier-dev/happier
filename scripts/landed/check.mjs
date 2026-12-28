@@ -310,24 +310,32 @@ export async function types({ entry, sha, tell, large }) {
     const complete = run.code === 0 || (found.size > 0 && !broken && ![75, 124, 137].includes(run.code));
     const from = entry.packages[folder].sha ?? null;
     for (const failure of found.values()) Object.assign(failure, { folder, from });
-    // Without the packages it reads, a check reports the gap a thousand times. That is no result.
-    if (unbuilt) found.clear();
+    const seconds = Math.round((Date.now() - started) / 1000);
+    if (!complete) {
+      // What it saw until then is no result: the reading before stays as it was. Without the packages it reads, a check even
+      // reports the gap a thousand times.
+      const seen = found.size && !unbuilt ? `, ${found.size} errors seen until then` : '';
+      Object.assign(entry.packages[folder], { began: started, tried: sha,
+        reason: `tried ${sha.slice(0, 11)}, interrupted after ${seconds} s${run.worker ? ` on ${run.worker}` : ''}${seen}: ${(run.code !== 124 && broken) || run.reason}` });
+      tell({ now: [] });
+      return;
+    }
     const before = perLane(entry, folder);
-    const events = compare(entry, { failures: found, keep: failure => !complete || failure.folder !== folder }, sha, 'types', text);
-    if (complete && from) tellLanes(Object.values(entry.failures).filter(failure => failure.folder === folder && failure.since === sha && failure.known && !inTests(failure) && !borrowed(entry, failure)));
-    const change = complete && from ? { before, fresh: perLane(entry, folder, failure => failure.known && failure.since === sha) } : entry.packages[folder].change;
-    entry.packages[folder] = { began: started, change, tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, worker: run.worker, seconds: Math.round((Date.now() - started) / 1000), waited: run.waited, prepared: run.prepared,
+    const events = compare(entry, { failures: found, keep: failure => failure.folder !== folder }, sha, 'types', text);
+    if (from) tellLanes(Object.values(entry.failures).filter(failure => failure.folder === folder && failure.since === sha && failure.known && !inTests(failure) && !borrowed(entry, failure)));
+    const change = from ? { before, fresh: perLane(entry, folder, failure => failure.known && failure.since === sha) } : undefined;
+    entry.packages[folder] = { began: started, change, tried: sha, sha, worker: run.worker, seconds, waited: run.waited, prepared: run.prepared,
       projects: [...run.output.matchAll(new RegExp(COMPILED, 'gmu'))]
         .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
     const own = Object.values(entry.failures).filter(failure => packageOf(failure.file) === folder && !borrowed(entry, failure));
     const tests = own.filter(inTests).length;
-    tell({ events, now: [], notes: complete && APPS.flat().includes(folder) ? { [folder]: `${own.length - tests} different errors in product code, ${tests} in tests at ${sha.slice(0, 11)}${source ? ` (v0.3 up to ${source})` : ''}. List: LANDED-types.txt beside this file, the lines that start with ${folder}/` } : {} });
+    tell({ events, now: [], notes: APPS.flat().includes(folder) ? { [folder]: `${own.length - tests} different errors in product code, ${tests} in tests at ${sha.slice(0, 11)}${source ? ` (v0.3 up to ${source})` : ''}. List: LANDED-types.txt beside this file, the lines that start with ${folder}/` } : {} });
   };
   if (large) {
     for (const folder of due) {
       tell({ now: [folder] });
       const started = Date.now();
-      finish(folder, started, await launch(sha, folder, 'pnpm --silent run typecheck', { minutes: 90, options: `--queue-first ${MEASURED}` }));
+      finish(folder, started, await launch(sha, folder, 'pnpm --silent run typecheck', { minutes: 0, options: `--queue-first ${MEASURED}` }));
     }
     return;
   }
@@ -397,11 +405,12 @@ export default async function* nodeReport(events) {
 }
 // The contracts with the database need one: this command starts it in Docker and fills it.
 const RUN_DATABASE_TESTS = 'node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode contract --contract-report "$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
-/** Runs a command at a revision on whichever worker has room. Waiting for one has no limit, the run itself has. */
+/** Runs a command at a revision on whichever worker has room. Waiting for one has no limit, the run itself has. The types of
+ *  an app have none (0): the slowest worker needs far longer than the others, and a reading that was cut off is worth nothing. */
 async function launch(sha, folder, command, { minutes = 15, options = '' } = {}) {
   const [asked, said] = [Date.now(), []];
   let [placed, checking] = [];
-  const { code } = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} ${options} -- timeout -k 10 ${minutes}m ${command}`, { minutes: 1440, onLine: line => {
+  const { code } = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} ${options} -- ${minutes ? `timeout -k 10 ${minutes}m ` : ''}${command}`, { minutes: 1440, onLine: line => {
     said.push(line);
     if (runningOn(line)) placed = Date.now();
     const first = COMPILED.exec(line);
@@ -824,7 +833,7 @@ function apart(name, entry, newest) {
   return [
     `at this commit: ${[...readAt.values()].filter(sha => sha === newest).length}${all ? ` of ${all}` : ''} ${what} ${done}${inPart ? `, ${inPart} of them in part` : ''}, ${wrong(newest)} errors`,
     ...older.length ? [`at older commits: ${sum(1)} ${what}, ${sum(0)} errors (${older.map(([sha, number]) => `${sha.slice(0, 11)}: ${number} ${what}, ${wrong(sha)} errors`).join('; ')})`] : [],
-    ...unread.length ? [`never read: ${unread.length} packages (${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ', ...' : ''})${wrong(undefined) ? `, ${wrong(undefined)} errors seen before a check of them ended` : ''}`] : [],
+    ...unread.length ? [`never read: ${unread.length} packages (${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ', ...' : ''})`] : [],
     ...starts,
   ];
 }
@@ -849,7 +858,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     }
     const packages = Object.entries(entry.packages ?? {});
     const waiting = packages.filter(([, one]) => one.sha !== entry.sha && !(one.tried === entry.sha && one.reason));
-    for (const [folder, { reason, tried }] of packages) if (reason && tried === entry.sha) own.push(`types of ${folder}: ${reason}`);
+    for (const [folder, { reason }] of packages) if (reason) own.push(`types of ${folder}: ${reason}`);
     if (waiting.length) own.push(`types of ${waiting.length} packages at this revision, they wait for their turn: ${waiting.map(([folder]) => folder).slice(0, 5).join(', ')}${waiting.length > 5 ? ', ...' : ''}`);
     const count = Object.values(entry.failures).filter(failure => !borrowed(entry, failure)).length;
     const newest = entry.at ?? entry.sha;
@@ -873,7 +882,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     if (shown.length) out.push('', '| package | different errors in product code | in tests | seconds | memory and time of its compiler runs, worker | read at |', '|---|---|---|---|---|---|');
     const order = ([folder]) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
     for (const [folder, one] of shown.sort((a, b) => order(a) - order(b) || sum(b[0], false) - sum(a[0], false) || sum(b[0], true) - sum(a[0], true))) {
-      const now = [one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha?.slice(0, 11) ?? 'not run yet', ...reading.has(folder) ? [`next reading runs since ${clock(reading.get(folder))}`] : one.next > Date.now() ? [`next reading after ${clock(one.next)}`] : []].join(', ');
+      const now = [`${one.sha?.slice(0, 11) ?? 'not run yet'}${one.reason ? `, tried ${one.tried.slice(0, 11)} and interrupted, see below` : ''}`, ...reading.has(folder) ? [`next reading runs since ${clock(reading.get(folder))}`] : one.next > Date.now() ? [`next reading after ${clock(one.next)}`] : []].join(', ');
       const counts = one.sha ? `${told(folder, false)} | ${told(folder, true)}` : ' | ';
       out.push(`| ${folder} | ${counts} | ${one.seconds ?? ''} | ${took(one)} | ${now} |`);
     }
