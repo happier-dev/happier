@@ -80,7 +80,7 @@ export type DisposableCodexAppServerClient = CodexAppServerClient & Readonly<{
     allowsAutoReview?: () => Promise<boolean>;
     readRuntimeSqliteHome?: (options?: CodexAppServerRequestOptions) => Promise<string | undefined>;
     launchFeatures: Readonly<{
-        realtimeConversationAdvertised: boolean;
+        realtimeConversationAdvertised?: boolean;
         nativeVersion?: string;
     }>;
     onExit: (listener: (result: Readonly<{
@@ -636,9 +636,9 @@ async function createUnlockedCodexNativeAppServerClient(params: CodexNativeAppSe
     const env = params.processEnv ?? process.env;
     const realtimeConversationAdvertised = params.transport?.kind === 'unixWebSocket'
         ? params.transport.realtimeConversationAdvertised
-        : prepared?.realtimeConversationAdvertised === true;
+        : params.transport?.kind === 'daemonProxy' ? undefined : prepared?.realtimeConversationAdvertised === true;
     const proxyTransport = isCodexProxyTransport(params.transport);
-    const enableRealtimeConversation = !proxyTransport && realtimeConversationAdvertised;
+    const enableRealtimeConversation = !proxyTransport && realtimeConversationAdvertised === true;
     let handle: Pick<PluginProtocolClientHandle<'jsonRpc'>, 'client' | 'process' | 'dispose'> | PluginJsonRpcConnection;
     try {
         handle = params.transport?.kind === 'unixWebSocket' && !params.transport.nativeProxy
@@ -665,8 +665,9 @@ async function createUnlockedCodexNativeAppServerClient(params: CodexNativeAppSe
         if (params.signal?.aborted || !enableRealtimeConversation) throw error;
         throw createCodexRealtimeEnabledAppServerLaunchUnavailableError(error);
     }
-    const launchFeatures: { realtimeConversationAdvertised: boolean; nativeVersion?: string } = {
-        realtimeConversationAdvertised,
+    const launchFeatures: { realtimeConversationAdvertised?: boolean; nativeVersion?: string } = {
+        // The daemon's effective features are learned over the existing connection.
+        ...(realtimeConversationAdvertised === undefined ? {} : { realtimeConversationAdvertised }),
     };
     const client = wrapNativeCodexAppServerClient(handle, env, launchFeatures, params.logger, params.toolRestrictionAllowedMcpServerKeys);
     try {

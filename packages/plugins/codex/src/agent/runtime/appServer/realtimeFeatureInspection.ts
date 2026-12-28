@@ -13,7 +13,7 @@ type CodexRealtimeFeatureRequestClient = Readonly<{
     options?: Readonly<{ signal?: AbortSignal }>,
   ): Promise<unknown>;
   launchFeatures?: Readonly<{
-    realtimeConversationAdvertised: boolean;
+    realtimeConversationAdvertised?: boolean;
   }>;
 }>;
 
