@@ -302,7 +302,7 @@ export type GithubApiClientV1 = Readonly<{
 /** The same admitted client, with private media required only by byte consumers. */
 export type GithubApiMediaClientV1 = GithubApiClientV1 & Readonly<{
   requestMedia(input: Readonly<{ url: string; media: 'json' }>): Promise<GithubApiResponseV1>;
-  requestMediaStream(url: string, signal: AbortSignal): Promise<HttpStreamResponse>;
+  requestMediaStream(url: string, signal: AbortSignal): Promise<HttpStreamResponse & Readonly<{ failureBody?: Uint8Array }>>;
 }>;
 
 /** GitHub requires at least one minute before retrying an unhinted limit response. */
@@ -576,7 +576,14 @@ function createGithubApiClientWithAuthorization(
           async transport(_request, openingSignal) {
             stream = await context.services.http.requestStream({ url, method: 'GET', headers: request.headers, redirect: 'manual' },
               { signal: AbortSignal.any([signal, openingSignal]) });
-            return { status: stream.status, headers: stream.headers, body: new Uint8Array() };
+            const { status, headers } = stream;
+            if (status < 400) return { status, headers, body: new Uint8Array() };
+
+            // The HTTP host bounds refusal bodies with the same reader as ordinary requests.
+            const chunks: Uint8Array[] = [];
+            for await (const chunk of stream.chunks) chunks.push(chunk);
+            const [first, second] = chunks;
+            return { status, headers, body: first && !second ? first : Buffer.concat(chunks) };
           } });
         if (response.status === 302) {
           const storageUrl = mediaRedirect(url, response.headers);
@@ -584,8 +591,10 @@ function createGithubApiClientWithAuthorization(
           stream = await context.services.http.requestStream({ url: storageUrl, method: 'GET', headers: {}, redirect: 'error' }, { signal });
           return { ...stream, finalUrl: url, headers: {} };
         }
+        if (stream) return response.status >= 400 ? { ...stream, failureBody: response.body } : stream;
         // Account throttling can refuse before the stream is opened.
-        return stream ?? { ...response, finalUrl: url, chunks: { async *[Symbol.asyncIterator]() {} }, async dispose() {} };
+        return { status: response.status, headers: response.headers, failureBody: response.body,
+          finalUrl: url, chunks: { async *[Symbol.asyncIterator]() {} }, async dispose() {} };
       } catch (error) {
         if (stream) await releaseStream(stream);
         signal.throwIfAborted();

@@ -211,6 +211,23 @@ describe('createGlobalFetchRuntime', () => {
         }
     });
 
+    it('applies the ordinary response ceiling to a streamed HTTP refusal', async () => {
+        const tracked = createTrackedStream([
+            new Uint8Array(STABLE_RESPONSE_BODY_CEILING_BYTES),
+            new Uint8Array(1),
+            new Uint8Array(1),
+        ]);
+        stubFetch(vi.fn(async () => new Response(tracked.body, { status: 403 })));
+        const read = async () => {
+            const stream = await createGlobalFetchRuntime().requestStream!({ url: 'https://logs.example/read', redirect: 'error' });
+            try { for await (const _chunk of stream.chunks) { /* consume the refusal */ } }
+            finally { await stream.dispose(); }
+        };
+        await expect(read()).rejects.toMatchObject({ code: 'plugin_fetch_response_too_large' });
+        expect(tracked.getPullCount()).toBe(2);
+        expect(tracked.wasCancelled()).toBe(true);
+    });
+
     it('reads a stream only on demand and retains no body read after disposal', async () => {
         const tracked = createTrackedStream([new TextEncoder().encode('first'), new TextEncoder().encode('later')]);
         // Genuine network boundary; a declared total length is not a buffered-body limit for a stream.

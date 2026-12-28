@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { FileDownloadResultV1ProtocolSchema, type FileDownloadResultV1 } from '@happier-dev/plugin-sdk/protocol';
 import { executeGithubReleaseOperationV1 } from './operations.js';
-import { createStubGithubTransport } from '../triage/testkit/githubTriage.test-support.js';
+import { classifyGithubResponseFailure, describeGithubRateLimitFailure } from '../observations/githubResponseFailure.js';
+import { createGithubNativeApiClient } from '../observations/githubApiClient.js';
+import { type StubHttpResponse, createStubGithubTransport } from '../triage/testkit/githubTriage.test-support.js';
 
 const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' } as const;
 const input = { repository, repositoryId: '42', releaseId: '7', assetId: '9', destination: { destinationId: 'opaque-receiver' } };
@@ -11,7 +13,7 @@ const asset = { id: 9, name: 'release.zip', label: null, content_type: 'applicat
 const receipt: FileDownloadResultV1 = { success: true, status: 'accepted', operationId: 'host-operation', destinationId: input.destination.destinationId,
   prepared: { transferId: 'host-transfer', name: asset.name, sizeBytes: bytes.length,
     manifestHash: `sha256:${'a'.repeat(64)}`, expiresAt: 1, endpointCandidates: [] } };
-function harness(options: { redirect?: boolean; member?: boolean; publicationError?: boolean; signal?: AbortSignal } = {}) {
+function harness(options: { redirect?: boolean; member?: boolean; publicationError?: boolean; signal?: AbortSignal; refusal?: StubHttpResponse } = {}) {
   const published: unknown[] = [];
   const h = createStubGithubTransport({ signal: options.signal,
     nativeMaterialization: { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } },
@@ -20,6 +22,7 @@ function harness(options: { redirect?: boolean; member?: boolean; publicationErr
       if (url.pathname === '/repos/acme/widgets') return { status: 200, body: { id: 42, full_name: 'acme/widgets', private: true } };
       if (url.pathname === '/repos/acme/widgets/releases/7') return { status: 503, body: {} };
       if (url.pathname === '/repos/acme/widgets/releases/7/assets') return { status: 200, body: options.member === false ? [] : [asset] };
+      if (url.pathname === '/repos/acme/widgets/releases/assets/9' && options.refusal) return options.refusal;
       if (url.pathname === '/repos/acme/widgets/releases/assets/9') return options.redirect
         ? { status: 302, headers: { location: 'https://release-assets.githubusercontent.com/download/opaque?signature=fixture' } }
         : { status: 200, rawBody: bytes };
@@ -52,6 +55,34 @@ describe('release asset acquisition consumes canonical file custody', () => {
     const storage = h.requests.find(request => new URL(request.url).origin === 'https://release-assets.githubusercontent.com');
     if (redirect) expect(Object.keys(storage!.headers).some(name => name.toLowerCase() === 'authorization')).toBe(false);
     expect(JSON.stringify(receipt)).not.toContain('signature=');
+  });
+
+  it('reports the same reason and retry time as an ordinary GitHub refusal', async () => {
+    const refusal = {
+      status: 403,
+      headers: { 'x-github-request-id': 'ABC1:123', 'retry-after': new Date(Date.now() + 120_000).toUTCString() },
+      body: { message: 'You have exceeded a secondary rate limit.' },
+    };
+    const download = harness({ refusal });
+    const ordinary = harness({ refusal });
+    const client = await createGithubNativeApiClient(ordinary.context);
+    const response = await client.request({ url: 'https://api.github.com/repos/acme/widgets/releases/assets/9' });
+    const failure = classifyGithubResponseFailure(response, Date.now());
+    expect(failure).toMatchObject({ class: 'rateLimit', code: 'github_secondary_rate_limited', detail: 'GitHub request ID: ABC1:123' });
+    await expect(executeGithubReleaseOperationV1('downloadAsset', input, download.context)).rejects.toMatchObject({
+      code: failure.code,
+      message: `${describeGithubRateLimitFailure(failure.retryNotBeforeMs)} ${failure.detail}`,
+      data: { details: { retryNotBeforeMs: failure.retryNotBeforeMs } },
+    });
+    expect(download.published).toHaveLength(0);
+    expect(download.requests.filter(request => request.url.endsWith('/assets/9'))).toHaveLength(1);
+    const countAfterRefusal = download.requests.length;
+    const subsequentClient = await createGithubNativeApiClient(download.context);
+    const subsequent = await subsequentClient.request({ url: 'https://api.github.com/repos/acme/widgets/releases/7' });
+    expect(classifyGithubResponseFailure(subsequent, Date.now())).toMatchObject({
+      class: 'rateLimit', retryNotBeforeMs: failure.retryNotBeforeMs,
+    });
+    expect(download.requests).toHaveLength(countAfterRefusal);
   });
 
   it('refuses an asset outside the selected release before requesting its bytes', async () => {
