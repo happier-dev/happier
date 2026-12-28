@@ -919,7 +919,7 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
         action: 'personalHome.status',
         channel: 'preview',
         relayRuntime: { channel: 'preview', mode: 'user' },
-        ssh: { target, port, auth: 'agent', knownHostsPath: '/tmp/p70-known_hosts', trustedHostKey: knownHostLine },
+        ssh: { target, ...(port === undefined ? {} : { port }), auth: 'agent', knownHostsPath: '/tmp/p70-known_hosts', trustedHostKey: knownHostLine },
       },
       emit: () => undefined,
       prompt: async () => { throw new Error('Unexpected SSH trust prompt'); },

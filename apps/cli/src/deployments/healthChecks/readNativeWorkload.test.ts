@@ -81,9 +81,9 @@ describe('current workload aggregate', () => {
                 isCurrent: () => true, releaseObservation: async () => {}, nativeEffects: { keys: [
                     { kind: 'composeProject', dockerEndpoint: 'production-recovery-engine', projectName: 'production-compose' },
                 ] }, processSpec: { mode: { kind: 'native', observationOnly: true, builtinLifecycle: capture.lifecycle } } });
-            const failed = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+            const failed = createDeploymentReceiptDetailV1({ deployment: { ...createDeploymentReceiptHeaderV1({
                 id: 'release-2', environmentId: environment.id, targetLinkId: targetLink.id, state: 'failed',
-            }) });
+            }), contentArtifactId: 'artifact-release-2' } });
             failed.content.machineResults = [{ ...member, steps: [], activation: 'failed', health: 'unverified',
                 restoration: 'succeeded', currentDeploymentId: deploymentId }];
             const restored = latest === 'failed rollout restored the serving receipt';

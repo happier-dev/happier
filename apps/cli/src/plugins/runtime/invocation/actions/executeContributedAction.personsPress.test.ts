@@ -39,8 +39,17 @@ const watchOn = (machineId: string) => ({ id: 'machines.services.watch', input: 
 const maintenanceOf = (environmentId: string) => ({ id: 'deployments.environments.maintenance.set', input: {
   serverId: 'home', environmentId, enabled: false } }) as const;
 
+type ScopedApprovalCase = {
+  surface: 'ui' | 'cli';
+  step: ReturnType<typeof watchOn> | ReturnType<typeof maintenanceOf>;
+  place: string;
+  outcome: 'asked' | 'ran';
+  saved?: string;
+  times?: number;
+};
+
 // "Ask first" saved for one computer or one Environment is asked there and nowhere else, as when the step runs by itself.
-it.each((['ui', 'cli'] as const).flatMap(surface => [
+it.each((['ui', 'cli'] as const).flatMap<ScopedApprovalCase>(surface => [
   { surface, step: watchOn('a'), place: 'computer a', outcome: 'asked' },
   { surface, step: watchOn('b'), place: 'computer b', outcome: 'ran' },
   { surface, step: maintenanceOf('a'), place: 'Environment a', outcome: 'asked' },

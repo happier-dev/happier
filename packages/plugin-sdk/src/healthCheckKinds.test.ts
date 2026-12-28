@@ -31,8 +31,19 @@ it('observes the selected saved check for both subjects through the public Actio
             { ...savedCheck, checkId: 'decoy', config: { expected: 'offline' } },
             { ...savedCheck, checkId: 'selected', config: { expected: 'ready' } },
         ] })]));
+    const unexpectedHealthCall = async () => { throw new Error('Unexpected health check service call'); };
     const testkit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
-        healthChecks: { readSource: async ({ sourceInstanceId }) => sources.get(sourceInstanceId)! },
+        healthChecks: {
+            listKinds: unexpectedHealthCall,
+            manageHeartbeat: unexpectedHealthCall,
+            setup: unexpectedHealthCall,
+            read: unexpectedHealthCall,
+            readSource: async ({ sourceInstanceId }) => {
+                const source = sources.get(sourceInstanceId);
+                if (!source) throw new Error(`Unexpected health check source ${sourceInstanceId}`);
+                return source;
+            },
+        },
     } });
     try {
         for (const sourceInstanceId of sources.keys()) {

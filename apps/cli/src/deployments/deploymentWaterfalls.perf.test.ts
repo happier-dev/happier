@@ -12,7 +12,7 @@ import { createRegistryHostV1, DeploymentTemplateV1Schema, REGISTRY_ACTION_OUTPU
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { DeploymentEnvironmentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentContentV1Schema, DeploymentEnvironmentContentV1Schema, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -923,7 +923,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         });
         const targetLinkRow = { targetLink: link, content: providerContent };
         const baseReceipt = createDeploymentReceiptDetailV1();
-        let currentReceipt: typeof baseReceipt = {
+        const initialReceipt = {
             ...baseReceipt,
             deployment: {
                 ...baseReceipt.deployment,
@@ -956,13 +956,14 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                     providerEnvironment: providerContent.providerEnvironment,
                     observation: { v: 1, state: 'queued', observedAtMs: 1 },
                 },
-            } as unknown as typeof baseReceipt.content,
-        };
+            },
+        } satisfies DeploymentReceiptDetailV1;
+        let currentReceipt: DeploymentReceiptDetailV1 = initialReceipt;
 
         const priorReceipt = {
-            ...currentReceipt,
-            deployment: { ...currentReceipt.deployment, id: 'prior-deployment', state: 'succeeded' as const },
-            content: { ...currentReceipt.content, platform: { ...currentReceipt.content.platform!,
+            ...initialReceipt,
+            deployment: { ...initialReceipt.deployment, id: 'prior-deployment', state: 'succeeded' as const },
+            content: { ...initialReceipt.content, platform: { ...initialReceipt.content.platform,
                 observation: { v: 1 as const, state: 'succeeded' as const, providerDeploymentId: 'dpl_prior', observedAtMs: 1 } } },
         };
         const events = createStablePluginEventsBroker();
@@ -1008,7 +1009,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                     ...currentReceipt,
                     deployment: { ...currentReceipt.deployment, state: req.state, revision: nextRev,
                         ...(req.state === 'succeeded' ? { settledAtMs: 30 } : {}) },
-                    content: req.content as never,
+                    content: DeploymentContentV1Schema.parse(req.content),
                 };
                 return {
                     ok: true as const,

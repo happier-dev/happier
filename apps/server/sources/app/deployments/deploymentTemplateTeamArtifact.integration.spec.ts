@@ -34,6 +34,7 @@ import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACT
 import {
     createDeploymentCandidatePublicationV1, createDeploymentPreparationContentArtifactIdV1, type DeploymentPreparationContentSlotV1,
 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -621,8 +622,8 @@ describe('signed deployment preparation for a Team Project Source', () => {
         const dataEncryptionKey = privacyKit.decodeBase64(encryptionMode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
             : (await sealEnrolledRecipientKey(account.id, nacl.randomBytes(32), 'artifact')).encryptedDataKey);
         const stored = async (kind: string, id: string = randomUUID()) => (await db.artifact.create({ data: { id, accountId: account.id, kind,
-            header: encryptionMode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: kind.slice('v1:other:'.length), title: '' })) : nacl.randomBytes(48),
-            body: encryptionMode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })) : nacl.randomBytes(48),
+            header: new Uint8Array(encryptionMode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: kind.slice('v1:other:'.length), title: '' })) : nacl.randomBytes(48)),
+            body: new Uint8Array(encryptionMode === 'plain' ? privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })) : nacl.randomBytes(48)),
             dataEncryptionKey } })).id;
         const content = async (kind: string) => ({ contentArtifactId: await stored(kind), contentHeaderVersion: 1, contentBodyVersion: 1 });
         const receiptKind = 'v1:other:deployment-receipt.v1';
@@ -667,7 +668,7 @@ describe('signed deployment preparation for a Team Project Source', () => {
         // A root that takes prepared Environment content cannot be told from one naming content nothing uses any more.
         const { 'accepted Domain Environment': _unused, ...outsideInUse } = outside;
         const target = { kind: 'machine' as const, machineId };
-        const mint = async (actionId: string, input: Readonly<Record<string, unknown>>) => {
+        const mint = async (actionId: string, input: JsonObject) => {
             const requestId = randomUUID();
             const deploymentPreparationAdmission = projectDeploymentPreparationAdmissionV1(actionId, input);
             return auth.mintExternalActionExecutionAuthorization({

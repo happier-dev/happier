@@ -4292,8 +4292,10 @@ describe('own-server target at the Action host boundary', () => {
                 let stopRequested = false;
                 const runRestoreOperation: typeof operations.runActionOperation = value => operations.runActionOperation({ ...value,
                     execute: context => {
-                        const effect = value.execute(stopAfterWriters ? { ...context, operationProgress: { update(progress) {
-                            context.operationProgress.update(progress);
+                        const operationProgress = context.operationProgress;
+                        if (stopAfterWriters && !operationProgress) throw new Error('Expected restore operation progress');
+                        const effect = value.execute(stopAfterWriters && operationProgress ? { ...context, operationProgress: { update(progress) {
+                            operationProgress.update(progress);
                             if (progress.phase === 'restore.stop.completed' && !stopRequested) {
                                 if (!context.operationAcceptance) throw new Error('Expected the admitted restore operation');
                                 stopRequested = true;
@@ -4485,7 +4487,7 @@ describe('own-server target at the Action host boundary', () => {
                 }
                 if (scenario === 'standalone_public_restore_mongo') {
                     const mongoCapture = { ...capture, sourceFormat: 'mongoArchive' as const,
-                        source: { ...capture.source, snapshot: { ...capture.source.snapshot, paths: ['/app.archive.gz'] } },
+                        source: { ...capture.source, kind: 'dump' as const, snapshot: { ...capture.source.snapshot, paths: ['/app.archive.gz'] } },
                         target: { service: 'app', adapter: 'mongo-v1' as const, database: 'documents' },
                         configuration: { ...capture.configuration, sources: [{ kind: 'dump' as const, sourceId: capture.source.sourceId,
                             service: 'app', consistency: 'logical' as const }] } };

@@ -644,11 +644,13 @@ describe('authored Environment creation through protected preparation and the ex
                 origin: { environmentId: source.environment.id, targetLinkId: runtimeLink.id } } }] },
             review: { included: expect.arrayContaining(['data:db:restoreBackup']) } });
         if ('errorCode' in restoreCopy) throw new Error(restoreCopy.errorCode);
+        const copyPlan = restoreCopy.copyPlan;
+        if (!copyPlan) throw new Error('Expected a restore copy plan');
         const preparedRestore = await materializeCopy(restoreCopy);
         const restoreArtifact = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.read(preparedRestore.contentArtifactId,
             { prepareRecipients: false, includeSharedAudience: false }));
         expect(readDeploymentEnvironmentArtifactV1(preparedRestore, restoreArtifact)).toMatchObject({
-            ok: true, content: { pendingCopyRestores: restoreCopy.copyPlan.restores },
+            ok: true, content: { pendingCopyRestores: copyPlan.restores },
         });
         await expect(resolveEnvironmentCreateCopyForHost({ input: restoreInput({ ...restoreChoice, service: 'unattached' }),
             context: requesterContext }, host)).resolves.toMatchObject({ ok: false, errorCode: 'target_mismatch' });

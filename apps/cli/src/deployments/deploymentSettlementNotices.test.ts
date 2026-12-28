@@ -6,7 +6,7 @@ import { x25519 } from '@noble/curves/ed25519';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { readOwnedNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readOwnedNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { readArtifactMutationKind, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -696,8 +696,8 @@ describe('settlement notice admission and arrival cost', () => {
     const store = createCredentialedAccountArtifactStore(credentials);
     const noticeArtifact = await runWithServerHttpBaseUrl(baseUrl, () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
     const notice = noticeArtifact && readOwnedNoticeArtifactV1(noticeArtifact, 'account-owner');
-    expect(notice).toBeTruthy();
-    expect(notice?.recoveryChoices ?? []).toEqual(differentImage ? [
+    if (notice?.kind !== ACCOUNT_NOTICE_ARTIFACT_KIND_V1) throw new Error('Expected an Account rollback notice');
+    expect(notice.recoveryChoices ?? []).toEqual(differentImage ? [
       expect.objectContaining({ actionId: 'deployments.rollback', input: expect.objectContaining({ deploymentId: firstRollback.deployment.id }) }),
     ] : []);
 

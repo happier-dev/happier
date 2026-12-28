@@ -307,7 +307,11 @@ it.each([
                 entry: { ...selected.entry, ref: otherRef },
                 storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'other-credential', mode: 'plain',
                     content: { ...secretContent, source: { ...secretContent.source, reference: 'op://unselected/field' } } }) }] : [];
-            const resourceIds: readonly string[] | undefined = options?.params?.resourceIds;
+            const params = options?.params;
+            const resourceIds = params && typeof params === 'object' && 'resourceIds' in params ? params.resourceIds : undefined;
+            if (resourceIds !== undefined && (!Array.isArray(resourceIds) || !resourceIds.every((id: unknown) => typeof id === 'string'))) {
+                throw new Error('Expected saved secret resource IDs');
+            }
             return { status: 200, data: { resources: [selected, ...unselected]
                 .filter(row => !resourceIds || resourceIds.includes(row.resourceId)) } };
         }
@@ -675,7 +679,7 @@ it.each([
                 const installationXWingSeed = (await machineSecretGrantTestKeys(seed)).xWingSeed;
                 const admitted = await readEnvironmentSecretLaunchAdmissionForHost({ credentials, serverId, serverHttpBaseUrl,
                     machineId: installation.machineId, installationId: installation.installationId,
-                    environmentId: environment.id, environment: { id: environment.id, content: opened.content },
+                    environmentId: environment.id, environment: { content: opened.content },
                     materialization: { kind: 'deployment', deploymentId }, actionOperationId: `operation-${deploymentId}`,
                     targetLinkId, context: {}, signal });
                 try {

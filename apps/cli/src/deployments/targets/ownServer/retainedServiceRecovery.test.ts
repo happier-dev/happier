@@ -236,14 +236,16 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : encodeBase64(encryptWithDataKey(value, key.dataKey));
         const controller = { machineId: installation.machineId, installationId: installation.installationId };
+        const ownServer = receipt.content.ownServer;
+        if (!ownServer) throw new Error('Expected the retained own-server receipt');
         const newer = createDeploymentReceiptDetailV1({ deployment: receiptHeader({
             environmentId: environment.id, id: 'deployment-newer-failed', state: interruptedBuild ? 'outcome_unknown' : 'failed', revision: 2,
             contentArtifactId: 'artifact-newer-failed', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002,
             ...(interruptedBuild ? { requestedByAccountId: 'owner', acceptedExecution: { v: 1, controller, builder: controller } } : {}) }),
             content: { ...receipt.content, machineResults: [],
-                ...(interruptedBuild ? { steps: [{ id: 'build', label: 'Build images', state: 'running' }],
-                    ownServer: { ...receipt.content.ownServer, stageLogs: [{ machineId: installation.machineId, installationId: installation.installationId,
-                        relativePath: '.happier/deploy.log', steps: [{ ref: 'build', range: { start: 0, end: null } }] }] } } : {}) } });
+                ...(interruptedBuild ? { steps: [{ id: 'build', label: 'Build images', state: 'running' as const }],
+                    ownServer: { ...ownServer, stageLogs: [{ machineId: installation.machineId, installationId: installation.installationId,
+                        relativePath: '.happier/deploy.log' as const, steps: [{ ref: 'build', range: { start: 0, end: null } }] }] } } : {}) } });
         const availableReceipts = [newer, receipt, ...(sourceCase === 'reused-container' || sourceCase === 'mixed-service-sources' ? [sourceReceipt] : [])];
         // Home HTTP and Account Artifact storage are genuine boundaries. The
         // real history projection selects the serving version; source custody

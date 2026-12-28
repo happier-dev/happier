@@ -4,6 +4,7 @@ import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/exe
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectSettledApprovalExecution } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { DeploymentDomainDnsRecordInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as cloudflare from '../../../../../packages/plugins/deploy-cloudflare/src/index';
@@ -178,8 +179,10 @@ async function createTwoRecords(answer: (index: number, cancel: () => void,
     policies: plan.children.map(child => ({ action: child.action, role: child.role!, surface: 'cli' as const })),
     // The plugin gateway is the effect boundary.
     execute: async envelope => {
-      sent.push((envelope as Readonly<{ input: Readonly<{ type: string }> }>).input.type);
-      return answer(sent.length - 1, () => cancelled.abort(), envelope.input);
+      if (!envelope || typeof envelope !== 'object' || !('input' in envelope)) throw new Error('Expected a reviewed DNS request');
+      const record = DeploymentDomainDnsRecordInputV1Schema.parse(envelope.input);
+      sent.push(record.type);
+      return answer(sent.length - 1, () => cancelled.abort(), record);
     },
   });
   return { sent, result: await owner.execute(actionId, requestInput, { ...context, hostReviewedChild: port }) };

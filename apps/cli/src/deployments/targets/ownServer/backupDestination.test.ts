@@ -132,7 +132,7 @@ it.each([['plain', 's3', false, 'none'], ['e2ee', 's3', false, 'none'], ['plain'
             source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('credential'), resourceRevision: 1 } }));
         const runtimeLink = { ...detail.targetLinks[0]!.targetLink,
             members: [{ machineId: runtimeMachine, installationId: 'controller-installation', state: 'active' as const }] };
-        const environment = { ...detail, environment: { ...detail.environment, controllerMachineId: 'controller',
+        const environment = { ...detail, environment: { ...detail.environment, controllerMachineId: 'controller', deletedAtMs: undefined,
             runtimeTargetLinkId: runtimeMachine === 'none' ? undefined : runtimeLink.id },
             content: { ...detail.content, bindings }, targetLinks: runtimeMachine === 'none' ? [] : [runtimeLink] };
         delete environment.content.backup;
@@ -482,7 +482,7 @@ it.each([
                 source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('credential'), resourceRevision: 1 } }));
             const runtimeLink = { ...detail.targetLinks[0]!.targetLink,
                 members: [{ machineId: 'remote-runtime', installationId: 'remote-installation', state: 'active' as const }] };
-            const environment = { ...detail, environment: { ...detail.environment, controllerMachineId: 'controller',
+            const environment = { ...detail, environment: { ...detail.environment, controllerMachineId: 'controller', deletedAtMs: undefined,
                 runtimeTargetLinkId: runtimeLink.id },
                 content: { ...detail.content, bindings }, targetLinks: [runtimeLink] };
             delete environment.content.backup;

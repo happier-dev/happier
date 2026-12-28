@@ -18,7 +18,7 @@ it.runIf(!!nativeDocker)('discovers and renders required app bindings for Docker
         async assertCurrent() {}, async commit() {}, async abort() {} };
     const home = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
     const endpoint = 'tcp://127.0.0.1:1';
-    const host = { command: nativeDocker!, prefix: [], cwd: root,
+    const host = { command: nativeDocker!, prefix: [], args: [], cwd: root,
         env: { PATH: process.env.PATH ?? '', DOCKER_HOST: endpoint, [home]: root } };
     const run: ProjectNativeToolchainIo['run'] = async request => {
         const result = spawnSync(request.command, [...request.args], {

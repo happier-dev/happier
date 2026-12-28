@@ -96,6 +96,7 @@ import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalAct
 import { DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { ActionsSettingsV1Schema, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { prepareStoredPromotionCandidate } from './storedPromotionCandidate';
 import { projectDeploymentFailure } from './deploymentFailure';
@@ -4440,7 +4441,7 @@ describe('installed deployment storage and target composition', () => {
                             isCurrent: async () => true,
                             createExecutor: () => createActionExecutor({ ...createUnavailableActionTransportDeps(), ...builder }),
                             deploymentChildExecution: { method: `${job.machineId}:${purpose.method}`, requestId: 'received-backup-preview',
-                                params: job, originalActionEnvelope: envelope,
+                                params: projectNativeJsonValueForTransport(job), originalActionEnvelope: envelope,
                                 externalActionExecution: { v: 1, authorization: childAuthorization, effectActionId: job.actionId,
                                     target, installationId: 'installation-a', machineSignature: 'a'.repeat(86),
                                     deploymentChildRouting: projectDeploymentChildRoutingV1(job) } },

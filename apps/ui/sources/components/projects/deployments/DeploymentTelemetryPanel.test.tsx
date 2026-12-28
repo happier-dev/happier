@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DatabaseCaptureEndpointsListInputV1Schema, type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_ID_V1,
-  TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
+  TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1, TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1,
   TELEMETRY_ANALYTICS_SCHEMAS_V1, TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
@@ -850,11 +850,20 @@ describe('Environment Telemetry tabs', () => {
           event: emptyBreakdown, browser: emptyBreakdown,
         } };
         case TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1: return emptyBreakdown;
+        case TELEMETRY_EVENTS_NAMES_LIST_ACTION_ID_V1: return { events: [], hasMore: false };
+        case TELEMETRY_FUNNEL_READ_ACTION_ID_V1: return { definition: null, steps: [] };
         default: return answers(call, { ...source, serverId: account.scope.serverId });
       }
     });
     const base = setUpDetail();
-    const detail = { ...base, environment: { ...base.environment, serverId: account.scope.serverId }, secretRevisions: [], memberVersions: {},
+    const runtimeTargetLink = createDeploymentTargetLinkHeaderV1({
+      id: app.targetLinkId, environmentId: app.environmentId, activeDeploymentId: app.deploymentId,
+      machines: [app.controller.machineId], members: [{ ...app.controller, state: 'active' }],
+    });
+    const detail = { ...base, environment: { ...base.environment, serverId: account.scope.serverId,
+      controllerMachineId: app.controller.machineId, runtimeTargetLinkId: runtimeTargetLink.id },
+      targetLinks: [{ ...base.targetLinks[0]!, targetLink: runtimeTargetLink }], runtimeTargetLink,
+      builtInUrls: null, secretRevisions: [], memberVersions: {},
       content: { ...base.content, eventsPublicKey: 'pub_collector_123', telemetry: { ...base.content.telemetry, events: true } } };
     const screen = await renderScreen(<AppPresentationPlatformProvider><ModalProvider>
       <TelemetryCaptureFixtureProvider invoke={invoke}>

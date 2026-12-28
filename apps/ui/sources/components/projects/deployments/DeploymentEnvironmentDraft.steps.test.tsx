@@ -194,8 +194,10 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
           deployed.push(input);
           return { ok: true as const, environmentId: input.environmentId, revision: 1, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' as const };
         } };
+      const buildArtifactId = 'build-receipt';
+      const { content: buildReceiptContent } = createDeploymentReceiptDetailV1();
       let buildReceipt = createDeploymentReceiptHeaderV1({ id: 'first-deploy', environmentId: 'created-environment', targetLinkId: 'runtime-link',
-        state: 'running', settledAtMs: undefined, contentArtifactId: 'build-receipt' });
+        state: 'running', settledAtMs: undefined, contentArtifactId: buildArtifactId });
       if (result === 'interrupted build') {
         const environment = createDeploymentEnvironmentHeaderV1({
           id: 'created-environment', serverId: `srv_${'d'.repeat(32)}`, projectSourceId: 'created-project',
@@ -207,9 +209,9 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         homes.answer(serverId, 'GET /v1/deployments/environments/created-environment', {
           body: { ok: true, environment, targetLinks: [] },
         });
-        await account.createArtifactDocument({ artifactId: buildReceipt.contentArtifactId,
+        await account.createArtifactDocument({ artifactId: buildArtifactId,
           header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Build images' },
-          body: JSON.stringify(createDeploymentReceiptDetailV1({ deployment: buildReceipt }).content) });
+          body: JSON.stringify(buildReceiptContent) });
         homes.answer(serverId, 'GET /v1/deployments/environments/created-environment/deployments', {
           select: () => ({ body: { ok: true, items: [buildReceipt], nextCursor: null } }),
         });
@@ -359,11 +361,10 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       if (result === 'interrupted build') {
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         await act(async () => {
-          const { content } = createDeploymentReceiptDetailV1({ deployment: buildReceipt });
           const updated = await account.updateArtifactDocument({
-            artifactId: 'build-receipt', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+            artifactId: buildArtifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
             header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Build images' },
-            body: JSON.stringify({ ...content, steps: [{ id: 'build', label: 'Build images', state: 'failed' }],
+            body: JSON.stringify({ ...buildReceiptContent, steps: [{ id: 'build', label: 'Build images', state: 'failed' }],
               failure: { code: 'machine_unavailable', phase: 'build', effectAttempted: false,
                 failureCause: { phase: 'deployment.controller', errorClass: 'RpcError', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN, httpStatus: null } } }),
           });
