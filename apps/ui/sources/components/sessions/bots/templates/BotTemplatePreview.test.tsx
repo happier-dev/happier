@@ -54,6 +54,18 @@ describe('BotTemplatePreview', () => {
         expect(screen.getTextContent()).not.toContain('Last instruction');
     });
 
+    it('opens the template instructions without a Fragment prop warning', async () => {
+        const errors = vi.spyOn(console, 'error');
+        try {
+            const screen = await renderScreen(<BotTemplatePreview content={release.content} />);
+            await screen.pressByTestIdAsync('bot-template-instructions-disclosure');
+            expect(screen.getTextContent()).toContain('Last instruction');
+            expect(errors.mock.calls.flat().filter(value => typeof value === 'string' && value.includes('showDivider'))).toEqual([]);
+        } finally {
+            errors.mockRestore();
+        }
+    });
+
     it('leaves needs to the setup controls while keeping carried content openable', async () => {
         const screen = await renderScreen(<BotTemplatePreview content={release.content} showNeeds={false} />);
         expect(screen.findByTestId('bot-template-need:mcpServers:mcp')).toBeNull();
