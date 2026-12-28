@@ -75,6 +75,7 @@ const AgentStateObjectSchema = z.looseObject({
         allowTools: z.optional(z.unknown()),
         answers: z.optional(z.unknown()),
         structuredAnswersV1: z.optional(z.unknown()),
+        answerDetails: z.optional(z.unknown()),
         dialogId: z.optional(z.unknown()),
         dialogChoice: z.optional(z.unknown()),
         responseTarget: z.optional(z.unknown()),

@@ -25,6 +25,7 @@ export type ReducerStoredPermission = {
     decision?: 'approved' | 'approved_for_session' | 'approved_execpolicy_amendment' | 'denied' | 'abort';
     decisionActor?: NonNullable<ToolCall['permission']>['decisionActor'];
     answeredBy?: NonNullable<ToolCall['permission']>['answeredBy'];
+    questionAnswer?: NonNullable<ToolCall['permission']>['questionAnswer'];
 };
 
 export function resolveStoredPermissionAllowedTools(permission: Pick<ReducerStoredPermission, 'allowedTools' | 'allowTools'>): string[] | undefined {
@@ -52,6 +53,7 @@ export function buildToolPermissionFromStored(
         ...(permission.mcpTool ? { mcpTool: permission.mcpTool } : {}),
         ...(permission.decisionActor ? { decisionActor: permission.decisionActor } : {}),
         ...(permission.answeredBy ? { answeredBy: permission.answeredBy } : {}),
+        ...(permission.questionAnswer ? { questionAnswer: permission.questionAnswer } : {}),
     };
 }
 
@@ -109,6 +111,9 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
     permissionDecisionActorV1?: unknown;
     permissionDecisionClaimV1?: unknown;
     answeredBy?: unknown;
+    structuredAnswersV1?: unknown;
+    answerDetails?: unknown;
+    answers?: unknown;
     mcpTool?: unknown;
     nativeChoices?: ReducerStoredPermission['nativeChoices'];
     nativeChoiceAvailability?: ReducerStoredPermission['nativeChoiceAvailability'];
@@ -129,6 +134,7 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
     const decisionActor = reviewerClaim?.success && completed.status === 'approved'
         ? { kind: 'approvalReviewer' as const }
         : actor?.success && actor.data.kind !== 'approvalReviewer' ? actor.data : undefined;
+    const answers = completed.structuredAnswersV1 ?? completed.answers;
     return {
         tool: completed.tool,
         arguments: completed.arguments,
@@ -148,6 +154,9 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
         ...(mcpTool?.success ? { mcpTool: mcpTool.data } : {}),
         ...(decisionActor ? { decisionActor } : {}),
         ...(answeredBy?.success ? { answeredBy: answeredBy.data } : {}),
+        ...(completed.status === 'approved' && answers != null ? {
+            questionAnswer: { answers, ...(completed.answerDetails === undefined ? {} : { answerDetails: completed.answerDetails }) },
+        } : {}),
     };
 }
 

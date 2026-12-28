@@ -935,7 +935,10 @@ describe('AskUserQuestionView', () => {
         }, answerDetails: { goal: { freeText: 'Custom goal, with commas' } } });
     });
 
-    it('shows the saved free text and note on a question answered from another device', async () => {
+    it('shows saved custom answers and choice labels on the card and in Find after reload', async () => {
+        const { createReducer, reducer } = await import('@happier-dev/session-core/reducer');
+        const { parsePlainSessionAgentState } = await import('@/sync/domains/session/parsePlainSessionPayload');
+        const { projectTranscriptFindText } = await import('@/components/sessions/transcript/find/transcriptFindText');
         const input = {
             questions: [{
                 id: 'location', question: 'Where should the report go?', selection: 'single',
@@ -945,15 +948,24 @@ describe('AskUserQuestionView', () => {
                 required: true, allowNote: true, options: [{ id: 'plain', label: 'Plain text' }],
             }],
         };
-        askUserQuestionSessionState.current = { agentState: { requests: {}, completedRequests: { toolu_1: {
-            tool: 'AskUserQuestion', kind: 'user_action', arguments: input, createdAt: 1, completedAt: 2,
-            status: 'approved', structuredAnswersV1: { location: [], format: ['plain'] },
-            answerDetails: { location: { freeText: 'the blue folder' }, format: { note: 'The team needs a copy.' } },
-        } } } };
-        const screen = await renderView(makeTool({ state: 'completed', input,
-            result: { answers: { location: '', format: 'plain' } } }));
-        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'the blue folder')).toBeTruthy();
-        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'Plain text\nThe team needs a copy.')).toBeTruthy();
+        const stored = createPlainSessionByIdResponseFixture(createSessionFixture({
+            agentState: { requests: {}, completedRequests: { toolu_1: {
+                tool: 'AskUserQuestion', kind: 'user_action', arguments: input, createdAt: 1, completedAt: 2,
+                status: 'approved', structuredAnswersV1: { location: [], format: ['plain'] },
+                answerDetails: { location: { freeText: 'Folder B, shelf 2; east.' }, format: { note: 'Keep one copy.' } },
+            } } },
+        }));
+        const agentState = parsePlainSessionAgentState(stored.session.agentState ?? null);
+        const { messages } = reducer(createReducer(), [], agentState, [], { mainHistoryStartLoaded: true });
+        const message = messages.find(message => message.kind === 'tool-call');
+        if (message?.kind !== 'tool-call') throw new Error('Expected the saved question in the transcript');
+        askUserQuestionSessionState.current = { agentState };
+        const screen = await renderView(message.tool);
+        expect.soft(screen.getTextContent()).toContain('Folder B, shelf 2; east.');
+        expect.soft(screen.getTextContent()).toContain('Plain text\nKeep one copy.');
+        const blocks = projectTranscriptFindText(message);
+        expect(blocks.find(block => block.id === 'tool-question-0-answer')?.text).toBe('Folder B, shelf 2; east.');
+        expect(blocks.find(block => block.id === 'tool-question-1-answer')?.text).toBe('Plain text\nKeep one copy.');
     });
 
     it('sends a question\'s optional note beside its answer, and offers the note only where the question allows one', async () => {

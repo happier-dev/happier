@@ -12,7 +12,7 @@ import { t } from '@/text';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { formatStructuredQuestionAnswer, isStructuredQuestionSelectionCountValid, StructuredQuestionAnswerDetailsV1Schema,
-    StructuredQuestionAnswersV1Schema, type StructuredQuestionAnswerDetailsV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+    type StructuredQuestionAnswerDetailsV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
     useOpenAttachedSessionTerminal,
@@ -46,7 +46,6 @@ import { PermissionDecisionButton } from '@/components/tools/shell/permissions/P
 import { PermissionAnswerUnconfirmedNotice } from '@/components/tools/shell/permissions/PermissionAnswerUnconfirmedNotice';
 import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissions/PermissionAnswerWaitingNotice';
 import { SleepingComputerNotice } from '@/components/tools/shell/permissions/SleepingComputerNotice';
-import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import {
     clearPermissionAnswerUnconfirmed,
     describeAnswerAwaitingApproval,
@@ -448,30 +447,21 @@ function reportQuestionResponseFailure(error: unknown, requestKey: string): void
     }
 }
 
-function parseAskUserQuestionAnswersFromToolResult(result: unknown): Record<string, string> | null {
-    const maybeAnswers = readAskUserQuestionResult(result)?.answers;
-    if (!maybeAnswers || typeof maybeAnswers !== 'object' || Array.isArray(maybeAnswers)) return null;
-
-    const answers: Record<string, string> = {};
-    for (const [key, value] of Object.entries(maybeAnswers as Record<string, unknown>)) {
-        if (typeof value === 'string') {
-            answers[key] = value;
-        } else if (Array.isArray(value) && value.every((item) => typeof item === 'string')) {
-            answers[key] = value.join(', ');
-        }
-    }
-    return answers;
-}
-
 /** What a kept answer chose, in the choices' own words, by question. */
 function describeRecordedAnswers(
     questions: readonly Question[],
-    { answers, answerDetails }: Pick<PendingNativeAnswerContent, 'answers' | 'answerDetails'>,
-): Record<string, string> {
+    answer: Readonly<{ answers?: unknown; answerDetails?: unknown }> | null,
+): Record<string, string> | null {
+    if (!isRecord(answer?.answers)) return null;
+    const answers = answer.answers;
+    const details = StructuredQuestionAnswerDetailsV1Schema.safeParse(answer.answerDetails).data;
     return Object.fromEntries(questions.map((question) => {
-        const chosen = (answers?.[question.answerKey] ?? []).map((value) =>
+        const raw = answers[question.answerKey];
+        const values = typeof raw === 'string' ? [raw]
+            : Array.isArray(raw) && raw.every((value): value is string => typeof value === 'string') ? raw : [];
+        const chosen = values.map((value) =>
             question.options.find((option) => option.answerValue === value)?.label ?? value);
-        return [question.answerKey, formatStructuredQuestionAnswer(chosen, answerDetails?.[question.answerKey])];
+        return [question.answerKey, formatStructuredQuestionAnswer(chosen, details?.[question.answerKey])];
     }));
 }
 
@@ -482,13 +472,15 @@ export const projectAskUserQuestionDisplayText: ToolDisplayTextProjector = (tool
     const input = applyDeclaredTerminalNoticePresentation(normalized, normalized?.happierDialog,
         resolveDeclaredAskUserQuestionDialog(behavior, normalized?.happierDialog));
     if (!input) return [];
-    const answers = parseAskUserQuestionAnswersFromToolResult(tool.result);
     if (isDismissedQuestion(tool)) return input.questions.flatMap((question, index) =>
         toolTextBlock(`tool-question-${index}-prompt`, question.question));
-    if (tool.state === 'completed') return input.questions.flatMap((question, index) => [
-        ...toolTextBlock(`tool-question-${index}-answer-label`, `${question.header ?? question.question}:`),
-        ...toolTextBlock(`tool-question-${index}-answer`, answers?.[question.answerKey] ?? '-'),
-    ]);
+    if (tool.state === 'completed') {
+        const answers = describeRecordedAnswers(input.questions, tool.permission?.questionAnswer ?? readAskUserQuestionResult(tool.result));
+        return input.questions.flatMap((question, index) => [
+            ...toolTextBlock(`tool-question-${index}-answer-label`, `${question.header ?? question.question}:`),
+            ...toolTextBlock(`tool-question-${index}-answer`, answers?.[question.answerKey] ?? '-'),
+        ]);
+    }
     const declaration = resolveDeclaredAskUserQuestionDialog(behavior, normalized?.happierDialog);
     if (declaration?.terminalNotice && isRecord(normalized?.happierDialog) && normalized.happierDialog.mode === 'notice'
         && input.questions[0]?.options.length === 0) {
@@ -1262,13 +1254,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
 
     // Show submitted state
     if (submissionOutcome === 'answered' || waitingAnswer || tool.state === 'completed') {
-        const settledAnswers = StructuredQuestionAnswersV1Schema.safeParse(completedRequest?.structuredAnswersV1).data;
-        const recordedAnswer = waitingAnswer ?? (settledAnswers ? {
-            answers: settledAnswers,
-            answerDetails: StructuredQuestionAnswerDetailsV1Schema.safeParse(completedRequest?.answerDetails).data,
-        } : null);
-        const answersFromResult = recordedAnswer ? describeRecordedAnswers(questions, recordedAnswer)
-            : parseAskUserQuestionAnswersFromToolResult(tool.result);
+        const recordedAnswer = waitingAnswer ?? tool.permission?.questionAnswer ?? null;
+        const answersFromResult = describeRecordedAnswers(questions, recordedAnswer ?? readAskUserQuestionResult(tool.result));
         const answerRows = questions.map((q, qIndex) => {
             // A recorded answer comes from the Home, where another device may have answered.
             const selected = recordedAnswer ? undefined : selections.get(qIndex);

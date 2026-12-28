@@ -45,22 +45,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     return value as Record<string, unknown>;
 }
 
-function buildCompletedRequestPlaceholderResult(completed: unknown): unknown {
-    const completedRecord = asRecord(completed);
-    const answerRecord = asRecord(completedRecord?.structuredAnswersV1) ?? asRecord(completedRecord?.answers);
-    if (!answerRecord) return 'Approved';
-
-    const answers: Record<string, string> = {};
-    for (const [question, answer] of Object.entries(answerRecord)) {
-        if (typeof answer === 'string') {
-            answers[question] = answer;
-        } else if (Array.isArray(answer) && answer.every((item) => typeof item === 'string')) {
-            answers[question] = answer.join(', ');
-        }
-    }
-    return Object.keys(answers).length > 0 ? { answers } : 'Approved';
-}
-
 function mergePermissionRequestArgumentsPreservingExecpolicy(
     existing: unknown,
     incoming: unknown,
@@ -393,7 +377,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             ? () => ({
                                 createdAt: completed.createdAt ?? 0,
                                 result: completed.status === 'approved'
-                                    ? buildCompletedRequestPlaceholderResult(completed)
+                                    ? 'Approved'
                                     : (completed.reason ? { error: completed.reason } : undefined),
                             })
                             : undefined,
@@ -406,6 +390,20 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                     const message = state.messages.get(messageId);
                     if (message?.tool) {
                         const currentPermission = message.tool.permission;
+                        if (currentPermission && (currentPermission.questionAnswer !== undefined
+                            || completed.structuredAnswersV1 != null || completed.answers != null)) {
+                            const storedPermission = getStoredPermission();
+                            if (!sameStrictJsonValue(currentPermission.questionAnswer ?? null, storedPermission.questionAnswer ?? null)) {
+                                const questionAnswer = storedPermission.questionAnswer;
+                                if (questionAnswer) currentPermission.questionAnswer = questionAnswer;
+                                else delete currentPermission.questionAnswer;
+                                const next = { ...(state.permissions.get(permId) ?? storedPermission) };
+                                if (questionAnswer) next.questionAnswer = questionAnswer;
+                                else delete next.questionAnswer;
+                                state.permissions.set(permId, next);
+                                changed.add(messageId);
+                            }
+                        }
                         // A question disposition may arrive after its provider result. Keep
                         // this actor independent of that result and of the input's cause.
                         if (currentPermission && (currentPermission.answeredBy !== undefined || completed.answeredBy !== undefined)) {
@@ -496,6 +494,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                                 reason: completed.reason || undefined,
                                 ...(storedPermission.decisionActor ? { decisionActor: storedPermission.decisionActor } : {}),
                                 ...(storedPermission.answeredBy ? { answeredBy: storedPermission.answeredBy } : {}),
+                                ...(storedPermission.questionAnswer ? { questionAnswer: storedPermission.questionAnswer } : {}),
                                 ...(storedPermission.nativeChoices ? { nativeChoices: storedPermission.nativeChoices } : {}),
                                 ...(storedPermission.nativeChoiceAvailability ? { nativeChoiceAvailability: storedPermission.nativeChoiceAvailability } : {}),
                                 ...(storedPermission.nativeChoice ? { nativeChoice: storedPermission.nativeChoice } : {}),
@@ -537,7 +536,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                                     hasChanged = true;
                                 }
                                 if (!message.tool.result) {
-                                    message.tool.result = buildCompletedRequestPlaceholderResult(completed);
+                                    message.tool.result = 'Approved';
                                     hasChanged = true;
                                 }
                             } else if (message.tool.state !== 'running') {
@@ -598,7 +597,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         completedAt: completed.completedAt || Date.now(),
                         description: null,
                         result: completed.status === 'approved'
-                            ? buildCompletedRequestPlaceholderResult(completed)
+                            ? 'Approved'
                             : (completed.reason ? { error: completed.reason } : undefined),
                         permission: buildToolPermissionFromStored(permId, storedPermission),
                     };

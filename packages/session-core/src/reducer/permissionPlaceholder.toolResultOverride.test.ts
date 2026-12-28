@@ -34,7 +34,7 @@ describe('Permission placeholder should not override real tool output', () => {
         const olderPage = Array.from({ length: 150 }, (_, index) => textRow(index + 1, index + 1));
         const loaded = reducer(state, olderPage, agentState);
         const question = loaded.messages.find((message) => message.kind === 'tool-call');
-        expect(question).toMatchObject({ createdAt: 100, tool: { result: { answers: { choice: 'yes' } } } });
+        expect(question).toMatchObject({ createdAt: 100, tool: { permission: { questionAnswer: { answers: { choice: 'yes' } } } } });
         expect(reducer(state, [], agentState).messages).toEqual([]);
     });
 
@@ -69,7 +69,7 @@ describe('Permission placeholder should not override real tool output', () => {
             completedRequests: { question: { ...request, status: 'approved', completedAt: 200, answers: { choice: 'yes' } } },
         });
         expect(completed.messages).toHaveLength(1);
-        expect(completed.messages[0]).toMatchObject({ id: pending.messages[0]?.id, tool: { state: 'completed', result: { answers: { choice: 'yes' } } } });
+        expect(completed.messages[0]).toMatchObject({ id: pending.messages[0]?.id, tool: { state: 'completed', permission: { questionAnswer: { answers: { choice: 'yes' } } } } });
     });
 
     it('retains completed AgentState-only answers when the entire transcript has been loaded', () => {
@@ -83,7 +83,7 @@ describe('Permission placeholder should not override real tool output', () => {
         expect(reducer(state, [], agentState).messages).toEqual([]);
         const loaded = reducer(state, [], agentState, [], { mainHistoryStartLoaded: true });
         expect(loaded.messages).toHaveLength(1);
-        expect(loaded.messages[0]).toMatchObject({ tool: { result: { answers: { choice: 'yes' } } } });
+        expect(loaded.messages[0]).toMatchObject({ tool: { permission: { questionAnswer: { answers: { choice: 'yes' } } } } });
     });
 
     it('updates an approved permission-only tool message when a tool-result arrives later (even without tool-call)', () => {

@@ -27,7 +27,7 @@ describe('runAgentStatePermissionsPhase (request kind)', () => {
     changed.clear();
     run({ kind: 'session', sessionId: 'manager' });
     expect(message.tool?.permission).toMatchObject({ answeredBy: { kind: 'session', sessionId: 'manager' } });
-    expect(message.tool?.result).toEqual({ answers: { 'Revision?': '3' } });
+    expect(message.tool?.permission?.questionAnswer).toEqual({ answers: { 'Revision?': ['3'] } });
     expect(message.meta?.actionRequestAttributionV1).toBe(cause);
     expect(buildToolPermissionFromStored('question', state.permissions.get('question')!))
       .toMatchObject({ answeredBy: { kind: 'session', sessionId: 'manager' } });
@@ -136,8 +136,8 @@ describe('runAgentStatePermissionsPhase (request kind)', () => {
       incomingToolIds: new Set<string>(), changed, allocateId: () => 'unexpected', enableLogging: false,
     });
 
-    expect(state.messages.get('question-message')?.tool?.result).toEqual({
-      answers: { 'Pick one': 'Option B', 'Add context': 'lorem ipsum' },
+    expect(state.messages.get('question-message')?.tool?.permission?.questionAnswer).toEqual({
+      answers: { 'Pick one': ['Option B'], 'Add context': ['lorem ipsum'] },
     });
   });
 
@@ -217,8 +217,8 @@ describe('runAgentStatePermissionsPhase (request kind)', () => {
         id: requestId,
         kind: 'user_action',
         status: 'approved',
+        questionAnswer: { answers: { [question]: 'trust_once' } },
       },
-      result: { answers: { [question]: 'trust_once' } },
     });
   });
 
