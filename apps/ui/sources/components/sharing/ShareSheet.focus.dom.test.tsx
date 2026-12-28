@@ -75,7 +75,7 @@ it.each([{ width: 1440, phone: false }, { width: 375, phone: true }])(
             });
             await act(async () => window.dispatchEvent(new Event('directory-ready')));
             const search = await vi.waitFor(() => {
-                const input = document.querySelector('[data-testid="board-share:document-share-search"]');
+                const input = document.querySelector<HTMLElement>('[data-testid="board-share:document-share-search"]');
                 expect(input).not.toBeNull();
                 return input;
             });

@@ -106,7 +106,7 @@ it('restores the same Share for two Sources after opening Friends and focusing i
                     setMirror(href);
                 }}>Search people</button>
                 {search ? <input aria-label="Friends search" autoFocus /> : null}
-                <button data-testid="previous" onClick={() => browser.traverse(-1)}>Previous</button>
+                <button data-testid="previous" onClick={() => browser.traverse!(-1)}>Previous</button>
             </> : <>
                 <button data-testid="share-source" onClick={event => presentShareSheet({
                     component: SourceShare, props: {}, title: source.name, testID: 'project-source-share-modal',
