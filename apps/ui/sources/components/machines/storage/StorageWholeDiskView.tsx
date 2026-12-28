@@ -53,6 +53,7 @@ import { Modal } from '@/modal';
 import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
 import { StorageScanStartNotice } from '@/components/machines/storage/StorageScanStartNotice';
 import { StorageReadNotice } from './StorageReadNotice';
+import { StoragePageMore } from './StoragePageMore';
 import { useMachineStorageScan } from '@/sync/domains/machines/storage/useMachineStorageScan';
 import type { MachineStorageKey } from '@/sync/domains/machines/storage/machineRpc';
 import { useMachineStorageVolume } from '@/sync/domains/machines/storage/useMachineStorageCapacity';
@@ -90,10 +91,12 @@ import { StorageSaySection } from '@/components/storage/StorageSayLine';
 import { StorageSizeBar } from '@/components/storage/StorageSizeBar';
 import { StorageHint } from './StoragePageHead';
 import { StoragePileDock } from './StoragePileDock';
+import { StoragePolicyNotice } from './StoragePolicyNotice';
 import { storagePathContains } from './storagePileModel';
 import { parseCustomStorageDays } from './storageTidyChoices';
 import { StorageVolumeRow } from './StorageVolumes';
 import {
+  describeStorageFailure,
   selectStorageHeadlineVolume,
   storageVolumeName,
   type StorageSummary,
@@ -530,7 +533,8 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
         <PermissionBanner
           scan={scan}
           machineName={props.machineName}
-          onRecheck={scanState.retry}
+          {...(enabled && !props.offline && !starting && scan.status === 'complete'
+            ? { onRecheck: () => startScan(scan.target) } : {})}
         />
       ) : null}
       {scan.apfsLocalSnapshotCount !== undefined ? (
@@ -678,6 +682,19 @@ export const StorageWholeDiskView = React.memo(function StorageWholeDiskView(
           onOpen={open}
           machineName={props.machineName}
         />
+        {scanState.loadMore ? <StoragePageMore onPress={scanState.loadMore} /> : null}
+        {scanState.continuation?.status === 'loading' ? (
+          <SurfaceStateCard kind="loading" size="line" title={t('machineStorage.page.loading')} />
+        ) : null}
+        {scanState.continuation?.status === 'policy_unavailable' ? (
+          <StoragePolicyNotice onRetry={scanState.retryContinuation ?? undefined} />
+        ) : null}
+        {scanState.continuation?.status === 'not_reported' || scanState.continuation?.status === 'error' ? (
+          <SurfaceStateCard kind={scanState.continuation.status === 'error' ? 'error' : 'unavailable'} size="line"
+            title={scanState.continuation.status === 'error' ? t('machineStorage.page.error') : t('machineStorage.states.notReported', { machine: props.machineName })}
+            {...describeStorageFailure(scanState.continuation.failure)}
+            {...(scanState.retryContinuation ? { action: { label: t('machineStorage.tryAgain'), onPress: scanState.retryContinuation, testID: 'machine-storage-disk-continuation-retry' } } : {})} />
+        ) : null}
       </ItemGroup>
       {props.offline ? null : (
         <ScanFolderShortcuts
@@ -858,7 +875,7 @@ function PermissionBanner(
   props: Readonly<{
     scan: DiskScanStateV1;
     machineName: string;
-    onRecheck: () => void;
+    onRecheck?: () => void;
   }>,
 ) {
   const count =
@@ -880,11 +897,11 @@ function PermissionBanner(
               })
             : t('machineStorage.disk.privateBody')
         }
-        action={{
+        {...(props.onRecheck ? { action: {
           label: t('machineStorage.disk.recheck'),
           onPress: props.onRecheck,
           testID: 'machine-storage-disk-recheck',
-        }}
+        } } : {})}
       />
     </ItemGroup>
   );

@@ -304,6 +304,7 @@ function MachineProposalSuggestion(
     controller.check.kind === 'ready' ||
     (controller.check.kind === 'checking' &&
       controller.check.previous !== null);
+  const checkUnavailable = controller.check.kind === 'unavailable';
   const changed = controller.rows.filter((row) => row.facts?.changed).length;
   const offline = facts.online === false;
   const hero = (
@@ -318,7 +319,9 @@ function MachineProposalSuggestion(
             {...(stale || offline ? { color: theme.colors.text.tertiary } : {})}
           />
         ) : (
-          <VitalsValue value={t('machines.widgets.body.suggestion.checking')} />
+          <VitalsValue value={checkUnavailable && !offline
+            ? t('resourceProposal.checkUnavailable')
+            : t('machines.widgets.body.suggestion.checking')} />
         )}
       </View>
       <VitalsSubLine testID={`${props.testID}.from`}>
@@ -347,7 +350,7 @@ function MachineProposalSuggestion(
     </Text>
   ) : (
     <View style={styles.actions}>
-      {stale ? (
+      {stale || checkUnavailable ? (
         <RoundButton
           testID={`${props.testID}.checkAgain`}
           size="small"
@@ -627,19 +630,27 @@ function MachineSuggestionFallback(
   const facts = useMachineWidgetMachine(props.target);
   const storage = useMachineStorageSummary(props.target);
   const open = useOpenMachinePage(props.target);
-  useMachineWidgetFreshness(
-    readStorageWidgetFreshness(selectStorageTabView({
-      status: storage.status, enabled: storage.enabled, summary: storage.summary,
-      offline: storage.offline, recipient: facts.recipient,
-    })),
-    props.testID,
-  );
+  const tabView = selectStorageTabView({
+    status: storage.status, enabled: storage.enabled, summary: storage.summary,
+    offline: storage.offline, recipient: facts.recipient,
+  });
+  useMachineWidgetFreshness(readStorageWidgetFreshness(tabView), props.testID);
   const items = storage.summary?.suggestionsSafeTop ?? storage.summary?.suggestionsTop ?? EMPTY_ITEMS;
   const safe = React.useMemo(
     () => items.filter((item) => item.verdict === 'safe' && item.collectable),
     [items],
   );
   if (facts.online === null) return <MachineWidgetState kind="unavailable" title={t('common.unknown')} testID={props.testID} />;
+  if (tabView.kind === 'policy_unavailable' || (tabView.kind === 'ready' && tabView.policyUnavailable)) {
+    return (
+      <MachineWidgetState
+        kind="unavailable"
+        title={t('machineStorage.states.policyUnavailable')}
+        reason={t('machineStorage.states.policyUnavailableReason')}
+        testID={`${props.testID}.policy`}
+      />
+    );
+  }
   if (!storage.summary) {
     if (storage.status === 'not_reported')
       return (

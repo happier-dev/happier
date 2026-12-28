@@ -3,6 +3,7 @@ import type {
   PileSummaryV1,
   StorageItemRefV1,
   StorageItemV1,
+  TrashEmptyResultV1,
 } from '@happier-dev/protocol/storage/storageV1';
 import { toStorageItemRef } from '@/sync/domains/machines/storage/pileRef';
 import { storageVerdictStartsTicked } from '@/sync/domains/machines/storage/storageVerdictSelection';
@@ -262,14 +263,23 @@ export function describeStoragePileReceiptNote(bar: StoragePileBar): string | nu
     const outcome = outcomes[entry.entryId];
     return outcome && outcome.status !== 'deleted' ? [outcome] : [];
   });
+  const emptied = Object.values(outcomes).filter((outcome) => outcome.status === 'deleted').length;
+  return describeTrashEmptyOutcomes(stayed, emptied, trash.freedBytesKnown === false ? 0 : trash.freedBytes);
+}
+
+export function describeStorageTrashEmptyResult(result: TrashEmptyResultV1): string | null {
+  const stayed = result.outcomes.filter(outcome => outcome.status !== 'deleted');
+  return describeTrashEmptyOutcomes(stayed, result.outcomes.length - stayed.length, result.freedBytes);
+}
+
+function describeTrashEmptyOutcomes(stayed: readonly TrashEmptyResultV1['outcomes'][number][], emptied: number, freedBytes: number): string | null {
   if (stayed.length === 0) return null;
   const reasons = [...new Set(stayed.map((outcome) => storageReasonLabel(outcome.reason ?? { code: 'operation_failed' })))];
   const refused = t('machineStorage.pile.emptyRefused', { count: stayed.length, reason: reasons.join(', ') });
-  const emptied = Object.values(outcomes).filter((outcome) => outcome.status === 'deleted').length;
   if (emptied === 0) return refused;
-  const went = trash.freedBytesKnown === false || trash.freedBytes <= 0
+  const went = freedBytes <= 0
     ? t('machineStorage.pile.emptiedOnly', { count: emptied })
-    : t('machineStorage.pile.emptiedFreed', { count: emptied, amount: formatMachineBytes(trash.freedBytes, 'storage') });
+    : t('machineStorage.pile.emptiedFreed', { count: emptied, amount: formatMachineBytes(freedBytes, 'storage') });
   return `${refused} ${went}`;
 }
 

@@ -207,7 +207,9 @@ async function mount(
   const calls: Rpc[] = [];
   transport.rpc.mockImplementation(async (rpc: Rpc) => {
     calls.push(rpc);
-    if (policyRefused()) throw new RpcError('Storage policy is unavailable', 'policy_unavailable');
+    if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET && policyRefused()) {
+      throw new RpcError('Storage policy is unavailable', 'policy_unavailable');
+    }
     const input = rpc.payload ?? {};
     switch (rpc.method) {
       case RPC_METHODS.DAEMON_STORAGE_WATCH:
@@ -466,6 +468,29 @@ describe('Machine storage widgets', () => {
     expect(sized.screen.findByTestId('widget.review')).toBeNull();
     expect(sized.screen.getTextContent()).toContain('412 GB free');
     expect(sized.screen.getTextContent()).not.toContain(t('machineStorage.breakdown.canGo'));
+  });
+
+  it.each([false, true])('Suggestion waits for resources policy and restores Review (cached: %s)', async cached => {
+    let refused = !cached;
+    const { screen, serverId, pileSets } = await mount('suggestion', 'medium', {}, {}, SUMMARY, () => refused);
+    const resolution = await resolveServerCredentialAccountScope(serverId);
+    if (resolution.kind !== 'bound') throw new Error('Widget Home must be bound');
+    const read = () => act(async () => {
+      await machineStorageStore.read({ serverId: resolution.scope.serverId, machineId: 'machine', expectedAccountId: resolution.scope.accountId });
+    });
+    if (cached) {
+      await vi.waitFor(() => expect(screen.findByTestId('widget.review')).not.toBeNull());
+      refused = true;
+      await read();
+    }
+    await vi.waitFor(() => expect(screen.findByTestId('widget.policy.unavailable')).not.toBeNull());
+    expect(screen.findByTestId('widget.review')).toBeNull();
+    expect(pileSets()).toHaveLength(0);
+    refused = false;
+    await read();
+    await vi.waitFor(() => expect(screen.findByTestId('widget.review')).not.toBeNull());
+    await act(async () => { screen.pressByTestId('widget.review'); });
+    await vi.waitFor(() => expect(pileSets()).toHaveLength(1));
   });
 
   it('Storage Large: a suggestion row recomposes to the width the widget gives it, so a phone card never clips the size or the verdict', async () => {

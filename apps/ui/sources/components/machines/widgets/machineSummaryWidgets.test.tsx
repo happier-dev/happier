@@ -352,6 +352,37 @@ describe('Vitals widget (lab rw V, VS)', () => {
     } finally { await screen.unmount(); storage.setState({ localSettings: originalLocalSettings }); }
   });
 
+  it('shows enrollment recovery in Small Vitals and Metric before monitoring Off', async () => {
+    const { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } = await import('@happier-dev/protocol/account/encryptionMode');
+    const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+    const machine = createMachineFixture({
+      id: 'm1', active: true, activeAt: Date.now(), daemonState: { resources },
+      operationProtocolCapabilities: { enrollmentRecovery: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED },
+      operationProtocolCapabilitiesRevision: 1,
+    });
+    const off = { ...machine, metadata: { ...machine.metadata!,
+      resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }) } };
+    await seed(off);
+    const screen = await renderScreen(
+      <WidgetPresentationProvider value={{ size: 'small', footprint: getWidgetSizeFootprintV1('home', 'small')! }}>
+        <MachineVitalsWidget input={{ machine: { serverId: HOME, machineId: 'm1' } }} serverId={HOME} testID="vitals" />
+        <MachineMetricWidget input={{ machine: { serverId: HOME, machineId: 'm1' } }} serverId={HOME} testID="metric" />
+      </WidgetPresentationProvider>,
+    );
+    try {
+      await vi.waitFor(() => {
+        for (const widget of ['vitals', 'metric']) expect(screen.findByTestId(widget + '.recovery')).not.toBeNull();
+      });
+      await act(async () => seed({ ...off, operationProtocolCapabilities: { enrollmentRecovery: null }, operationProtocolCapabilitiesRevision: 2 }));
+      await vi.waitFor(() => {
+        expect(screen.findByTestId('vitals.recovery')).toBeNull();
+        expect(screen.findByTestId('metric.recovery')).toBeNull();
+        expect(screen.getTextContent()).toContain('machineVitals.monitoring.offTitle');
+        expect(screen.getTextContent()).toContain('machineVitals.monitoring.modes.off');
+      });
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['24h', '7d'] as const)('publishes zero unchanged %s chart projections for live arrivals and refreshes changed history', async range => {
     const relay = await installVitalsRelayBoundary();
     const { MachineVitalsHistoryV1Schema } = await import('@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1');

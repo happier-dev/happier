@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { DiskNodeV1, DiskScanViewV1, DiskScanStateV1, HappierStorageSummaryV1, MachineStorageScanGetResultV1 } from '@happier-dev/protocol/storage/storageV1';
+import { useStoragePageCursors } from './useStoragePageCursors';
 import type { MachineStorageReadInput, MachineStorageResult, MachineStorageScanStartInput } from './machineRpc';
 import { machineStorageStore, type MachineStorageScanStartFailure, type MachineStorageScanState, type MachineStorageState } from './machineStorageStore';
 import { selectStorageScan, selectStorageStatus, useMachineStorageDemand, useMachineStorageSelection, useMachineStorageTarget, type MachineStorageHookInput } from './useMachineStorage';
@@ -13,6 +14,9 @@ export type MachineStorageScanHookResult = Readonly<{
     scanStatus: MachineStorageScanState['status'];
     page: MachineStorageScanGetResultV1 | null;
     nodes: readonly DiskNodeV1[];
+    loadMore: (() => void) | null;
+    continuation: MachineStorageScanState | null;
+    retryContinuation: (() => void) | null;
     /** Why the last start did not happen, until the next attempt or a started scan. */
     startFailure: MachineStorageScanStartFailure | null;
     start: (request: Omit<MachineStorageScanStartInput, keyof MachineStorageReadInput>) => Promise<MachineStorageResult<DiskScanStateV1>>;
@@ -46,7 +50,50 @@ export function useMachineStorageScan(input: MachineStorageScanHookInput): Machi
     const startFailure = React.useSyncExternalStore(subscribeFailure, failureSnapshot, failureSnapshot);
     const scanStatus = details.status;
     const page = details.page;
-    const nodes = page?.nodes ?? EMPTY_NODES;
-    return React.useMemo(() => ({ status, wholeDisk, offline, retry, scanStatus, page, nodes, startFailure, start, cancel, skip }),
-        [status, wholeDisk, offline, retry, scanStatus, page, nodes, startFailure, start, cancel, skip]);
+    const { cursors, append } = useStoragePageCursors(JSON.stringify(scanInput));
+    const continuationInputs = React.useMemo(() => {
+        const view = scanInput.view;
+        if (!view || view.tab === 'folders') return [];
+        return cursors.map(cursor => ({ ...scanInput, view: { ...view, cursor } }));
+    }, [scanInput, cursors]);
+    const observeContinuations = React.useCallback((listener: () => void) => {
+        const stops = continuationInputs.map(input => machineStorageStore.observeScan(input, listener));
+        return () => { for (const stop of stops) stop(); };
+    }, [continuationInputs]);
+    const getContinuations = React.useMemo(() => {
+        let previous: readonly MachineStorageScanState[] = [];
+        return () => {
+            const next = continuationInputs.map(input => machineStorageStore.getScan(input));
+            if (next.length !== previous.length || next.some((entry, index) => entry !== previous[index])) previous = next;
+            return previous;
+        };
+    }, [continuationInputs]);
+    const continuations = React.useSyncExternalStore(observeContinuations, getContinuations, getContinuations);
+    React.useEffect(() => {
+        if (!enabled) return;
+        const stops = continuationInputs.map(input => machineStorageStore.demandScan(input));
+        return () => { for (const stop of stops) stop(); };
+    }, [continuationInputs, enabled]);
+
+    const continuation = continuations.at(-1) ?? null;
+    const next = (continuation ? continuation.page : page)?.nextCursor;
+    const appendNext = React.useCallback(() => { if (next) append(next); }, [append, next]);
+    const retryLast = React.useCallback(() => {
+        const input = continuationInputs.at(-1);
+        if (input) machineStorageStore.retryScan(input);
+    }, [continuationInputs]);
+    const nodes = React.useMemo(() => {
+        if (continuations.length === 0) return page?.nodes ?? EMPTY_NODES;
+        const byId = new Map(page?.nodes.map(node => [node.nodeId, node]));
+        for (const continuation of continuations) {
+            for (const node of continuation.page?.nodes ?? EMPTY_NODES) byId.set(node.nodeId, node);
+        }
+        return [...byId.values()];
+    }, [page, continuations]);
+    const canContinue = enabled && !offline && (scanInput.view?.tab === 'large' || scanInput.view?.tab === 'old');
+    const loadMore = canContinue && next && !cursors.includes(next) ? appendNext : null;
+    const retryContinuation = canContinue && (continuation?.status === 'error' || continuation?.status === 'policy_unavailable') ? retryLast : null;
+    return React.useMemo(() => ({ status, wholeDisk, offline, retry, scanStatus, page, nodes, loadMore, continuation, retryContinuation,
+        startFailure, start, cancel, skip }),
+        [status, wholeDisk, offline, retry, scanStatus, page, nodes, loadMore, continuation, retryContinuation, startFailure, start, cancel, skip]);
 }

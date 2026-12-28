@@ -356,6 +356,25 @@ describe('MachineSuggestionWidget', () => {
     expect(screen.findByTestId('widget.approve')).toBeNull();
   });
 
+  it('offers Check again after a refused proposal check while keeping Review available', async () => {
+    const reply = daemonRpc.getMockImplementation()!;
+    let refused = true;
+    daemonRpc.mockImplementation(async call => {
+      if (refused && call.method === RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) {
+        return { ok: false, errorCode: 'permission_denied', error: 'Check refused' };
+      }
+      return reply(call);
+    });
+    const screen = await render('full', proposal());
+    await vi.waitFor(() => expect(screen.findByTestId('widget.checkAgain')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('resourceProposal.checkUnavailable');
+    expect(screen.findByTestId('widget.review')).not.toBeNull();
+    expect(screen.findByTestId('widget.approve')?.props.disabled).toBe(true);
+    refused = false;
+    await act(async () => { screen.pressByTestId('widget.checkAgain'); });
+    await vi.waitFor(() => expect(screen.findByTestId('widget.approve')?.props.disabled).toBe(false));
+  });
+
   it('keeps the mounted proposal check on unrelated Artifact updates and checks the operands of a new proposal', async () => {
     const request = proposal();
     const screen = await render('full', request);

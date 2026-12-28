@@ -1370,25 +1370,65 @@ describe('MachineStorageTab', () => {
         }
     });
 
-    it('honors Allowed Empty directly from Trash and keeps the exact displayed selection', async () => {
+    it.each(['detail', 'held', 'overview'] as const)('reports partial Allowed Empty from Trash (%s)', async source => {
         const calls: Rpc[] = [];
-        const { screen, serverId } = await mount({ id: 'storage', page: 'category', categoryId: 'trash' }, {}, rpc => {
+        let emptied = false;
+        const entry = (entryId: string) => ({ entryId, batchId: 'batch-a', volumeId: 'mac', originalPath: '/logs/' + entryId,
+            title: entryId, size: size(64), movedAt: 1, movedBy: { accountId: 'owner', kind: 'person' }, emptiesAt: null, restorable: true });
+        const overview = source === 'overview';
+        const address = overview ? { id: 'storage' } as const : { id: 'storage', page: 'category', categoryId: 'trash' } as const;
+        const emptyButton = overview ? 'machine-storage-category-trash-empty' : 'machine-storage-trash-empty-all';
+        const { screen, serverId } = await mount(address, {}, rpc => {
             calls.push(rpc);
-            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) return { revision: 1, sizedAt: SUMMARY.sizedAt, categoryId: 'trash', items: [],
-                trashEntries: [{ entryId: 'entry-a', batchId: 'batch-a', volumeId: 'mac', originalPath: '/logs/old', title: 'Old log',
-                    size: size(64), movedAt: 1, movedBy: { accountId: 'owner', kind: 'person' }, emptiesAt: null, restorable: true }] };
-            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY) return { outcomes: [{ entryId: 'entry-a', status: 'deleted' }], freedBytes: 64 };
+            const revision = emptied ? 2 : 1;
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return {
+                ...SUMMARY, revision, categories: [...SUMMARY.categories, { categoryId: 'trash', revision, size: size(emptied ? 64 : 128), count: emptied ? 1 : 2, canGoBytes: 0, detailFacts: {} }],
+                trash: { ...SUMMARY.trash, count: emptied ? 1 : 2, allocatedBytes: emptied ? 64 : 128 },
+            };
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST) return { revision, sizedAt: SUMMARY.sizedAt, categoryId: 'trash', items: [],
+                trashEntries: emptied ? [entry('entry-b')] : [entry('entry-a'), entry('entry-b')] };
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY) {
+                emptied = true;
+                return { outcomes: [{ entryId: 'entry-a', status: 'deleted' }, { entryId: 'entry-b', status: 'refused', reason: { code: 'unauthorized' } }], freedBytes: 64 };
+            }
             return undefined;
         });
         const settings = settingsParse({ actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'machines.storage.trash.empty': ['ui'] } } });
         home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 2 } });
         storage.getState().applySettings(settings, 2);
-        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-trash-empty-all')).not.toBeNull()); });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(emptyButton)).not.toBeNull()); });
+        if (source === 'held') {
+            const resolution = await resolveServerCredentialAccountScope(serverId);
+            if (resolution.kind !== 'bound') throw new Error('Storage Home must be bound');
+            await act(async () => {
+                machineStorageStore.acceptTrashMove({ serverId: resolution.scope.serverId, expectedAccountId: resolution.scope.accountId, machineId: 'machine' }, {
+                    batchId: 'batch-a', mode: 'trash', inTrashBytes: 128, freedBytes: 0, trashEntryIds: ['entry-a', 'entry-b'],
+                    outcomes: [{ itemId: 'a', status: 'moved' }, { itemId: 'b', status: 'moved' }],
+                });
+            });
+            expect(screen.findByTestId('machine-storage-trash-undo')).not.toBeNull();
+        }
+        modal.current!.spies.alert.mockClear();
         modal.current!.spies.confirm.mockClear().mockResolvedValue(false);
-        await act(async () => { screen.pressByTestId('machine-storage-trash-empty-all'); });
+        await act(async () => { screen.pressByTestId(emptyButton); });
         await act(async () => { await vi.waitFor(() => expect(calls.filter(call => call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY)).toHaveLength(1)); });
-        expect(calls.find(call => call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY)?.payload).toEqual({ serverId: 'srv_storage_tab', machineId: 'machine', entryIds: ['entry-a'] });
+        if (!overview) {
+            expect(calls.find(call => call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY)?.payload).toEqual({ serverId: 'srv_storage_tab', machineId: 'machine', entryIds: ['entry-a', 'entry-b'] });
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(screen.findByTestId('machine-storage-trash-entry-a')).toBeNull();
+                expect(screen.findByTestId('machine-storage-trash-entry-b')).not.toBeNull();
+            });
+        }
         expect(modal.current!.spies.confirm).not.toHaveBeenCalled();
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            const message = modal.current!.spies.alert.mock.calls.at(-1)?.[1] ?? '';
+            expect(message).toContain(t('machineStorage.pile.emptiedFreed', { count: 1, amount: '64 B' }));
+            expect(message).toContain(t('machineStorage.pile.emptyRefused', {
+                count: 1, reason: t('machineStorage.reasons.unauthorized'),
+            }));
+        });
     });
 
     it.each([
@@ -1609,6 +1649,90 @@ describe('MachineStorageTab', () => {
         await custom('machine-storage-disk-old-months', null);
         expect(lastView()).toMatchObject({ olderThanDays: 1 });
     });
+    it.each(['large', 'old'] as const)('loads the next Whole Disk %s files only when requested', async files => {
+        const scan = DiskScanStateV1Schema.parse({ scanId: 'file-scan', target: { volumeId: 'mac' }, status: 'complete',
+            startedAt: 1, finishedAt: 2, progress: { sizedBytes: GB, items: 204 },
+            unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
+            fullDiskAccess: { state: 'not_applicable', binary: { name: 'fixture', path: '/fixture' } } });
+        const file = (index: number) => ({
+            nodeId: '/file-' + index, parentId: '/', name: 'file-' + index, kind: 'file', size: size(GB), logicalBytes: GB,
+            items: 1, changedAt: 1, childCount: 0, verdict: 'safe', collectable: true,
+            flags: { happier: false, protection: 'none', atLeast: false, inUse: false },
+        });
+        const views: unknown[] = [];
+        const newScan = { ...scan, scanId: 'refreshed-scan', startedAt: 3, finishedAt: 4 };
+        const refreshedViews: unknown[] = [];
+        let reportedScan = scan;
+        let refuseNextPage = false;
+        const { screen, serverId } = await mount({ id: 'storage', view: 'disk', files }, {}, ({ method, payload }) => {
+            if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [reportedScan] } };
+            if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [], summary: SUMMARY.pile };
+            if (method !== RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return undefined;
+            const view = payload?.view as { tab: string; cursor?: string };
+            if (payload?.scanId === newScan.scanId) {
+                refreshedViews.push(view);
+                return { state: newScan, nodes: [file(301)], coverage: [] };
+            }
+            views.push(view);
+            if (view.tab === 'folders') return { state: scan, nodes: [], coverage: [] };
+            if (view.cursor === 'next') {
+                if (refuseNextPage) throw new RpcError('Permission denied', 'storage_permission_denied');
+                return { state: scan, nodes: [file(204)], coverage: [], nextCursor: 'last' };
+            }
+            if (view.cursor === 'last') return { state: scan, nodes: [file(204), file(205)], coverage: [] };
+            return { state: scan, nodes: [file(1)], coverage: [], nextCursor: 'next' };
+        }, true);
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-row-/file-1')).not.toBeNull());
+        const firstView = files === 'large' ? { tab: 'large', depth: 1 } : { tab: 'old', depth: 1, olderThanMonths: 3 };
+        expect(views).toEqual([firstView]);
+        expect(screen.findByTestId('machine-storage-disk-row-/file-204')).toBeNull();
+        await act(async () => { screen.pressByTestId('machine-storage-page-more'); });
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-row-/file-204')).not.toBeNull());
+        expect(views).toEqual([firstView, { ...firstView, cursor: 'next' }]);
+        await act(async () => { screen.pressByTestId('machine-storage-page-more'); });
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-row-/file-205')).not.toBeNull());
+        expect(views).toEqual([firstView, { ...firstView, cursor: 'next' }, { ...firstView, cursor: 'last' }]);
+        expect(screen.findByTestId('machine-storage-disk-row-/file-1')).not.toBeNull();
+        expect(screen.findByTestId('machine-storage-page-more')).toBeNull();
+        expect(screen.findAllHostsByTestId('machine-storage-disk-row-/file-204')).toHaveLength(1);
+        const fileAction = screen.findAllByProps({ testID: 'machine-storage-disk-row-/file-204' })
+            .find(instance => typeof instance.props.onSecondaryAction === 'function');
+        expect(fileAction).toBeDefined();
+        await act(async () => { fileAction!.props.onSecondaryAction('copy-path'); });
+        expect(clipboard.setStringAsync).toHaveBeenCalledWith('/file-204');
+
+        const menu = files === 'large' ? 'machine-storage-disk-large-min' : 'machine-storage-disk-old-months';
+        const choice = files === 'large' ? '10000000' : '6';
+        await act(async () => { screen.pressByTestId(`${menu}.trigger`); });
+        await vi.waitFor(() => expect(screen.findByTestId(`${menu}:${choice}`)).not.toBeNull());
+        await act(async () => { screen.pressByTestId(`${menu}:${choice}`); });
+        const filteredView = files === 'large'
+            ? { tab: 'large', depth: 1, minBytes: 10_000_000 }
+            : { tab: 'old', depth: 1, olderThanMonths: 6 };
+        await vi.waitFor(() => expect(views.at(-1)).toEqual(filteredView));
+        expect(screen.findByTestId('machine-storage-disk-row-/file-204')).toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-page-more')).not.toBeNull());
+        refuseNextPage = files === 'large';
+        await act(async () => { screen.pressByTestId('machine-storage-page-more'); });
+        if (files === 'large') {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.states.permissionDeniedReason')));
+            expect(screen.findByTestId('machine-storage-disk-row-/file-1')).not.toBeNull();
+            refuseNextPage = false;
+            await act(async () => { screen.pressByTestId('machine-storage-disk-continuation-retry'); });
+        }
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-row-/file-204')).not.toBeNull());
+
+        const resolution = await resolveServerCredentialAccountScope(serverId);
+        if (resolution.kind !== 'bound') throw new Error('Storage Home must be bound');
+        reportedScan = newScan;
+        await act(async () => {
+            await machineStorageStore.read({ serverId: resolution.scope.serverId, expectedAccountId: resolution.scope.accountId, machineId: 'machine' });
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-row-/file-301')).not.toBeNull());
+        expect(refreshedViews).toEqual([filteredView]);
+        expect(screen.findByTestId('machine-storage-disk-row-/file-204')).toBeNull();
+    });
+
     it('renders scan progress and completion while revision watches advance during a pending scan read', async () => {
         const folder = '/home/happier/dz3-leeroy/qa8-owned-fixtures';
         const running: DiskScanStateV1 = { scanId: 'folder-scan', target: { folderPath: folder }, status: 'running', startedAt: 3,
@@ -2648,6 +2772,23 @@ describe('MachineStorageTab', () => {
             // The new scan is read from its own root, never from the folder the old scan was opened at.
             expect(d.reads.filter(read => read.scanId === 'next').every(read => read.nodeId === undefined)).toBe(true);
             await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-row-/Users/leeroy/other/docs')).not.toBeNull()); });
+        });
+
+        it.each([false, true])('starts a new scan for Check again (refused: %s)', async refuse => {
+            const previous = scanState({ ...retainedFolder,
+                unreadable: { counts: { permission: 1, os_private: 0, timeout: 0, io: 0 }, examples: [] },
+                fullDiskAccess: { state: 'not_granted', binary: { name: 'fixture', path: '/fixture' } },
+            });
+            const d = daemon(previous, {}, refuse);
+            const { screen } = await mount({ id: 'storage', view: 'disk' }, enabled(), d.answer, true);
+            await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-recheck')).not.toBeNull());
+            await act(async () => { screen.pressByTestId('machine-storage-disk-recheck'); });
+            await vi.waitFor(() => expect(d.starts.map(start => start.payload?.target)).toEqual([previous.target]));
+            await vi.waitFor(() => expect(Boolean(screen.findByTestId('machine-storage-disk-permission'))).toBe(refuse));
+            if (refuse) {
+                await vi.waitFor(() => expect(screen.findByTestId('machine-storage-disk-start-failed')).not.toBeNull());
+                expect(screen.getTextContent()).toContain(t('machineStorage.disk.startFailed.generic'));
+            }
         });
 
         it('shows the new scan\'s folders after a folder is chosen from an explicitly selected volume', async () => {

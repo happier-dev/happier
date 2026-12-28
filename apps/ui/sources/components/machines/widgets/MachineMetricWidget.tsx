@@ -1,5 +1,6 @@
 import type { WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 import * as React from 'react';
+import { MachineEnrollmentRecoveryLine } from '@/components/machines/summary/MachineListRowSummary';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
@@ -226,6 +227,7 @@ function MetricSmall(
       ? { kind: 'stale', at: availability.summary.sampledAt }
       : { kind: 'live' };
   useMachineWidgetFreshness(freshness, props.testID);
+  if (availability?.kind === 'needs_recovery') return <MachineEnrollmentRecoveryLine testID={`${props.testID}.recovery`} />;
   if (availability?.kind === 'not_reported')
     return (
       <MachineWidgetState
