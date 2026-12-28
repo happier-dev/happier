@@ -26,6 +26,7 @@ async function readIncoming(incoming: Wake['incoming'], opening: Opening, signal
     const envelope = decodeBase64(incoming.c);
     let bytes: Uint8Array | null = null;
     if (incoming.t === 'encrypted') {
+        if (opening.material.type === 'contentRoot') return null;
         const key = resolveAccountContentSecretKey(opening.material);
         try {
             bytes = decryptBox(envelope, key);
@@ -76,7 +77,7 @@ Promise<Readonly<{ incoming?: string | null; reply?: string | null }>> {
                     return { status: opened ? 'available' : 'unavailable', value: opened?.value };
                 })).value : undefined;
             const parsed = AutomationOccurrenceEvidenceV1ReadSchema.safeParse(evidence);
-            const input = parsed.success ? parsed.data.input : null;
+            const input = parsed.success && parsed.data.kind === 'conversation' ? parsed.data.input : null;
             let incoming = input && typeof input === 'object' && !Array.isArray(input) && 'text' in input
                 && typeof input.text === 'string' ? input.text : null;
             if (!incoming && contributionPluginId === TELEGRAM_CHANNEL_PLUGIN_ID) {
