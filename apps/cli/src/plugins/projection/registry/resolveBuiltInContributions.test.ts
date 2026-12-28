@@ -30,6 +30,7 @@ import {
 
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 
+import { readAgentSessionCapabilities } from './agentContributionDefinition';
 import { createResolvedContributionRegistry } from './createResolvedContributionRegistry';
 import { buildPluginProjectionV2 } from './projection/v2';
 import { resolveBuiltInContributions } from './resolveBuiltInContributions';
@@ -1027,7 +1028,7 @@ describe('resolveBuiltInContributions', () => {
       const agent = contributes.agents.find((entry) => entry.id === agentId);
       expect(agent?.richDefinition?.definition).toBeDefined();
       const handler = await agent?.catalogEntry?.getCliCommandHandler?.();
-      if (agent?.richDefinition?.definition.primary !== 'sessions') {
+      if (!readAgentSessionCapabilities(agent?.richDefinition?.definition)) {
         expect(handler).toBeUndefined();
         continue;
       }
