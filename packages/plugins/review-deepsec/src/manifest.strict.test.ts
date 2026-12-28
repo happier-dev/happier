@@ -10,13 +10,14 @@ describe('DeepSec strict plugin manifest', () => {
     expect(ingestion.ok, JSON.stringify(ingestion)).toBe(true);
     for (const profile of PLUGIN_MANIFEST.contributes.executionRunProfiles) {
       expect(profile.optionsInputHints?.fields).toEqual([
-        { path: 'concurrency', title: expect.objectContaining({ fallback: 'Parallel batches' }), widget: 'integer' },
+        expect.objectContaining({ path: 'concurrency', widget: 'integer', unsetLabel: expect.objectContaining({ fallback: '5 batches' }) }),
         ...(profile.id === 'repository-security-audit'
           ? [
             expect.objectContaining({ path: 'limit', widget: 'integer', unsetLabel: expect.objectContaining({ fallback: 'All files' }) }),
             { path: 'folder', title: expect.objectContaining({ fallback: 'Folder' }), widget: 'text' },
           ] : []), {
         path: 'thinkingLevel', title: expect.objectContaining({ fallback: 'Reasoning effort' }), widget: 'select',
+        description: expect.any(Object), unsetLabel: expect.objectContaining({ fallback: 'xhigh (DeepSec default)' }),
         options: DEEPSEC_THINKING_LEVELS.map(value => ({ value, label: expect.objectContaining({ fallback: value }) })),
       }]);
       expect(profile.optionsSchema?.properties?.thinkingLevel?.enum).toEqual([...DEEPSEC_THINKING_LEVELS]);

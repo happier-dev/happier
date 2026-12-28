@@ -17,7 +17,7 @@ import {
 
 import { parseDeepSecExport } from './exportOutput.js';
 import { isDeepSecReviewMode, isDeepSecThinkingLevel, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
-import { DEEPSEC_AGENT_CLIS } from './profile.js';
+import { DEEPSEC_AGENT_CLIS, DEEPSEC_DEFAULT_CONCURRENCY } from './profile.js';
 import { resolveDeepSecProfileMode } from './profileMode.js';
 import { normalizeDeepSecFindings } from './findings.js';
 import {
@@ -42,7 +42,7 @@ type NormalizedDeepSecStart = Readonly<{
   preferredExecutablePath?: string | null;
   agentCli?: DeepSecAgentCli | null;
   thinkingLevel?: DeepSecThinkingLevel;
-  concurrency?: number;
+  concurrency: number;
   limit?: number;
   folder?: string;
   projectId?: string;
@@ -124,7 +124,7 @@ function normalizeDeepSecStart(params: Readonly<{
   return {
     mode,
     instructions: readString(reviewInput.instructions),
-    concurrency: typeof engineConfig.concurrency === 'number' ? engineConfig.concurrency : undefined,
+    concurrency: typeof engineConfig.concurrency === 'number' ? engineConfig.concurrency : DEEPSEC_DEFAULT_CONCURRENCY,
     limit: typeof engineConfig.limit === 'number' ? engineConfig.limit : undefined,
     folder: mode === 'repository_security_audit' ? readString(engineConfig.folder) : undefined,
     ...(scmScope ? { scmScope } : {}),

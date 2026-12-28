@@ -1,5 +1,9 @@
 {
   "deepSec.options.limit.title": "N premiers fichiers",
   "deepSec.options.limit.description": "Examine au plus ce nombre de fichiers détectés.",
-  "deepSec.options.limit.unset": "Tous les fichiers"
+  "deepSec.options.limit.unset": "Tous les fichiers",
+  "deepSec.options.concurrency.description": "Définissez combien de lots DeepSec peut examiner à la fois.",
+  "deepSec.options.concurrency.unset": "5 lots",
+  "deepSec.options.thinkingLevel.description": "Définissez le niveau de raisonnement du modèle pendant la revue.",
+  "deepSec.options.thinkingLevel.unset": "xhigh (valeur par défaut de DeepSec)"
 }

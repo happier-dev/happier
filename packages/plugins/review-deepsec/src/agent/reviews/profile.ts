@@ -1,6 +1,8 @@
 import { DEEPSEC_REVIEW_MODES, DEEPSEC_THINKING_LEVELS } from './command.js';
 import { DEEPSEC_REVIEW_PROFILE_ID, DEEPSEC_SECURITY_AUDIT_PROFILE_ID } from './profileMode.js';
 
+export const DEEPSEC_DEFAULT_CONCURRENCY = 5;
+
 export const DEEPSEC_AGENT_CLIS = ['claude', 'codex', 'both'] as const;
 
 const DEEPSEC_THINKING_LEVEL_OPTIONS = [
@@ -36,7 +38,13 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
     compatibleAgents: ['deepsec'],
     metadata: { reviewScopes, reviewDefaultScopes: reviewScopes, reviewCostConsentOption: 'confirmedCostWarning', reviewCostConsentText: deepSecCostConsentText, savedReviewImport: true },
     optionsInputHints: { fields: [
-      { path: 'concurrency', title: { key: 'bundledPlugins.reviewDeepsec.text.parallelBatches', fallback: 'Parallel batches' }, widget: 'integer' as const },
+      {
+        path: 'concurrency',
+        title: { key: 'bundledPlugins.reviewDeepsec.text.parallelBatches', fallback: 'Parallel batches' },
+        description: { key: 'deepSec.options.concurrency.description', fallback: 'Set how many batches DeepSec can investigate at once.' },
+        unsetLabel: { key: 'deepSec.options.concurrency.unset', fallback: `${DEEPSEC_DEFAULT_CONCURRENCY} batches` },
+        widget: 'integer' as const,
+      },
       ...(repositoryAudit ? [{
         path: 'limit',
         title: { key: 'deepSec.options.limit.title', fallback: 'First N files' },
@@ -47,6 +55,8 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
       ...(repositoryAudit ? [{ path: 'folder', title: { key: 'bundledPlugins.reviewDeepsec.text.folder', fallback: 'Folder' }, widget: 'text' as const }] : []),
       {
         path: 'thinkingLevel', title: { key: 'bundledPlugins.shared.reasoningEffort', fallback: 'Reasoning effort' }, widget: 'select' as const,
+        description: { key: 'deepSec.options.thinkingLevel.description', fallback: 'Set how much reasoning the model uses during the review.' },
+        unsetLabel: { key: 'deepSec.options.thinkingLevel.unset', fallback: 'xhigh (DeepSec default)' },
         options: DEEPSEC_THINKING_LEVEL_OPTIONS,
       },
     ] },
@@ -54,14 +64,14 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
       type: 'object' as const,
       additionalProperties: false as const,
       properties: {
-        concurrency: { type: 'integer' as const, minimum: 1, title: 'Parallel batches' },
+        concurrency: { type: 'integer' as const, minimum: 1, title: 'Parallel batches', description: `Set how many batches DeepSec can investigate at once. Leave blank for ${DEEPSEC_DEFAULT_CONCURRENCY}.` },
         ...(repositoryAudit ? {
           folder: { type: 'string' as const, minLength: 1, title: 'Folder' },
           limit: { type: 'integer' as const, minimum: 1, title: 'First N files', description: 'Review at most this many files from the scan. Leave blank to review all files.' },
         } : {}),
         mode: { type: 'string' as const, enum: [...DEEPSEC_REVIEW_MODES], title: 'Review scope' },
         profileId: { type: 'string' as const, enum: [DEEPSEC_REVIEW_PROFILE_ID, DEEPSEC_SECURITY_AUDIT_PROFILE_ID] },
-        thinkingLevel: { type: 'string' as const, enum: [...DEEPSEC_THINKING_LEVELS], title: 'Reasoning effort' },
+        thinkingLevel: { type: 'string' as const, enum: [...DEEPSEC_THINKING_LEVELS], title: 'Reasoning effort', description: 'Set how much reasoning the model uses. Leave blank for DeepSec’s default, xhigh in 2.3.16.' },
         confirmedCostWarning: { type: 'boolean' as const, title: deepSecCostConsentText.title.fallback, description: deepSecCostConsentText.description.fallback },
         preferredExecutablePath: { type: 'string' as const, title: 'Executable path' },
         executablePath: { type: 'string' as const },

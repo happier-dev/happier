@@ -1,5 +1,9 @@
 {
   "deepSec.options.limit.title": "Primers N fitxers",
   "deepSec.options.limit.description": "Revisa com a màxim aquest nombre de fitxers detectats.",
-  "deepSec.options.limit.unset": "Tots els fitxers"
+  "deepSec.options.limit.unset": "Tots els fitxers",
+  "deepSec.options.concurrency.description": "Defineix quants lots pot investigar DeepSec alhora.",
+  "deepSec.options.concurrency.unset": "5 lots",
+  "deepSec.options.thinkingLevel.description": "Defineix quant raonament fa servir el model durant la revisió.",
+  "deepSec.options.thinkingLevel.unset": "xhigh (per defecte de DeepSec)"
 }

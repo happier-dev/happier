@@ -1,5 +1,9 @@
 {
   "deepSec.options.limit.title": "Primi N file",
   "deepSec.options.limit.description": "Esamina al massimo questo numero di file rilevati.",
-  "deepSec.options.limit.unset": "Tutti i file"
+  "deepSec.options.limit.unset": "Tutti i file",
+  "deepSec.options.concurrency.description": "Imposta quanti gruppi DeepSec può analizzare contemporaneamente.",
+  "deepSec.options.concurrency.unset": "5 gruppi",
+  "deepSec.options.thinkingLevel.description": "Imposta quanto ragionamento usa il modello durante la revisione.",
+  "deepSec.options.thinkingLevel.unset": "xhigh (predefinito di DeepSec)"
 }

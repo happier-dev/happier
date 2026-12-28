@@ -734,7 +734,7 @@ describe('activate', () => {
       executable: { kind: 'systemTool', id: 'deepsec-cli' },
       cwd: expect.any(String),
       env: expect.objectContaining({ AI_GATEWAY_API_KEY: 'gateway-key' }),
-      args: ['process', '--project-id', 'happier-review', '--root', expect.any(String), '--files-from', expect.any(String), '--no-ignore',
+      args: ['process', '--project-id', 'happier-review', '--root', expect.any(String), '--files-from', expect.any(String), '--no-ignore', '--concurrency', '5',
         '--agent', 'claude', '--ai-provider', 'anthropic', '--ai-base-url', 'https://ai-gateway.vercel.sh'],
     }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(filesFromContents.split('\n').filter(Boolean)).toEqual(selectedPaths);
@@ -873,7 +873,7 @@ describe('activate', () => {
     expect(fixture.run.mock.calls.map(([request]) => request.args)).toEqual([
       ['scan', '--project-id', 'happier-review', '--root', '/repo'],
       expect.arrayContaining(['process', '--project-id', 'happier-review', '--root', '/repo', '--agent', 'claude',
-        '--ai-provider', 'anthropic', '--ai-base-url', 'https://ai-gateway.vercel.sh']),
+        '--ai-provider', 'anthropic', '--ai-base-url', 'https://ai-gateway.vercel.sh', '--concurrency', '5']),
       ['export', '--project-id', 'happier-review', '--format', 'json', '--out', expect.any(String)],
     ]);
     expect(readStructuredOutput(events)).toMatchObject({ reviewOutcome: 'complete', findings: [] });

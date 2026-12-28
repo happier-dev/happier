@@ -1,5 +1,9 @@
 {
   "deepSec.options.limit.title": "Pierwsze N plików",
   "deepSec.options.limit.description": "Sprawdza co najwyżej tyle plików ze skanowania.",
-  "deepSec.options.limit.unset": "Wszystkie pliki"
+  "deepSec.options.limit.unset": "Wszystkie pliki",
+  "deepSec.options.concurrency.description": "Ustaw liczbę partii, które DeepSec może analizować jednocześnie.",
+  "deepSec.options.concurrency.unset": "5 partii",
+  "deepSec.options.thinkingLevel.description": "Ustaw intensywność rozumowania modelu podczas przeglądu.",
+  "deepSec.options.thinkingLevel.unset": "xhigh (domyślne ustawienie DeepSec)"
 }
