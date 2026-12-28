@@ -18,6 +18,7 @@ import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/m
 import { SOCKET_RPC_EVENTS, WorkspaceSyncSeedCarrierV1Schema } from '@happier-dev/protocol/socketRpc';
 import { resolveHomeTargetFromDescriptor, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import type { DevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -266,6 +267,22 @@ export function createWorkspaceSyncNativeProcessTestBoundary(options: Readonly<{
   } };
 }
 
+const plainAccountCurrentness = AccountEncryptionCurrentnessResponseSchema.parse({
+  mode: 'plain',
+  version: 1,
+  settingsVersion: 1,
+  signingKeyFingerprint: null,
+  contentKeyFingerprint: null,
+  updatedAt: 1,
+  recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+});
+
+export function workspaceSyncPlainAccountHttpResponse(url: string) {
+  if (url.endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)) return { status: 200, data: plainAccountCurrentness };
+  if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: plainAccountCurrentness.updatedAt } };
+  return undefined;
+}
+
 export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   socketIo: Readonly<{
     mockImplementation(implementation: (url: string, socketOptions?: { auth?: { token?: string } }) => ReturnType<typeof createApiSessionSocketStub>): unknown;
@@ -464,7 +481,8 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const additional = await options.readAdditionalHttpResponse?.(url, config);
     if (additional !== undefined) return additional;
-    if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    const account = workspaceSyncPlainAccountHttpResponse(url);
+    if (account) return account;
     const id = url.slice(url.lastIndexOf('/') + 1);
     const currentProjection = id === childRef.machineId ? projection
       : !options.ordinaryTarget && options.separateTargetParent && id === targetChildRef.machineId && !targetChildRetired ? targetProjection : null;
@@ -818,7 +836,12 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
           return result;
         } };
       } : async () => ({ bootstrapDescriptor: new Uint8Array([1]), waitForReady: async () => undefined,
-        command, close: async () => undefined }),
+        command: async (request, signal) => {
+          const result = await command(request, signal);
+          if (request.t === 'shutdown') endSidecar?.();
+          return result;
+        },
+        close: async () => undefined }),
       spawnSidecar: async () => {
         await brokerClient?.connectControl();
         const terminated = new Promise<{ type: 'exited'; code: number }>(resolve => { endSidecar = () => resolve({ type: 'exited', code: 0 }); });

@@ -42,7 +42,7 @@ import { ProjectWorkerActionOutputSchemasV1 } from '@happier-dev/protocol/action
 import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncTargetBootstrap';
 import { observeWorkspaceSyncEntryAtRoot } from '@/workspaces/sync/workspaceSyncFileRead';
 import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSyncRelationshipIdentity';
-import { composeBindChildSourcePhaseTestRuntime, composeInstalledBindTargetTransport } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
+import { composeBindChildSourcePhaseTestRuntime, composeInstalledBindTargetTransport, workspaceSyncPlainAccountHttpResponse } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
 import { openProject } from '@/workspaces/activation/openProject';
 import { registerProjectOpenRpcHandlers } from '@/rpc/handlers/projects/registerProjectOpenRpcHandlers';
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
@@ -449,9 +449,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       readAdditionalHttpResponse: async url => {
         if (observeSourceVerification && url.endsWith('/v1/machines/source-parent')) sourceVerificationReads.push(url);
         return url.endsWith('/v1/account/profile') ? { status: 200, data: { id: 'owner' } }
-        : url.endsWith('/v2/account/settings') ? { status: 200, data: { content: settingsContent, version: 1 } }
-          : url.endsWith('/v1/account/encryption/currentness') ? { status: 200, data: { mode: 'plain', version: 1,
-            signingKeyFingerprint: null, contentKeyFingerprint: null, settingsVersion: 1, updatedAt: 1 } } : undefined;
+          : url.endsWith('/v2/account/settings') ? { status: 200, data: { content: settingsContent, version: 1 } } : undefined;
       },
       readAdditionalHttpPostResponse: async (url, body) => {
         if (!url.includes('/v1/account/project-rows/')) return await transport?.homeResponse(url, body);
@@ -1633,7 +1631,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       const errorCode = intent === 'pinned-9' ? 'workspace_sync_update_required'
         : intent === 'remote-refusal' || intent === 'native-dial-refusal' ? 'peer_unavailable'
           : intent === 'carrier-refusal' ? 'machine_carrier_unavailable' : 'engine_unavailable';
-      const carrierReason = intent === 'carrier-refusal' ? 'Authenticated Iroh machine carrier is unavailable'
+      const carrierReason = intent === 'carrier-refusal' ? expect.stringContaining('target_endpoint_unavailable')
         : intent === 'native-dial-refusal' ? 'machine transport is unavailable' : undefined;
       const projectedFailure = await Promise.resolve().then(() => create(request)).then(
         () => { throw new Error('The native boundary refusal unexpectedly succeeded'); }, error => error,
@@ -1657,11 +1655,12 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         expect(targetWasRetained()).toBe(false);
       }
       if (carrierTrace) {
+        const operationId = deriveWorkspaceSyncRelationshipId(request.operationId);
+        const completedStages = ['target_read', 'grant_mint', 'endpoint_revalidation', 'handshake_verify']
+          .flatMap(stage => [`${stage}.begin`, `${stage}.end`]);
+        const expectedStages = [...completedStages, 'native_tunnel_open.begin', 'native_tunnel_open.refused', 'native_tunnel_open.end'];
         expect(carrierTrace.mock.calls.filter(([message]) => message === '[workspace-sync-carrier-stage]'))
-          .toEqual(['target_read', 'grant_mint', 'endpoint_revalidation', 'native_tunnel_open'].flatMap(stage =>
-            ['begin', 'end'].map(edge => ['[workspace-sync-carrier-stage]', {
-              operationId: deriveWorkspaceSyncRelationshipId(request.operationId), stage: `${stage}.${edge}`,
-            }])));
+          .toEqual(expectedStages.map(stage => ['[workspace-sync-carrier-stage]', { operationId, stage }]));
         // The same public Action still returns its typed native reason with
         // tracing disabled, without producing a carrier diagnostic record.
         carrierTrace.mockClear();
@@ -2281,7 +2280,8 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     });
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       expect(new URL(url).origin).toBe(expectedHomeOrigin);
-      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      const account = workspaceSyncPlainAccountHttpResponse(url);
+      if (account) return account;
       const id = url.slice(url.lastIndexOf('/') + 1);
       return { status: 200, data: { machine: { id, active: true,
         installationId: `${id}-installation`, devcontainerChild: null,
@@ -2561,9 +2561,8 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       signal: remoteSeedCancellation.signal,
     });
     // Three files, one connection and so one permission from the Home.
-    expect(openMachineCarrierTunnelCalls.map((request) => request.flow)).toEqual(['file_transfer']);
+    expect(openMachineCarrierTunnelCalls).toEqual([expect.objectContaining({ flow: 'file_transfer', operationId: 'rel-1' })]);
     expect(closeTunnel).toHaveBeenCalledTimes(1);
-    expect(openMachineCarrierTunnelCalls.every((request) => !('operationId' in request))).toBe(true);
     expect(requestDirectTransferPayloadFile).toHaveBeenCalledTimes(3);
     for (const [request] of requestDirectTransferPayloadFile.mock.calls) {
       expect(request.envelope).toEqual({ format: 'finite_manifest_v1', admission: seedAdmission });
