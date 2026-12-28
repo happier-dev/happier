@@ -23,7 +23,7 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { ReusableAutomationsSection } from '@/components/workflows/triggers/ReusableAutomationsSection';
 import { Modal } from '@/modal';
 import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
@@ -56,6 +56,7 @@ export type SlimProfileEditFormProps = Readonly<{
     profile: LaunchProfileV2 & AiLaunchProfileSourceV1;
     /** The Account and Home whose Agents, Machines and Crews the choices come from. */
     scope: ServerAccountScope | null;
+    addressed?: ServerAccountScopeLifetime;
     teamId?: string;
     createsTeamPreset?: boolean;
     folderChanged?: boolean;
@@ -98,7 +99,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     const [toolCalls, setToolCalls] = React.useState(initialProfile.toolCalls);
     const [startsAs, setStartsAs] = React.useState(initialProfile.startsAs);
     const requirements = useLegacyProfileSecretRequirements({
-        profile: props.profile, profileName: name, environmentVariables: extraEnvironmentVariables,
+        profile: props.profile, profileName: name, environmentVariables: extraEnvironmentVariables, addressed: props.addressed,
         draftSecretBindings: props.draftSecretBindings, legacyCloneSource: props.legacyCloneSource,
     });
 
@@ -143,7 +144,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
     }], [changeFields, inheritedEngineLabel, inheritsEngine]);
     const anchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const chipRenderContext = useSessionAuthoringChipRenderContext(anchorRef);
-    const startsAsMenu = usePresetStartsAsMenu({ serverId, scope, teamId: props.teamId, startsAs: startsAs ?? null, readOnly: false,
+    const startsAsMenu = usePresetStartsAsMenu({ serverId, scope, addressed: props.addressed, teamId: props.teamId, startsAs: startsAs ?? null, readOnly: false,
         onChange: next => setStartsAs(next ?? undefined) });
 
     const reservedEnvironmentVariableNames = React.useMemo(

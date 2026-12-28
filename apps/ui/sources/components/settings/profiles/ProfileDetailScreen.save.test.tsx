@@ -541,16 +541,56 @@ describe('Profile editor acknowledged save', () => {
         const { newProfileFromComposerRoute } = await import('./profileCollectionRoutes');
         const { default: NewProfileRoute } = await import('@/app/(app)/settings/profiles/new');
         const initial = storage.getState();
+        const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        onTestFinished(await installRealActionExecutorModuleLoader());
+        const { BUILT_IN_ROLES_V1 } = await import('@happier-dev/protocol/prompts/roles/builtInRolesV1');
+        const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+        const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+        const makeRole = (id: string, name: string, accountId: string) => {
+            const header = { kind: ROLE_ARTIFACT_KIND_V1, title: name };
+            return createPlainArtifactHttpFixture({
+                id, header, title: name, isDecrypted: true,
+                body: JSON.stringify({ ...BUILT_IN_ROLES_V1.builder, name }),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            }, accountId);
+        };
+        const originRole = makeRole('23ee1e6e-1ba5-4ca0-8502-3cb4dbbd11d6', 'Origin reviewer', 'draft-author');
+        const focusedRole = makeRole('d7f69424-54e6-40cf-941a-27c80213af59', 'Focused reviewer', 'focused-user');
+        const originArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'draft-author', encryptionMode: 'plain' });
+        const focusedArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'focused-user', encryptionMode: 'plain' });
+        originArtifacts.replaceStoredRow(originRole);
+        focusedArtifacts.replaceStoredRow(focusedRole);
+        const { SavedSecretCatalogEntryV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretCatalogV1');
+        const { SecretRequirementModal } = await import('@/components/secrets/requirements');
+        const makeSecret = (resourceId: string, name: string, ownerAccountId: string) => SavedSecretCatalogEntryV1Schema.parse({
+            ref: `happier:shared-secret:v1:${resourceId}`,
+            source: 'shared_resource', relationship: 'owner', name, kind: 'token',
+            encryptionMode: 'plain', ownerAccountId, revision: 3, materialStatus: 'ready',
+            capabilities: { use: true, reveal: true, rename: true, rotate: true, manageAccess: true, delete: true },
+        });
+        const originSecret = makeSecret('origin-token', 'Origin token', 'draft-author');
+        const focusedSecret = makeSecret('focused-token', 'Focused token', 'focused-user');
+        const promptLibrary = createPromptLibraryCatalogBoundary();
         const writes: Array<Readonly<{ home: string; accountId: string | null; id: string }>> = [];
+        let savedRecord: ProfileRecordV1 | undefined;
         const homes = await serveAccountHomes({
             homes: [
                 { key: 'origin', serverUrl: 'https://preset-origin.test', accountId: 'draft-author' },
                 { key: 'focused', serverUrl: 'https://preset-focused.test', accountId: 'focused-user' },
             ],
-            route: ({ home, accountId, path, body, url }) => {
+            route: async ({ home, accountId, method, path, body, url }) => {
                 if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
                 if (path === '/v1/machines') return Response.json([]);
-                if (path === '/v1/artifacts') return createArtifactListHttpResponse(url, []);
+                if (path === '/v1/account/saved-secrets/resources') {
+                    return Response.json({ resources: [home === 'origin' ? originSecret : focusedSecret] });
+                }
+                if (path.startsWith('/v1/artifacts')) {
+                    const artifacts = home === 'origin' ? originArtifacts : focusedArtifacts;
+                    return await artifacts.handle(`${path}${url.search}`, {
+                        method, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+                    }) ?? undefined;
+                }
+                if (path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)) return await promptLibrary.handle(path) ?? undefined;
                 if (path === '/v1/account/authoring-memory') return Response.json({ rows: [] });
                 if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
                 if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });
@@ -560,6 +600,7 @@ describe('Profile editor acknowledged save', () => {
                 if (path === PROFILE_RECORDS_ROUTE_V1) {
                     const mutation = ProfileRowMutationV1Schema.parse(body);
                     writes.push({ home, accountId, id: mutation.id });
+                    if (mutation.content?.t === 'plain') savedRecord = mutation.content.v;
                     return Response.json({ status: 'updated', revision: 1, cursor: 1, referenceGuardRevision: 3 });
                 }
             },
@@ -591,10 +632,42 @@ describe('Profile editor acknowledged save', () => {
         await vi.waitFor(() => expect(screen.findByTestId('profile-slim-name')).not.toBeNull());
         expect(screen.findByType(LaunchProfileEditForm).props.scope).toEqual(scope);
         await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Origin Preset'); });
+        const menu = () => screen.findAll(node => node.type === DropdownMenu
+            && node.props.itemTrigger?.itemProps?.testID === 'profile-slim-starts-as').at(0);
+        await screen.pressByTestIdAsync('profile-slim-starts-as');
+        await vi.waitFor(() => expect(menu()?.props.open).toBe(true));
+        const choice = `role:${originRole.id}`;
+        const openedPaths = () => homes.httpRequests.filter(request => request.path.includes('artifact')
+            || request.path.startsWith(PROMPT_LIBRARY_ROWS_ROUTE_V1)).map(({ home, path }) => [home, path]);
+        await vi.waitFor(() => expect(menu()?.props.items, JSON.stringify(openedPaths())).toContainEqual(
+            expect.objectContaining({ id: choice, title: 'Origin reviewer' }),
+        ));
+        expect(menu()?.props.items).not.toContainEqual(expect.objectContaining({ id: `role:${focusedRole.id}` }));
+        await act(async () => menu()?.props.onSelect(choice));
+        await screen.pressByTestIdAsync('profile-environment-add');
+        await act(async () => screen.changeTextByTestId('profile-environment-add-name', 'ORIGIN_TOKEN'));
+        await act(async () => screen.findByTestId('profile-environment-add-vault')!.props.onValueChange(true));
+        await screen.pressByTestIdAsync('profile-environment-add-secret');
+        const picker = vi.mocked(Modal.show).mock.lastCall?.[0].props as Omit<
+            import('@/components/secrets/requirements').SecretRequirementModalProps, 'onClose'
+        >;
+        expect(picker.accountScope).toEqual(scope);
+        const pickerScreen = await renderScreen(<SecretRequirementModal {...picker} onClose={() => {}} />);
+        const originSecretRow = `saved-secret:${originSecret.ref}`;
+        await vi.waitFor(() => expect(pickerScreen.findByTestId(originSecretRow)).not.toBeNull());
+        expect(pickerScreen.findByTestId(`saved-secret:${focusedSecret.ref}`)).toBeNull();
+        await pickerScreen.pressByTestIdAsync(originSecretRow);
+        await act(async () => pickerScreen.unmount());
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(originSecret.name));
+        await screen.pressByTestIdAsync('profile-environment-add-save');
         await act(async () => { screen.tree.pressByTestId('settings.profiles.detail.save'); });
         await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })?.selectedProfileId).toBeTruthy());
         const presetId = readNewSessionDraftFromRepository({ scope, draftId })!.selectedProfileId;
         expect(writes).toEqual([{ home: 'origin', accountId: scope.accountId, id: presetId }]);
+        expect(savedRecord).toMatchObject({
+            definition: { kind: 'inline', profile: { startsAs: { kind: 'role', roleId: originRole.id } } },
+            secretBindings: { ORIGIN_TOKEN: originSecret.ref },
+        });
         expect(navigation.replace).toHaveBeenCalledWith(expect.objectContaining({
             pathname: '/new', params: expect.objectContaining({ draftId, profileId: presetId,
                 draftServerId: scope.serverId, draftAccountId: scope.accountId }),

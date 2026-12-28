@@ -669,6 +669,7 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
             legacyCloneSource={props.legacyCloneSource}
             machineId={null}
             scope={accountScope}
+            addressed={credentialLifetime ?? undefined}
             teamId={createOwner?.teamId ?? (storedOwner?.kind === 'team' ? storedOwner.teamId : undefined)}
             createsTeamPreset={teamDraftOwner !== undefined}
             sourcePresetName={props.sourcePresetName}
