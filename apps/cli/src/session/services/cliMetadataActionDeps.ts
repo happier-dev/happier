@@ -22,6 +22,7 @@ import type { updateSessionStateFieldForTarget } from '@/session/services/update
 import type { resolveCurrentSessionUiBinding } from '@/session/presentation/currentSessionUiBindings';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { getActionRequiredServerFeatureId } from '@happier-dev/protocol/actions/actionRequiredServerFeature';
 import { SESSION_FIELD_LEFT_TO_OWN_PROCESS_V1, SESSION_FIELD_NOT_SAVED_V1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
@@ -30,6 +31,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { resolveReceivedSessionRequester } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 
 // The Action identity survives attempts. Socket request IDs still identify
 // individual calls and cancellation, and older bare input remains accepted.
@@ -247,6 +249,15 @@ export function createCliMetadataActionDeps(
         method: 'GET', path: '/v1/account/encryption/currentness',
       })) {
         return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      }
+      // The Home stores this field without knowing what it says, so its switch is asked here.
+      const featureId = getActionRequiredServerFeatureId(actionId, context, fieldId === 'display.bot'
+        ? { bot: value, expectedBot: write.expectedValue, pausedAt: write.botPausedAt } : undefined);
+      if (featureId !== null) {
+        const featureDecision = resolveCliFeatureDecision({ featureId, serverSnapshot: await readServerFeaturesSnapshot() });
+        if (featureDecision.state !== 'enabled') {
+          return { ok: false, errorCode: 'action_disabled', error: 'action_disabled', details: { featureDecision }, effectAttempted: false };
+        }
       }
       if (fieldId === 'intent.context') {
         const readerServerId = credentials.requesterSessionCredentialScope?.serverId ?? projectHomeId;

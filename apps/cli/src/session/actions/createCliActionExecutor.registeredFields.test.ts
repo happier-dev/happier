@@ -14,7 +14,7 @@ import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_I
 import { clientActionUnavailable } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
-import { ActionsSettingsV1Schema, SessionEffectiveAccessV1Schema, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
+import { ActionsSettingsV1Schema, FeaturesResponseSchema, SessionEffectiveAccessV1Schema, projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { createPlainSessionOwnerMetadataEnvelopeV1, SessionMetadataOwnerPatchV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -39,6 +39,7 @@ const boundary = vi.hoisted(() => ({
   raceField: 'memory' as 'memory' | 'context' | 'instructions' | 'voice' | 'bot',
   accountMode: 'plain' as 'plain' | 'e2ee',
   concurrentTitle: false,
+  bots: true,
 }));
 
 const botSecret = new Uint8Array(32).fill(17);
@@ -135,6 +136,8 @@ function actionDeps(actionsSettingsProvider: Parameters<typeof createCliActionDe
     sessionId, ...(boundary.accountMode === 'e2ee'
       ? { mode: 'e2ee', ctx: { encryptionKey: botSecret, encryptionVariant: 'legacy' } } : { mode: 'plain', ctx: null }), serverId: 'home',
     serverHttpBaseUrl: 'https://home.example.test',
+    resolveServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+      features: FeaturesResponseSchema.parse({ features: { bots: { enabled: boundary.bots } }, capabilities: {} }) }),
     actionsSettingsProvider,
   });
 }
@@ -185,6 +188,7 @@ describe('headless registered Session field Actions', () => {
     boundary.race = null;
     boundary.accountMode = 'plain';
     boundary.concurrentTitle = false;
+    boundary.bots = true;
     boundary.session = V2SessionRecordSchema.parse({
       id: sessionId, seq: 0, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
       encryptionMode: 'plain', metadataLayoutVersion: 0, metadataVersion: 4,
@@ -451,6 +455,24 @@ describe('headless registered Session field Actions', () => {
       .toMatchObject({ ok: true, result: { ok: true, permissionMode: 'read-only' } });
     expect(boundary.reads).toBeGreaterThan(readsAfterNextPrompt);
     expect(boundary.patches.length).toBeGreaterThan(0);
+  });
+
+  it('makes no new Bot while the Home has Bots off, but still pauses and ends an existing one', async () => {
+    const owner = executor();
+    const context = { surface: 'cli' as const, serverId: 'home' };
+    const bot = { kind: 'bot' as const };
+    boundary.bots = false;
+    for (const [actionId, input] of [['session.bot.set', { bot }], ['session.bot.set', { bot, pausedAt: 5 }],
+      ['session.bot.face.set', { face: { seed: 'new' } }]] as const) {
+      expect(await owner.execute(actionId, { sessionId, ...input }, context)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    }
+    expect(boundary.patches).toEqual([]);
+    if (!boundary.session) throw new Error('Missing Home fixture');
+    boundary.session = { ...boundary.session, metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+      ownerMetadata: sealBotOwner({ v: 1, work: { bot } }) };
+    expect(await owner.execute('session.bot.set', { sessionId, bot, expectedBot: bot, pausedAt: 5 }, context)).toMatchObject({ ok: true });
+    expect(await owner.execute('session.bot.set', { sessionId, bot: null, expectedBot: bot }, context)).toMatchObject({ ok: true });
+    expect(readBotOwner()).not.toHaveProperty('work.bot');
   });
 
   it('writes owner metadata while the execution host is inactive, without any runtime RPC', async () => {
