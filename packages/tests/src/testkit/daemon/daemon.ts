@@ -25,6 +25,7 @@ import {
 import { inspectWindowsProcessCommand, terminateProcessTreeByPid } from '../process/processTree';
 import { reserveAvailablePort } from '../network/reserveAvailablePort';
 import { sanitizeDaemonSpawnEnv } from '@happier-dev/cli-common/process';
+import type { DaemonHomeRouteObservation } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { isWindowsSystemEnvKey } from '@happier-dev/protocol/env/windowsSystemEnvironment';
 
 export type DaemonState = {
@@ -36,6 +37,7 @@ export type DaemonState = {
   lastHeartbeat?: string;
   daemonLogPath?: string;
   machineControlReady?: boolean;
+  homeRoute?: DaemonHomeRouteObservation;
 };
 
 export function daemonStatePath(happyHomeDir: string): string {
@@ -310,9 +312,13 @@ export async function waitForDaemonState(
       const readAfterExit = exited.signal.aborted;
       recordDaemonStatePresence(opts?.statePresence, await observeDaemonStatePresence(happyHomeDir));
       const state = await readDaemonState(happyHomeDir);
-      const matchingState = state && state.httpPort > 0 && state.pid > 0
-        && (expectedPid === undefined || state.pid === expectedPid);
-      if (matchingState && (!opts?.requireMachineControlReady || state.machineControlReady === true)) return state;
+      const matchingState = state && state.pid > 0 && (expectedPid === undefined || state.pid === expectedPid);
+      if (matchingState && !readAfterExit) {
+        const refusal = state.homeRoute?.carrier === null && 'waitingReason' in state.homeRoute
+          && state.homeRoute.waitingReason === 'sign_in_refused';
+        if (opts?.requireMachineControlReady ? state.httpPort > 0 && state.machineControlReady === true
+          : state.httpPort > 0 || refusal) return state;
+      }
       if (readAfterExit && proc) {
         const { exitCode, signalCode } = proc.child;
         const detail = signalCode ? `signal=${signalCode}` : `code=${exitCode}`;

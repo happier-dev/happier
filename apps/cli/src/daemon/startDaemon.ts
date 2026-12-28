@@ -34,6 +34,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { HomeClientCertificateFailureReasonSchema, type DaemonHomeRouteObservation } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
+import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
+import { isInstalledAccountAuthRefusal } from '@/api/connection/createLoopbackReadinessProbe';
+import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { DaemonHomeReadinessError } from './peer/iroh/failureClassification';
 import { createManagedActivityInventory, createLiveWorkProducerGroup, type LiveWorkProducerV1 } from './lifecycle/managedActivity';
 import { projectDaemonRequesterWorkAttribution } from './lifecycle/requesterWorkAttribution';
@@ -184,6 +187,7 @@ export { buildTmuxSpawnConfig, buildTmuxWindowEnv } from './platform/tmux/spawnC
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { resolveWaitForAuthConfig } from './startup/waitForAuthConfig';
 import { acquireDaemonStartupLock } from './startup/acquireDaemonStartupLock';
+import { machineRegistrationRejected } from './machineRegistrationRetryPolicy';
 import { waitForInitialCredentials } from './startup/waitForInitialCredentials';
 import { createDaemonSelfVitalsReader } from './diagnostics/daemonEventLoopStallMonitor';
 import { ensureDaemonStartupOwnership } from './startup/ensureDaemonStartupOwnership';
@@ -290,7 +294,10 @@ import { startServerFeaturesSnapshotRefreshLoop } from './serverFeaturesSnapshot
 import { resolveMachineConnectionHandover } from './lifecycle/requestDaemonSelfRestart';
 import { createDaemonPeerMediationObservabilityRuntime } from './machine/peerMediationObservabilityRuntime';
 import { resolvePeerMediationTrustRoots as resolvePeerMediationTrustRootsFromSnapshot } from './peer/mediation/resolvePeerMediationTrustRoots';
-import { formatPublishedDaemonHomeRoute, readDaemonHomeGatewayRefusal, readSavedHttpHomeWait } from './homeRouteStatus';
+import {
+  formatPublishedDaemonHomeRoute, isDaemonWaitingForSignIn, readDaemonHomeGatewayRefusal,
+  readSavedHttpHomeWait,
+} from './homeRouteStatus';
 import type { DaemonMachineIrohRuntime } from './peer/iroh/daemonMachineIrohRuntime';
 import { prepareDaemonMachineIrohRuntime, createNativeRuntimeAbsentProviderBrokerError } from './startup/prepareDaemonMachineIrohRuntime';
 import { createScheduledProjectWorkspaceCopy } from './workflows/copyScheduledProjectWorkspace';
@@ -532,7 +539,7 @@ export async function startDaemon(
     }
     daemonStateOwner = state;
     if (state.httpPort === 0 && homeRoute.carrier === null
-      && ('certificateReason' in homeRoute || 'readinessRefusal' in homeRoute)) {
+      && ('certificateReason' in homeRoute || 'readinessRefusal' in homeRoute || isDaemonWaitingForSignIn(homeRoute))) {
       void formatPublishedDaemonHomeRoute(homeRoute).then(message => logger.warn(message)).catch(() => {
         // Diagnostic output cannot interrupt daemon startup.
       });
@@ -543,7 +550,16 @@ export async function startDaemon(
   ): readiness is Extract<ReadinessProbeResult, { status: 'server_unreachable' | 'retry_later' }> =>
     (readiness.status === 'server_unreachable' || readiness.status === 'retry_later')
     && readSavedHttpHomeIdentityIds(configuration.activeServerId, resolveActiveHomeHttpBaseUrl()).length > 0;
-  const observeProtectedHomeRefusal = (readiness: ReadinessProbeResult): void => {
+  const observeProtectedHomeRefusal = (readiness: ReadinessProbeResult): 'sign_in_refused' | void => {
+    if (daemonStateOwner?.httpPort === 0 && (isInstalledAccountAuthRefusal(readiness)
+      || (readiness.status === 'auth_failed' && readiness.statusCode === 401
+        && (readiness.reasonCode === 'invalid_token' || readiness.reasonCode === 'invalid_refresh_credential')))) {
+      if (!isDaemonWaitingForSignIn(daemonStateOwner.homeRoute)) {
+        publishHomeRoute({ carrier: null, waitingReason: 'sign_in_refused' });
+        logger.infoFile(machineRegistrationRejected, { phase: 'home_startup' });
+      }
+      return 'sign_in_refused';
+    }
     if (readiness.status === 'ready' || readiness.status === 'auth_failed') return;
     const failure = readiness.status === 'server_unreachable' ? readiness.failure : undefined;
     if (failure?.code === 'invalid_home_proxy_configuration') {
@@ -684,19 +700,23 @@ export async function startDaemon(
       logger.warnLocalFile('[Workspace Sync] Interrupted seed staging cleanup failed');
     });
 
-    const credentialsGate = await waitForInitialCredentials({
-      isInteractive,
-      waitForAuthEnabled,
-      waitForAuthTimeoutMs,
+    const releaseStartupLock = async (handle: NonNullable<typeof daemonLockHandle>) => {
+      if (daemonStateOwner) clearDaemonStateForLockOwner(handle, daemonStateOwner);
+      await releaseDaemonLock(handle);
+    };
+    const credentialsWait = {
       credentialsPath: configuration.privateKeyFile,
-      readCredentials: readStoredCredentials,
-      releaseDaemonLock: async handle => {
-        if (daemonStateOwner) clearDaemonStateForLockOwner(handle, daemonStateOwner);
-        await releaseDaemonLock(handle);
-      },
+      releaseDaemonLock: releaseStartupLock,
       resolvesWhenShutdownRequested,
       logger,
       daemonLockHandle,
+    };
+    const credentialsGate = await waitForInitialCredentials({
+      ...credentialsWait,
+      isInteractive,
+      waitForAuthEnabled,
+      waitForAuthTimeoutMs,
+      readCredentials: readStoredCredentials,
     });
     if (credentialsGate.action === 'exit') {
       await releaseDaemonOwnershipAfterFatal({ daemonLockHandle, daemonStateOwner });
@@ -709,11 +729,13 @@ export async function startDaemon(
     }
     daemonLockHandle = credentialsGate.daemonLockHandle;
 
-    const bootstrapContext = await prepareDaemonBootstrapContext({
-      daemonLockHandle,
+    let attemptedSignIn = credentialsGate.persistedCredentials;
+    const prepareBootstrap = (lock: NonNullable<typeof daemonLockHandle>) => prepareDaemonBootstrapContext({
+      daemonLockHandle: lock,
       initialMachineMetadata,
-      persistedCredentials: credentialsGate.persistedCredentials,
+      persistedCredentials: attemptedSignIn,
       prepareServerTransport: async ({ persistedCredentials }) => {
+        attemptedSignIn = persistedCredentials ?? undefined;
         const applicationCarrierEligibility = readHomeApplicationCarrierEligibilityFromEnv(process.env);
         const initialHomeProfile = await resolveCurrentDaemonHomeProfile();
         // Local native-endpoint initialization is optional carrier
@@ -758,6 +780,7 @@ export async function startDaemon(
         });
       },
       verifyServerTransport: async ({ credentials }) => {
+        attemptedSignIn = credentials;
         if (!preparedIrohState.home) return;
         const readiness = await preparedIrohState.home.verifyAuthenticated(credentials.token);
         if (readiness.status !== 'ready') {
@@ -768,6 +791,54 @@ export async function startDaemon(
         observeReadyHomeRoute(preparedIrohState.home);
       },
     });
+    let bootstrapContext: Awaited<ReturnType<typeof prepareBootstrap>>;
+    while (true) {
+      try {
+        bootstrapContext = await prepareBootstrap(daemonLockHandle);
+        break;
+      } catch (error) {
+        const readiness = error instanceof DaemonHomeReadinessError ? error.probe
+          : classifyTransportErrorToProbeResult(error);
+        const refused = attemptedSignIn;
+        if (!readiness || !refused || observeProtectedHomeRefusal(readiness) !== 'sign_in_refused') throw error;
+
+        await cleanupDaemonHomeMachineWorkspace({
+          stopWorkspaceSync: stopWorkspaceSyncRuntime,
+          stopMachineAcceptor: stopMachineIrohAcceptor,
+          stopPeerMediation: async () => {},
+          stopDirectPeer: async () => {},
+          shutdownMachineIroh: async () => {
+            await preparedIrohState.machine?.shutdown();
+            preparedIrohState.machine = null;
+          },
+          releaseHomeTransport: async () => {
+            await preparedIrohState.home?.release();
+            preparedIrohState.home = null;
+          },
+          cleanupFailedIrohStartup: async () => {
+            await preparedIrohState.failedStartupCleanup?.();
+            preparedIrohState.failedStartupCleanup = null;
+          },
+        }).catch(() => logger.warnLocalFile('[DAEMON RUN] Could not release all Home startup resources'));
+
+        // A successful CLI sign-in writes through the same local credential store as first sign-in.
+        // Keep the installed service's current owner and leave Home and Machine work idle until that write.
+        const replacement = await waitForInitialCredentials({
+          ...credentialsWait,
+          isInteractive: false,
+          waitForAuthEnabled: true,
+          waitForAuthTimeoutMs: 0,
+          readCredentials: async () => {
+            const saved = await readStoredCredentials().catch(returnNullOnCliReloginRequired);
+            return saved && (saved.token !== refused.token || saved.refreshCredential !== refused.refreshCredential)
+              ? saved : null;
+          },
+        });
+        if (replacement.action === 'shutdown') return;
+        if (replacement.action === 'exit') throw error;
+        attemptedSignIn = replacement.persistedCredentials;
+      }
+    }
     machineIrohRuntime = preparedIrohState.machine;
     homeIrohTransport = preparedIrohState.home;
     const readDaemonHomeServerHttpBaseUrl = captureServerHttpBaseUrl();

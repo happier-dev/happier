@@ -6,7 +6,7 @@ import {
     readStoredCredentials, readStoredCredentialsForServerId, sameStartedSignIn, type acquireDaemonLock, type StoredCredentials,
 } from '@/persistence';
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
-import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
+import { renewStoredCredentialsForActiveHome, StoredSignInRenewalRefused } from '@/auth/refreshStoredCredentials';
 import { logger } from '@/ui/logger';
 import { authAndPrepareDaemonMachineIfNeeded } from '@/ui/auth';
 
@@ -45,7 +45,12 @@ export async function prepareDaemonBootstrapContext(
     await params.prepareServerTransport?.({ persistedCredentials });
 
     const currentCredentials = persistedCredentials
-        ? await renewStoredCredentialsForActiveHome({ selectedCredentials: persistedCredentials }).catch(() => persistedCredentials)
+        ? await renewStoredCredentialsForActiveHome({
+            selectedCredentials: persistedCredentials, throwOnSignInRefusal: true,
+        }).catch((error: unknown) => {
+            if (error instanceof StoredSignInRenewalRefused) throw error;
+            return persistedCredentials;
+        })
         : null;
     const auth = await authAndPrepareDaemonMachineIfNeeded(currentCredentials);
     const machineId = auth.machineId;

@@ -2,6 +2,8 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 
+import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
+
 import { tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
 import { reloadConfiguration } from '@/configuration';
 import { prepareDaemonHomeIrohTransport, resolveCurrentDaemonHomeProfile } from '@/daemon/peer/iroh/daemonHomeIrohTransport';
@@ -57,6 +59,10 @@ beforeEach(async () => {
       return renewable ? answer(200, { token: renewed, refreshCredential: 'hpr1.sign-in.next' })
         : answer(401, { error: 'invalid_refresh_credential' });
     }
+    if (request.url === ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 && request.headers.authorization === `Bearer ${renewed}`) {
+      asked.push('bootstrap with the saved sign-in');
+      return answer(401, { error: 'invalid_refresh_credential' });
+    }
     const current = [renewed, restricted].some(token => request.headers.authorization === `Bearer ${token}`);
     if (request.url === '/v1/features/authenticated') {
       asked.push(current ? 'features with the current sign-in' : 'features with the earlier sign-in');
@@ -77,7 +83,9 @@ afterEach(async () => {
 });
 
 /** The daemon's own order at startup; only the native Iroh dial and the Home behind HTTP are fixtures. */
-async function startOver(carrier: 'address' | 'address-only' | 'iroh', saved = expired) {
+async function startOver(
+  carrier: 'address' | 'address-only' | 'iroh', saved = expired, refreshCredential: string | null = 'hpr1.sign-in.first',
+) {
   const origin = `http://localhost:${(server.address() as AddressInfo).port}`;
   await setServerProfileEndpointsById({ id: 'home', name: 'Home', serverUrl: origin, webappUrl: origin, use: true });
   if (carrier === 'address-only') {
@@ -87,7 +95,7 @@ async function startOver(carrier: 'address' | 'address-only' | 'iroh', saved = e
     endpoints: carrier === 'iroh' ? [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] : [{ kind: 'https', url: origin }],
   } });
   reloadConfiguration();
-  await writeCredentialsTokenOnly({ token: saved, refreshCredential: 'hpr1.sign-in.first' });
+  await writeCredentialsTokenOnly({ token: saved, ...(refreshCredential ? { refreshCredential } : {}) });
 
   const lock = await acquireDaemonLock(5, 200);
   if (!lock) throw new Error('Missing test daemon lock');
@@ -136,12 +144,22 @@ it.each([['address', 'standard'], ['address-only', 'standard'], ['iroh', 'iroh']
     expect(await readStoredCredentials()).toMatchObject({ token: renewed, refreshCredential: 'hpr1.sign-in.next' });
   }, 60_000);
 
-it.each(['address', 'iroh'] as const)('stays refused when the Home no longer renews the sign-in (%s)', async (endpoint) => {
-  renewable = false;
+it.each(['address', 'address-only', 'iroh'] as const)(
+  'stops startup on a typed renewal refusal before sending the old sign-in (%s)', async (endpoint) => {
+    renewable = false;
 
-  await expect(startOver(endpoint)).resolves.toMatchObject({ readiness: 'auth_failed', token: undefined });
-  expect(asked).toContain('renewal');
-}, 60_000);
+    await expect(startOver(endpoint)).rejects.toMatchObject({ code: 'invalid_refresh_credential' });
+    expect(asked).toEqual(['identity', 'renewal']);
+  }, 60_000);
+
+it('continues startup with a valid saved bearer when refresh bootstrap is refused', async () => {
+  await expect(startOver('address', renewed, null)).resolves.toEqual({
+    carrier: 'standard', readiness: 'ready', token: renewed,
+  });
+  expect(asked).toContain('bootstrap with the saved sign-in');
+  expect(asked).toContain('ping with the renewed sign-in');
+  expect(await readStoredCredentials()).toMatchObject({ token: renewed });
+});
 
 it.each(['address', 'iroh'] as const)('renews a sign-in that became due while the Home was away (%s)', async (endpoint) => {
   // A sign-in is due five minutes before its end: this one 8 s from now, after startup has begun to wait.

@@ -1,4 +1,6 @@
 import { DaemonHomeRouteObservationSchema, type DaemonHomeRouteObservation } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
+import { resolveManagedCliToolNameForRing } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { readCliProcessReleaseRing } from '@/cli/runtime/publicReleaseChannel';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { describeHomeCertificateFailure, describeHomeGatewayRefusal, HOME_GATEWAY_REFUSAL_REASON } from '@/server/homeClientCertificateFiles';
 
@@ -17,6 +19,10 @@ export function readDaemonHomeGatewayRefusal(readiness: ReadinessProbeResult): D
   const failure = readiness.status === 'server_unreachable' ? readiness.failure : undefined;
   if (failure?.reason !== HOME_GATEWAY_REFUSAL_REASON || failure.status === undefined) return undefined;
   return { carrier: null, readinessRefusal: { status: failure.status, retryable: failure.retryable } };
+}
+
+export function isDaemonWaitingForSignIn(homeRoute: DaemonHomeRouteObservation | undefined): boolean {
+  return homeRoute?.carrier === null && 'waitingReason' in homeRoute && homeRoute.waitingReason === 'sign_in_refused';
 }
 
 export function readPublishedDaemonHomeRoute(value: unknown): DaemonHomeRouteObservation | undefined {
@@ -41,6 +47,10 @@ export function readDaemonStartBlockedByHome(
 export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRouteObservation): Promise<string> {
   if (observation.carrier === null) {
     if ('waitingReason' in observation) {
+      if (observation.waitingReason === 'sign_in_refused') {
+        const command = resolveManagedCliToolNameForRing(readCliProcessReleaseRing());
+        return `This computer must be signed in again. Run: ${command} auth login --force`;
+      }
       const message = homeWaitingMessages[observation.waitingReason];
       if (observation.waitingReason !== 'home_identity_mismatch') return message;
       const [{ configuration }, { formatDifferentHomeRefusal, getServerProfile }] = await Promise.all([

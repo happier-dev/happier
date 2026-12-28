@@ -7,7 +7,8 @@ import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginReq
 import { ensureLocalMachineId, readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { authAndSetupMachineIfNeeded, resolveMachineSignInRePairTarget } from '@/ui/auth';
-import { isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
+import { isDaemonWaitingForSignIn } from '@/daemon/homeRouteStatus';
+import { inspectDaemonRunningStateAndCleanupStaleState, isDaemonStopIncompleteError, stopDaemon } from '@/daemon/controlClient';
 import { logger } from '@/ui/logger';
 import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
 import { applyResolvedServerSelection, resolveServerSelectionFromArgs, type EphemeralResolvedServerSelection } from '@/server/serverSelection';
@@ -110,6 +111,19 @@ export async function handleAuthLogin(
     signal,
   });
 
+  let daemonWaitingForSignIn = false;
+  const stopDaemonBeforeReplacingSignIn = async () => {
+    if (!rePair) {
+      const current = await inspectDaemonRunningStateAndCleanupStaleState().catch(() => null);
+      if (current?.status === 'starting' && 'state' in current && isDaemonWaitingForSignIn(current.state.homeRoute)) {
+        daemonWaitingForSignIn = true;
+        return;
+      }
+    }
+    const stopped = await stopDaemon();
+    console.log(ok(stopped.status === 'stopped' ? 'Stopped daemon' : 'No daemon was running'));
+  };
+
   if (forceAuth) {
     const existing = !rePair ? await readStoredCredentials({ forSignIn: true }).catch(returnNullOnCliReloginRequired) : null;
     const out = createOutputBuilder();
@@ -119,7 +133,7 @@ export async function handleAuthLogin(
       section.bullets([
         ...(rePair ? ['Keep the existing Machine ID and replace its sign-in after Home confirms re-pairing']
           : ['Clear existing credentials']),
-        'Stop daemon if running',
+        rePair ? 'Stop daemon if running' : 'Stop the daemon unless it is waiting for a new sign-in',
         rePair ? 'Pair again from the same Account' : 'Sign in again; the same Account keeps this Machine',
       ]);
     });
@@ -128,8 +142,7 @@ export async function handleAuthLogin(
 
     try {
       logger.debug('Stopping daemon for force auth...');
-      const stopped = await stopDaemon();
-      console.log(ok(stopped.status === 'stopped' ? 'Stopped daemon' : 'No daemon was running'));
+      await stopDaemonBeforeReplacingSignIn();
     } catch (error) {
       if (isDaemonStopIncompleteError(error)) throw error;
       logger.debug('Daemon was not running or failed to stop:', projectSafeAuthError(error));
@@ -159,8 +172,7 @@ export async function handleAuthLogin(
 
         try {
           logger.debug('Stopping daemon before auth repair...');
-          const stopped = await stopDaemon();
-          console.log(ok(stopped.status === 'stopped' ? 'Stopped daemon' : 'No daemon was running'));
+          await stopDaemonBeforeReplacingSignIn();
         } catch (error) {
           if (isDaemonStopIncompleteError(error)) throw error;
           logger.debug('Daemon was not running or failed to stop during auth repair:', projectSafeAuthError(error));
@@ -203,6 +215,7 @@ export async function handleAuthLogin(
     if (callerIntent === 'standalone') warnAboutPrivateHomeHttp(configuration.apiServerUrl);
     const result = await authAndSetupMachineIfNeeded({
       callerIntent,
+      ...(daemonWaitingForSignIn ? { deferDaemonAutostart: true } : {}),
       ...(requireManualSignIn ? { requireManualSignIn: true } : {}),
       ...(requireAccountMaterial ? { requireAccountMaterial: true } : {}),
       ...(rePair ? { rePair } : {}),
