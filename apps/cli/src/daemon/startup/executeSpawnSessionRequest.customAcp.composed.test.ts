@@ -2287,7 +2287,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const listed = git('worktree', 'list', '--porcelain');
       const checkout = listed.split('\n').find(line => line.startsWith('worktree ') && line !== `worktree ${repository}`)?.slice('worktree '.length);
       expect(checkout, JSON.stringify(result)).toBeDefined();
-      expect(runnerDirectory, JSON.stringify(result)).toBe(process.cwd());
+      expect(runnerDirectory, JSON.stringify(result)).toBe(configuration.happyHomeDir);
       expect(requestedDirectory, JSON.stringify(result)).toBe(join(checkout!, 'packages', 'app'));
       expect(await readFile(join(requestedDirectory!, 'tracked.txt'), 'utf8')).toBe('retained checkout source');
       expect(git('branch', '--show-current').trim()).toBe('main');
