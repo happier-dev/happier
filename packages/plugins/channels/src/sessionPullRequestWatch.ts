@@ -36,12 +36,15 @@ export function readSessionPullRequestFixAttemptLimit(context: SessionPullReques
         .get<number>(SESSION_PULL_REQUEST_WATCH_SETTINGS.fixAttemptLimit, { signal: context.signal });
 }
 
-async function resolveSessionAddress(sessionId: string, context: SessionPullRequestWatchContext): Promise<ActionSessionAddressV1 | null> {
+// Undefined is confirmed absence for this requester. Null means the read could not decide.
+async function resolveSessionAddress(sessionId: string, context: SessionPullRequestWatchContext): Promise<ActionSessionAddressV1 | null | undefined> {
     const result = await context.services.actions.execute('session.targets.resolve', {
         target: sessionId, actionId: 'session.status.get',
     }, { signal: context.signal });
-    return !isPluginActionApprovalRequestCreated(result) && result.coverage === 'complete'
-        && result.addresses.length === 1 && result.addresses[0]?.sessionId === sessionId ? result.addresses[0] : null;
+    if (isPluginActionApprovalRequestCreated(result)) return null;
+    if (result.coverage === 'unavailable' && result.cause === 'session_not_found') return undefined;
+    return result.coverage === 'complete' && result.addresses.length === 1 && result.addresses[0]?.sessionId === sessionId
+        ? result.addresses[0] : null;
 }
 function bindingSession(binding: ConversationBindingV1): string | undefined {
     return binding.target.kind === 'session' ? binding.target.sessionId
@@ -179,7 +182,7 @@ export async function manageSessionPullRequestWatchForInvocation(input: JsonValu
                 if (!first.rows[0] || !pageIds.has(first.rows[0].rowId)) return undefined;
             }
             const address = await resolveSessionAddress(sessionId, context);
-            if (!address) return null;
+            if (!address) return address;
             // Only the last Session on a non-terminal page can spill onto a later page;
             // all other Sessions already have their complete binding group on page.rows.
             const rows = page.nextCursor !== undefined && sessionId === lastPageSessionId

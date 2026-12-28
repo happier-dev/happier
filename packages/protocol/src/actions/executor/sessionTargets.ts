@@ -266,6 +266,7 @@ export async function previewActionSessionTargets(deps: ActionExecutorDeps, args
       const address = await resolveActionSessionAddress(deps, { sessionId: target }, args.context, args.actionId, true);
       if (args.context.signal?.aborted) return { coverage: 'unavailable', addresses: [], error: 'cancelled' };
       if (address.kind === 'unique') return { coverage: 'complete', addresses: [address.address], error: null };
+      if (address.kind === 'none') return { coverage: 'unavailable', addresses: [], error: 'session_target_unavailable', cause: 'session_not_found' };
       return { coverage: 'unavailable', addresses: [], error: 'session_target_unavailable',
         cause: address.kind === 'ambiguous' ? 'session_id_ambiguous' : 'session_context_unavailable' };
     } catch (error) {

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { computeCanonicalDomainSeparatedDigest, PluginError, type JsonValue, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { createActionExecutorWithEmptyAutomationPort } from '../../../protocol/src/actions/executor/actionAutomationAdmission.testkit.js';
 import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { NormalizedPluginAccountCollectionContractV1Schema, preparePluginAccountCollectionContractV1 } from '../../../protocol/src/plugins/data/collectionsV1.js';
 import { SESSION_PULL_REQUEST_WATCH_SETTINGS, SessionPullRequestWatchListResultV1Schema } from '@happier-dev/channels-protocol/v1';
@@ -53,7 +54,7 @@ describe('portable Account PR Watch Action', () => {
         let witness: string | undefined;
         let completed = false;
         let sendAttempts = 0;
-        const execute = vi.fn(async (id: string, _input?: JsonValue) => {
+        const execute = vi.fn(async (id: string, _input?: JsonValue): Promise<unknown> => {
             if (id === 'session.targets.resolve') return { coverage: 'complete', addresses: [{ sessionId: 'session-a', serverId: 'srv_example' }], error: null };
             if (id === 'session.status.get') return { session: { id: 'session-a' }, acceptedWorkspace: {
                 checkout: { serverId: 'srv_example', workspaceId: 'workspace-1', machineId: 'machine-example', rootPath: '/repo' },
@@ -540,6 +541,48 @@ describe('portable Account PR Watch Action', () => {
             ]);
             expect(get.mock.calls.filter(([id]) => id === 'connection-1')).toHaveLength(1);
             expect(f.providerObservations).toHaveBeenCalledOnce();
+        } finally { await f.kit.dispose(); }
+    });
+    it('keeps readable PR watches and their next page when a Session disappears', async () => {
+        const f = await configuredFixFixture();
+        try {
+            for (let index = 1; index < PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 - 2; index += 1) {
+                const binding = sessionPullRequestBindingFixture(`retained-pr-${index}`, 'session-a', index + 20);
+                await f.state.put(withChannelStateSessionIdentity(binding, binding.payload.target), { expectedRevision: 'absent' });
+            }
+            for (const [sessionId, number] of [['session-b', 13], ['session-c', 14], ['session-d', 15]] as const) {
+                const binding = sessionPullRequestBindingFixture(`pr-${sessionId}`, sessionId, number);
+                await f.state.put(withChannelStateSessionIdentity(binding, binding.payload.target), { expectedRevision: 'absent' });
+            }
+            const visible = new Set(['session-a', 'session-b', 'session-d']);
+            let readFailure: 'incomplete' | 'throw' | undefined;
+            const executor = createActionExecutorWithEmptyAutomationPort({
+                resolveSessionReference: async ({ sessionId }) => {
+                    if (sessionId === 'session-a' && readFailure === 'throw') throw new Error('Home read failed');
+                    if (!sessionId || sessionId === 'session-a' && readFailure === 'incomplete') return { kind: 'incomplete' };
+                    return visible.has(sessionId) ? { kind: 'unique', address: { sessionId, serverId: 'srv_example' } } : { kind: 'none' };
+                },
+            } as Parameters<typeof createActionExecutorWithEmptyAutomationPort>[0]);
+            f.execute.mockImplementation(async (id, input) => {
+                if (id !== 'session.targets.resolve') throw new Error(`Unexpected host Action ${id}`);
+                const result = await executor.execute(id, input, {
+                    serverId: 'srv_example', surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                });
+                if (!result.ok) throw new Error(result.errorCode);
+                return result.result;
+            });
+            visible.delete('session-a');
+
+            const first = SessionPullRequestWatchListResultV1Schema.parse(await f.invoke({ kind: 'list' }));
+            expect(first).toMatchObject({ kind: 'ready', sessions: [{ session: { sessionId: 'session-b' } }] });
+            if (first.kind !== 'ready' || !first.nextCursor) throw new Error('Expected the next page');
+            await expect(f.invoke({ kind: 'list', cursor: first.nextCursor })).resolves.toMatchObject({
+                kind: 'ready', sessions: [{ session: { sessionId: 'session-d' } }], nextCursor: null,
+            });
+            for (const failure of ['incomplete', 'throw'] as const) {
+                readFailure = failure;
+                await expect(f.invoke({ kind: 'list' })).resolves.toEqual({ kind: 'unavailable', reason: 'sessionUnavailable' });
+            }
         } finally { await f.kit.dispose(); }
     });
     it('pages complete distinct Session groups without reading unrelated chat bodies or repeating full groups', async () => {
