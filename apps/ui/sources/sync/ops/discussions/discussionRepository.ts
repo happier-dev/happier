@@ -1747,6 +1747,10 @@ export function createDiscussionRepository(options: Readonly<{
         }));
     };
 
+    const refreshChangedRetainedMessages = (discussionId: string, changes: DiscussionMessageChanges, refreshedRootId?: string) =>
+        readRetainedMessageBatch(discussionId, (snapshot.threads[discussionId]?.messages ?? [])
+            .filter(row => changes.seqs.has(row.seq) && row.id !== refreshedRootId));
+
     const refreshLoaded = async (discussionIds: readonly string[], revisions: ReadonlyMap<string, number>, refresh?: Readonly<{
         readStateOnlyIds?: ReadonlySet<string>;
         docArtifactIds?: ReadonlySet<string>;
@@ -1793,8 +1797,7 @@ export function createDiscussionRepository(options: Readonly<{
                 notifySummaryObservers(discussionId, [...changed.seqs]);
             }
             if (changed?.exactOnly && !docSourceChanged) {
-                if (thread) work.push(
-                    readRetainedMessageBatch(discussionId, thread.messages.filter(row => changed.seqs.has(row.seq))));
+                if (thread) work.push(refreshChangedRetainedMessages(discussionId, changed));
                 continue;
             }
             if (!refreshDetail) continue;
@@ -1849,6 +1852,7 @@ export function createDiscussionRepository(options: Readonly<{
                 const reads: Promise<unknown>[] = [];
                 if (mountedThreads.has(discussionId)) reads.push(refreshMessages(discussionId, undefined, root?.id,
                     docSourceChanged && changed ? { seqs: changed.seqs, exactOnly: false } : changed));
+                else if (changed?.seqs.size) reads.push(refreshChangedRetainedMessages(discussionId, changed, root?.id));
                 for (const { anchor, collection } of retained) {
                     const known = [...collection.lists.active.items, ...collection.lists.archived.items].find(item => item.id === discussionId);
                     if (!matchesListAnchor(row, anchor)) continue;

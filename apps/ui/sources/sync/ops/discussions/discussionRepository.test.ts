@@ -279,6 +279,69 @@ it.each(['shown', 'covered', 'thread closed'] as const)('reads only exact reacti
     }
 });
 
+it.each(['remove', 'add'] as const)('reopens a Discussion after a reply and an older reaction %s while closed', async operation => {
+    const id = 'discussion-a';
+    const target = storedMessage(id, 2);
+    const unseen = storedMessage(id, 1);
+    const reaction = { kind: 'unicode', emoji: '👍' } as const;
+    const identity = { targetKind: 'discussion_message', targetId: target.id, actorId: scope.accountId } as const;
+    const token = deriveMessageReactionEqualityTokenV1(identity, reaction, null);
+    const fact = { ...identity, equalityToken: token, encryptedPayload: { t: 'plain', v: reaction } } as const;
+    const myWork = { scope: 'myWork' } as const;
+    const exactTargets: string[][] = [];
+    let messageSeq = 3;
+    let facts = operation === 'remove' ? [fact] : [];
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+        const discussion = { ...storedSummary(id), messageSeq };
+        if (path.includes('scope=myWork')) return response({ discussions: [discussion], nextCursor: null });
+        if (path === `/v1/discussions/${id}`) return response({ discussion });
+        if (path === '/v1/discussions/messages/read') {
+            const requested: { messages: readonly { discussionId: string; messageId: string }[] } = JSON.parse(String(init?.body));
+            const ids = requested.messages.map(row => row.messageId);
+            exactTargets.push(ids);
+            const { titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = discussion;
+            return response({ discussions: [{ discussionId: id, titleContent,
+                keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
+                messages: [{ ...target, reactions: facts }, unseen].filter(row => ids.includes(row.id)),
+            }] });
+        }
+        const tail = path.includes('afterSeq=3') ? [storedMessage(id, 4)]
+            : [{ ...target, reactions: facts }, storedMessage(id, 3)];
+        return messagePageResponse(init, discussion, { messages: tail, hasMoreOlder: true, messageSeq });
+    }) });
+    const leaveList = repository.mount(myWork);
+    let leaveDetail = repository.mount({ discussionId: id });
+    const messages = () => repository.getSnapshot().threads[id]?.messages ?? [];
+    const tokens = () => messages().find(row => row.id === target.id)?.reactions?.map(row => row.equalityToken);
+    try {
+        await repository.refreshList('active', undefined, myWork);
+        await repository.refreshDiscussion(id);
+        expect(messages().map(row => row.seq)).toEqual([2, 3]);
+        expect(tokens()).toEqual(facts.map(row => row.equalityToken));
+        leaveDetail();
+        messageSeq = 4;
+        facts = operation === 'add' ? [fact] : [];
+        publishMountedDiscussionChanges({ ...scope, afterCursor: 1, changes: [{
+            cursor: 5, kind: 'discussion', entityId: id, changedAt: 5,
+            hint: { v: 1, discussions: true, changes: { resource: true },
+                messageChanges: { latestSeq: 4, append: true, previous: [{ cursor: 2, seq: 1 }, { cursor: 3, seq: 2 }], previousResourceCursor: 1 } },
+        }] });
+        await vi.waitFor(() => expect(repository.getSnapshot().threads[id]?.changeRevision).toBe(5));
+        await flushHookEffects();
+        expect(messages().map(row => row.seq)).toEqual([2, 3]);
+
+        leaveDetail = repository.mount({ discussionId: id });
+        await repository.refreshDiscussion(id);
+        expect(messages().map(row => row.seq)).toEqual([2, 3, 4]);
+        expect.soft(tokens()).toEqual(facts.map(row => row.equalityToken));
+        expect(exactTargets).toEqual([[target.id]]);
+    } finally {
+        leaveDetail();
+        leaveList();
+        repository.clear();
+    }
+});
+
 it('reuses the opened summary root when the ordinary history tail starts later', async () => {
     const id = 'discussion-a';
     const requests: string[] = [];
