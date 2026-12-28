@@ -533,6 +533,13 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return await account.workflowArtifacts.read(artifactId, options);
         },
     };
+    const readPluginWorkflowOnMachine = async (machineId: string, workflow: string, signal?: AbortSignal) => {
+        account.assertCurrent();
+        const source = await readMachineWorkflowPluginSource({ machineId, serverId: account.serverId,
+            accountId: account.accountId, workflow, signal });
+        account.assertCurrent();
+        return source ? [source] : [];
+    };
     const definitions = createWorkflowDefinitionActions({
         artifactStore: {
             ...workflowArtifactStore,
@@ -550,12 +557,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 if (workflow !== undefined) return targetUnavailable();
                 return undefined;
             }
-            if (workflow !== undefined) {
-                const source = await readMachineWorkflowPluginSource({ machineId, serverId: account.serverId,
-                    accountId: account.accountId, workflow, signal });
-                account.assertCurrent();
-                return source ? [source] : [];
-            }
+            if (workflow !== undefined) return readPluginWorkflowOnMachine(machineId, workflow, signal);
             const entry = await loadDaemonMergedProjectionCacheEntry({ machineId, serverId: account.serverId,
                 accountLifetime: account.accountLifetime, reuseFreshReady: true, sections: ['familiesById.workflows'] });
             account.assertCurrent();
@@ -944,9 +946,12 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         randomBytes: getRandomBytes,
         newId: randomUUID,
         ...(params.newWorkflowTriggerId ? { newTriggerId: params.newWorkflowTriggerId } : {}),
-        resolveWorkflow: async (ref) => {
+        resolveWorkflow: async (ref, selection) => {
+            const machineId = selection?.project?.machineId;
             const resolved = await resolveWorkflowDefinitionRefV1(ref, {
-                readPluginWorkflows: definitions.readPluginWorkflows,
+                signal: selection?.caller?.signal,
+                readPluginWorkflows: machineId === undefined ? definitions.readPluginWorkflows
+                    : (workflow, signal) => workflow === undefined ? Promise.resolve([]) : readPluginWorkflowOnMachine(machineId, workflow, signal),
                 readArtifact: (definitionId, signal) => definitions.read({ definitionId, ...(signal ? { signal } : {}) }),
             });
             if (!resolved) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });

@@ -962,13 +962,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     };
   };
   const resolveWorkflowSourcesForList = (refs: readonly string[]) => {
-    const selection = new Set(refs);
+    // A plugin definition is machine-local. Its source is known only after opening the saved placement.
+    const selection = new Set(refs.filter(ref => parseWorkflowDefinitionRefV1(ref)?.kind !== 'plugin'));
     const batch = selection.size ? deps.resolveWorkflows?.([...selection]) : undefined;
     // Some projected rows never need the source (for example, legacy conversions).
     batch?.catch(() => undefined);
     return cacheWorkflowSources((ref, options) => {
-      const machineId = parseWorkflowDefinitionRefV1(ref)?.kind === 'plugin' ? options?.project?.machineId : undefined;
-      if (machineId !== undefined || !batch || !selection.has(ref)) return deps.resolveWorkflow(ref, options);
+      if (!batch || !selection.has(ref)) return deps.resolveWorkflow(ref, options);
       return batch.then(sources => {
         const source = sources.get(ref);
         if (!source) refuse('source_unavailable');

@@ -2804,6 +2804,48 @@ describe('UI Workflow Action front door', () => {
                 result: { definitions: [expect.objectContaining({ definitionId })] } });
         } finally { h.account.dispose(); storage.setState(previousState); }
     });
+    it('saves and reopens a plugin Workflow trigger through its assigned Machine', async () => {
+        const previousState = storage.getState();
+        const h = await createHarness();
+        try {
+            await upsertAndActivateServer({ serverUrl: h.home.serverUrl, scope: 'device' });
+            const fallbackId = 'machine-a';
+            const machineId = 'recipe-machine';
+            await publishMachineInventoryForTest(h.account, [fallbackId, machineId].map(id =>
+                createAnsweredMachineFixture({ id, active: true, activeAt: Date.now(),
+                    createdAt: id === fallbackId ? 2 : 1,
+                    daemonState: { status: 'running', pid: 17, contributionRegistryProjectionRevision: 0 },
+                    access: createPlainMachineRowFixture({ id, accountId }).access })));
+            const workflow = 'plugin:example.recipe/review';
+            const project = { machineId, directory: '/repo' };
+            const reads: string[] = [];
+            machineRpc.mockImplementation(async ({ machineId: addressedMachineId, payload }) => {
+                if (payload.selection !== 'workflowSource') throw new Error('Expected an exact Workflow read');
+                reads.push(addressedMachineId);
+                const entriesById = addressedMachineId === machineId ? {
+                    'example.recipe/review': { id: 'example.recipe/review', pluginId: 'example.recipe', pluginVersion: '1.2.3',
+                        definition: { id: 'review', title: 'Plugin review', definition: {
+                            version: 1, blocks: [{ kind: 'action', id: 'spec', actionId: 'action.spec.get',
+                                input: { id: { kind: 'literal', value: 'projects.list' } } }],
+                        } } },
+                } : {};
+                return { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+                    familiesById: { workflows: { family: 'workflows', entriesById } },
+                }) };
+            });
+            const saved = await h.execute('workflow.trigger.add', { workflow, project, trigger: scheduleTrigger }, h.context);
+            expect({ reads: [...new Set(reads)], saved }).toMatchObject({
+                reads: [machineId], saved: { ok: true, result: { set: { health: 'available', project } } },
+            });
+            if (!saved.ok) throw new Error(saved.errorCode);
+            const { set: { automationId } } = WorkflowTriggerWriteResultV1Schema.parse(saved.result);
+            reads.length = 0;
+            const reopened = await h.execute('workflow.trigger.list', { workflow }, h.context);
+            expect({ reads: [...new Set(reads)], reopened }).toMatchObject({
+                reads: [machineId], reopened: { ok: true, result: { sets: [{ automationId, health: 'available', project }] } },
+            });
+        } finally { h.account.dispose(); storage.setState(previousState); }
+    });
     it.each(['plain', 'e2ee'] as const)('saves a reviewed Run copy as one portable %s Artifact only on explicit create', async (mode) => {
         const h = await createHarness(mode);
         try {
