@@ -295,6 +295,57 @@ afterEach(async () => {
     storage.setState(previous);
     publishAppliedActiveServerSnapshot(previousSnapshot, previousRuntimeAvailable);
 });
+async function activateHomeWithoutWorkflows() {
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const activeId = await home.addHome({ name: 'Workflows disabled', serverUrl: 'https://workflows-disabled.test', accountId: 'account-b' });
+    const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: false } } });
+    home.answer(activeId, '/v1/features', { body: features });
+    primeServerFeaturesSnapshot({ serverId: activeId, snapshot: { status: 'ready', features } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+    storage.setState({ profileScope: { serverId: activeId, accountId: 'account-b' },
+        settingsScope: { serverId: activeId, accountId: 'account-b' } });
+    return { activeId, features, primeServerFeaturesSnapshot };
+}
+it.each([
+    { addressedEnabled: true, outcome: 'opens one editor' },
+    { addressedEnabled: false, outcome: 'shows Workflows unavailable' },
+])('an addressed Account Automation link $outcome while the active Home has Workflows disabled', async ({ addressedEnabled }) => {
+    const { WorkflowsDestinationIndex } = await import('../library/WorkflowsDestinationIndex');
+    const set = fixture();
+    serve(set);
+    routeState.params = { serverId, trigger: set.automationId, triggerId: set.triggers[0]!.id };
+
+    const { activeId, features, primeServerFeaturesSnapshot } = await activateHomeWithoutWorkflows();
+    if (!addressedEnabled) {
+        home.answer(serverId, '/v1/features', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    }
+
+    const screen = await renderAccountScreen(<WorkflowsDestinationIndex />);
+    if (addressedEnabled) {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-trigger-popover-prompt')?.props.value).toBe('Morning digest'));
+        expect(screen.findAllByType(TriggerPopover)).toHaveLength(1);
+    } else {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-gate-disabled')).not.toBeNull());
+        expect(screen.findAllByType(TriggerPopover)).toHaveLength(0);
+    }
+    expect(getActiveServerSnapshot().serverId).toBe(activeId);
+});
+
+it('lists an addressed Home in the page column where the active Home has no library', async () => {
+    const { WorkflowsDestinationIndex } = await import('../library/WorkflowsDestinationIndex');
+    const { ItemList } = await import('@/components/ui/lists/ItemList');
+    serve(fixture());
+    routeState.params = { serverId };
+    await activateHomeWithoutWorkflows();
+    const screen = await renderAccountScreen(<WorkflowsDestinationIndex />);
+    const pages = () => screen.findAllByType(ItemList).filter(node => node.props.pageColumn === 'wide');
+    await waitForHomeGovernance(() => expect(pages()[0]?.findAll(node => node.props.testID === 'workflows-column:trigger:digest').length).toBeGreaterThan(0));
+    expect(pages()).toHaveLength(1);
+    expect(screen.findAllByType(TriggerPopover)).toHaveLength(0);
+});
+
 function serve(set: ReturnType<typeof fixture>) {
     const row = AutomationDefinitionDetailSchema.parse({ id: set.automationId, name: 'Morning digest', description: null,
         enabled: set.enabled, workflowDefinitionId: set.target?.kind === 'workflow' ? set.target.ref : null, scopeSessionId: set.scopeSessionId ?? null, templateVersion: set.revision,

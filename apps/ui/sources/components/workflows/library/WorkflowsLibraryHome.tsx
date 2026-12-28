@@ -2,7 +2,6 @@ import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrom
 import * as React from 'react';
 import { WORKFLOW_LIBRARY_MIN_WIDTH_PX as LIBRARY_MIN_WIDTH_PX } from './workflowLibraryMetrics';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
-import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
 import { View } from 'react-native';
 import { WorkspaceDestinationRow } from '@/components/appShell/workspace/WorkspaceDestinationRow';
@@ -82,9 +81,7 @@ import { isWorkflowTriggerSourceGone } from '../triggers/sessionTriggerGroups';
 import { formatWorkflowDefinitionContentUnavailableReason, formatWorkflowDefinitionLibraryTitle, formatWorkflowProblemMessage } from '../presentation/workflowProblemPresentation';
 import { useAccountWorkflowEditor } from '../triggers/useAccountWorkflowEditor';
 
-const LazyAccountTriggersSection = retryableLazy(() =>
-    import('../triggers/AccountTriggersSection').then((m) => ({ default: m.AccountTriggersSection })),
-);
+import { AddressedAccountTriggers } from '../triggers/AddressedAccountTriggers';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { AccountWorkflowRowAnchor, isAccountWorkflowOff, isAccountWorkflowReviewRequired,
     type AccountWorkflowLibraryRow } from './AccountWorkflowRowAnchor';
@@ -499,7 +496,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                         {accountFailed ? <SurfaceFreshnessLine testID="workflows-home:account-failed" tone="warning"
                             reason={t('workflows.triggers.section.accountLoadFailed')}
                             action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: libraryView.accountWorkflows.retry }} /> : null}
-                        <AddressedAccountTriggersSlot anchor={libraryFrame} />
+                        <AddressedAccountTriggers triggerLinkAnchor={libraryFrame} />
                         {repository}
                         <WorkflowBuiltinsSection isVisible={libraryView.isVisible}
                             cards={display.presentation === 'grid' ? BUILTIN_CARDS : null} />
@@ -593,16 +590,6 @@ function WorkflowsHomeToolbar(props: WorkflowsHomeSpaceHeaderBandProps & Readonl
             {spaceHeader?.overlays}
         </>
     );
-}
-
-/** A retained link to another Home's trigger keeps that Home's own list and editor. */
-function AddressedAccountTriggersSlot({ anchor }: Readonly<{ anchor: React.RefObject<View | null> }>) {
-    const params = useGlobalSearchParams<{ serverId?: string | string[] }>();
-    return readSessionRouteServerId(params) ? (
-        <React.Suspense fallback={null}>
-            <LazyAccountTriggersSection triggerLinkAnchor={anchor} />
-        </React.Suspense>
-    ) : null;
 }
 
 function useLibraryAnatomy(
