@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { resolveConfiguredWidgetInputs, type WidgetInputBindingsV1 } from '@happier-dev/protocol/widgets';
 import { normalizeInputHintsText } from '@happier-dev/protocol/inputs';
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 } from '@happier-dev/protocol/inputs/deploymentTelemetryEnvironmentOptions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -56,6 +57,45 @@ const declared: ResolvedInputTypeV1 = {
 const review = { repositoryId: 'example/review-assistant' };
 
 describe('widget setup fields share the typed-field owners', () => {
+    it('puts a date-only Board draft error on Period while retaining the selected Data View', async () => {
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(
+            new URL('../../../../../cli/assets/bundled-plugin-manifests/analytics-views.json', import.meta.url),
+        ));
+        const view = manifest.contributes.ui?.views?.find(candidate => candidate.id === ANALYTICS_VIEW_WIDGET_ID);
+        if (view?.container !== 'widget' || !view.inputs) throw new Error('Missing Data View widget inputs');
+        const inputs = normalizeInputHintsText(view.inputs, text => typeof text === 'string' ? text : text.fallback);
+        const artifactId = '790f9072-e168-4417-895f-9dfe75644d66';
+        const options = [{ value: artifactId, label: 'Seat4 Period' }];
+        const draft = { bindings: {
+            artifactId: { kind: 'value' as const, value: artifactId },
+            range: { kind: 'value' as const, value: {
+                from: { date: '2026-12-20', time: '' }, to: { date: '2026-12-25', time: '' },
+            } },
+        } };
+        const instance = { v: 1 as const, id: 'seat4-chart', definition: { kind: 'installed' as const,
+            surface: { pluginId: manifest.id, localId: view.id } }, bindings: draft.bindings };
+        const resolve = (bindings: WidgetInputBindingsV1) =>
+            resolveConfiguredWidgetInputs({ instance: { ...instance, bindings },
+                descriptor: { inputs, inputSchema: view.inputSchema }, providedContext: {}, viewerValues: {} });
+        expect(resolve({ ...draft.bindings, range: { kind: 'value', value: { from: 1797721200000, to: 1798153200000 } } }).status).toBe('ready');
+        const resolution = resolve(draft.bindings);
+        expect(resolution).toEqual({ status: 'invalid', fields: [
+            { path: 'range', status: 'invalid', reasonCode: 'widget_input_schema_invalid' },
+        ] });
+        const rows = [inputs.fields.find(field => field.path === 'artifactId')!, inputs.fields.find(field => field.path === 'range')!];
+        const [artifactRow, rangeRow] = rows.map(field => describeWidgetSetupRow({ entry: { field }, draft, resolution, options }));
+        expect(artifactRow).toMatchObject({ kind: 'pinned', label: 'Seat4 Period' });
+        const screen = await renderScreen(<WidgetSetupFieldRow entry={{ field: rows[1]! }} row={rangeRow!}
+            plainValue={draft.bindings.range.value} options={[]} optionsStatus="ready" phone={false}
+            onChange={() => {}} testID="board.period" />);
+        try {
+            expect(screen.getTextContent()).toContain('widgetAdd.inputsInvalid');
+            expect(screen.getTextContent()).not.toContain('widgetAdd.invalidReason');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('edits the bundled Analytics View period and exact SQL bindings through the Board controls', async () => {
         const manifest = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(
             new URL('../../../../../cli/assets/bundled-plugin-manifests/analytics-views.json', import.meta.url),
@@ -295,12 +335,12 @@ describe('widget setup fields share the typed-field owners', () => {
         };
         expect(setup.resolve(setup.initial).status).not.toBe('ready');
         const screen = await renderScreen(render());
-        expect(bindingText(screen, 'setup.invalidFollow')).toEqual(['This page', 'widgetAdd.invalidValue']);
+        expect(bindingText(screen, 'setup.invalidFollow')).toEqual(['This page', 'widgetAdd.inputsInvalid']);
         expect(screen.findByTestId('setup.invalidFollow.trigger')?.props.accessibilityLabel)
-            .toBe('Numeric calendar, This page widgetAdd.invalidValue');
+            .toBe('Numeric calendar, This page widgetAdd.inputsInvalid');
         await screen.pressByTestIdAsync('setup.invalidFollow.trigger');
         expect.soft(screen.findByType(DropdownMenu).props.items).toMatchObject([
-            { id: 'follow', checked: true, title: 'This page', subtitle: 'widgetAdd.invalidValue' },
+            { id: 'follow', checked: true, title: 'This page', subtitle: 'widgetAdd.inputsInvalid' },
             { id: 'own', checked: false },
         ]);
         act(() => { screen.findByType(DropdownMenu).props.onSelect('own'); });
@@ -323,14 +363,14 @@ describe('widget setup fields share the typed-field owners', () => {
         const own = setWidgetSetupBinding(setup.initial, 'period', { kind: 'pin', value: operand });
         expect(setup.resolve(own).status).not.toBe('ready');
         await screen.update(render(own));
-        expect(bindingText(screen, 'setup.invalidFollow')).toEqual(['widgetAdd.ownValue', 'widgetAdd.invalidValue']);
+        expect(bindingText(screen, 'setup.invalidFollow')).toEqual(['widgetAdd.ownValue', 'widgetAdd.inputsInvalid']);
         expect(screen.findByTestId('setup.invalidFollow.trigger')?.props.accessibilityLabel)
-            .toBe('Numeric calendar, widgetAdd.ownValue widgetAdd.invalidValue');
+            .toBe('Numeric calendar, widgetAdd.ownValue widgetAdd.inputsInvalid');
         expect(screen.findByTestId('setup.invalidFollow.input')?.props.value).toBe(ownDisplay);
         await screen.pressByTestIdAsync('setup.invalidFollow.trigger');
         expect(screen.findByType(DropdownMenu).props.items).toEqual(expect.arrayContaining([
             expect.objectContaining({ id: 'follow', checked: false }),
-            expect.objectContaining({ id: 'own', checked: true, title: 'widgetAdd.ownValue', subtitle: 'widgetAdd.invalidValue' }),
+            expect.objectContaining({ id: 'own', checked: true, title: 'widgetAdd.ownValue', subtitle: 'widgetAdd.inputsInvalid' }),
         ]));
     });
 
@@ -342,7 +382,7 @@ describe('widget setup fields share the typed-field owners', () => {
             row={{ kind: 'invalid', label: 'Release source', issue: { path: 'source', status: 'unavailable', reasonCode: 'widget_input_option_unavailable' } }}
             options={[]} optionsStatus="ready" plainValue={{ serverId: 'home', sessionId: 'retired-source' }}
             phone={false} onChange={onChange} testID="setup.invalid" />);
-        expect(screen.findByType(Item).props.subtitle).toContain('Release source');
+        expect(screen.findByType(Item).props.subtitle).toBe('Release source · widgetAdd.invalidReason');
         expect(onChange).not.toHaveBeenCalled();
         await screen.unmount();
     });

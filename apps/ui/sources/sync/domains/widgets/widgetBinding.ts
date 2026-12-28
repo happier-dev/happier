@@ -60,6 +60,11 @@ export function resolveConfiguredWidgetTarget(input: ConfiguredWidgetTargetInput
   return input.repairContext ? withWidgetInputRepairOutcome(result, input.repairContext) : result;
 }
 
+export function isUnavailableWidgetInputValue(reasonCode: string | undefined): boolean {
+  return reasonCode === 'widget_input_option_unavailable' || reasonCode === 'widget_session_access_denied'
+    || reasonCode === 'widget_session_unavailable';
+}
+
 /** Project the admitted binder's facts once for every installed/builtin/authored surface. */
 export function withWidgetInputRepairOutcome<T extends ConfiguredWidgetTargetResolution>(result: T, context: WidgetRepairContext): T & Readonly<{ repair?: WidgetInputRepairOutcome }> {
   if (result.status === 'ready' || result.status === 'loading' || result.repair) return result;

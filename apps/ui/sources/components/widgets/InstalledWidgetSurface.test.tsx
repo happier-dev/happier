@@ -256,8 +256,8 @@ describe('InstalledWidgetSurface', () => {
         const instance: WidgetInstanceV1 = { v: 1, id: 'copy', definition: { kind: 'installed', surface: source.surface },
             bindings: { repo: { kind: 'value', value: 'opaque-repository-id' } } };
         const descriptor = { inputs: { fields: [{ path: 'repo', title: 'Repository', widget: 'select' as const, optionsSourceId: 'repositories' }] } };
-        const resolution = withWidgetInputRepairOutcome({ status: 'invalid', reasonCode: 'widget_input_value_invalid',
-            fields: [{ path: 'repo', status: 'invalid', reasonCode: 'widget_input_value_invalid' }] }, { instance, descriptor });
+        const resolution = withWidgetInputRepairOutcome({ status: 'invalid', reasonCode: 'widget_input_option_unavailable',
+            fields: [{ path: 'repo', status: 'invalid', reasonCode: 'widget_input_option_unavailable' }] }, { instance, descriptor });
         const repair = vi.fn();
         const screen = await renderScreen(<ConfiguredWidgetRefusal resolution={resolution} testID="lost" onRepairInputs={repair} />);
         const card = screen.tree.findByType(SurfaceStateCard).props;

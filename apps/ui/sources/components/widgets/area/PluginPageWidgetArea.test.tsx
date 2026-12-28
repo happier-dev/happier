@@ -425,7 +425,7 @@ describe('a plugin page widget area', () => {
         expect(pageRefusal()?.props.action).toBeUndefined();
         expect(screen.getTextContent()).toContain('widgetAdd.groupChildInputsInvalid');
         expect(screen.findByTestId(childRow)?.props.accessibilityLabel ?? '')
-            .toContain('widgetAdd.invalidReason');
+            .toContain('widgetAdd.inputsInvalid');
         await screen.pressByTestIdAsync(childRow);
         await flushHookEffects({ cycles: 6 });
         expect(screen.findByTestId(`${groupId}.groupInputs.submit`)).toBeNull();

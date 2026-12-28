@@ -21,6 +21,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { isUnavailableWidgetInputValue } from '@/sync/domains/widgets/widgetBinding';
 
 import { isNothingToChoose, readOptionSourceEmptyState } from './optionSourceEmptyState';
 import {
@@ -103,7 +104,8 @@ export function WidgetSetupFieldRow(props: Readonly<{
 }
 
 function rowSubtitle(props: Readonly<{ entry: WidgetSetupField; row: WidgetSetupRow }>, inherited?: string): string | undefined {
-    if (props.row.kind === 'invalid') return t('widgetAdd.invalidReason');
+    if (props.row.kind === 'invalid') return t(isUnavailableWidgetInputValue(props.row.issue.reasonCode)
+        ? 'widgetAdd.invalidReason' : 'widgetAdd.inputsInvalid');
     if (props.row.kind === 'needed' && props.entry.neededHint) return props.entry.neededHint;
     return inherited ?? props.entry.field.description;
 }
@@ -196,7 +198,8 @@ function describeTrigger(binding: WidgetBindingInForce, row: WidgetSetupRow, sec
     spoken: string;
     field: Readonly<{ leading?: React.ReactNode; secondary?: string | null; quietValue?: boolean; invalid?: boolean }>;
 }> {
-    const warning = row.kind === 'invalid' ? t('widgetAdd.invalidValue') : null;
+    const warning = row.kind === 'invalid' ? t(isUnavailableWidgetInputValue(row.issue.reasonCode)
+        ? 'widgetAdd.invalidValue' : 'widgetAdd.inputsInvalid') : null;
     if (binding.kind === 'group' || binding.kind === 'page') {
         const detail = formatFollowReading(binding.source, row.kind === 'follows' ? row.valueLabel : undefined);
         return {
@@ -226,7 +229,7 @@ function ViewerFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>)
         <Item
             testID={props.testID}
             title={props.entry.field.title}
-            subtitle={props.row.kind === 'invalid' ? t('widgetAdd.invalidReason') : t('widgetAdd.viewerOnly')}
+            subtitle={rowSubtitle(props, t('widgetAdd.viewerOnly'))}
             subtitleLines={0}
             showChevron={false}
             mode="info"
@@ -313,7 +316,7 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
         }} /> : undefined;
     const subtitle = row.kind === 'invalid' && !entry.follow && row.label
         ? `${row.label} · ${rowSubtitle(props)}`
-        : choices || inheritedSubtitle !== undefined || (row.kind === 'needed' && entry.neededHint)
+        : row.kind === 'invalid' || choices || inheritedSubtitle !== undefined || (row.kind === 'needed' && entry.neededHint)
             ? rowSubtitle(props, inheritedSubtitle) : field.description;
     const titleAccessory = row.kind === 'needed' && field.required ? <NeededTag /> : undefined;
     // The shared field decides how a fixed choice is drawn (two to four short ones are a segmented
@@ -353,8 +356,6 @@ function InputFieldRow(props: React.ComponentProps<typeof WidgetSetupFieldRow>):
         <Item
             testID={props.testID}
             title={field.prompt ?? field.title}
-            // A chosen value that stopped resolving says why; a typed one is still being typed, and the
-            // step's line says what is needed.
             subtitle={subtitle}
             subtitleStyle={inheritedSubtitle !== undefined && subtitle === inheritedSubtitle ? { color: placeholderInk } : undefined}
             subtitleLines={0}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createActionExecutor } from '../actions/actionExecutor.js';
 import { createWorkBoardArtifactBoundary } from '../boards/workBoardArtifactV1.testkit.js';
-import { WidgetSurfaceReadV1Schema } from './actionsV1.js';
+import { WidgetBindingResolutionV1Schema, WidgetSurfaceReadV1Schema } from './actionsV1.js';
 import { createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1 } from './widgetSurfaceArtifactV1.js';
 import { createWidgetActionInputResolverV1 } from './widgetActionInputResolverV1.js';
 import type { WidgetInstanceRefV1, WidgetInstanceV1 } from './widgetInstanceV1.js';
@@ -456,9 +456,9 @@ describe('current Widget field options admission', () => {
         setDescriptor({ ...descriptor, inputSchema: { ...arm('current'), properties: { ...arm('current').properties,
             credentials: { type: 'object', properties: { connection: connectionSchema, region: { type: 'string' } }, required: ['connection', 'region'], additionalProperties: false },
         } } });
-        expect(await resolver.resolve(request)).toMatchObject({ status: 'invalid', fields: expect.arrayContaining([
-            { path: 'choice', status: 'invalid', reasonCode: 'widget_input_schema_invalid' },
-        ]) });
+        expect(await resolver.resolve(request)).toEqual({ status: 'invalid', fields: [
+            { path: '', status: 'invalid', reasonCode: 'widget_input_schema_invalid' },
+        ] });
     });
     it('does not treat empty host purpose facts as admission of a Resource declaration', async () => {
         const resolver = createWidgetActionInputResolverV1({
@@ -494,9 +494,10 @@ describe('current Widget field options admission', () => {
             { properties: { choice: { const: 'current' } } }, { properties: { choice: { minLength: 7 } } },
         ] } });
         // This union is about a saved literal, so its exclusive contract still rejects overlapping arms.
-        expect(await resolver.resolve(request)).toMatchObject({ status: 'invalid', fields: expect.arrayContaining([
-            { path: 'choice', status: 'invalid', reasonCode: 'widget_input_schema_invalid' },
-        ]) });
+        const refused = await resolver.resolve(request);
+        expect(WidgetBindingResolutionV1Schema.parse(refused)).toEqual({ status: 'invalid', fields: [
+            { path: '', status: 'invalid', reasonCode: 'widget_input_schema_invalid' },
+        ] });
     });
     it('rechecks a personal connection pin against current options even during configuration', async () => {
         const pin = { service: { pluginId: 'com.acme', localId: 'cloud' }, accountId: 'mine' };

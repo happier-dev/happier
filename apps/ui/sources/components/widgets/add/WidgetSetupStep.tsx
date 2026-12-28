@@ -372,9 +372,10 @@ export function WidgetSetupStep(props: Readonly<{
     const admissionNotice = readAdmission && admission === undefined ? t('common.loading') : admission?.ok === false ? admission.message : null;
     const publicRefusal = blocker?.status === 'denied' ? describeWidgetPublicProfileRefusal(blocker.reasonCode) : null;
     const neededNotice = blocker && (blocker.status === 'selection_required' || !admissionNotice)
-        ? t('widgetAdd.stillNeeded', { field: blocker.title }) : null;
+        ? blocker.title ? t('widgetAdd.stillNeeded', { field: blocker.title }) : t('widgetAdd.inputsInvalid') : null;
     const waitingText = blockerSaidOnRow || publicRefusal ? '' : admissionNotice && !blocker ? admissionNotice : finishable || props.blockedReason ? t('widgetAdd.previewAfterAdd')
-        : t('widgetAdd.previewWaiting', { field: blocker?.title ?? setup.fields[0]?.field.title ?? '' });
+        : blocker?.path === '' ? t('widgetAdd.inputsInvalid')
+            : t('widgetAdd.previewWaiting', { field: blocker?.title ?? setup.fields[0]?.field.title ?? '' });
     // A group's width as the same footprint a size has: one or both of the surface's two columns.
     const widthFootprint = (width: 'half' | 'full') => ({ columns: 2, columnSpan: width === 'half' ? 1 : 2, rowSpan: 1 });
     const unavailableWidth = widths?.find(choice => choice.unavailableReason);
