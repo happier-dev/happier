@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { extractCanonicalDiffFiles, readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import type { TurnChangeSet } from '@happier-dev/protocol';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
@@ -169,6 +170,29 @@ describe('buildTurnChangeSetDiffInput', () => {
             files: [{ confidence: 'exact' }, { truncated: true, confidence: 'best_effort' }],
             _happier: { turnDiffTruncatedFileCount: 1 },
         });
+    });
+
+    it('publishes the line totals of a patch that cannot fit in the budget', () => {
+        const path = 'src/query.sql';
+        const unifiedDiff = 'diff --git a/src/query.sql b/src/query.sql\n--- a/src/query.sql\n+++ b/src/query.sql\n'
+            + '@@ -1 +1 @@\n---old\n+++new\n';
+        const params = {
+            turnChangeSet: makeTurnChangeSet({ filePath: path, changeKind: 'modified',
+                unifiedDiff, source: 'provider_tool', confidence: 'exact', provider: 'codex' }),
+            source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            rawToolName: 'apply_patch',
+            turnBudgetBytes: 512,
+        } as const;
+
+        const retained = buildTurnChangeSetDiffInput({ ...params, fileBudgetBytes: 512 });
+        expect(retained).toMatchObject({ files: [{ file_path: path, unified_diff: unifiedDiff, confidence: 'exact' }] });
+
+        const truncated = buildTurnChangeSetDiffInput({ ...params, fileBudgetBytes: 32 });
+        const metadata = readTurnChangeToolMetadataFromToolCall({ name: 'Diff', input: truncated });
+        expect(metadata).not.toBeNull();
+        expect(extractCanonicalDiffFiles(truncated, metadata!)).toMatchObject([
+            { filePath: path, truncated: true, stats: { addedLines: 1, removedLines: 1 } },
+        ]);
     });
 
     it('marks a bounded partial text diff as truncated and no longer exact', () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { readTurnChangesFromDiffTool } from './readTurnChangesFromDiffTool';
+import { summarizeTurnChanges } from './turnChangesCardModel';
 import { createTurnDiffToolMetadataFixture } from './turnDiffToolTestFixture';
 
 const TURN_META = createTurnDiffToolMetadataFixture('claude', {
@@ -46,6 +47,22 @@ describe('readTurnChangesFromDiffTool', () => {
             // No diff and no statistics: the counts are unknown, not zero.
             ['img.png', 'modified', 0, 0, false],
         ]);
+    });
+
+    it.each([
+        { stats: undefined, added: 1, removed: 1 },
+        { stats: { addedLines: 0 }, added: 0, removed: 1 },
+        { stats: { removedLines: 3 }, added: 1, removed: 3 },
+    ])('counts header-like hunk lines in the file and recap with stats $stats', ({ stats, added, removed }) => {
+        const path = 'src/query.sql';
+        const diff = 'diff --git a/src/query.sql b/src/query.sql\n--- a/src/query.sql\n+++ b/src/query.sql\n'
+            + '@@ -1 +1 @@\n---old\n+++new\n';
+        const result = readTurnChangesFromDiffTool({ name: 'Diff', input: { _happier: TURN_META, files: [
+            { file_path: path, unified_diff: diff, stats },
+        ] } });
+
+        expect(result?.files).toMatchObject([{ fullPath: path, linesAdded: added, linesRemoved: removed }]);
+        expect(summarizeTurnChanges(result!.files)).toMatchObject({ added, removed, linesKnown: true });
     });
 
     it('is not a turn’s changes for an ordinary diff or another tool', () => {

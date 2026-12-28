@@ -1,3 +1,5 @@
+import { countHunkChanges, parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
+
 import { buildPlaceholderUnifiedDiff } from './derivePendingNormalizedToolChange.js';
 
 export type TurnDiffFileStats = Readonly<{
@@ -28,16 +30,6 @@ export type BoundTurnDiffFilesResult = Readonly<{
 
 function byteLength(text: string): number {
     return Buffer.byteLength(text, 'utf8');
-}
-
-function countUnifiedDiffChangedLines(unifiedDiff: string): Readonly<{ addedLines: number; removedLines: number }> {
-    let addedLines = 0;
-    let removedLines = 0;
-    for (const line of unifiedDiff.split('\n')) {
-        if (line.startsWith('+') && !line.startsWith('+++')) addedLines += 1;
-        else if (line.startsWith('-') && !line.startsWith('---')) removedLines += 1;
-    }
-    return { addedLines, removedLines };
 }
 
 function buildTruncatedEntry(params: Readonly<{
@@ -148,7 +140,7 @@ export function boundTurnDiffFiles(params: Readonly<{
                 entry,
                 stats: typeof unifiedDiff === 'string'
                     && (typeof oldText !== 'string' || typeof newText !== 'string')
-                    ? { ...stats, ...countUnifiedDiffChangedLines(unifiedDiff) }
+                    ? { ...stats, ...countHunkChanges(parseUnifiedDiffHunks(unifiedDiff)) }
                     : stats,
                 maxPayloadBytes: allowed,
             });
