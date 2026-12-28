@@ -4590,6 +4590,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       try {
         if (prUpdate === undefined) throw pluginError('channels_pr_notification_unavailable', 'The retained PR update is unavailable.');
         await notifyRetainedSessionPullRequestUpdateForInvocation({ update: prUpdate,
+          watchMode: readSessionPullRequestWatchPolicy(currentBinding.value.payload).mode,
           retainedLeaderId: obligation.value.id, sessionId }, input.context);
       } catch (error) {
         if (!isPluginError(error) || error.retryable === true) {
@@ -4914,9 +4915,10 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
         } } },
         disposition: 'admitted',
       });
-      if (obligation.value.payload.prUpdate !== undefined) {
+      if (obligation.value.payload.prUpdate !== undefined && currentBinding !== undefined) {
         try {
           await notifyRetainedSessionPullRequestUpdateForInvocation({ update: obligation.value.payload.prUpdate,
+            watchMode: readSessionPullRequestWatchPolicy(currentBinding.value.payload).mode,
             retainedLeaderId: obligation.value.id, sessionId: target.sessionId }, input.context);
         } catch (error) {
           // Accepted Session custody is already terminal. Best-effort push

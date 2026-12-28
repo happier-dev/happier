@@ -26,6 +26,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createAccountSealCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { publishTriageAttentionV1 } from '@happier-dev/triage-sources/runtime';
 import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
+import { notifyRetainedSessionPullRequestUpdateForInvocation } from '../../../../../../../packages/plugins/channels/src/sessionPullRequestNotifications';
 
 const nativePush = vi.hoisted(() => ({ messages: [] as Readonly<Record<string, unknown>>[] }));
 // Expo is the actual outward network boundary; the host push client and its
@@ -78,6 +79,30 @@ it.each(['plain', 'e2ee'] as const)('reads credentials once for a %s plugin-nati
       type: 'blocked', data: { sessionId: 'session-bound' } })).resolves.toMatchObject({ deliveries: [{ status: 'accepted' }] });
     expect(readCredentials).toHaveBeenCalledTimes(1);
     expect(nativePush.messages).toHaveLength(1);
+
+    // A person who chose Notify for a watched pull request gets it on the phone; an update the Agent works on stays quiet.
+    nativePush.messages.length = 0;
+    const channels = createStablePluginNotificationsService({ ...seed, plugin: { id: 'happier.channels', version: '1.0.0' } }, {
+      categories: [{ pluginId: 'happier.channels', definition: { id: 'session-pull-request-updates', kind: 'plugin',
+        title: 'Pull request updates', eventIds: [] } }],
+      channels: [], async activateChannel() {}, readChannel: () => null, sendNative,
+    });
+    const context = { signal, services: { notifications: channels, sessions: { get: async () => ({ summary: async () => ({
+      address: { sessionId: 'session-bound', serverId, serverUrl: home } }) }) } } } as unknown as
+      Parameters<typeof notifyRetainedSessionPullRequestUpdateForInvocation>[1];
+    const notify = (watchMode: 'notify' | 'analyse', retainedLeaderId: string, event: object) =>
+      notifyRetainedSessionPullRequestUpdateForInvocation({ watchMode, retainedLeaderId, sessionId: 'session-bound',
+        update: { v: 1, bindingId: 'binding-1', sessionId: 'session-bound', pullRequest: { repository: 'acme/widgets', number: 5 },
+          head: { sha: 'head-1', ref: 'fix/widgets' }, events: [{ id: '1', revision: '1', occurredAt: 1,
+            author: { kind: 'person', principalId: '99' }, ...event }] } as Parameters<typeof notifyRetainedSessionPullRequestUpdateForInvocation>[0]['update'],
+      }, context);
+    await notify('analyse', 'agent-works-on-it', { kind: 'comment', body: 'Please look' });
+    await notify('notify', 'own-push', { kind: 'push', sha: 'head-1', ref: 'fix/widgets', writer: 'own' });
+    expect(nativePush.messages).toEqual([]);
+    await expect(notify('notify', 'comment', { kind: 'comment', body: 'Please look' }))
+      .resolves.toMatchObject({ deliveries: [{ status: 'accepted' }] });
+    await notify('notify', 'merged', { kind: 'merged' });
+    expect(nativePush.messages).toHaveLength(2);
   } finally {
     get.mockRestore();
   }
