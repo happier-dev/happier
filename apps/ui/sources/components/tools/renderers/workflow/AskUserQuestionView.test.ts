@@ -303,6 +303,7 @@ describe('AskUserQuestionView', () => {
 
     it.each([
         ['cli_update_required', 'deps.ui.notAvailableUpdateCli'],
+        ['open_in_herdr', 'tools.askUserQuestion.claudeDialogNotice.openInHerdr'],
         ['missing_machine', 'terminalEmbedded.errors.missingMachineTarget'],
         ['terminal_disabled_local', 'terminalEmbedded.errors.disabledLocally'],
         ['terminal_disabled_server', 'terminalEmbedded.errors.disabledOnServer'],

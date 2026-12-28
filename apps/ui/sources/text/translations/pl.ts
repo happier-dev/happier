@@ -7878,6 +7878,7 @@ export const pl: TranslationStructure = {
         question: "Claude wyświetla okno dialogowe. Otwórz terminal, aby je sprawdzić i wybrać sposób kontynuacji.",
         openTerminal: "Otwórz terminal",
         description: "Sprawdź okno dialogowe i odpowiedz na nie w terminalu Claude.",
+        openInHerdr: "Otwórz tę sesję w Herdr, aby użyć jej terminala.",
         closedInTerminal: "Zamknięto w terminalu Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>

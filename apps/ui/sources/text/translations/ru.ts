@@ -7861,6 +7861,7 @@ export const ru: TranslationStructure = {
         question: "Claude показывает диалог. Откройте терминал, чтобы проверить его и выбрать, как продолжить.",
         openTerminal: "Открыть терминал",
         description: "Проверьте диалог и ответьте на него в терминале Claude.",
+        openInHerdr: "Откройте эту сессию в Herdr, чтобы использовать её терминал.",
         closedInTerminal: "Закрыто в терминале Claude",
       },
       multipleQuestions: ({ count }: { count: number }) =>

@@ -7403,6 +7403,7 @@ export const fr: TranslationStructure = {
                 question: 'Claude affiche un dialogue. Ouvre le terminal pour le consulter et choisir la suite.',
                 openTerminal: 'Ouvrir le terminal Claude',
                 description: 'Consulte et réponds au dialogue dans le terminal de Claude.',
+                openInHerdr: 'Ouvre cette session dans Herdr pour utiliser son terminal.',
                 closedInTerminal: 'Fermé dans le terminal de Claude',
             },
             multipleQuestions: ({ count }: { count: number }) => `${count} questions`,

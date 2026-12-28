@@ -7646,6 +7646,7 @@ export const zhHans: TranslationStructure = {
         question: "Claude 正在显示对话框。请打开终端查看并选择如何继续。",
         openTerminal: "打开终端",
         description: "在 Claude 终端中查看并回答该对话框。",
+        openInHerdr: "请在 Herdr 中打开此会话以使用其终端。",
         closedInTerminal: "已在 Claude 终端中关闭",
       },
       multipleQuestions: ({ count }: { count: number }) => `${count} 个问题`,

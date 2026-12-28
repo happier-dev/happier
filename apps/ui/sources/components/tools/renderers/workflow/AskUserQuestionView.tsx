@@ -86,6 +86,8 @@ function resolveAttachedTerminalUnavailableMessage(
     reason: AttachedSessionTerminalUnavailableReason | null,
 ): string | null {
     switch (reason) {
+        case 'open_in_herdr':
+            return t('tools.askUserQuestion.claudeDialogNotice.openInHerdr');
         case 'missing_machine':
             return t('terminalEmbedded.errors.missingMachineTarget');
         case 'terminal_disabled_local':

@@ -8066,6 +8066,7 @@ localTailscale: {
         question: "Claude がダイアログを表示しています。ターミナルを開いて内容を確認し、続行方法を選択してください。",
         openTerminal: "ターミナルを開く",
         description: "Claude のターミナルでダイアログを確認して回答します。",
+        openInHerdr: "このセッションのターミナルを使うには、Herdr で開いてください。",
         closedInTerminal: "Claude のターミナルで閉じられました",
       },
       multipleQuestions: ({ count }: { count: number }) => `${count}件の質問`,
