@@ -10,7 +10,7 @@ import {
     type SelectedPetPackageSource,
 } from '@/components/pets/source/resolveSelectedPetPackage';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
-import { useStorage, useLocalSetting, useSetting } from '@/sync/domains/state/storage';
+import { useStorage, useLocalSetting, usePeripheralFeedDemand, useSetting } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
 
@@ -49,7 +49,7 @@ export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
     const companionDecision = useFeatureDecision('pets.companion');
     const syncDecision = useFeatureDecision('pets.sync');
 
-    return React.useMemo(() => {
+    const selected = React.useMemo(() => {
         const accountPetSources = new Map<string, SelectedPetPackageSource>(
             (accountPet ? [accountPet] : []).map((pet) => [
                 pet.accountPetId,
@@ -112,4 +112,7 @@ export function useSelectedPetPackage(): ResolveSelectedPetPackageResult {
         selectedLocalPetSourceKey,
         syncDecision,
     ]);
+    usePeripheralFeedDemand('accountPets', selected.source?.kind === 'accountPet'
+        || (selected.fallback?.reason === 'unknown_pet_source' && selected.fallback.originalRef?.kind === 'accountPet'));
+    return selected;
 }
