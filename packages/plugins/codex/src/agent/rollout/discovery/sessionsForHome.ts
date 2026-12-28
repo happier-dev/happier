@@ -33,6 +33,7 @@ export type CodexRolloutFile = Readonly<{
 }>;
 
 type CodexRolloutMembership = 'exact_thread' | 'root_session_family' | 'physical_rollout';
+type CodexTargetedRolloutMembership = Exclude<CodexRolloutMembership, 'root_session_family'>;
 
 export type CodexSessionRolloutResourceIdentity = Readonly<{
   sourceGeneration: readonly string[];
@@ -186,7 +187,7 @@ async function collectRolloutMatchesFromFlatDir(params: Readonly<{
   codexHome: string;
   dir: string;
   remoteSessionIds: ReadonlySet<string>;
-  membership: CodexRolloutMembership;
+  membership: CodexTargetedRolloutMembership;
 }> & CodexExternalSessionInvocationBounds): Promise<Map<string, CodexRolloutFile[]>> {
   throwIfCodexExternalSessionInvocationStopped(params);
   let entries: Pick<Dirent, 'name' | 'isDirectory' | 'isFile' | 'isSymbolicLink'>[];
@@ -281,7 +282,7 @@ async function collectRolloutMatchesFromFlatDir(params: Readonly<{
 async function collectTargetedRolloutMatches(params: Readonly<{
   codexHome: string;
   remoteSessionId: string;
-  membership: CodexRolloutMembership;
+  membership: CodexTargetedRolloutMembership;
 }> & CodexExternalSessionInvocationBounds): Promise<CodexRolloutFile[] | null> {
   const likelyDayDirs = buildLikelyRolloutDayDirs({
     codexHome: params.codexHome,
@@ -384,7 +385,7 @@ async function resolveMatchingRolloutFile(params: Readonly<{
   codexHome: string;
   filePath: string;
   remoteSessionId: string;
-  membership: CodexRolloutMembership;
+  membership: CodexTargetedRolloutMembership;
 }> & CodexExternalSessionInvocationBounds): Promise<CodexRolloutFile | null> {
   throwIfCodexExternalSessionInvocationStopped(params);
   if (params.membership === 'physical_rollout') {
@@ -405,13 +406,7 @@ async function resolveMatchingRolloutFile(params: Readonly<{
       knownMetadata = metaResult.metadata;
     }
     throwIfCodexExternalSessionInvocationStopped(params);
-    if (
-      !isMatchingCodexRolloutIdentity(sessionMeta?.id, params.remoteSessionId)
-      && (
-        params.membership !== 'root_session_family'
-        || !isMatchingCodexRolloutIdentity(sessionMeta?.session_id, params.remoteSessionId)
-      )
-    ) {
+    if (!isMatchingCodexRolloutIdentity(sessionMeta?.id, params.remoteSessionId)) {
       return null;
     }
   }
@@ -454,7 +449,7 @@ export async function describeCodexRolloutFileSetResourceIdentity(
 async function collectCodexRolloutFilesByMembership(params: Readonly<{
   codexHome: string;
   remoteSessionId: string;
-  membership: CodexRolloutMembership;
+  membership: CodexTargetedRolloutMembership;
 }> & CodexExternalSessionInvocationBounds): Promise<CodexRolloutFile[]> {
   throwIfCodexExternalSessionInvocationStopped(params);
   const targetedMatches = await collectTargetedRolloutMatches(params);
@@ -684,7 +679,6 @@ export const codexRolloutObservationInventories = new CodexRolloutObservationInv
 export async function inventoryCodexRootSessionRolloutFiles(params: Readonly<{
   codexHome: string;
   remoteSessionIds: readonly string[];
-  signal: AbortSignal;
   observationInventory?: CodexRolloutObservationInventory;
   changedFiles?: readonly string[];
 }> & CodexExternalSessionInvocationBounds): Promise<CodexRootSessionRolloutInventory> {
@@ -1116,8 +1110,9 @@ export async function resolveCodexHistoryBaseRollout(
 export async function collectCodexRootSessionRolloutFiles(
   params: Readonly<{ codexHome: string; remoteSessionId: string }> & CodexExternalSessionInvocationBounds,
 ): Promise<CodexRolloutFile[]> {
-  return await collectCodexRolloutFilesByMembership({
+  const inventory = await inventoryCodexRootSessionRolloutFiles({
     ...params,
-    membership: 'root_session_family',
+    remoteSessionIds: [params.remoteSessionId],
   });
+  return inventory.requested[0]?.files.slice() ?? [];
 }

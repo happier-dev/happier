@@ -153,6 +153,46 @@ describe('codex handoff provider surface', () => {
     }
   });
 
+  it.each(['root', 'child'] as const)('transfers a family with the %s in the flat archive', async (archived) => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-codex-handoff-archived-family-'));
+    try {
+      const now = new Date();
+      const timestamp = now.toISOString().slice(0, 19).replaceAll(':', '-');
+      const day = timestamp.slice(0, 10).replaceAll('-', '/');
+      const uuidTime = now.getTime().toString(16).padStart(12, '0');
+      const uuidPrefix = uuidTime.slice(0, 8) + '-' + uuidTime.slice(8);
+      const rootId = uuidPrefix + '-7000-8000-000000000001';
+      const childId = uuidPrefix + '-7000-8000-000000000002';
+      const members = [
+        { role: 'root', id: rootId, rootSessionId: undefined },
+        { role: 'child', id: childId, rootSessionId: rootId },
+      ];
+      const files = [];
+      for (const { role, id, rootSessionId } of members) {
+        const directory = role === archived ? 'archived_sessions' : 'sessions/' + day;
+        const relativePath = directory + '/rollout-' + timestamp + '-' + id + '.jsonl';
+        const content = nativeRolloutContent({ sessionId: id, rootSessionId });
+        await mkdir(join(home, directory), { recursive: true });
+        await writeFile(join(home, relativePath), content);
+        files.push({ relativePath, contentBase64: content.toString('base64') });
+      }
+
+      const exported = await codexHandoffSurface.exportBundle({
+        sessionId: rootId, metadata: { path: home }, directory: home, environmentVariables: { CODEX_HOME: home },
+      }, handoffContext());
+      if (!exported.ok) throw new Error(exported.message);
+      const bundle = CodexSessionHandoffBundleSchema.parse(exported.value.bundle);
+      expect.soft(bundle.files.map(file => file.relativePath).sort()).toEqual(files.map(file => file.relativePath).sort());
+
+      await expect.soft(codexHandoffSurface.importBundle({
+        bundle: { ...bundle, files: [files[0]!] },
+        targetDirectory: home, environmentVariables: { CODEX_HOME: home },
+      }, handoffContext())).resolves.toMatchObject({ ok: false, code: 'target_identity_conflict' });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('keeps Codex runtime selection in the runtime descriptor on import', async () => {
     const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-handoff-provider-ops-'));
     vi.stubEnv('CODEX_HOME', codexHome);
