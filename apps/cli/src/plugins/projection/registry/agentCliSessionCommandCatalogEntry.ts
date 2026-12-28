@@ -85,7 +85,7 @@ export function normalizeAgentCliSessionCommandOptions(
     }
     if (value.ok === false) {
         const errorMessage = readString(value.errorMessage) ?? 'Agent CLI session command rejected the request.';
-        throw new Error(errorMessage);
+        throw Object.assign(new Error(errorMessage), { code: 'invalid_arguments' });
     }
     if (value.ok !== true || !isRecord(value.options)) {
         throw new Error('Agent CLI session command returned an invalid result.');

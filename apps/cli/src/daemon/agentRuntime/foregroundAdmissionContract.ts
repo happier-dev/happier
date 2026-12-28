@@ -277,7 +277,7 @@ export const ForegroundAgentRuntimeSessionOptionsResponseV1Schema = z.discrimina
   }),
   z.strictObject({
     ok: z.literal(false),
-    error: ProviderErrorV1Schema,
+    error: z.union([ProviderErrorV1Schema, SessionSpawnLaunchErrorV1Schema]),
   }),
 ]);
 

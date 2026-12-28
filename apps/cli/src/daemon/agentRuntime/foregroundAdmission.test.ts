@@ -1,3 +1,6 @@
+import { createForegroundAdmissionError } from '@/cli/foregroundAdmissionFailure';
+import { projectAgentCliSessionCommandCatalogEntry } from '@/plugins/projection/registry/agentCliSessionCommandCatalogEntry';
+import { ForegroundAgentRuntimeSessionOptionsResponseV1Schema } from './foregroundAdmissionContract';
 import { describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol';
 
@@ -737,6 +740,43 @@ describe('foreground Agent runtime admission', () => {
     })).resolves.toEqual({ ok: true, options: {} });
     await owner.dispose();
     expect(cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers with the Agent command's own sentence when it refuses the options", async () => {
+    const errorMessage = 'Invalid --happy-starting-mode: local. Use "terminal" or "remote".';
+    const { resolveSessionRuntimePreferences } = projectAgentCliSessionCommandCatalogEntry({
+      agentId: 'codex',
+      cliSessionCommand: { buildSessionOptions: () => ({ ok: false, errorMessage }) },
+    });
+    const owner = createForegroundAgentRuntimeAdmissionOwner({
+      prepare: async () => ({
+        ok: true,
+        prepared: {
+          ...createPrepared(vi.fn(async () => undefined), new AbortController()),
+          resolveSessionRuntimePreferences: async (input) => await resolveSessionRuntimePreferences!(input),
+        },
+      }),
+    });
+    await owner.admit(admissionRequest);
+    const answer = await owner.resolveSessionRuntimePreferences({
+      v: 1,
+      attemptId: 'attempt-1',
+      sessionId: 'session-1',
+      foregroundPid: 1234,
+      input: {
+        isExplicitCliSubcommand: true,
+        parsed: { agentArgs: [], startingMode: 'local' },
+        settings: {},
+        pluginSettings: {},
+        environment: {},
+        startOrigin: 'terminal',
+      },
+    });
+    const received = ForegroundAgentRuntimeSessionOptionsResponseV1Schema.parse(answer);
+    expect(received).toEqual({ ok: false, error: { kind: 'launch_error', code: 'invalid_arguments', message: errorMessage } });
+    if (received.ok) throw new Error('Expected a refusal');
+    expect(createForegroundAdmissionError(received.error).message).toContain(errorMessage);
+    await owner.dispose();
   });
 
   it('refuses and cleans up foreground session options that go stale while awaiting the callback', async () => {

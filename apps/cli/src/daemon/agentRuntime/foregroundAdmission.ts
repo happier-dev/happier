@@ -453,7 +453,13 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
       }
       const resolver = admission.resolveSessionRuntimePreferences;
       if (!resolver) return { ok: true, options: {} };
-      const resolvedOptions = await resolver(sessionOptionsRequest.input);
+      let resolvedOptions: ProviderSessionRuntimePreferences;
+      try {
+        resolvedOptions = await resolver(sessionOptionsRequest.input);
+      } catch (error) {
+        if (!(error instanceof Error) || !('code' in error) || error.code !== 'invalid_arguments') throw error;
+        return { ok: false, error: { kind: 'launch_error', code: error.code, message: error.message } };
+      }
       const options = normalizeAgentCliSessionCommandOptions({
         ok: true,
         options: resolvedOptions,

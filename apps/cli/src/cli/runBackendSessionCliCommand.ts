@@ -778,7 +778,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
                 ...(params.context.signal ? { signal: params.context.signal } : {}),
               });
               if (!resolved.ok) {
-                throw new DirectProviderLaunchError(resolved.error);
+                throw createForegroundAdmissionError(resolved.error);
               }
               return await finalizeProviderRunOptions(resolved.options);
             }
