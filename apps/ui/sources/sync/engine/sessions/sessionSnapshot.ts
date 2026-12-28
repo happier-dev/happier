@@ -2249,7 +2249,7 @@ async function fetchAndApplySessionsWithOwnerContent(
             if (hasDisplayDemand(row.id)) {
                 if (needsDisplayHydration(row, current)) displayDemand.push(row);
             } else if (row.metadataLayoutVersion === 1
-                && row.metadataAudience === 'owner' && row.displayProjectionV1 == null
+                && row.metadataAudience === 'owner' && row.displayProjectionV1?.owner == null
                 && (current?.metadataVersion !== row.metadataVersion
                     || current[SESSION_OWNER_METADATA_PROJECTION]?.kind !== 'owner')
                 && needsDisplayHydration(row, current)) {
