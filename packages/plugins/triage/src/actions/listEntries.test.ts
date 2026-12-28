@@ -578,6 +578,80 @@ describe('the aggregate list coverage claim', () => {
             failure: { class: 'unsupportedContract', code: 'triage/sortUnsupported' } });
     });
 
+    it('replaces a sorted Action while its selected and summary scopes are pending', async () => {
+        const { collections, control } = createTestkitCorpusCollections();
+        for (const [index, [source, sourceInstanceId]] of ([[SOURCE, INSTANCE_ID], [OTHER_SOURCE, SECOND_INSTANCE_ID]] as const).entries()) {
+            control.sourceInstances.seed(toCorpusStoredValue(configuredRow({
+                source, sourceInstanceId, instanceTag: paddedInstanceTag(String(index)), configuredAtMs: index + 1,
+            })));
+        }
+        const scopeHandle = { role: 'scope' };
+        const contributions = [SOURCE, OTHER_SOURCE].map(source => ({
+            ...ADMITTED_SOURCE, contributor: { ...ADMITTED_SOURCE.contributor, pluginId: source.pluginId, contributionId: source.localId },
+            descriptor: { ...ADMITTED_SOURCE.descriptor, scopeUnit: { singularLabel: 'Project', pluralLabel: 'Projects' } },
+            operations: { ...ADMITTED_SOURCE.operations, listScopeUnits: scopeHandle },
+        }));
+        const controller = new AbortController();
+        const projection = { kind: 'page', status: 'complete', selection: { kind: 'all' }, units: [],
+            sortFields: ['created'] } satisfies TriageListScopeUnitsResultV1;
+        const replacementSelected = Promise.withResolvers<TriageListScopeUnitsResultV1>();
+        const replacementPeer = Promise.withResolvers<TriageListScopeUnitsResultV1>();
+        const oldScopeReads: string[] = [];
+        const scanned: string[] = [];
+        const executeAdmittedTargetedOperation = async (
+            operation: unknown, request: { draft: { localInstanceKey: string }; instance: { instance: { sourceInstanceId: string } } },
+            { signal }: { signal?: AbortSignal },
+        ) => {
+            if (operation === SCAN_HANDLE) {
+                scanned.push(request.instance.instance.sourceInstanceId);
+                return { kind: 'complete', evidence: { kind: 'walkFinished' }, observations: [] };
+            }
+            if (operation !== scopeHandle) throw new Error('Unexpected provider operation');
+            const localInstanceKey = request.draft.localInstanceKey;
+            if (signal === controller.signal) {
+                oldScopeReads.push(localInstanceKey);
+                return await new Promise((_, reject) => {
+                    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+                });
+            }
+            return await (localInstanceKey === 'example/repository-1' ? replacementSelected.promise : replacementPeer.promise);
+        };
+        const context = {
+            signal: controller.signal,
+            services: {
+                storage: { account: { collection: () => collections.sourceInstances } },
+                targetedContributions: { observeForSelf: () => ({
+                    readCurrent: async () => ({ contributions }), dispose: () => {},
+                }) },
+                actions: { executeAdmittedTargetedOperation },
+            },
+        } as unknown as PluginAccountActionContext;
+        const handler = createTriageListEntriesActionHandler();
+        const input = {
+            v: 1, sources: { kind: 'allConfigured' }, limit: 1, order: 'newest',
+            filters: { ...TRIAGE_LIST_NO_FILTERS_V1, sources: [{ source: SOURCE }] },
+            sort: { field: 'created', direction: 'asc' },
+        } as const satisfies TriageListEntriesInputV1;
+        const old = handler(input, context).catch(error => error);
+        const replacement = handler({ ...input, sort: { ...input.sort, direction: 'desc' } },
+            { ...context, signal: new AbortController().signal });
+        try {
+            await vi.waitFor(() => expect(oldScopeReads).toHaveLength(2));
+            expect(scanned).toEqual([]);
+            controller.abort();
+            expect(await old).toBe(controller.signal.reason);
+            replacementSelected.resolve(projection);
+            await vi.waitFor(() => expect(scanned).toEqual([INSTANCE_ID]));
+        } finally {
+            controller.abort();
+            replacementSelected.resolve(projection);
+            replacementPeer.resolve(projection);
+        }
+        const result = await replacement;
+        expect(result.configuredSources.filter(source => source.scope !== undefined)
+            .map(source => source.sourceInstanceId).sort()).toEqual([INSTANCE_ID, SECOND_INSTANCE_ID]);
+    });
+
     it('starts an unsorted provider scan while the configured scope projection is pending', async () => {
         const { collections, control } = createTestkitCorpusCollections();
         control.sourceInstances.seed(toCorpusStoredValue(configuredRow({

@@ -353,33 +353,7 @@ export async function assembleTriageListPass(
         });
     }
 
-    // Admission owns the selected-source capability decision. An agent cannot
-    // request a field that the same lens would not offer in the UI.
-    // Only selected sort sources that declare listScopeUnits need to settle before scan.
-    let sortSupported = true;
-    if (input.sort !== undefined) {
-        const selectedForSort = configuredRows.filter(({ row }) =>
-            selectionAdmits(input, row.configured.instance.sourceInstanceId)
-            && selectedSortSourceIds?.has(row.configured.instance.sourceInstanceId),
-        );
-        const pendingSelectedScopes = selectedForSort.flatMap(({ row }) => {
-            const read = scopeReadByInstanceId.get(row.configured.instance.sourceInstanceId);
-            return read === undefined ? [] : [read];
-        });
-        if (pendingSelectedScopes.length > 0) await Promise.all(pendingSelectedScopes);
-        sortSupported = readTriageListSortFieldsV1(selectedForSort.map(({ row, contribution }) => {
-            const configuredScope = configuredScopes.get(row.configured.instance.sourceInstanceId);
-            const sortFields = configuredScope?.projection.kind === 'failed' ? undefined
-                : configuredScope?.projection.sortFields ?? contribution?.descriptor.sortFields;
-            return { sortFields };
-        })).includes(input.sort.field);
-    }
-    const admittedLanes = sortSupported ? lanes : lanes.map(lane => ({ ...lane,
-        scan: async (): Promise<TriageScanResultV1> => ({ kind: 'failed', failure: {
-            class: 'unsupportedContract', code: 'triage/sortUnsupported',
-        } }),
-    }));
-    const lens = lensFrom(input, admittedLanes.length, deps.taskOnly);
+    const lens = lensFrom(input, lanes.length, deps.taskOnly);
     // One transport page walks every admitted lane fairly without fetching rows
     // the result cannot carry. The shared per-lane geometry is the largest whole
     // share whose first round fits the result row budget. The pass honors a
@@ -389,44 +363,72 @@ export async function assembleTriageListPass(
         1,
         Math.floor(lens.limit / Math.max(lanes.length, 1)),
     );
-    // An explicitly selected new lane starts before existing walks deepen.
-    // Other unfinished lanes keep the rotation order returned by scanPass;
-    // configured-row ordering must not restart the rotation on every window.
-    const admittedByInstance = input.resume === undefined
-        ? null
-        : new Map(admittedLanes.map((lane) => [lane.sourceInstanceId, lane]));
-    const orderedLanes = admittedByInstance === null ? admittedLanes : [
-        ...admittedLanes.filter((lane) => !resumeByInstance.has(lane.sourceInstanceId)),
-        ...[...resumeByInstance.keys()].flatMap((sourceInstanceId) => {
-            const lane = admittedByInstance.get(sourceInstanceId);
-            return lane === undefined ? [] : [lane];
-        }),
-    ];
     const taskLane = deps.readInternalTasks === undefined ? undefined
         : lanes.find(lane => isInternalTaskConfiguredInstanceV1(lane.configured));
-    if (taskLane !== undefined && lens.limit > 0) {
-        taskListPromise = (async (): Promise<TaskList | null> => {
-            try { taskList = await deps.readInternalTasks!(); }
-            catch (error) {
-                if (deps.signal?.aborted) throw error;
-                // The scan pass projects the native refusal on its lane while peers remain readable.
-                taskReadFailure = { error };
-                return null;
-            }
-            return taskList;
-        })();
-    }
     const [{ pass, loadedTaskList }, configuredSources] = await Promise.all([
         (async () => {
-            const pass = await runTriageScanPass({
-                lanes: orderedLanes,
-                pageLimit,
-                observationBudget: lens.limit,
-                nowMs: deps.nowMs,
-                logger: deps.logger,
-                ...(deps.signal ? { signal: deps.signal } : {}),
-            });
-            const loadedTaskList: TaskList | null = taskListPromise === undefined ? null : await taskListPromise;
+            // Admission owns the selected-source capability decision. An agent cannot
+            // request a field that the same lens would not offer in the UI.
+            // Only selected sort sources that declare listScopeUnits need to settle before scan.
+            let sortSupported = true;
+            if (input.sort !== undefined) {
+                const selectedForSort = configuredRows.filter(({ row }) =>
+                    selectionAdmits(input, row.configured.instance.sourceInstanceId)
+                    && selectedSortSourceIds?.has(row.configured.instance.sourceInstanceId),
+                );
+                const pendingSelectedScopes = selectedForSort.flatMap(({ row }) => {
+                    const read = scopeReadByInstanceId.get(row.configured.instance.sourceInstanceId);
+                    return read === undefined ? [] : [read];
+                });
+                if (pendingSelectedScopes.length > 0) await Promise.all(pendingSelectedScopes);
+                sortSupported = readTriageListSortFieldsV1(selectedForSort.map(({ row, contribution }) => {
+                    const configuredScope = configuredScopes.get(row.configured.instance.sourceInstanceId);
+                    const sortFields = configuredScope?.projection.kind === 'failed' ? undefined
+                        : configuredScope?.projection.sortFields ?? contribution?.descriptor.sortFields;
+                    return { sortFields };
+                })).includes(input.sort.field);
+            }
+            const admittedLanes = sortSupported ? lanes : lanes.map(lane => ({ ...lane,
+                scan: async (): Promise<TriageScanResultV1> => ({ kind: 'failed', failure: {
+                    class: 'unsupportedContract', code: 'triage/sortUnsupported',
+                } }),
+            }));
+            // An explicitly selected new lane starts before existing walks deepen.
+            // Other unfinished lanes keep the rotation order returned by scanPass;
+            // configured-row ordering must not restart the rotation on every window.
+            const admittedByInstance = input.resume === undefined
+                ? null
+                : new Map(admittedLanes.map((lane) => [lane.sourceInstanceId, lane]));
+            const orderedLanes = admittedByInstance === null ? admittedLanes : [
+                ...admittedLanes.filter((lane) => !resumeByInstance.has(lane.sourceInstanceId)),
+                ...[...resumeByInstance.keys()].flatMap((sourceInstanceId) => {
+                    const lane = admittedByInstance.get(sourceInstanceId);
+                    return lane === undefined ? [] : [lane];
+                }),
+            ];
+            if (taskLane !== undefined && lens.limit > 0) {
+                taskListPromise = (async (): Promise<TaskList | null> => {
+                    try { taskList = await deps.readInternalTasks!(); }
+                    catch (error) {
+                        if (deps.signal?.aborted) throw error;
+                        // The scan pass projects the native refusal on its lane while peers remain readable.
+                        taskReadFailure = { error };
+                        return null;
+                    }
+                    return taskList;
+                })();
+            }
+            const [pass, loadedTaskList] = await Promise.all([
+                runTriageScanPass({
+                    lanes: orderedLanes,
+                    pageLimit,
+                    observationBudget: lens.limit,
+                    nowMs: deps.nowMs,
+                    logger: deps.logger,
+                    ...(deps.signal ? { signal: deps.signal } : {}),
+                }),
+                taskListPromise ?? null,
+            ]);
             return { pass, loadedTaskList };
         })(),
         configuredSourcesRead,
