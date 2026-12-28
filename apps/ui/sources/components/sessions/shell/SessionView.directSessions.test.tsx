@@ -1,5 +1,6 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ExternalSessionTakeoverDialogResult } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -240,10 +241,7 @@ const chatHeaderPropsSpy = vi.hoisted(() => vi.fn());
 const voiceSurfacePropsSpy = vi.hoisted(() => vi.fn());
 const renderRealAgentInputPermissionSurfaceState = vi.hoisted(() => ({ current: false }));
 const showDirectSessionTakeoverDialogSpy = vi.hoisted(() =>
-  vi.fn<() => Promise<{
-    action: 'direct' | 'persisted' | null;
-    targetDirectory?: string;
-  }>>(async () => ({ action: null })),
+  vi.fn<() => Promise<ExternalSessionTakeoverDialogResult>>(async () => ({ action: null })),
 );
 const sendVoiceSessionComposerTextSpy = vi.hoisted(() =>
   vi.fn<typeof sendVoiceSessionComposerText>(

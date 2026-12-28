@@ -335,7 +335,7 @@ describe('footer materialization through the Action front door', () => {
         type Operation = Parameters<typeof useExternalSessionContinueInNewSession>[0]['operation'];
         const runtime = { externalSessionLink: link, status: onlineStatus, refreshNow: async () => onlineStatus, sessionServerId: serverId };
         const openReplayFork = vi.fn();
-        const hook = await renderHook(({ operation }: { operation: Operation }) => {
+        const hook = await renderHook<ReturnType<typeof useExternalSessionContinueInNewSession>, { operation: Operation }>(({ operation }) => {
             const { requestMaterialize } = useExternalSessionMaterialize({ sessionId, hasWriteAccess: true, externalSessionRuntime: runtime });
             return useExternalSessionContinueInNewSession({
                 sessionId, replayEnabled: true, materializeNeeded: true, importPublished: false,

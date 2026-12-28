@@ -552,6 +552,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
                     expect(picker).toBeDefined();
                     const people = picker!.props.model.directory.sections.find(
                         (section: { kind: string }) => section.kind === 'account');
+                    if (!people?.resolveCandidates) throw new Error('Expected the Account directory search');
                     const rows = await people.resolveCandidates('reader_b', new AbortController().signal);
                     expect(rows).toEqual([expect.objectContaining({ principal: expect.objectContaining({ ref: recipient }) })]);
                     await act(async () => { picker!.props.actions.addPrincipal(rows[0].principal.ref); });

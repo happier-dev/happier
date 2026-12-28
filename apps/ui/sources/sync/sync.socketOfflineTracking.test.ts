@@ -1534,7 +1534,7 @@ describe('sync socket offline tracking', () => {
       const limit = Number(url.searchParams.get('limit') ?? 150);
       reads.push({ after: after === null ? null : Number(after), scope, sidechainId });
       if (after === null) {
-        const messages = filtered.slice(-limit).toReversed();
+        const messages = filtered.slice(-limit).reverse();
         const hasMore = filtered.length > limit;
         return Response.json({ messages, hasMore, nextAfterSeq: null, nextBeforeSeq: hasMore ? messages.at(-1)!.seq : null });
       }

@@ -748,7 +748,7 @@ describe('useUserMessageHistory server role query', () => {
             if (projection === 'turns') {
                 return { status: 'loaded', rows: [recent, {
                     messageId: 'turn-reply', routeMessageId: 'server:turn-reply', seq: 10, createdAt: 10,
-                    role: 'agent', text: 'Final reply',
+                    role: 'assistant', text: 'Final reply',
                 }], hasMore: false, nextBeforeSeq: null };
             }
             return beforeSeq === recent.seq

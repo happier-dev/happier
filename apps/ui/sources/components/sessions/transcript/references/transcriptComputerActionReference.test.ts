@@ -66,7 +66,7 @@ describe('resolveTranscriptComputerActionReference', () => {
         expect(call('computer.capture', input, {
             content: [{ type: 'text', text: JSON.stringify(receipt) }, preview], isError: false,
         })).toMatchObject({ kind: 'action', verb: 'capture', media });
-        expect(call('computer.capture', input, { content: [preview], isError: false })?.media ?? null).toBeNull();
+        expect(call('computer.capture', input, { content: [preview], isError: false })).toBeNull();
     });
 
     it('reads nothing from another server’s tool', () => {

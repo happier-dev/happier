@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { createSessionFixture } from '@/dev/testkit';
-import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { Encryption } from '@/sync/encryption/encryption';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -5347,7 +5347,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         const runner = testEncryption.getSessionEncryption(sessionId)!;
         const metadata = { path: mode === 'plain' ? workingDirectory : '', host: '', machineId: 'shared-computer',
             sessionDirectoryV1: { v: 1, kind: 'managed' } } as const;
-        const baseline = createPlainV2SessionRecordFixture({ id: sessionId, metadata });
+        const baseline = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, metadata });
         if (baseline.ownerMetadata?.t !== 'plain') throw new Error('Expected plaintext owner fixture metadata');
         const { id: serverId, serverUrl } = home;
         const session = { ...createSession(sessionId), serverId, encryptionMode: mode,
@@ -5355,8 +5355,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             ownerMetadataView: metadata } as const;
         storage.getState().applySessions([session]);
         const boundary = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
-        const ownerRow = { ...baseline, responsibleAccountId: null, responsibleAccount: null };
-        const row = mode === 'plain' ? ownerRow : { ...ownerRow, encryptionMode: 'e2ee' as const,
+        const row = mode === 'plain' ? baseline : { ...baseline, encryptionMode: 'e2ee' as const,
             metadata: await runner.encryptRaw(projectSessionSharedMetadataV1({ metadata })),
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material, ownerMetadata: baseline.ownerMetadata.v,
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),

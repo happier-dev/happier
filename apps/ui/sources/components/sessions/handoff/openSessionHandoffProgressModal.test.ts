@@ -216,14 +216,15 @@ describe('observed session handoff progress presentation', () => {
         const { openObservedSessionHandoffProgressModal } = await import('./openSessionHandoffProgressModal');
         const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
         const scope = { serverId: SERVER_ID, accountId: 'account-1' };
-        const running = runningSnapshot();
-        const failed = runningSnapshot({ revision: 2, state: 'failed', settledAt: 3, progress: undefined });
+        const requestId = 'presented-handoff-request';
+        const running = runningSnapshot({ requestId });
+        const failed = runningSnapshot({ requestId, revision: 2, state: 'failed', settledAt: 3, progress: undefined });
         const other = runningSnapshot({
             state: 'failed', settledAt: 3, progress: undefined, operationId: 'other-handoff-operation', requestId: 'other-handoff-request',
             scope: { ...running.scope, sessionId: 'session-2' },
         });
         actionOperationStore.reset();
-        const presentation = openObservedSessionHandoffProgressModal({ ...scope, sessionId: 'session-1', requestId: running.requestId });
+        const presentation = openObservedSessionHandoffProgressModal({ ...scope, sessionId: 'session-1', requestId });
         try {
             merge(actionOperationStore, [running]);
             const modal = await renderObservedModal(lastPushedOperation());
