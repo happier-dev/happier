@@ -926,6 +926,12 @@ function createObservation(scope: Scope): SharedObservation {
                         publishSettings({ kind: 'settings', update: UpdateContainerSchema.safeParse(raw).success ? body.settingsV2 : undefined });
                     } else if (body.t === 'account-settings-changed') {
                         publishSettings({ kind: 'hint', version: UpdateContainerSchema.safeParse(raw).success && 'settingsVersion' in body ? body.settingsVersion : undefined });
+                    } else if (body.t === 'update-machine' && 'daemonState' in body && machineAvailableListeners.size) {
+                        // A peer can already be online when it publishes its daemon state and addresses.
+                        const parsed = UpdateContainerSchema.safeParse(raw);
+                        if (parsed.success && parsed.data.body.t === 'update-machine' && parsed.data.body.daemonState?.value != null) {
+                            for (const listener of machineAvailableListeners) listener(parsed.data.body.machineId);
+                        }
                     }
                 }
                 if (currentness.update(raw)) {

@@ -242,6 +242,55 @@ describe('createDaemonWorkspaceSyncRuntime', () => {
     }
   });
 
+  it('recovers a saved link when the peer publishes its address after coming online', async () => {
+    const harness = boundaries();
+    const socket = createApiSessionSocketStub({ connected: true });
+    accountSocket.open.mockReturnValue({ socket, transport: createSocketTransportAdapter(socket) });
+    const observation = acquireRequesterAccountEncryptionCurrentness({
+      accountId: 'account-1', token: 'sync-account-token', serverBaseUrl: 'http://home.test',
+    });
+    let targetAddressPublished = false;
+    harness.prepareRelationshipTarget.mockImplementation(async () => {
+      if (!targetAddressPublished) {
+        throw Object.assign(new Error('The peer address has not been published'), { code: 'peer_unavailable' });
+      }
+    });
+    harness.publishSnapshot(snapshot());
+    const runtime = createDaemonWorkspaceSyncRuntime({
+      ...harness.deps,
+      subscribeMachineAvailable: listener => observation.subscribeMachineAvailable(listener),
+    });
+    try {
+      await runtime.start();
+      await vi.waitFor(() => expect(accountSocket.open).toHaveBeenCalled());
+      socket.trigger('connect');
+      socket.trigger('ephemeral', { type: 'machine-activity', id: 'machine-2', active: true, activeAt: 1, reconnected: true });
+      await runtime.whenProjectsSettled();
+      await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId))
+        .resolves.toMatchObject({ state: 'error', errorCode: 'peer_unavailable' });
+
+      targetAddressPublished = true;
+      // Home sends this update after committing the peer's daemon state.
+      // An already-online peer does not send another presence edge on that write.
+      const publishDaemonState = (id: string, seq: number) => socket.trigger('update', {
+        id: `machine-change-${seq}`, seq, createdAt: seq,
+        body: { t: 'update-machine', machineId: id, daemonState: { value: 'YWJjZA==', version: 1 } },
+      });
+      publishDaemonState('machine-3', 2);
+      await runtime.whenProjectsSettled();
+      await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId))
+        .resolves.toMatchObject({ state: 'error', errorCode: 'peer_unavailable' });
+
+      publishDaemonState('machine-2', 3);
+      await runtime.whenProjectsSettled();
+      await expect(runtime.managedWorkspaceSync.get(relationship.relationshipId))
+        .resolves.toMatchObject({ state: 'watching' });
+    } finally {
+      await runtime.stop();
+      await observation.dispose();
+    }
+  });
+
   it('holds recovery-paused links across unchanged Project snapshots and retries once after desired state changes', async () => {
     const harness = boundaries();
     harness.activateRelationships();
