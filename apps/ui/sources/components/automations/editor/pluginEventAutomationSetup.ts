@@ -664,8 +664,9 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         const displayLabel = sourceLabel === undefined ? null
             : AutomationEventSourceDisplayLabelV1Schema.safeParse(sourceLabel.normalize('NFC'));
         const connected = webhookEndpointResult?.kind === 'available' ? webhookEndpointResult.connected : undefined;
-        const sourceChanged = params.initialSource?.sourceInstanceId !== source.result.sourceInstanceId
-            || (params.initialSource?.strangersCanWrite === false && source.result.strangersCanWrite !== false);
+        const sourceChanged = params.initialSource?.sourceInstanceId !== source.result.sourceInstanceId;
+        const sourceBecamePublic = params.initialSource?.strangersCanWrite === false
+            && source.result.strangersCanWrite !== false;
         const draft = createPluginEventAutomationAuthoringDraft({
             eligibleEvent: current.event,
             setupResult: {
@@ -681,8 +682,8 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
                     : { kind: 'checkpointedPull' },
             filter: params.filter,
             maximumObservationAgeMs: params.maximumObservationAgeMs,
-            // A source that becomes public gets the same approval choice as a different source.
-            defaultApprovalProfileId: current.event.event.automation.source.strangersCanWrite === true && sourceChanged
+            defaultApprovalProfileId: current.event.event.automation.source.strangersCanWrite === true
+                && (sourceChanged || (sourceBecamePublic && params.defaultApprovalProfileId == null))
                 ? undefined : params.defaultApprovalProfileId,
         });
         if (!draft) return { kind: 'unavailable' };

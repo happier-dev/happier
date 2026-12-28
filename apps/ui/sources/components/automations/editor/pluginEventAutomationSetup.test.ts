@@ -1,3 +1,4 @@
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
@@ -907,6 +908,36 @@ describe('Plugin Event Automation setup orchestration', () => {
             expect(configured.kind).toBe('configured');
             if (configured.kind !== 'configured') throw new Error('Expected configured source');
             expect(configured.draft.draft.defaultApprovalProfileId).toBe(expectedProfile);
+        });
+
+    it.each([
+        { selected: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, privateProfile: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
+        { selected: undefined, privateProfile: null },
+    ])('keeps the person’s approval choice when their repository becomes public again ($selected)',
+        async ({ selected, privateProfile }) => {
+            const base = eligibleEvent();
+            const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+                ...base, event: { ...base.event, automation: { ...base.event.automation,
+                    source: { ...base.event.automation.source, strangersCanWrite: true } } },
+            });
+            const repository = { v: 1 as const, sourceInstanceId: 'repository:42', sourceContractVersion: 3,
+                sourceConfig: { repositoryId: '42' }, displayLabel: 'acme/widgets' };
+            const configureVisibility = (strangersCanWrite: boolean, initialSource: NonNullable<Parameters<typeof configurePluginEventAutomationSetup>[0]['initialSource']>,
+                defaultApprovalProfileId: string | null | undefined) => configurePluginEventAutomationSetup({
+                ...durablePushSetupParams(event),
+                observationTransport: 'checkpointedPull',
+                initialSource,
+                defaultApprovalProfileId,
+                dispatch: async () => ({ ok: true, result: { ...repository, ...(strangersCanWrite ? {} : { strangersCanWrite: false }) } }),
+            });
+            const privateSetup = await configureVisibility(false, repository, selected);
+            if (privateSetup.kind !== 'configured') throw new Error('Expected configured private source');
+            expect(privateSetup.draft.draft.defaultApprovalProfileId).toBe(privateProfile);
+
+            const publicSetup = await configureVisibility(true, privateSetup.draft.draft.source,
+                privateSetup.draft.draft.defaultApprovalProfileId);
+            if (publicSetup.kind !== 'configured') throw new Error('Expected configured public source');
+            expect(publicSetup.draft.draft.defaultApprovalProfileId).toBe(selected);
         });
 
     it('carries observation-only setup intent through the canonical Event draft without execution inputs', async () => {
