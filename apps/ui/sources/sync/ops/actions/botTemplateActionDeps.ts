@@ -144,6 +144,41 @@ export async function readUiOwnedSessionForAction(account: LazyActionAccountCont
         ...(typeof metadata.machineId === 'string' && agentId ? { executionTarget: { machineId: metadata.machineId, agentId } } : {}) };
 }
 
+/** The one writer of the Bot's address of its private draft; `expected` keeps another client's newer address. */
+async function writeSessionTemplateDraftRef(account: LazyActionAccountContext, source: BotTemplateDraftV1['sourceSessionRef'],
+    ref: Readonly<{ serverId: string; artifactId: string }> | null, expected: Readonly<{ serverId: string; artifactId: string }> | null,
+    metadataReason: string, signal?: AbortSignal) {
+    const result = await writeUiSessionStateField({
+        sessionId: source.sessionId, fieldId: 'intent.templateDraftRef', value: ref,
+        expectedValue: expected,
+        metadataReason,
+        updateSessionMetadataWithRetry: async (sessionId, updater) => {
+            let version: number | undefined;
+            await sync.patchSessionMetadataWithRetry(sessionId, (metadata, revision) => {
+                signal?.throwIfAborted(); return updater(metadata, revision);
+            }, { serverId: source.serverId, accountLifetime: account.accountLifetime,
+                ...(account.prepareRequest ? { prepareRequest: account.prepareRequest } : {}),
+                onMetadataCommitted: revision => { version = revision; } });
+            if (version === undefined) return unavailable('session_metadata_unavailable');
+            return { version };
+        },
+    });
+    if (!result.ok) unavailable(result.reason);
+}
+
+/** A deleted draft leaves its Bot without an address; a Bot that already names another draft keeps it. */
+export async function clearUiSessionTemplateDraftRef(input: Readonly<{
+    serverId: string; sessionId: string; artifactId: string; expectedAccountId: string;
+}>) {
+    const account = await captureLazyActionAccountContext(input.serverId);
+    try {
+        if (account.accountId !== input.expectedAccountId) return unavailable('action_account_scope_changed');
+        const { metadata } = await readUiOwnedSessionForAction(account, input, {});
+        const stored = readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef');
+        if (stored?.artifactId === input.artifactId) await writeSessionTemplateDraftRef(account, input, null, stored, 'template.delete');
+    } finally { account.dispose(); }
+}
+
 export function createUiBotTemplateAction(account: LazyActionAccountContext, open: (input: BotTemplateOpenInputV1) => void | Promise<void>,
     registryPort?: PromptLibraryStackActionPortV1,
     getContent?: () => Pick<ActionExecutorDeps, 'skillActionExecute' | 'skillsRead'>,
@@ -206,24 +241,7 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
             const { metadata } = await readUiOwnedSessionForAction(account, ref, context);
             return { draftRef: readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null, metadata };
         },
-        writeSourceDraftRef: async (source, ref, context) => {
-            const result = await writeUiSessionStateField({
-                sessionId: source.sessionId, fieldId: 'intent.templateDraftRef', value: ref,
-                expectedValue: null,
-                metadataReason: 'template.draft',
-                updateSessionMetadataWithRetry: async (sessionId, updater) => {
-                    let version: number | undefined;
-                    await sync.patchSessionMetadataWithRetry(sessionId, (metadata, revision) => {
-                        context.signal?.throwIfAborted(); return updater(metadata, revision);
-                    }, { serverId: source.serverId, accountLifetime: account.accountLifetime,
-                        ...(account.prepareRequest ? { prepareRequest: account.prepareRequest } : {}),
-                        onMetadataCommitted: revision => { version = revision; } });
-                    if (version === undefined) return unavailable('session_metadata_unavailable');
-                    return { version };
-                },
-            });
-            if (!result.ok) unavailable(result.reason);
-        },
+        writeSourceDraftRef: (source, ref, context) => writeSessionTemplateDraftRef(account, source, ref, null, 'template.draft', context.signal),
         // Release already admitted this owner-held Artifact and these exact named operands.
         // The incumbent transport owns Account-mode admission and recipient-key preparation.
         grant: async (input, context) => {

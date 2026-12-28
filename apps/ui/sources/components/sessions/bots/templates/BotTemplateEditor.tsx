@@ -240,7 +240,7 @@ function EditorIdentity(props: BodyProps) {
     const copy = useBotTemplateCopy(props);
     const team = useBotTemplateEditorValue(props.buffer, state => state.team);
     const remove = useDeleteBotTemplateDraft((team ? team.canDelete : getArtifactKindPolicyV1(BOT_TEMPLATE_ARTIFACT_KIND_V1).ownerDeleteAllowed)
-        ? { serverId: props.serverId, artifactId: props.artifactId } : null, props.presentation === 'page' ? source : undefined);
+        ? { serverId: props.serverId, artifactId: props.artifactId, sessionId: source.sessionId } : null, props.presentation === 'page' ? source : undefined);
     const edit = (key: 'name' | 'description', value: string) => props.buffer.edit(draft => ({ ...draft,
         content: { ...draft.content, identity: { ...draft.content.identity, [key]: value } } }));
     // Once a version is shared, the header names that version and says so; until then it is the private draft.

@@ -4,6 +4,10 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, createSessionAccessFixture, createSessionFixture, createRootLayoutFeaturesResponse, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
+import { readSessionTemplateDraftRef } from '@/components/sessions/bots/templates/openBotTemplate';
+import { clearUiSessionTemplateDraftRef } from '@/sync/ops/actions/botTemplateActionDeps';
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { storage } from '@/sync/domains/state/storage';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -46,10 +50,13 @@ afterEach(async () => {
 
 it('deletes only the owner’s template draft after menu confirmation and hides deletion from recipients', async () => {
     previousState = storage.getState();
+    const sessionHome = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
+    const readSessions = createSessionReadBatchFetchBoundary(async (input, init) => sessionHome.handle(input, init));
     home = await createPlainArtifactHomeFixture('https://template-menu-delete.test', { currentAccount: true,
         serverFeatures: createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } }),
-        handleRequest: async path => path === '/v2/account/settings'
-            ? Response.json({ content: { t: 'plain', v: {} }, version: 1 }) : null });
+        handleRequest: async (path, init) => path === '/v2/account/settings'
+            ? Response.json({ content: { t: 'plain', v: {} }, version: 1 })
+            : readSessions(`https://template-menu-delete.test${path}`, init) });
     const draftId = 'ed10c191-207e-4076-99e9-8db2f392ae50';
     const releaseId = 'f77c79f3-beb6-4e4b-8e89-5f3957a48589';
     // Written by an Agent on a computer that knows this Home by a name of its own.
@@ -96,7 +103,36 @@ it('deletes only the owner’s template draft after menu confirmation and hides 
     expect(home.boundary.read(releaseId)).toEqual(published);
     // REAL-USER-PASS-2 G12: deleting from the Bot's own menu keeps the person on that Bot.
     expect(router.replace).not.toHaveBeenCalled();
+    // The Bot no longer names the deleted draft, so its menu stops offering to delete it, also when opened again.
+    await vi.waitFor(() => expect(readSessionTemplateDraftRef(storage.getState().sessions[source.id]!, home!.home.id)).toBeNull());
+    expect(Modal.alert).not.toHaveBeenCalled();
     await screen.unmount();
+    const offersDelete = (opened: Awaited<ReturnType<typeof renderOpenMenu>>) => opened.findByType(DropdownMenu).props.items
+        .some((item: { id: string }) => item.id === 'header.deleteBotTemplate');
+    const after = await renderOpenMenu(<SessionHeaderActionMenu sessionId={source.id} session={storage.getState().sessions[source.id]!} />);
+    expect(offersDelete(after)).toBe(false);
+    await after.unmount();
+
+    // A Bot still naming a draft that is already gone gets rid of the address the same way, without a second deletion.
+    sessionHome.replaceSession(source.id);
+    storage.setState({ sessions: { [source.id]: source } });
+    const stale = await renderOpenMenu(<SessionHeaderActionMenu sessionId={source.id} session={source} />);
+    expect(offersDelete(stale)).toBe(true);
+    await act(async () => { stale.findByType(DropdownMenu).props.onSelect('header.deleteBotTemplate'); });
+    await act(async () => { respond!(true); });
+    await vi.waitFor(() => expect(readSessionTemplateDraftRef(storage.getState().sessions[source.id]!, home!.home.id),
+        JSON.stringify(vi.mocked(Modal.alert).mock.calls)).toBeNull());
+    expect(home.requests.filter(row => row.method === 'DELETE')).toHaveLength(1);
+    await stale.unmount();
+
+    // A Bot that already names another draft keeps that address.
+    const otherId = 'ed10c191-207e-4076-99e9-8db2f392ae51';
+    const renamed = { ...source, metadata: { ...source.metadata!, work: { templateDraftRef: { serverId: storedServerId, artifactId: otherId } } } };
+    sessionHome.replaceSession(source.id);
+    storage.setState({ sessions: { [source.id]: renamed } });
+    await clearUiSessionTemplateDraftRef({ serverId: home.home.id, sessionId: source.id, artifactId: draftId, expectedAccountId: 'artifact-account' });
+    expect(readSessionTemplateDraftRef(storage.getState().sessions[source.id]!, home.home.id)?.artifactId).toBe(otherId);
+
     const recovery = await renderScreen(<BotTemplateEditor artifactId={draftId} serverId={home.home.id} sourceSessionId={source.id} />);
     await vi.waitFor(() => expect(recovery.findByType(SurfaceStateCard).props.action?.label).toBe(t('botTemplates.createTemplate')));
     expect(home.boundary.read(releaseId)).toEqual(published);
