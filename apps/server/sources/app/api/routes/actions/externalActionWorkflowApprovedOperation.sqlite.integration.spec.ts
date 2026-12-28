@@ -948,14 +948,14 @@ it('admits same-Account accepted Run placement without deciding receiver consent
         await db.automationRun.update({ where: { id: runId }, data: { state: 'claimed', workflowCustodyState: 'pending' } });
     }
     const foreign = await db.account.create({ data: { encryptionMode: 'plain', publicKey: null } });
-    // Even a shared recipient is not same-Account standing authority.
+    // The computer belongs to somebody else now. The proof for its earlier owner ends; a new step asks for the person's own right there.
     await db.machine.update({ where: { id: receiver.id }, data: { accountId: foreign.id } });
     const team = await db.team.create({ data: { name: 'Shared receiver' } });
     await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: foreign.id, role: 'owner' },
         { teamId: team.id, accountId: server.accountId, role: 'member' }] });
     await db.machineGrant.create({ data: { principalKind: 'team', machineId: receiver.id, teamId: team.id,
         accessLevel: 'admin', createdByAccountId: foreign.id } });
-    await expectWorkflowScopeDenied(mint());
+    expect((await mint()).status).toBe(200);
     expect((await verify()).status).toBe(401);
     await db.machine.update({ where: { id: receiver.id }, data: { accountId: server.accountId } });
     await db.machine.update({ where: { id: receiver.id }, data: { revokedAt: new Date() } });

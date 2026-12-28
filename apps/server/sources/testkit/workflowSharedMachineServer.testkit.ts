@@ -35,23 +35,25 @@ export async function startWorkflowSharedMachineServer(input: WorkflowSharedMach
             installationXWingSeeds.set(machine.id, installationXWingSeedFixture(machine.keys.publicKey));
         }
         const foreign = await server.createForeignAccount();
-        for (const ownerId of new Set(server.machines.map(machine => machine.accountId))) {
-            await makeShareEligibleForTest(ownerId, guest.id);
-        }
-        for (const machine of server.machines) {
+        const shareMachine = async (machine: (typeof server.machines)[number], accountId: string, level: 'view' | 'admin') => {
             const result = await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: machine.accountId,
-                machineId: machine.id, principal: { kind: 'account', accountId: guest.id },
-                level: input.splitEncryptedOwners ? 'admin' : 'view' }));
+                machineId: machine.id, principal: { kind: 'account', accountId }, level }));
             if (result.kind !== 'saved') throw new Error('shared_workflow_fixture_grant_unavailable');
             if (input.splitEncryptedOwners && machine.contentKey) {
-                const envelope = await sealResourceRecipientEnvelopeFixture(guest.id, 'machine', machine.contentKey);
+                const envelope = await sealResourceRecipientEnvelopeFixture(accountId, 'machine', machine.contentKey);
                 const stored = await db.machine.findUniqueOrThrow({ where: { id: machine.id }, select: { dataEncryptionKey: true } });
                 if (!stored.dataEncryptionKey) throw new Error('shared_workflow_fixture_machine_key_unavailable');
-                await db.machineKeyEnvelope.create({ data: { machineId: machine.id, recipientAccountId: guest.id,
+                await db.machineKeyEnvelope.create({ data: { machineId: machine.id, recipientAccountId: accountId,
                     encryptedDataKey: Uint8Array.from(decodeBase64(envelope.encryptedDataKey)),
                     machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(stored.dataEncryptionKey),
                     recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } });
             }
+        };
+        for (const ownerId of new Set(server.machines.map(machine => machine.accountId))) {
+            await makeShareEligibleForTest(ownerId, guest.id);
+        }
+        for (const machine of server.machines) {
+            await shareMachine(machine, guest.id, input.splitEncryptedOwners ? 'admin' : 'view');
         }
         const currentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
             where: { id: guest.id }, select: automationAccountCurrentnessSelect }));
@@ -83,6 +85,13 @@ export async function startWorkflowSharedMachineServer(input: WorkflowSharedMach
                         expiresAt: new Date(Date.now() + 60_000) } });
                 if (!result.run) throw new Error('shared_workflow_fixture_claim_unavailable');
                 return { runId: result.run.id, attempt: result.run.attempt, revision: result.run.revision };
+            },
+            /** A computer's owner shares it with one more person. */
+            shareMachine: async (machineId: string, accountId: string, level: 'view' | 'admin') => {
+                const machine = server.machines.find(item => item.id === machineId);
+                if (!machine) throw new Error('unknown_shared_workflow_machine');
+                await makeShareEligibleForTest(machine.accountId, accountId);
+                await shareMachine(machine, accountId, level);
             },
             /** The computer's owner shares one of their Sessions there with the guest. */
             shareSession: async (machineId: string, accessLevel: 'view' | 'edit') => {

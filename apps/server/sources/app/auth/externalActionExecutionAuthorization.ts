@@ -1525,8 +1525,10 @@ export async function hasCurrentExternalActionWorkflowOriginInTx(reader: Tx, inp
             accountId: input.accountId, machineId: input.machineId, runId: origin.runId, requireCurrentScopeEnd: true })) return true;
         // Reuse Deployment's accepted Run/publisher placement. Home cannot
         // decide child consent from E2EE content; the receiver owns that match.
+        // Plan and apply of Setup may also reach somebody else's computer from the person's own. What they may do there, the target's own admission decides, as by hand.
         const target = await readCurrentMachineWorkflowOriginInTx(reader, input, phase);
-        return target?.accountId === input.accountId;
+        return target !== null && (target.accountId === input.accountId || input.publisherInstallationId === undefined
+            && isMachineSetupPlanOrApplyActionIdV1(input.actionId));
     }
     const catalogAction = ActionIdSchema.safeParse(input.actionId);
     if (catalogAction.success && isInstalledSessionClientAction(getActionSpec(catalogAction.data), { workflowActionOrigin: origin })) {

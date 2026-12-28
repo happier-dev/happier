@@ -2007,7 +2007,9 @@ async function prepareOriginalAccountAction(
   if (workflow && workflowActionOrigin
     && ((isDeploymentActionIdV1(actionId) || actionId === VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1)
       && doesExternalActionConsumeRequesterAccountContentV1({ actionId, input: input.input, target: input.target })
-      || actionId === 'machines.setup.apply' && MachineSetupApplyInputV1Schema.safeParse(input.input).success)) {
+      || actionId === 'machines.setup.apply' && MachineSetupApplyInputV1Schema.safeParse(input.input).success
+      // Somebody else's computer can't open this Account's content, so an encrypted Plan is sealed for that computer, as by hand.
+      || actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1 && mode.mode === 'e2ee')) {
     // Leaf delivery needs this exact installation before selecting its envelope framing.
     if (workflowBinding && !('authentication' in workflowBinding)) return fail('admission_unavailable', 'dispatch.workflow_authentication');
     if (publisherAccountId !== accountId) return fail('requester_credential_disclosure_required');
@@ -2015,7 +2017,9 @@ async function prepareOriginalAccountAction(
     const installed = await readInstalledPublication(input.target.machineId);
     if (!installed?.installationPublicKey || installed.access?.accessState !== 'ready'
       || !await isCurrent()) return fail('admission_unavailable', 'dispatch.workflow_installation');
-    workflowRecipient = { installed, custodianAccountId: installed.access.custodian.accountId };
+    if (actionId !== MACHINE_SETUP_PLAN_ACTION_ID_V1 || installed.access.custodian.accountId !== accountId) {
+      workflowRecipient = { installed, custodianAccountId: installed.access.custodian.accountId };
+    }
   }
   const savedProviderDescribe = savedProviderDescribeTargetV1({ actionId, target: input.target, input: input.input });
   const controllerMaterial = (telemetryRead || encryptedRestrictedSpawn || encryptedForeignReview || foreign && isManagedControllerCodecActionV1({ actionId: input.actionId, managedAdmission })
@@ -2342,7 +2346,9 @@ async function prepareOriginalAccountAction(
           authorization = credentials
             ? sealExternalActionRequesterAccountContextV1({ authorization: minted.authorization, executorKeyPin, credentials,
                 accountProofKeys: resolveAccountProofKeys(input.credentials),
-                ...(foreignLeaf ? { ...await prepareSyncRows(), workspaceSyncOpenInput: input.input } : {}),
+                ...(foreignLeaf ? { ...await prepareSyncRows(), workspaceSyncOpenInput: input.input,
+                  // The receiving computer runs Plan only with this person's own Action rules.
+                  ...(actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1 && input.invocation ? { invocation: input.invocation } : {}) } : {}),
                 purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}), ...recipient, randomBytes })
             : sealManagedControllerActionCodecV1({ authorization: minted.authorization, material: controllerMaterial!, executorKeyPin,
                 accountProofKeys: resolveAccountProofKeys(input.credentials),
