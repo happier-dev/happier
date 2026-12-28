@@ -140,7 +140,7 @@ export async function readHomeCompute<Scope extends ComputeScope = undefined>(in
                 ...(refusal && !refusal.isEnded ? { lastStart: { result: 'failed' as const, code: refusal.code, at: refusal.at } } : last ? { lastStart: { result: last.status === 'failed' ? 'failed' : 'started',
                     at: (last.startedAt ?? last.createdAt).getTime(), ...(code && code !== 'creation_canceled' ? { code } : {}) } } : {}) });
         }
-        const invalidProviders = slots.filter(slot => !slot.entry).map(({ id }) => ({ id, code: INVALID_COMPUTE_PROVIDER_ENTRY }));
+        const invalidProviders: NonNullable<TeamComputeReadV1['invalidProviders']> = slots.filter(slot => !slot.entry).map(({ id }) => ({ id, code: INVALID_COMPUTE_PROVIDER_ENTRY }));
         const common = { revision: input.teamId ? readTeamRevision(slots) : input.revision,
             isDeploymentLocked: !input.teamId && ENTRIES.some(entry => readServerConfigRaw(process.env, entry)),
             providers, choices };

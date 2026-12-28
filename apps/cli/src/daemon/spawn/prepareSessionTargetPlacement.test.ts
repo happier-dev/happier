@@ -1078,7 +1078,7 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         }
     });
 
-    it.each([
+    it.for([
         { os: 'linux', failure: null, samePlatform: false },
         { os: 'darwin', failure: null, samePlatform: false },
         { os: 'linux', failure: 'workspace', samePlatform: false },
@@ -1094,14 +1094,16 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         const hostCli = join(await mkdtemp(join(tmpdir(), 'stl-h-')), 'fakerel'); directories.push(dirname(hostCli));
         await writeFileAsync(hostCli, samePlatform ? '#!/bin/sh\n' : binary(target.platform.arch));
         const tools = await mkdtemp(join(tmpdir(), 'stl-tools-')); directories.push(tools);
+        const archiveEntries = [
+            { archivePath: 'bin/fakerel', destinationPath: 'bin/fakerel' },
+            { archivePath: 'resources/helper', destinationPath: 'resources/helper' },
+        ];
         const runtimeSpec = { id: 'fakerel', title: 'Fake release CLI', binaryName: 'fakerel', knownUserBinDirSuffixes: null,
             sourcePreferenceDefault: 'system-first' as const, manualInstallKind: null, manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
             managedInstall: { kind: 'github_release_binary' as const, githubRepo: 'example/fakerel', releaseTag: samePlatform ? undefined : 'v1', binaryName: 'fakerel',
                 assetNameByPlatform: { darwin: { arm64: 'fakerel-aarch64-apple-darwin.tar.gz', x64: 'fakerel-x86_64-apple-darwin.tar.gz' }, win32: { arm64: 'w-a', x64: 'w-x' },
                     linux: { arm64: 'fakerel-aarch64-unknown-linux-musl.tar.gz', x64: 'fakerel-x86_64-unknown-linux-musl.tar.gz' } },
-                archiveEntriesByPlatform: { win32: [], ...Object.fromEntries(['linux', 'darwin'].map(platform => [platform, [
-                    { archivePath: 'bin/fakerel', destinationPath: 'bin/fakerel' },
-                    { archivePath: 'resources/helper', destinationPath: 'resources/helper' }]])) } } };
+                archiveEntriesByPlatform: { win32: [], linux: archiveEntries, darwin: archiveEntries } } };
         // Only GitHub (release listing, asset download) is the boundary; selection, staging, promotion are the installer's own.
         const downloads: string[] = [];
         const downloadStarted = createDeferred<string>();

@@ -1262,7 +1262,7 @@ describe('directTransferExportDownload', () => {
             })),
         });
 
-        const firstWrite = Promise.withResolvers<void>();
+        const firstWrite = createDeferred<void>();
         const destination = createBufferedTransferDestination(bytes.length);
         const firstChunkFailed = vi.fn();
         let sender: Awaited<ReturnType<typeof startFiniteTransfer>> | undefined;

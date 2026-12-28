@@ -459,7 +459,7 @@ describe.skipIf(process.platform === 'win32' || !holderExecutable)('Session hold
         `;
         const { child: supervisedChild, handle } = spawnSupervisedPluginProcess({ command: process.execPath,
             args: ['-e', command, release], cwd: directory,
-            sessionHolder: { kind: 'spawn', executablePath: holderExecutable!, socketPath: join(directory, `exit-tail-${reconnect}.sock`), target } });
+            sessionHolder: { kind: 'spawn', executablePath: holderExecutable!, socketPath: join(directory, `exit-tail-${reconnect}.sock`), role: 'auxiliary', target } });
         const child = supervisedChild as unknown as SessionHolderChild;
         const exits: Array<number | null> = [];
         let closes = 0;

@@ -399,7 +399,7 @@ function autoApprovePromptUpdate(onPrompt: () => void = () => {}): NonNullable<A
 
 describe('managed pairing approval admission', () => {
     afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
-    it.each([MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1])
+    it.each([MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1] as const)
     ('submits v3 pairing through the admitted controller for %s without a prompt answer', async actionId => {
         const h = await createReconcileAuthorityHarness({ actionId });
         let pairingPrompts = 0;

@@ -40,13 +40,13 @@ export function writeStoredTeamPolicyDocument(defaults: ManagedDefaultsV1 | null
     };
 }
 
-export function readStoredTeamComputeMemberLimit(raw: Prisma.JsonValue): TeamComputeMemberLimitV1 {
-    const value = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw.computeMemberLimit : undefined;
+export function readStoredTeamComputeMemberLimit(raw: unknown): TeamComputeMemberLimitV1 {
+    const value = raw && typeof raw === 'object' && !Array.isArray(raw) && 'computeMemberLimit' in raw ? raw.computeMemberLimit : undefined;
     if (value === undefined) return { revision: 0, standardHoursPerMemberPerMonth: null };
     const parsed = TeamComputeMemberLimitV1Schema.safeParse(value);
     return parsed.success ? parsed.data : { revision: 0, standardHoursPerMemberPerMonth: 0 };
 }
 
-export function writeStoredTeamComputeMemberLimit(raw: Prisma.JsonValue, computeMemberLimit: TeamComputeMemberLimitV1): Prisma.InputJsonObject {
+export function writeStoredTeamComputeMemberLimit(raw: unknown, computeMemberLimit: TeamComputeMemberLimitV1): Prisma.InputJsonObject {
     return { ...(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}), computeMemberLimit };
 }

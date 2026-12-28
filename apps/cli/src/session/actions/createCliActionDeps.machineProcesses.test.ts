@@ -124,10 +124,10 @@ describe('CLI machine Processes Action transport', () => {
     const defaultGet = http.getMockImplementation()!;
     const publicationReads: string[] = [];
     http.mockImplementation(async (url, config) => {
-      const path = new URL(String(url)).pathname;
+      const { pathname: path, searchParams } = new URL(axios.getUri({ ...config, url }));
       if (path === '/v1/machines') {
         publicationReads.push(path);
-        return { status: 200, data: rows.map(row => !row.active && config?.params?.daemonStateScope === 'active'
+        return { status: 200, data: rows.map(row => !row.active && searchParams.get('daemonStateScope') === 'active'
           ? { ...row, daemonState: null } : row) };
       }
       const row = rows.find(row => path === `/v1/machines/${row.id}`);

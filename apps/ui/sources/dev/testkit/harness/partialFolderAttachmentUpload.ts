@@ -5,7 +5,7 @@ import { SessionAttachmentUploadInitRequestV1Schema } from '@happier-dev/protoco
 import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 
 export function createPartialFolderAttachmentUpload(sessionId: string) {
-    const source: AttachmentUploadSource = { kind: 'folder', name: 'project', entries: [
+    const source: AttachmentUploadSource = { kind: 'folder', name: 'project', mimeType: 'inode/directory', entries: [
         { relativePath: 'a.txt', source: { kind: 'memory', name: 'a.txt', bytes: new Uint8Array([11]) } },
         { relativePath: 'b.txt', source: { kind: 'memory', name: 'b.txt', bytes: new Uint8Array([22]) } },
     ] };
