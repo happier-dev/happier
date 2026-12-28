@@ -15,7 +15,7 @@ import { describeMachineSetup, machineSetupItemReadRow, MACHINE_SETUP_ITEM_GROUP
 import { ManagedSectionCount } from './ManagedSectionCount';
 
 /**
- * What a preset puts on every Machine it sets up, read-only (lab `p/editor` "Sets it up"): its items by kind in
+ * What a preset puts on every Machine it sets up, read-only (lab `p/editor` "Sets it up"): its item groups in
  * apply order, the same rows the editor shows, with the tools, the setup script's exact commands and the secrets
  * it hands over closing Setup. Nothing for an empty setup unless `onEdit` can add to it.
  */
@@ -40,12 +40,12 @@ export function MachineSetupContents(
   const setupExtras = facts.length + (commandLines.length ? 1 : 0) + toolchainLines.length;
   const total = items.length + setupExtras;
   if (total === 0 && !props.onEdit) return null;
-  const setupGroups = setupExtras && !groups.some((group) => group.kind === 'setupRecipe')
-    ? [{ kind: 'setupRecipe' as const, rows: [] }, ...groups] : groups;
+  const setupGroups = setupExtras && !groups.some((group) => group.kind === 'recipe')
+    ? [{ kind: 'recipe' as const, rows: [] }, ...groups] : groups;
   const edit = props.onEdit ? <SectionActionButton testID={`${props.testID}.edit`} icon="pencil-simple"
     title={t('machinePresets.editSetup')} onPress={props.onEdit} /> : undefined;
   const rowsOf = (group: (typeof setupGroups)[number]) => {
-    const extras = group.kind === 'setupRecipe' ? setupExtras : 0;
+    const extras = group.kind === 'recipe' ? setupExtras : 0;
     return (
       <>
         {group.rows.map(({ item, index }) => {
@@ -62,7 +62,7 @@ export function MachineSetupContents(
       </>
     );
   };
-  // One kind of setup is one section: its rows sit under the page's own heading, never under a second one.
+  // One apply group is one section: its rows sit under the page's own heading, never under a second one.
   const [only] = setupGroups;
   if (setupGroups.length === 1 && only) return (
     <ItemGroup testID={props.testID} title={t('machinePresets.setup.itemsTitle')}
@@ -72,14 +72,14 @@ export function MachineSetupContents(
   );
   return (
     <>
-      {/* The total and the apply order speak only across several kinds. */}
+      {/* The total and the apply order speak only across several groups. */}
       <ItemGroup testID={props.testID} title={t('machinePresets.setup.itemsTitle')}
         titleAccessory={setupGroups.length > 1 ? <ManagedSectionCount count={total} /> : undefined}
         description={total === 0 ? t('machinePresets.setup.itemsEmpty') : setupGroups.length > 1 ? t('machinePresets.setup.itemsOrder') : undefined}
         action={edit} surface="none">{null}</ItemGroup>
       {setupGroups.map((group) => (
         <ItemGroup key={group.kind} testID={`${props.testID}.${group.kind}`} title={t(MACHINE_SETUP_ITEM_GROUP_TITLE[group.kind])}
-          titleAccessory={<ManagedSectionCount count={group.rows.length + (group.kind === 'setupRecipe' ? setupExtras : 0)} />}>
+          titleAccessory={<ManagedSectionCount count={group.rows.length + (group.kind === 'recipe' ? setupExtras : 0)} />}>
           {rowsOf(group)}
         </ItemGroup>
       ))}

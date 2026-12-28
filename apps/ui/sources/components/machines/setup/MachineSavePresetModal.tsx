@@ -6,7 +6,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { createMachinePresetCollectionClient } from '@/components/settings/machines/managed/machinePresetCollectionClient';
-import { describeMachineSetup, MACHINE_SETUP_ITEM_GROUP_TITLE, machineSetupItemReadRow } from '@/components/settings/machines/managed/MachineSetupSection';
+import { describeMachineSetup, machineSetupItemReadRow } from '@/components/settings/machines/managed/MachineSetupSection';
 import { MachineSetupReviewFooter } from '@/components/settings/machines/managed/MachineSetupPlanReview';
 import { machineSetupItemPresentation } from '@/components/settings/machines/managed/machineSetupItems';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
@@ -46,11 +46,11 @@ export function showMachineSavePreset(props: MachineSavePresetProps) {
 }
 
 const KIND_GROUP_TITLES = {
-  ...MACHINE_SETUP_ITEM_GROUP_TITLE,
   setupRecipe: 'machinePresets.setup.tab.recipesSetup',
   softwareRecipe: 'machinePresets.setup.tab.recipesSoftware',
+  agent: 'settingsAgents.title',
   app: 'machinePresets.setup.tab.recipesApps',
-} as const;
+} as const satisfies Record<MachineSetupCaptureRow['item']['kind'], string>;
 
 const NO_TICKS: ReadonlySet<string> = new Set();
 

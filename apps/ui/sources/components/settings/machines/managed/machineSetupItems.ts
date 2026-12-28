@@ -1,5 +1,5 @@
 import { isSameActionInputOptionValue } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { mergeMachineSetupsV1, readMachineSetupAppIdentityV1, readMachineSetupCatalogAppIdentityV1, readMachineSetupRecipeIdentityV1, type MachinePresetItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { isMachineSetupRecipeItemV1, mergeMachineSetupsV1, readMachineSetupAppIdentityV1, readMachineSetupCatalogAppIdentityV1, readMachineSetupRecipeIdentityV1, type MachinePresetItemV1, type MachineSetupRecipeItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { MachineRecipeReferenceV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { InputOptionValue } from '@happier-dev/protocol/inputs/inputFields';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -7,39 +7,36 @@ import { listMachineSetupAdaptersV1, type BuiltinNativeToolchainAdapterV1 } from
 import type { AgentId } from '@happier-dev/agents';
 
 type Items = readonly MachinePresetItemV1[];
-export type MachineSetupItemKind = MachinePresetItemV1['kind'];
+export type MachineSetupItemGroupKind = 'recipe' | Exclude<MachinePresetItemV1, MachineSetupRecipeItemV1>['kind'];
 
-/** Apply order the editor presents: setup, software, Agents, then Apps. */
-const GROUP_ORDER: readonly MachineSetupItemKind[] = [
-  'setupRecipe',
-  'softwareRecipe',
-  'agent',
-  'app',
-];
+/** Apply order the editor presents: recipes, Agents, then Apps. */
+const GROUP_ORDER: readonly MachineSetupItemGroupKind[] = ['recipe', 'agent', 'app'];
 
-/**
- * The preset's one ordered item list, shown by kind. Each row keeps its stored index so every edit
- * writes back to the same single array; nothing is copied into a second per-group list.
- */
+function machineSetupItemGroupKind(item: MachinePresetItemV1): MachineSetupItemGroupKind {
+  return isMachineSetupRecipeItemV1(item) ? 'recipe' : item.kind;
+}
+
+/** Present items in apply groups, retaining each row's position in the stored array for edits. */
 export function groupMachineSetupItems(items: Items | undefined) {
   return GROUP_ORDER.map((kind) => ({
     kind,
     rows: (items ?? []).flatMap((item, index) =>
-      item.kind === kind ? [{ item, index }] : [],
+      machineSetupItemGroupKind(item) === kind ? [{ item, index }] : [],
     ),
   })).filter((group) => group.rows.length > 0);
 }
 
-/** Swap with the nearest item of the same kind; other kinds keep their places. */
+/** Swap with the nearest item in the same apply group. */
 export function moveMachineSetupItem<T extends Items>(
   items: T,
   index: number,
   direction: -1 | 1,
 ): T | MachinePresetItemV1[] {
-  const kind = items[index]?.kind;
-  if (!kind) return items;
+  const item = items[index];
+  if (!item) return items;
+  const kind = machineSetupItemGroupKind(item);
   let target = index + direction;
-  while (target >= 0 && target < items.length && items[target]!.kind !== kind)
+  while (target >= 0 && target < items.length && machineSetupItemGroupKind(items[target]!) !== kind)
     target += direction;
   if (target < 0 || target >= items.length) return items;
   const next = [...items];

@@ -26,7 +26,7 @@ import { t } from '@/text';
 import type { ManagedReceiptFact } from './managedMachineDisplay';
 import { normalizeMachineSetup } from './normalizeMachineSetup';
 import { groupMachineSetupItems, machineSetupAdapters, machineSetupItemPresentation, moveMachineSetupItem, removeMachineSetupItem, renameMachineSetupApp, setMachineSetupAppDomain,
-  type MachineSetupItemKind } from './machineSetupItems';
+  type MachineSetupItemGroupKind } from './machineSetupItems';
 import { openMachineSetupAddItems } from './MachineSetupAddItems';
 import { StoreItemMark } from '@/components/store/catalog/StoreItemMark';
 import { useMachineSetupRecipeOptions } from '@/components/store/catalog/storeSoftware';
@@ -173,7 +173,7 @@ export const MachineSetupSection = React.memo(
     };
     return (
       <>
-      {/* The one ordered item list (S60-U3b): shown by kind in apply order, every edit writes the same array; saving stays inert. */}
+      {/* The one ordered item list (S60-U3b): shown in apply groups, every edit writes the same array; saving stays inert. */}
       {groups.map((group, groupIndex) => (
         <ItemGroup key={group.kind} testID={`${props.testID}.items.${group.kind}`}
           title={t(MACHINE_SETUP_ITEM_GROUP_TITLE[group.kind])}
@@ -458,13 +458,12 @@ function MachineSetupAppAddresses(props: Readonly<{
     onChangeHostname={props.onChangeHostname} testIDPrefix={props.testIDPrefix} />;
 }
 
-/** Each item kind's heading, in the editor and wherever a preset's setup is read. */
+/** Each apply group's heading, in the editor and wherever a preset's setup is read. */
 export const MACHINE_SETUP_ITEM_GROUP_TITLE = {
-  setupRecipe: 'machinePresets.setup.itemsGroupSetup',
-  softwareRecipe: 'machinePresets.setup.itemsGroupSoftware',
+  recipe: 'managedMachines.creationReview.setupAndSoftware',
   agent: 'settingsAgents.title',
   app: 'machinePresets.setup.itemsGroupApps',
-} as const satisfies Record<MachineSetupItemKind, string>;
+} as const satisfies Record<MachineSetupItemGroupKind, string>;
 
 /** The receipt's read-only environment lines: what each new machine is set up with. */
 /** How a Preset item reads as a row: its mark, name and what it is. The editor adds its actions; the creation review shows it as it is. */
