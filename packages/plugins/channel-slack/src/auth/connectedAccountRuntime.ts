@@ -35,13 +35,12 @@ async function confirmCredentials(
 ): Promise<ProbeResult> {
   const signal = options?.signal ?? context.signal;
   const api = createSlackApi({ credentials, http: context.services.http });
-  const [identity, connection] = await Promise.all([
+  const [identity, appTokenRefusal] = await Promise.all([
     api.getIdentity({ signal }),
-    credentials.appToken !== undefined ? api.openConnection({ signal }) : null,
+    credentials.appToken !== undefined ? api.readAppTokenRefusal({ signal }) : null,
   ]);
   if ('kind' in identity) return probeFailure(identity);
-  // A browser can't ask Slack about the app-level token; the computer that opens the socket does. Only Slack's own no counts here.
-  if (connection !== null && 'kind' in connection && (connection.reason !== 'network' || signal.aborted)) return probeFailure(connection);
+  if (appTokenRefusal !== null) return probeFailure(appTokenRefusal);
   // For Socket Mode, the hello verifier proves the tokens belong to the same
   // app during provider setup and worker startup.
   return { status: 'confirmed', identity };
