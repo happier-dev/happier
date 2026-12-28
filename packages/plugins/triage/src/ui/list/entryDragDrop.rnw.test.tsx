@@ -6,8 +6,13 @@ import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestki
 import { defineUiSurface, Text, DragSource, DropTarget, type DragSourceProps, type DropTargetProps } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
-import { testkitEntryRef, testkitLocator } from '../../corpus/testkit/observations.test-support.js';
-import type { TriageListItemV1 } from './sections.js';
+import { resolveAnchoredListMoveV1 } from '@happier-dev/protocol/actions/anchoredListOrderV1';
+import { TodoReorderInputV1Schema } from '@happier-dev/protocol/actions/listReorderAction';
+import { CORPUS_LANE } from '../../corpus/fold/lane.js';
+import { testkitEntryRef, testkitLocator, testkitObservation, testkitPresentOutcome, testkitSnapshot } from '../../corpus/testkit/observations.test-support.js';
+import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
+import { TRIAGE_LIST_NO_FILTERS_V1, type TriageListRowV1 } from '../../projection/listWindow.js';
+import { planTriageListItemsV1, type TriageListItemV1 } from './sections.js';
 import { useTriageListAnatomyV1 } from './rows.js';
 import type { PersonalTaskOrder } from './usePersonalTaskOrder.js';
 import { triagePersonalTaskOrderTargetRuntime } from './entryDragDrop.js';
@@ -91,6 +96,43 @@ describe('the real PR Collection public drag/drop binding', () => {
     });
     expect(resolve(a.source!)).toMatchObject({ status: 'allowed', effect: { actionId: 'plugin:happier.triage/tasks/transition-v1', input: { transitionId: 'unstarted' } } });
     expect(resolve(c.source!)).toMatchObject({ status: 'allowed', effect: { actionId: 'tasks.internal.reorder', input: { sourceId: 'c', position: { anchorId: 'b', placement: 'before' } } } });
+  });
+  it('keeps a pinned card moved across a peer on refresh while List keeps its Pinned group', async () => {
+    const scope = { serverId: 'home', accountId: 'account' };
+    const task = (entryId: string): TriageListRowV1 => {
+      const entryRef = testkitEntryRef({ source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId });
+      const outcome = testkitPresentOutcome({ snapshot: testkitSnapshot({ title: entryId,
+        state: { presentation: 'active', stage: 'unstarted' } }) });
+      const observation = testkitObservation({ outcome });
+      return { entryRef, content: { ...observation, outcome }, lane: CORPUS_LANE.open, sortAtMs: 0,
+        presence: { kind: 'present', observedAtMs: observation.observedAtMs }, attention: null,
+        selected: { kind: 'selected', sourceInstanceId: observation.sourceInstanceId, reason: 'onlyPresent' }, observations: [observation] };
+    };
+    const rows = [task('pinned-task'), task('peer')];
+    const pins = [{ entryRef: rows[0]!.entryRef, markedAtMs: 1, displayAtMark: { title: 'Pinned task', scopeLabel: 'Tasks' } }];
+    const statusGroupOf = (item: TriageListItemV1) => item.statusGroup;
+    const plan = (personalOrder: readonly string[], groupOf?: typeof statusGroupOf) => planTriageListItemsV1({
+      rows, pins, groupOf, workflowSubjectOf: () => null,
+      tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false, personalOrder },
+    });
+    const undoneOrder = ['pinned-task', 'peer'];
+    const items = plan(undoneOrder, statusGroupOf);
+    const order = { scope, undoneOrder };
+    const source = await renderAnatomy(items[0]!, false, true, order, items, statusGroupOf);
+    const target = await renderAnatomy(items[1]!, false, true, order, items, statusGroupOf);
+    const resolution = triagePersonalTaskOrderTargetRuntime.resolve({
+      item: { kind: 'plugin', scope, contribution: { pluginId: 'happier.triage', localId: 'entry-reference' }, reference: source.source!.reference },
+      targetInput: target.target!.input ?? null, parentTargetInput: null, destination: null, input: 'pointer',
+    });
+    expect(resolution).toMatchObject({ status: 'allowed', effect: { actionId: 'tasks.internal.reorder' } });
+    if (resolution.status !== 'allowed') throw new Error('Expected to move the card');
+    const move = TodoReorderInputV1Schema.parse(resolution.effect.input);
+    const refreshedOrder = resolveAnchoredListMoveV1(undoneOrder, move.sourceId, move.position);
+    expect(refreshedOrder).toEqual(['peer', 'pinned-task']);
+    expect(plan(refreshedOrder!, statusGroupOf).map(item => [item.row.entryRef.entryId, item.row.pinned]))
+      .toEqual([['peer', false], ['pinned-task', true]]);
+    expect(plan(refreshedOrder!).map(item => [item.row.entryRef.entryId, item.group]))
+      .toEqual([['pinned-task', 'pinned'], ['peer', 'unstarted']]);
   });
   it('feeds actual row bindings through the strict target and refuses external or wrong-group tasks', async () => {
     const scope = { serverId: 'home', accountId: 'account' };

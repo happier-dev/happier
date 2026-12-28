@@ -200,6 +200,7 @@ export function planTriageListItemsV1(input: Readonly<{
    */
   readRows?: readonly TriageListRowV1[];
   lens?: Pick<TriageListLensV1, 'query' | 'filters' | 'sort'>;
+  groupOf?: (item: TriageListItemV1) => TriageListGroupIdV1;
   locale?: string;
   /** The admitted source contribution's workflow subject for this kind, or `null` when none was declared. */
   workflowSubjectOf: (entryRef: TriageListRowV1['entryRef']) => TriageSourceWorkflowSubjectV1 | null;
@@ -301,8 +302,9 @@ export function planTriageListItemsV1(input: Readonly<{
     const groups = new Map<TriageListGroupIdV1, { slots: number[]; items: TriageListItemV1[] }>();
     for (const [index, item] of items.entries()) {
       if (!isPersonalTaskReferenceV1(item.row.entryRef, input.tasks.personalAccountId) || !rank.has(item.row.entryRef.entryId)) continue;
-      const group = groups.get(item.group) ?? { slots: [], items: [] };
-      group.slots.push(index); group.items.push(item); groups.set(item.group, group);
+      const key = input.groupOf?.(item) ?? item.group;
+      const group = groups.get(key) ?? { slots: [], items: [] };
+      group.slots.push(index); group.items.push(item); groups.set(key, group);
     }
     for (const group of groups.values()) {
       group.items.sort((left, right) => rank.get(left.row.entryRef.entryId)! - rank.get(right.row.entryRef.entryId)!);

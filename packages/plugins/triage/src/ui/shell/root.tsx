@@ -262,8 +262,8 @@ function TriageMachineUnreachableReadAgeStatus(props: Readonly<{
   const value = useTriageReadAgeLabel(props.readAgeAtMs, props.active, props.locale, props.text);
   return <Status tone="warning" label={props.label} value={value} />;
 }
-const readTriageListItemGroup = (item: TriageListItemV1): string => item.group;
-const readTriageListItemStatusGroup = (item: TriageListItemV1): string => item.statusGroup;
+const readTriageListItemGroup = (item: TriageListItemV1) => item.group;
+const readTriageListItemStatusGroup = (item: TriageListItemV1) => item.statusGroup;
 const EMPTY_BULK_KEYS: readonly string[] = Object.freeze([]);
 
 /**
@@ -591,6 +591,24 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    * this window did not cause. Rebuilding that identity every pass is the exact
    * wrong fix `core/SURFACE.md` §4.3 names.
    */
+  const storedViews = savedViews.saved?.value.views ?? NO_SAVED_VIEWS;
+  const selectedStoredView = React.useMemo(
+    () => storedViews.find((view) => view.viewId === surface.selectedViewId) ?? null,
+    [storedViews, surface.selectedViewId],
+  );
+  /**
+   * The view the lens presents through, remembered per saved view (PLAN.md r0.41): List rests as the full-width
+   * table, Board as one column per group. Choosing one is a lens change like a filter: it holds for the view the
+   * reader chose it on, and only an explicit save or update writes it to the saved view.
+   */
+  const [viewChoice, setViewChoice] = React.useState<Readonly<{
+    viewId: string | null;
+    view: TriageSavedViewPresentationV1;
+  }> | null>(null);
+  const collectionView: TriageSavedViewPresentationV1 = viewChoice !== null && viewChoice.viewId === surface.selectedViewId
+    ? viewChoice.view
+    : selectedStoredView?.view ?? 'list';
+  const groupOf = collectionView === 'board' ? readTriageListItemStatusGroup : readTriageListItemGroup;
   const durableStateReachable = marks.unavailableReason === null;
   const readSourceDescriptor = React.useMemo(() => projectTriageSourceDescriptorsV1(surfaceContext.targetedContributions, text),
     [surfaceContext.targetedContributions, text]);
@@ -790,6 +808,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           }) : marks.pins,
           readRows: incremental ? [] : readPinnedRows(),
           lens: { query: windowLens.query, filters: windowLens.filters, sort: windowLens.sort },
+          groupOf,
           locale: surfaceContext.locale,
           workflowSubjectOf,
           agentStatesOf: (key) => sessionActivity.agentStates.get(key) ?? [],
@@ -807,7 +826,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             hasSessions: (key) => (sessionActivity.linkedSessions.get(key)?.length ?? 0) > 0,
           } }),
     }, previous),
-    [completedSinceMs, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
+    [completedSinceMs, groupOf, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
   );
   listPublication.setPlanner(planItems);
   const items = listsItems ? listPublication.getItems() : NO_LIST_ITEMS;
@@ -858,8 +877,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
         case 'everythingElse': return { ...group, description: groupDescription(group.key, text('plugins.triage.surface.group.everythingElse.description', 'Nobody is waiting on you')) };
       }
     }),
-    groupOf: readTriageListItemGroup,
-  }), [groupDescription, taskGroupItems, taskAudience, text]);
+    groupOf,
+  }), [groupDescription, groupOf, taskGroupItems, taskAudience, text]);
 
   /**
    * Every listed entry by its key and the group it is filed under (the reducer's section identity), in the
@@ -1207,11 +1226,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     () => window.snapshot.configuredSources.map((summary) => summary.source),
     [window.snapshot.configuredSources],
   );
-  const storedViews = savedViews.saved?.value.views ?? NO_SAVED_VIEWS;
-  const selectedStoredView = React.useMemo(
-    () => storedViews.find((view) => view.viewId === surface.selectedViewId) ?? null,
-    [storedViews, surface.selectedViewId],
-  );
   /**
    * The stored view the REDUCER names, resolved through the one read-side
    * owner. The reducer's id comes from the device's page location; Account KV
@@ -1226,18 +1240,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       configuredSources: configuredSourceIdentities,
     });
   }, [configuredSourceIdentities, savedViews.saved, surface.selectedViewId]);
-  /**
-   * The view the lens presents through, remembered per saved view (PLAN.md r0.41): List rests as the full-width
-   * table, Board as one column per group. Choosing one is a lens change like a filter: it holds for the view the
-   * reader chose it on, and only an explicit save or update writes it to the saved view.
-   */
-  const [viewChoice, setViewChoice] = React.useState<Readonly<{
-    viewId: string | null;
-    view: TriageSavedViewPresentationV1;
-  }> | null>(null);
-  const collectionView: TriageSavedViewPresentationV1 = viewChoice !== null && viewChoice.viewId === surface.selectedViewId
-    ? viewChoice.view
-    : selectedStoredView?.view ?? 'list';
   const selectedViewId = surface.selectedViewId;
   const chooseCollectionView = React.useCallback((view: TriageSavedViewPresentationV1) => {
     setViewChoice({ viewId: selectedViewId, view });
@@ -1754,7 +1756,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   }) : {
     ...groupAxis,
     axis: groupAxis.axis.filter((group) => group.key !== 'pinned'),
-    groupOf: readTriageListItemStatusGroup,
     retainEmpty: true,
   }, [collectionView, groupAxis, quietNeedsYou, quietNeedsYouStatement]);
   const mount = surfaceContext.mount;
@@ -2274,7 +2275,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     tasks: taskAudience !== undefined,
     taskAudience,
     taskItems: taskAudience !== undefined ? items : undefined,
-    taskGroupOf: collectionView === 'board' ? collectionGroups.groupOf : undefined,
+    taskGroupOf: groupOf,
     readBlockerName: listPublication.getBlockerName,
     personalTaskOrder: personalTaskOrder.available ? personalTaskOrder.value : null,
     onTaskOrderOutcome: personalTaskOrder.onDropOutcome,
