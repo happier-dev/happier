@@ -117,6 +117,16 @@ test('with --repo a command keeps its folder inside that checkout, and starts at
     [join(repo, 'packages/b'), join(repo, 'packages/a'), repo, repo]);
 });
 
+// ssh makes its error output non-blocking. Shared with ours, as in `2>&1`, a slow reader would end the run's output.
+test('a slow reader of both streams together gets all of the output', { skip }, t => {
+  const { base, repo, env, launcher: path } = checkout(t);
+  const ssh = readFileSync(join(base, 'bin/ssh'), 'utf8');
+  writeFileSync(join(base, 'bin/ssh'), ssh.replace('\n', '\nperl -MFcntl -e "fcntl STDERR, F_SETFL, O_WRONLY | O_NONBLOCK"\n'));
+  const { stdout } = spawnSync('bash', ['-c', `"${path}" --target=w -- sh -c 'head -c 3000000 /dev/zero; echo said >&2' 2>&1 | (sleep 8; tr -cd '\\0' | wc -c)`],
+    { cwd: repo, env, encoding: 'utf8', timeout: 120_000 });
+  assert.equal(Number(stdout), 3_000_000);
+});
+
 test('a run that waited for its turn ends with everything it started when its caller is killed', { skip }, async t => {
   const { run, start, repo } = checkout(t);
   execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });

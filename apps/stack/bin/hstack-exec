@@ -840,15 +840,17 @@ prelude() {
 
 # One session with a worker; it bears five minutes of silence from a busy host. Fails when its places were taken meanwhile.
 connect() {
-  rm -f "$own/in" "$own/out"; mkfifo "$own/in" "$own/out"
-  ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=20 "$host" bash <"$own/in" >"$own/out" 7>&- & session=$!
+  rm -f "$own/in" "$own/out" "$own/err"; mkfifo "$own/in" "$own/out" "$own/err"
+  # ssh makes its error output non-blocking. Shared with ours, as in 2>&1, a slow reader would end the output of the run.
+  cat <"$own/err" >&2 7>&- & errors=$!
+  ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=20 "$host" bash <"$own/in" >"$own/out" 2>"$own/err" 7>&- & session=$!
   exec 3>"$own/in" 4<"$own/out"
   {
     prelude
     for one in $env_names; do printf 'export %s=%q\n' "$one" "${!one}"; done
     printf 'serve'; printf ' %q' "$id" "$folder" "${#target}" "$size" "${places#-}" "$insist" "$@"; echo
   } >&3
-  read -r answer <&4 || { wait "$session"; status=$?; [ "$status" != 255 ] || say "no connection to $name"; return 0; }
+  read -r answer <&4 || { wait "$session"; status=$?; wait "$errors"; [ "$status" != 255 ] || say "no connection to $name"; return 0; }
   if [ "$answer" = full ]; then exec 3>&- 4<&-; return 1; fi
   # Those behind wait for this mark to be let go.
   [ -z "$turn" ] || { rm -f "$turn"; exec 7>&-; }
@@ -891,7 +893,7 @@ connect() {
   cat <&4 3>&- & output=$!
   exec 4<&-
   wait "$session"; status=$?
-  wait "$output"
+  wait "$output" "$errors"
   if [ "$status" = 255 ]; then
     say "lost the connection to $name; this is not the result of the command. The run there is stopped, start it again"
     status=75
