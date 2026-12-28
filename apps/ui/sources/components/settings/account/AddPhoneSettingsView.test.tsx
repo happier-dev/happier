@@ -306,6 +306,30 @@ describe('AddPhoneSettingsView', () => {
         expect(screen.getTextContent().includes('connect.addPhoneChooseHomeFooter')).toBe(true);
     });
 
+    it('lets the phone pair and cancel on the only eligible saved Home while an ineligible Home stays focused', async () => {
+        const previous = focusedHome.profileId;
+        await focusHome({ local: true });
+        await profiles.removeServerProfile(previous);
+        const background = await saveHome({ name: 'Home B' });
+        const focused = getActiveServerSnapshot().serverId;
+        expect(profiles.listServerProfiles().filter(profile => profiles.buildHomeConnectionDescriptorForProfile(profile))
+            .map(profile => profile.id)).toEqual([background.profileId]);
+        const screen = await renderPhone();
+
+        await screen.pressByTestIdAsync(`add-phone-home-profile-${background.profileId}`);
+        await waitForHomeGovernance(() => {
+            expect(readInvite(screen).home.homeServerIdentityId).toBe(background.serverIdentityId);
+        });
+        expect(requestsFor('/v1/auth/pairing/start')).toEqual([
+            expect.objectContaining({ serverId: background.profileId, authenticatedForTarget: true }),
+        ]);
+        await screen.pressByTestIdAsync('add-phone-cancel');
+        await waitForHomeGovernance(() => expect(requestsFor('/v1/auth/pairing/consume')).toHaveLength(1));
+        expectCancellation();
+        expect(requestsFor('/v1/auth/pairing/consume')[0]?.serverId).toBe(background.profileId);
+        expect(getActiveServerSnapshot().serverId).toBe(focused);
+    });
+
     it('clears the QR code when the Home gives up on a code early, and offers a new one', async () => {
         pairingStatusResponse = { status: 404, body: { error: 'not_found' } };
         const screen = await renderPhone();
