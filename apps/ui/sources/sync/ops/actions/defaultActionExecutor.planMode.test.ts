@@ -76,6 +76,7 @@ vi.mock('@/modal', async () => {
 });
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -1089,7 +1090,7 @@ describe('default Action executor mode and catalog contracts', () => {
     } });
   });
 
-  it.each(['message', 'message without a start', 'resume', 'agent resume', 'Home that can\'t say', 'message while offline', 'queue only while offline'] as const)('seals the sign-ins of a stopped Session on another person\'s Machine again before it starts (%s)', async kind => {
+  it.each(['message', 'message without a start', 'resume', 'agent resume', 'Home that can\'t say', 'message while offline', 'queue only while offline', 'previous start without a computer key'] as const)('looks up lent sign-ins before requesting a stopped Session start on another person\'s Machine (%s)', async kind => {
     const sessionId = 'encrypted-session-elsewhere-' + kind.replaceAll(/[^a-z]+/g, '-');
     const offline = kind === 'message while offline' || kind === 'queue only while offline';
     const agent = kind === 'agent resume';
@@ -1098,10 +1099,26 @@ describe('default Action executor mode and catalog contracts', () => {
     const metadata = { path: '/repo', host: 'bob.local', machineId: 'machine-a', flavor: 'claude' } as const;
     const connectedServices = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
       source: 'connected' as const, selection: 'profile' as const, profileId: 'own-account' } } };
-    const row = await sealSessionForEncryptedAccount({
+    const start = {
       ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: false,
         metadata: writeSessionExplicitStopV1ToMetadata({ ...metadata, connectedServices }, { v: 1, cause: 'explicit_stop', requestId: 'stopped', requestedAtMs: 1 }) }),
       pendingCount: 0, pendingVersion: 0,
+    };
+    if (start.ownerMetadata?.t !== 'plain') throw new Error('Expected the original Session start');
+    const installation = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
+    const row = await sealSessionForEncryptedAccount({
+      ...start,
+      ownerMetadata: { t: 'plain', v: {
+        ...start.ownerMetadata.v,
+        sentSecrets: {
+          machineId: 'machine-a',
+          installationId: 'installation-a',
+          ...(kind === 'previous start without a computer key' ? {} : {
+            installationXWingPublicKey: encodeBase64(installation.publicKey, 'base64url'),
+          }),
+          resourceIds: [],
+        },
+      } },
     }, keys);
     if (agent) {
       const callerMetadata = { path: '/repo', host: 'alice.local', flavor: 'claude' };
@@ -1163,7 +1180,9 @@ describe('default Action executor mode and catalog contracts', () => {
           requestedAction: { v: 1, kind: kind === 'message without a start' ? 'enqueue' : 'send_now' } }, actionContext);
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     }
-    expect(calls).toEqual(kind === 'message without a start' || kind === 'queue only while offline' ? ['waits'] : ['lent', 'waits']);
+    const skipsRenewal = kind === 'message without a start' || kind === 'queue only while offline'
+      || kind === 'previous start without a computer key';
+    expect(calls).toEqual(skipsRenewal ? ['waits'] : ['lent', 'waits']);
   });
   it.each([
     { mode: 'plain', policy: 'when_available' }, { mode: 'e2ee', policy: 'when_available' },
