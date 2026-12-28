@@ -2,6 +2,7 @@ import { admitWorkflowRun, cancelWorkflowRun } from '@/app/workflows/workflowRun
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { readWorkflowOperationProblemCopyV1, WorkflowOperationErrorCodeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readAutomationRunClaimExclusionsInTx } from '@/app/automations/automationRunClaimEligibility';
 import { Prisma } from '@prisma/client';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -820,16 +821,13 @@ it.each([
 const guestCannotSignIn = (category: string) => ({ status: 1, stdout: `${JSON.stringify({ v: 1, ok: false, kind: 'auth_enroll_remote', error: {
     code: 'AUTH_ENROLL_REMOTE_CARRIER_UNAVAILABLE', category, carrierFailure: { attemptedCarrier: 'https', reason: 'unavailable' } } })}\n` });
 
-it.each([
-    { category: 'deadline_elapsed', errorCode: 'home_not_guest_reachable' },
-    { category: 'tls_error', errorCode: 'machine_registration_unconfirmed' },
-])('ends a Run whose server never comes online with $errorCode, turns the server off and uses it for the next Run', async ({ category, errorCode }) => {
+it('retries a Run after a guest TLS error until the server’s start time is over, then stops it for the next Run', async () => {
     // The Home makes the server ten minutes ago: longer than a silent computer gets, much shorter than its idle time.
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 10 * 60_000 });
     onTestFinished(() => { vi.useRealTimers(); });
     const { web, ssh, preset, onError, startWorker, runState, computers, placed } = await openServerJourney('hetzner', { retention: { kind: 'unused', afterMs: 5 * 60 * 60_000, effect: 'stop' } });
     const power = () => [...web.servers.values()].map(server => server.power);
-    ssh.state.onCommand = step => step === 'enroll-remote' ? guestCannotSignIn(category) : undefined;
+    ssh.state.onCommand = step => step === 'enroll-remote' ? guestCannotSignIn('tls_error') : undefined;
     const worker = startWorker();
     try {
         const run = await preset.admitRun();
@@ -847,7 +845,7 @@ it.each([
         // The database keeps its own clock for the day a computer signed in.
         await db.machine.update({ where: { id: signedIn[0]!.enrolledMachineId! }, data: { lastActiveAt: new Date() } });
         vi.useRealTimers();
-        await vi.waitFor(async () => { expect(await runState(run.id)).toMatchObject({ state: 'failed', errorCode }); }, { timeout: 20_000 });
+        await vi.waitFor(async () => { expect(await runState(run.id)).toMatchObject({ state: 'failed', errorCode: 'machine_registration_unconfirmed' }); }, { timeout: 20_000 });
         await vi.waitFor(() => { expect(power()).toEqual(['off']); }, { timeout: 20_000 });
         await vi.waitFor(async () => { expect(await computers()).toMatchObject([{ desired: 'stop', observation: { power: 'stopped' } }]); }, { timeout: 20_000 });
 
@@ -966,6 +964,57 @@ async function openPress(opened?: Awaited<ReturnType<typeof openServerJourney>>)
     return { ...journey, account, person, signIn, post, press, joined, agentStart,
         shown: async (managedId: string) => (await post(person, managedMachineActionEndpointPathV1('machines.managed.get'), { homeId, managedId })).body };
 }
+
+it.each(['scheduled Run', 'person’s Create'] as const)('ends a %s as soon as the guest cannot reach Home', async entry => {
+    // The guest has spent its enrollment budget. The Home's later start deadline stays in the future.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { web, ssh, preset, onError, startWorker, runState, press, computers, shown, joined, placed } = await openPress();
+    ssh.state.onCommand = step => step === 'enroll-remote' ? guestCannotSignIn('deadline_elapsed') : undefined;
+    const worker = startWorker();
+    try {
+        const run = entry === 'scheduled Run' ? await preset.admitRun() : undefined;
+        if (run) worker.wake();
+        else expect((await press({ start: false })).status).toBe(200);
+
+        await vi.waitFor(() => {
+            expect(onError.mock.calls.map(([error]) => error)).toContainEqual(expect.objectContaining({
+                code: 'home_not_guest_reachable',
+                details: expect.objectContaining({ kind: 'managedGuestHome', homeOrigin: 'https://home.example.test' }),
+            }));
+        }, { timeout: 20_000 });
+        const { id, enrolledMachineId } = (await computers())[0]!;
+        await vi.waitFor(async () => {
+            const failure = run ? await runState(run.id) : (await shown(id)).machine.homeCreation;
+            expect(failure).toEqual(run ? expect.objectContaining({ state: 'failed', errorCode: 'home_not_guest_reachable' })
+                : { errorCode: 'home_not_guest_reachable' });
+            const copy = readWorkflowOperationProblemCopyV1(WorkflowOperationErrorCodeV1Schema.parse(failure.errorCode));
+            expect(copy.key).toBe('managedMachines.creation.homeNotGuestReachable');
+        }, { timeout: 20_000 });
+        await vi.waitFor(() => { expect([...web.servers.values()].map(server => server.power)).toEqual(['off']); }, { timeout: 20_000 });
+        await vi.waitFor(async () => {
+            expect((await shown(id)).machine).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+        }, { timeout: 20_000 });
+
+        ssh.state.onCommand = undefined;
+        if (run) {
+            const retry = await preset.admitRun();
+            worker.wake();
+            expect(await placed(retry.id)).toBe(enrolledMachineId);
+        } else {
+            const { intentRevision } = (await computers())[0]!;
+            await admitManagedControl({ actorAccountId: preset.account.id, custodianAccountId: preset.account.id, input: {
+                action: 'machines.managed.power.set', requestId: randomUUID(),
+                input: { homeId, managedId: id, intent: 'start', when: 'now', expectedRevision: intentRevision } } });
+            const guest = await joined(id);
+            expect(guest.machineId).toBe(enrolledMachineId);
+            const { creation } = (await guest.ask()).body;
+            expect((await guest.ask({ requestId: creation.requestId })).status).toBe(200);
+            expect((await shown(id)).machine.homeCreation).toEqual({});
+        }
+        expect(web.creates()).toBe(1);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);
 
 it.each(['same key', 'different key', 'unknown'] as const)('reconciles a cancelled Pool start after a lost create reply (%s)', async evidence => {
     const { account, person, preset, post, press, ssh } = await openPress();

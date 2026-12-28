@@ -331,10 +331,11 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
     return input.effect === 'start' ? 'started' : 'stopped';
 }
 
-/** Why the Home cannot make this computer at all; nothing for a failure a later try can pass. */
+/** Why the Home should end this start instead of retrying automatically. */
 function readHostedCreationRefusalCode(error: unknown): string | undefined {
-    const brokerRefusal = readActionErrorCodeV1(error);
-    return brokerRefusal === 'broker_operation_unavailable' ? brokerRefusal
+    const code = readActionErrorCodeV1(error);
+    // The guest already spent its enrollment time trying to reach this Home.
+    return code === 'broker_operation_unavailable' || code === 'home_not_guest_reachable' ? code
         : error instanceof HostedTermsOptInRequiredError ? 'terms_acceptance_required'
         : error instanceof SandboxCreditError ? error.code
         : error instanceof ManagedMachineNativeRefusal
