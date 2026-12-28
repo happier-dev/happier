@@ -1,13 +1,15 @@
+import { createHash } from 'node:crypto';
 import { basename, dirname, join, sep } from 'node:path';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { DEFAULT_SESSION_MEDIA_TRANSFER_CONFIG } from '@/transfers/targets/resolveSessionMediaTransferTarget';
 import { canonicalAbsolutePathsEqual, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
-import { check, directoriesAtDepth, entries, exists, inUse, item, mapBounded, STORAGE_FS_WALK_CONCURRENCY, unavailableDirectory, opaqueItemTitle, isCategoryPathInScope } from './filesystem';
+import { check, directoriesAtDepth, entries, exists, inUse, item, listedEntryStat, mapBounded, STORAGE_FS_WALK_CONCURRENCY, unavailableDirectory, opaqueItemTitle, isCategoryPathInScope } from './filesystem';
 import { StorageCategoryAdapterError } from './types';
 import type { StorageCategoryContext, StorageCategoryDefinition, StorageCategoryVerdict, StorageCategoryAdapter, StorageCategoryCatalogDeps } from './types';
 import { bindFilesystemItem, filesystemAdapterForEntry } from './filesystemAdapters';
 import { readStoragePathIdentity, removeStoragePath } from '../trash/removeStoragePath';
+import { storagePathsEqual } from '../storagePath';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineStoragePolicyV1Schema } from '@happier-dev/protocol/storage/storageV1';
 
@@ -49,6 +51,23 @@ async function allocationAdapter(data: JsonValue, deps: StorageCategoryCatalogDe
             }
         },
     };
+}
+
+/**
+ * Every file the folder holds, so a file saved after the review is noticed before anything goes.
+ * Items listed on their own are left out: their review covers them, and they go before their folder.
+ */
+export async function readSessionFolderFingerprint(folder: string, listedItems: readonly string[]): Promise<string> {
+    const unreadable: string[] = [];
+    const onDenied = (path: string) => { unreadable.push(path); };
+    const files = async (path: string): Promise<readonly string[]> => {
+        const stat = await listedEntryStat(path, onDenied);
+        if (!stat) return [];
+        if (!stat.isDirectory()) return [JSON.stringify([path, stat.ino, stat.size, stat.mtimeMs])];
+        if (path !== folder && listedItems.some(listed => storagePathsEqual(listed, path))) return [];
+        return (await mapBounded(await entries(path, onDenied), STORAGE_FS_WALK_CONCURRENCY, files)).flat();
+    };
+    return createHash('sha256').update(JSON.stringify([await files(folder), unreadable.sort()])).digest('hex');
 }
 
 function sessionFolderCanGoForSession(

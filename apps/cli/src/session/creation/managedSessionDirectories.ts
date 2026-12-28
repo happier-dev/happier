@@ -397,10 +397,11 @@ export function createManagedSessionDirectories(input: Readonly<{
         if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Managed allocation must be a directory, never a symlink');
       } else if (!memberPlacement || !options.removalContext) await assertContained(target, record.payloadPlacement);
       // Filesystem locks remain durable pending removals for the cleanup owner to retry.
-      await options.beforeEffect?.();
       const prepared = !record.inTrash && options.removalContext
         ? await prepareBoundRemoval(target.directory, memberPlacement, options.removalContext) : undefined;
       try {
+        // The review is compared once teardown has finished writing: from here the folder is gone for good.
+        await options.beforeEffect?.();
         const payloadPath = record.inTrash?.payloadPath ?? target.directory;
         if (prepared?.member) await prepared.member.remove();
         else await removeOwnedPayload(payloadPath, record.payloadPlacement, options.removeDirectory);
@@ -595,10 +596,12 @@ export function createManagedSessionDirectories(input: Readonly<{
     }
     if (record.inTrash) throw new ManagedSessionDirectoryTrashError('owner_unavailable');
     await requireAbsent(payloadPath);
-    await beforeEffect?.();
+    // Trash emptied straight after the move cannot give a late file back, so teardown runs before the comparison.
+    if (!removalContext?.emptiesTrash) await beforeEffect?.();
     const prepared = removalContext
       ? await prepareBoundRemoval(target.directory, readMemberPlacement(target.directory, record.payloadPlacement), removalContext) : undefined;
     try {
+      if (removalContext?.emptiesTrash) await beforeEffect?.();
       await movePayload(target.directory, payloadPath, record.payloadPlacement);
       try { await writeRecord(allocationId, { ...record, inTrash: { payloadPath } }); }
       catch (error) { await movePayload(payloadPath, target.directory, record.payloadPlacement); throw error; }

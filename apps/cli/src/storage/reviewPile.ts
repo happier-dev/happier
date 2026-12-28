@@ -7,6 +7,7 @@ import type { NativeDiskMeasurement, NativeDiskMeasureRequest } from './measure/
 import { readStoragePathIdentity } from './trash/removeStoragePath';
 import { minimalPileUnion, pilePathContains } from './pileStore';
 import { foldStorageDescendantVerdicts, intrinsicStorageItem } from './categoryCatalog';
+import { readSessionFolderFingerprint } from './categories/sessionFolders';
 
 export type ResolvedPileItem = Readonly<{
     item: StorageCleanupItem; fingerprint?: string; fingerprintRequired?: boolean; ownFingerprint?: string;
@@ -111,8 +112,8 @@ export async function readPileFacts(ref: PileItemRefV1, deps: PileReviewDeps) {
         }
         const resolved = await current.resolve(ref);
         if (!resolved) throw new PileFactError('facts_unavailable');
-        const ownFingerprint = resolved.ownFingerprint ?? resolved.fingerprint;
-        if ((resolved.fingerprintRequired || resolved.item.fingerprintRequired) && !ownFingerprint)
+        const ownerFingerprint = resolved.ownFingerprint ?? resolved.fingerprint;
+        if ((resolved.fingerprintRequired || resolved.item.fingerprintRequired) && !ownerFingerprint)
             throw new PileFactError('facts_unavailable', resolved.item.reason.code === 'unsupported'
                 || resolved.item.reason.code === 'facts_unavailable' ? resolved.item.reason : undefined);
         const canonicalPath = await physicalPathWithoutFollowingLeaf(resolve(resolved.item.path));
@@ -121,11 +122,16 @@ export async function readPileFacts(ref: PileItemRefV1, deps: PileReviewDeps) {
         const ownClassification = await current.classify(path, ownVerdict);
         const freshRef: PileItemRefV1 = { ...ref, path, title: resolved.item.title, identity: { ...identity, ...(resolved.fingerprint ? { fingerprint: resolved.fingerprint } : {}) } };
         const children: PileChildFact[] = [];
-        for (const item of resolved.retirementChildren ?? []) {
-            const childPath = await physicalPathWithoutFollowingLeaf(resolve(item.path));
+        const listed = await Promise.all((resolved.retirementChildren ?? []).map(async item =>
+            ({ item, childPath: await physicalPathWithoutFollowingLeaf(resolve(item.path)) })));
+        // A Session folder has no source control status; its files are the fact a review can go stale on.
+        const contentFingerprint = (folder: string, item: StorageCleanupItem) => item.categoryId === 'sessionFolders'
+            ? readSessionFolderFingerprint(folder, listed.map(({ childPath }) => childPath)) : undefined;
+        const ownFingerprint = ownerFingerprint ?? await contentFingerprint(path, resolved.item);
+        for (const { item, childPath } of listed) {
             if (canonicalAbsolutePathsEqual(path, childPath) || !pilePathContains(path, childPath)) throw new PileFactError('facts_unavailable');
             const childIdentity = await readStoragePathIdentity(childPath);
-            const childFingerprint = item.ownFingerprint ?? item.fingerprint;
+            const childFingerprint = item.ownFingerprint ?? item.fingerprint ?? await contentFingerprint(childPath, item);
             if (item.fingerprintRequired && !childFingerprint) throw new PileFactError('facts_unavailable');
             const ownItem = intrinsicStorageItem(item);
             const classification = await current.classify(childPath, ownItem);

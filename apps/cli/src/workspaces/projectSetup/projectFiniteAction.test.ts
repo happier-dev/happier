@@ -3296,6 +3296,93 @@ describe('authenticated finite Project Action owner', () => {
         }
     });
 
+    it.each([
+        { edit: 'review', emptyTrash: false, refusal: true },
+        { edit: 'teardown', emptyTrash: false, refusal: true },
+        { edit: 'teardown', emptyTrash: true, refusal: true },
+        { edit: null, emptyTrash: false, refusal: false },
+        { edit: null, emptyTrash: true, refusal: false },
+    ] as const)('keeps a file saved into a reviewed Session folder during $edit (emptying Trash: $emptyTrash)', async ({ edit, emptyTrash, refusal }) => {
+        const h = await harness({ version: 1, workspace: { teardown: [{ kind: 'command', command: 'true' }] } });
+        const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
+        releaseRequesterContexts.push(() => plugin.dispose());
+        const home = await mkdtemp(join(tmpdir(), 'finite-session-folder-'));
+        roots.push(home);
+        const runtime = { ...h.runtime, requesterIdentity: selectHostRequesterExecutionIdentity({
+            rpcContext: h.context, hostHomeServerIdentityId: 'home',
+        }) };
+        const directories = createManagedSessionDirectories({ activeServerDir: home, resolveProjectRuntime: async () => runtime });
+        const { directory, allocationId } = await directories.materializeForFreshSpawn({ sessionCreationTag: 'storage-review' });
+        await directories.bind({ allocationId, sessionId: 'stopped-session' });
+        await cp(join(h.root, '.happier'), join(directory, '.happier'), { recursive: true });
+        const attachments = join(directory, '.happier', 'uploads', 'files', 'stopped-session');
+        await mkdir(attachments, { recursive: true });
+        await writeFile(join(attachments, 'notes.txt'), 'attachment');
+        const workspace = { ...h.workspaceRefs[0]!, id: 'session-folder', rootPath: directory };
+        if (workspace.machineId === undefined) throw new Error('Expected a Machine Workspace');
+        h.workspaceRefs.push(workspace);
+        const teardown = await reviewProjectSetupEffect({
+            workspace, projectAssociation: { workspace, project: { serverId: 'home', projectId: 'project' } },
+            requester: { credentials: h.runtime.credentials, serverHttpBaseUrl: h.runtime.serverHttpBaseUrl },
+            purpose: 'teardown', platform: { os: 'linux', arch: 'x64' }, nativeIo: h.runtime.nativeIo,
+            successHomeDir: h.runtime.successHomeDir,
+        });
+        if (teardown.kind !== 'reviewed') throw new Error(teardown.code);
+        await h.rememberSetup(teardown.plan.reviewedEffectDigest);
+        h.waiveSetupApproval();
+        const activityLog = await createActivityLog({ activeServerDir: home, resourceSummary: { reportAutomaticAction() {} } });
+        const actor = { accountId: 'owner', kind: 'person' as const, custodianAccountId: 'owner',
+            assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+        const service = createStorageService({
+            machineId: 'machine', homeDir: home, scmRegistry: createDeploymentGitRegistry(), activityLog,
+            resourcesPolicy: await createStoragePolicyFixture(),
+            catalog: {
+                happyHomeDir: home, activeServerDir: home, tempRoot: join(home, 'temp'), managedSessionDirectories: directories,
+                readProjects: () => ({ status: 'ready', projects: [] }), readWorktrees: () => [], readInUsePaths: () => ({ reliable: true, paths: [] }),
+                readTrackedSessions: () => [{ sessionId: 'stopped-session', cwd: directory, running: false, stoppedAt: 1 }],
+            },
+            readVolumes: () => [{ id: 'fixture', label: 'Fixture', mount: home, totalBytes: 1_000_000, availableBytes: 500_000 }],
+        });
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        try {
+            await service.refresh();
+            const row = (await service.categoryList('sessionFolders')).items.find(item => item.path === directory)!;
+            const [review] = (await service.itemsCheck([row], { actor })).items;
+            if (edit === 'review') await writeFile(join(directory, 'report.txt'), 'saved late\n');
+            const request = { machineId: 'machine', items: [{ ref: review!.ref, expect: review!.expect, claimedVerdict: review!.verdict }] };
+            const deletion = h.operationRuntime.observeExecution({
+                actionId: emptyTrash ? 'machines.storage.trash.move' : 'machines.storage.deleteNow', input: request, rpcContext: h.context, actionRequestId: 'storage-delete',
+                execute: async operation => {
+                    const options = { actor: { ...actor,
+                        removalContext: { ingress: h.context, operation, context: { ...operation, authority: 'present_user', surface: 'rpc', serverId: 'home' } },
+                    } } satisfies Parameters<typeof service.deleteNow>[1];
+                    return { ok: true, result: emptyTrash
+                        ? await service.trashMove({ ...request, emptyAfter: true }, options)
+                        : await service.deleteNow(request, options) };
+                },
+            });
+            const first = await Promise.race([h.firstSpawn.then(() => 'teardown started'), deletion]);
+            if (first === 'teardown started') {
+                if (edit === 'teardown') await writeFile(join(directory, 'report.txt'), 'saved late\n');
+                h.spawned[0]!.pty.exit(0);
+            } else expect.soft(edit).toBe('review');
+            if (refusal) {
+                expect.soft(await deletion).toMatchObject({ ok: true, result: { outcomes: expect.arrayContaining([
+                    { itemId: row.itemId, status: 'skipped', reason: { code: 'changed_since_review' } }]) } });
+                await expect(readFile(join(directory, 'report.txt'), 'utf8')).resolves.toBe('saved late\n');
+                expect(await directories.listRecords()).toMatchObject([{ allocationId }]);
+            } else {
+                expect(await deletion).toMatchObject({ ok: true, result: { outcomes: expect.arrayContaining([
+                    { itemId: row.itemId, status: emptyTrash ? 'moved' : 'deleted' }]) } });
+                await expect(access(directory)).rejects.toMatchObject({ code: 'ENOENT' });
+            }
+        } finally {
+            h.operationRuntime.runner.cancel(scope, 'operation');
+            service.dispose();
+        }
+    });
+
     it.each([false, true])('automatically removes a PR worktree and reports skipped untrusted teardown (associated=%s)', async associated => {
         const h = await harness({ version: 1, workspace: { teardown: [{ kind: 'command', command: 'echo cleanup' }] } });
         const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
