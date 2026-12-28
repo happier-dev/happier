@@ -122,7 +122,7 @@ type CliActionExecutorParams = Parameters<typeof createCliActionExecutorHarness>
     /** Installed Account custody for a background acquire sign-in after its invocation ends. */
     managedAcquireSignInCustody?: Readonly<{
       credentials: StoredCredentials;
-      readExecutorMachine?: import('@/api/api').ApiClient['getMachine'];
+      readExecutorMachine?: import('@/api/externalActionExecutionAuthorization').ReadInstalledMachine;
       signal: AbortSignal;
       isCurrent(): Promise<boolean>;
     }>;

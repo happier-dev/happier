@@ -967,10 +967,13 @@ export async function readOwnSignInExecutorKeyPin(input: Readonly<{
     || (await input.readCurrentness()).pqEnrollmentAvailable ? null : undefined;
 }
 
+export type ReadInstalledMachine = (machineId: string, options?: Readonly<{ signal?: AbortSignal }>) =>
+  Promise<import('@/api/types').Machine | null>;
+
 /** The sender's own decode of a Machine's content; a Machine it cannot open stays Home-vouched. */
 export async function readOpenedMachineExecutorKeyPin(input: Readonly<{
   credentials: StoredCredentials; machineId: string; serverHttpBaseUrl: string; signal?: AbortSignal;
-  readMachine?: import('@/api/api').ApiClient['getMachine'];
+  readMachine?: ReadInstalledMachine;
 }>): Promise<InstallationKeyPinV1 | null | undefined> {
   const { machineId } = input;
   try {
@@ -1058,7 +1061,7 @@ type OriginalAccountActionInput = Readonly<{
   /** Private result retained by the fresh preset origin, never read from Action input. */
   managedPresetOrigin?: Extract<ManagedPresetAcquireOriginV1, { kind: 'bound' }>;
   credentials: StoredCredentials;
-  readExecutorMachine?: import('@/api/api').ApiClient['getMachine'];
+  readExecutorMachine?: ReadInstalledMachine;
   serverHttpBaseUrl: string;
   serverIdentityId?: string;
   authority?: ActionExecutorContext['authority'];
@@ -1273,7 +1276,7 @@ export async function prepareOriginalAccountPresetAcquire(
 export async function executeOriginalAccountRequesterOperation(params: Readonly<{
   operation: RequesterOperationRequestV1;
   credentials: StoredCredentials;
-  readExecutorMachine?: import('@/api/api').ApiClient['getMachine'];
+  readExecutorMachine?: ReadInstalledMachine;
   serverIdentityId: string;
   serverHttpBaseUrl: string;
   requestId: string;
