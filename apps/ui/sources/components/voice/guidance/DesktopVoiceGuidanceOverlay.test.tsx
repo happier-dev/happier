@@ -68,6 +68,19 @@ let node: HTMLDivElement;
 let attempt: AbortController;
 const calls = (command: string) => host.calls.filter(call => call.command === command).map(call => call.args);
 
+async function drawStroke() {
+    const svg = node.querySelector<SVGElement>('[data-testid="annotator-canvas"]')!;
+    svg.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 500, right: 1000, bottom: 500, x: 0, y: 0, toJSON: () => ({}) });
+    Object.defineProperty(svg, 'setPointerCapture', { value: vi.fn() });
+    await act(async () => {
+        for (const [type, x, y] of [['pointerdown', 100, 100], ['pointerup', 200, 150]] as const) {
+            const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+            Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: 'mouse' } });
+            svg.dispatchEvent(event);
+        }
+    });
+}
+
 async function startGuidance(bounds: readonly [number, number, number, number] = [90, 200, 500, 250]) {
     const feature = await registerVoiceVisualFeature({
         attemptId: 'attempt', signal: attempt.signal, readAccountScope: () => null,
@@ -166,7 +179,7 @@ describe('Desktop Voice guidance overlay', () => {
         } finally { confirm.mockRestore(); }
     });
 
-    it('places guidance from the held Computer picture and updates it when native bounds move', async () => {
+    it('keeps new viewer marks in Draw as native bounds move and retires when the picture changes', async () => {
         const legacy = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
         const bounds = { x: -600, y: 70, width: 500, height: 250 };
         const frameAt = (x: number, y: number) => Buffer.from(withComputerPngNativeGeometry(
@@ -226,8 +239,22 @@ describe('Desktop Voice guidance overlay', () => {
             expect(node.querySelector('[data-testid="voice-guidance-person"] [data-mark-id="p1"]')).not.toBeNull();
             expect((await report(moved)).nativeGeometry?.scaleFactor).toBe(2);
             await vi.waitFor(() => expect(calls('desktop_native_overlay_set_bounds')).toEqual([{ bounds: [90, 530, 500, 250] }]));
-            await report(legacy);
+            await act(async () => { await shown.annotate('draw'); });
+            const point = { x: 600, y: 400 };
+            await act(async () => { feature.recordComputerPoint(share, captured.id, point); });
+            const viewerMark = share.marks.read()?.person.marks.at(-1);
+            expect(viewerMark).toMatchObject({ kind: 'step', at: point });
+            expect.soft(node.querySelector(`[data-testid="annotator-canvas"] [data-mark-id="${viewerMark!.id}"]`)).not.toBeNull();
+
+            await drawStroke();
+            expect(share.marks.read()?.person.marks).toEqual([
+                personDocument.marks[0], viewerMark,
+                expect.objectContaining({ kind: 'arrow', from: { x: 100, y: 100 }, to: { x: 200, y: 150 } }),
+            ]);
+            await act(async () => { share.marks.present({ ...captured, id: 'next-picture' }); });
             await expect(shown.done).resolves.toMatchObject({ code: 'picture_retired' });
+            expect(node.querySelector('[data-testid="annotator-canvas"]')).toBeNull();
+            expect(share.marks.read()).toMatchObject({ picture: { id: 'next-picture' }, person: { marks: [] } });
         } finally {
             await act(async () => reporter.unmount());
         }
@@ -253,16 +280,7 @@ describe('Desktop Voice guidance overlay', () => {
         expect(node.querySelector('[data-testid="voice-guidance-assistant"] [data-mark-id="a1"]')).not.toBeNull();
         expect(calls('desktop_native_overlay_set_input')).toEqual([{ input: 'keyboard' }]);
 
-        const svg = node.querySelector<SVGElement>('[data-testid="annotator-canvas"]')!;
-        svg.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 500, right: 1000, bottom: 500, x: 0, y: 0, toJSON: () => ({}) });
-        Object.defineProperty(svg, 'setPointerCapture', { value: vi.fn() });
-        await act(async () => {
-            for (const [type, x, y] of [['pointerdown', 100, 100], ['pointerup', 200, 150]] as const) {
-                const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
-                Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: 'mouse' } });
-                svg.dispatchEvent(event);
-            }
-        });
+        await drawStroke();
         expect(recordDocument.mock.calls).toEqual([['picture-1', expect.objectContaining({ marks: [
             personDocument.marks[0], expect.objectContaining({
                 kind: 'arrow', from: { x: 100, y: 100 }, to: { x: 200, y: 150 },
