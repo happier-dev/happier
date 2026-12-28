@@ -168,7 +168,7 @@ describe('native clawpatch review', () => {
         } }, scmReviewScope: {
           scope: 'repository', status: 'supported', worktreeRoot: f.directory,
         } } },
-      }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
+      }, { agent: { id: 'clawpatch' }, requesterAccount: { accountId: 'alice' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
       const output: string[] = [];
       try {
         await new Promise<void>(resolve => { runtime.watch(event => {
@@ -186,20 +186,22 @@ describe('native clawpatch review', () => {
   });
   it('reuses coverage for the same runner and model and gives other reviewers and hunt kinds fresh coverage', async () => {
     const f = await fixture('success', undefined, false, undefined, { 'slice-a': 'src/code/slice-a.ts' });
-    const legacyKey = computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v1', [f.directory]);
+    const alice = { accountId: 'alice' };
+    const bob = { accountId: 'bob' };
+    const legacyKey = computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v2', [f.directory, 'codex', 'legacy-model']);
     await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: `repositories/${legacyKey}`,
       signal: f.controller.signal });
     const legacyFeature = join(f.state, 'features', 'slice-a.json');
     const legacyBytes = await readFile(legacyFeature);
     const [codex, claude] = PLUGIN_MANIFEST.contributes.agents[0].runnerAgents;
-    const run = async (runId: string, runnerAgentTarget: NonNullable<AgentExecutionRunOpenRequest['runnerAgentTarget']>, modelId: string, mode?: 'default' | 'deslopify') => {
+    const run = async (runId: string, runnerAgentTarget: NonNullable<AgentExecutionRunOpenRequest['runnerAgentTarget']>, modelId: string, mode?: 'default' | 'deslopify', requesterAccount: { accountId: string } | null = alice) => {
       const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId, cwd: f.directory,
         profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
         runnerAgentTarget, modelSelection: { modelId },
         input: { text: 'Review', structuredInput: { scope: 'repository', engines: mode ? { clawpatch: { mode } } : {}, scmReviewScope: {
           scope: 'repository', status: 'supported', worktreeRoot: f.directory,
         } } },
-      }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
+      }, { agent: { id: 'clawpatch' }, requesterAccount: requesterAccount ?? undefined, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
       const output: string[] = [];
       try {
         await new Promise<void>(resolve => { runtime.watch(event => {
@@ -215,12 +217,12 @@ describe('native clawpatch review', () => {
     expect(action).toBe('count');
     const beforeCount = f.commands.length;
     const entries = await readdir(f.directory);
-    const count = (options = {}, reviewer?: { agentId?: string; modelId?: string }) =>
+    const count = (options = {}, reviewer?: { agentId?: string; modelId?: string }, requesterAccount: { accountId: string } | null = alice) =>
       kit.invokeAction(action!, { cwd: f.directory, options, ...(reviewer ? { reviewer } : {}) },
-        { surface: 'plugin', signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } });
-    const checkCount = async (n: number, options = {}, reviewer?: { agentId?: string; modelId?: string }) => {
+        { surface: 'plugin', requesterAccount: requesterAccount ?? undefined, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } });
+    const checkCount = async (n: number, options = {}, reviewer?: { agentId?: string; modelId?: string }, requesterAccount: { accountId: string } | null = alice) => {
       const start = f.commands.length;
-      await expect(count(options, reviewer)).resolves.toEqual({ count: n, unit: 'slices' });
+      await expect(count(options, reviewer, requesterAccount)).resolves.toEqual({ count: n, unit: 'slices' });
       const native = f.commands.slice(start);
       expect(native.some(args => args[0] === 'map')).toBe(true);
       for (const args of native) {
@@ -258,7 +260,54 @@ describe('native clawpatch review', () => {
     expect(f.commands.at(-1)).toEqual(expect.arrayContaining(['--mode', 'deslopify']));
     expect((await run('repeat-simplify', codex!.agentTarget, 'model-one', 'deslopify')).findings).toHaveLength(0);
     expect((await run('explicit-default', codex!.agentTarget, 'model-one', 'default')).findings).toHaveLength(0);
+    await checkCount(2, {}, reviewer, bob);
+    expect((await run('other-account', codex!.agentTarget, 'model-one', undefined, bob)).findings).toHaveLength(2);
+    await checkCount(0, {}, reviewer, bob);
+    await checkCount(2, {}, reviewer, null);
+    for (const runId of ['anonymous-one', 'anonymous-two']) {
+      expect((await run(runId, codex!.agentTarget, 'model-one', undefined, null)).findings).toHaveLength(2);
+      const review = f.commands.at(-1)!;
+      const nativeState = review[review.indexOf('--state-dir') + 1]!;
+      await expect(readdir(nativeState)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    await checkCount(2, {}, { ...reviewer, modelId: 'legacy-model' });
+    expect((await run('legacy-state', codex!.agentTarget, 'legacy-model')).findings).toHaveLength(2);
     expect(await readFile(legacyFeature)).toEqual(legacyBytes);
+  });
+  it('recovers unfinished findings only for the Account that started the Hunt', async () => {
+    const f = await fixture();
+    const open = (runId: string, accountId: string) => createClawpatchExecutionRunFactory().open({
+      kind: 'create', runId, cwd: f.directory, profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
+      input: { text: 'Review', structuredInput: { scope: 'repository', engines: {}, scmReviewScope: {
+        scope: 'repository', status: 'supported', worktreeRoot: f.directory,
+      } } },
+    }, { agent: { id: 'clawpatch' }, requesterAccount: { accountId }, signal: f.controller.signal,
+      services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
+    const started = f.pauseNextReview({ completeFirstSlice: true });
+    const first = await open('initial', 'alice');
+    await started;
+    await first.stop();
+    await first.waitForSettlement?.();
+    await first.dispose();
+    const findingPath = join(f.state, 'findings', 'one.json');
+    const finding = JSON.parse(await readFile(findingPath, 'utf8'));
+    await writeFile(findingPath, JSON.stringify({ ...finding, title: 'Finding saved during the stopped Hunt' }));
+
+    const finish = async (runId: string, accountId: string) => {
+      const runtime = await open(runId, accountId);
+      const output: string[] = [];
+      try {
+        await new Promise<void>(resolve => { runtime.watch(event => {
+          if (event.kind === 'output-delta' && event.channel === 'assistant') output.push(event.text);
+          if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve();
+        }); });
+        return ReviewFindingsV2Schema.parse(JSON.parse(output.join('')));
+      } finally { await runtime.dispose(); }
+    };
+    const foreign = await finish('other-account', 'bob');
+    expect(foreign.findings.map(item => item.title)).toEqual(['Defect one', 'Defect two']);
+    const resumed = await finish('resumed', 'alice');
+    expect(resumed.findings.map(item => item.title)).toContain('Finding saved during the stopped Hunt');
   });
   it('keeps a native finding key across rewording and changes it when the evidence or native category changes', async () => {
     const f = await fixture();
@@ -272,7 +321,7 @@ describe('native clawpatch review', () => {
         profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
         input: { text: 'Review', structuredInput: { scope: 'repository', engines: { clawpatch: { featureIds: ['slice-a'] } },
           scmReviewScope: { scope: 'repository', status: 'supported', worktreeRoot: f.directory } } },
-      }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
+      }, { agent: { id: 'clawpatch' }, requesterAccount: { accountId: 'alice' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
       if (!runtime) throw new Error('Expected the registered clawpatch runtime');
       let output = '';
       try {
@@ -549,7 +598,7 @@ describe('native clawpatch review', () => {
         ANTHROPIC_AUTH_TOKEN: route === 'claude-provider' ? 'fixture-provider-token' : '',
         HAPPIER_CODEX_PROVIDER_API_KEY: route === 'codex-provider' ? 'fixture-provider-token' : '',
         ANTHROPIC_BASE_URL: route === 'claude-kimi-account' ? 'https://api.kimi.com/coding' : route === 'claude-provider' ? 'https://example.com' : '', OPENAI_API_KEY: 'must-be-unset' };
-      const context = { agent: { id: 'clawpatch' }, signal: f.controller.signal,
+      const context = { agent: { id: 'clawpatch' }, requesterAccount: { accountId: 'alice' }, signal: f.controller.signal,
         services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1;
       const declaration = PLUGIN_MANIFEST.contributes.agents[0];
       const selectedRunner = declaration?.runnerAgents?.find(candidate =>

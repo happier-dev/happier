@@ -26,7 +26,7 @@ const runnerNames = new Map(CLAWPATCH_RUNNERS.flatMap(({ declaration: { agentTar
 export type ClawpatchReviewOptions = Pick<RunClawpatchReviewInput, 'provider' | 'model' | 'featureIds' | 'reviewAll' | 'jobs' | 'folder' | 'changedSince' | 'mode' | 'includeDirty' | 'excludeFolders' | 'limit'>;
 
 export function resolveClawpatchReviewSelection(cwd: string, options: ClawpatchReviewOptions,
-    reviewer?: Readonly<{ agentId?: string; modelId?: string }>) {
+    requesterAccountId: string | undefined, reviewer?: Readonly<{ agentId?: string; modelId?: string }>) {
   const { featureIds, ...nativeOptions } = options;
   const provider = reviewer?.agentId === undefined ? options.provider : runnerNames.get(reviewer.agentId);
   if (reviewer?.agentId !== undefined && !provider) throw new PluginError({
@@ -35,9 +35,11 @@ export function resolveClawpatchReviewSelection(cwd: string, options: ClawpatchR
   const model = reviewer?.modelId ?? options.model;
   return {
     cwd, ...nativeOptions, ...(featureIds?.length ? { featureIds } : {}), provider, model,
-    // This plugin owns the native state identity; the SDK owns its storage root.
-    stateRelativePath: `repositories/${computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v2',
-      [cwd, provider ?? '', model ?? '', ...(options.mode === 'deslopify' ? [options.mode] : [])])}`,
+    // Only the admitted Account can continue durable native state.
+    stateRelativePath: requesterAccountId
+      ? `repositories/${computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v3',
+        [requesterAccountId, cwd, provider ?? '', model ?? '', ...(options.mode === 'deslopify' ? [options.mode] : [])])}`
+      : undefined,
   };
 }
 
@@ -73,7 +75,7 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
           }
           // Options have already crossed the host profile-schema boundary.
           const options = (readReviewEngineOptionsV1(review, context.agent.id) ?? {}) as ClawpatchReviewOptions;
-          const selection = resolveClawpatchReviewSelection(scope.worktreeRoot, options, {
+          const selection = resolveClawpatchReviewSelection(scope.worktreeRoot, options, context.requesterAccount?.accountId, {
             agentId: request.runnerAgentTarget ? buildAgentTargetKeyV2(request.runnerAgentTarget) : undefined,
             modelId: request.providerBinding?.model.id ?? request.modelSelection?.modelId,
           });

@@ -14,7 +14,7 @@ export async function countClawpatchReview(input: unknown, context: PluginInvoca
     code: 'clawpatch_scope_unsupported', message: 'clawpatch requires an admitted repository scope.',
   });
   const count = await countClawpatchSlices({
-    ...resolveClawpatchReviewSelection(cwd, options, reviewer),
+    ...resolveClawpatchReviewSelection(cwd, options, context.requesterAccount?.accountId, reviewer),
     exec: context.services.exec, fs: context.services.fs, signal: context.signal,
     onCleanupFailure: () => context.services.logger.warn('clawpatch Count cleanup failed.'),
   });

@@ -22,8 +22,8 @@ export type RunClawpatchReviewInput = Readonly<{
   exec: Pick<ExecService, 'run' | 'spawn'>;
   fs: Pick<FileSystemService, 'getPluginDataDirectory' | 'readFile' | 'stat' | 'list'>;
   cwd: string;
-  /** Plugin-owned configuration/repository subdirectory beneath the SDK root. */
-  stateRelativePath: string;
+  /** Omit to keep the native state in this invocation's scratch directory. */
+  stateRelativePath?: string;
   featureIds?: readonly string[];
   reviewAll?: boolean;
   jobs?: number;
@@ -117,19 +117,24 @@ async function selectAndReview(input: RunClawpatchReviewInput, selectionDirector
     }
     return relative.endsWith('/**') ? relative : relative + '/**';
   });
-  const statePath = (name: string) => ({ root: 'pluginData' as const, relativePath: `${input.stateRelativePath}/${name}` });
-  let initialized = true;
-  try { await input.fs.stat(statePath('project.json'), { signal: input.signal }); }
-  catch (error) {
-    if (error instanceof PluginError && error.code === 'plugin_fs_not_found') initialized = false;
-    else throw error;
+  const { stateRelativePath } = input;
+  const statePath = stateRelativePath === undefined ? undefined
+    : (name: string) => ({ root: 'pluginData' as const, relativePath: `${stateRelativePath}/${name}` });
+  let initialized = false;
+  if (statePath) {
+    try {
+      await input.fs.stat(statePath('project.json'), { signal: input.signal });
+      initialized = true;
+    } catch (error) {
+      if (!(error instanceof PluginError) || error.code !== 'plugin_fs_not_found') throw error;
+    }
   }
 
   // Mapping and stale-lock cleanup update state. A Count gives them private
   // copies of the native selection inputs, including prior attempts and claims.
-  const retained = !countOnly || initialized
-    ? await input.fs.getPluginDataDirectory({ relativePath: input.stateRelativePath, signal: input.signal }) : undefined;
-  const directory = countOnly ? join(selectionDirectory, 'state') : retained!;
+  const retained = stateRelativePath !== undefined && (!countOnly || initialized)
+    ? await input.fs.getPluginDataDirectory({ relativePath: stateRelativePath, signal: input.signal }) : undefined;
+  const directory = countOnly || !retained ? join(selectionDirectory, 'state') : retained;
   if (countOnly && retained) {
     const selectionState = new Set(['project.json', 'config.json', 'features', 'runs', 'locks']);
     await cp(retained, directory, { recursive: true, filter: source => {
@@ -138,14 +143,15 @@ async function selectAndReview(input: RunClawpatchReviewInput, selectionDirector
       return !top || selectionState.has(top) && (!name || /^[A-Za-z0-9_-]+\.json$/u.test(name));
     } });
   }
-  const readState = async (name: string) => countOnly
-    ? readFile(join(directory, name), { encoding: 'utf8', signal: input.signal })
-    : new TextDecoder().decode(await input.fs.readFile(statePath(name), { signal: input.signal }));
+  const durableRecordPath = countOnly ? undefined : statePath;
+  const readState = async (name: string) => durableRecordPath
+    ? new TextDecoder().decode(await input.fs.readFile(durableRecordPath(name), { signal: input.signal }))
+    : readFile(join(directory, name), { encoding: 'utf8', signal: input.signal });
   const readRecord = async (folder: string, id: string): Promise<unknown> =>
     JSON.parse(await readState(`${folder}/${safeRecordId(id)}.json`));
   const listRecordIds = async (folder: string) => {
     const names: string[] = [];
-    if (countOnly) {
+    if (!durableRecordPath) {
       checkCancellation(input.signal);
       for (const item of await readdir(join(directory, folder), { withFileTypes: true })) {
         if (item.isFile()) names.push(item.name);
@@ -153,7 +159,7 @@ async function selectAndReview(input: RunClawpatchReviewInput, selectionDirector
     } else {
       let cursor: string | undefined;
       do {
-        const page = await input.fs.list(statePath(folder), { cursor, signal: input.signal });
+        const page = await input.fs.list(durableRecordPath(folder), { cursor, signal: input.signal });
         for (const item of page.items) {
           if (item.kind === 'file') names.push(item.name);
         }
