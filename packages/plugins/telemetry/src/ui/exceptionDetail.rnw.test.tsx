@@ -72,10 +72,10 @@ const record = {
 };
 
 /** The launch input from the source's own exact read, so the surface admits what the source produces. */
-async function detailInput(shared: boolean | 'environment' | 'legacy-personal', panel?: string, trackerLink?: { kind: 'issue'; url: string }) {
+async function detailInput(shared: boolean | 'environment' | 'legacy-personal', panel?: string, trackerLink?: { kind: 'issue'; url: string }, assigneeIds?: readonly string[]) {
   const row = {
     rowId: 'issue-1',
-    value: { ...record, ...(shared === 'legacy-personal' ? { environmentId: '' } : {}), ...(trackerLink === undefined ? {} : { trackerLink }) },
+    value: { ...record, ...(shared === 'legacy-personal' ? { environmentId: '' } : {}), ...(trackerLink === undefined ? {} : { trackerLink }), ...(assigneeIds === undefined ? {} : { assigneeIds }) },
     ...(shared ? { ownerAccountId: 'owner-1' } : {}),
   };
   const collection = {
@@ -567,6 +567,13 @@ describe('the Happier exception detail', () => {
     await page.press(await page.getByRole('button', { name: 'Open linked tracker issue' }));
     expect(openResource).toHaveBeenCalledWith(expect.objectContaining({ resource: trackerLink }));
     expect(calls).toEqual([]);
+  });
+
+  it('names an assigned person before the picker is opened', async () => {
+    const { page } = await mount((await detailInput(false, 'overview', undefined, ['grace-account'])) as unknown as JsonValue, okRead, undefined,
+      { peopleDirectory: ({ enabled }) => ({ status: enabled ? 'ready' : 'idle', retry: () => undefined,
+        people: enabled ? [{ accountId: 'grace-account', name: 'Grace Hopper' }] : [] }) });
+    await expect(page.getByRole('button', { name: 'Assignees, Grace Hopper' })).resolves.toBeDefined();
   });
 
   it('uses the host people picker to edit an owned issue through its collector Action', async () => {

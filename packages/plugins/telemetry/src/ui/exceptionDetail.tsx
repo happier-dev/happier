@@ -798,7 +798,8 @@ function ExceptionIssueProperties({ data, editor, facts }: Readonly<{
   const text = usePluginTranslation();
   const host = usePluginHostApi();
   const { accountScope } = useSurfaceContext();
-  const directory = useTriageAssigneeDirectory({ happier: editor !== undefined, scope: accountScope });
+  const directory = useTriageAssigneeDirectory({ happier: editor !== undefined, scope: accountScope,
+    ...(data.assigneeIds === undefined ? {} : { assignedIds: data.assigneeIds }) });
   const viewerName = useTriageSelfAssigneeLabel(accountScope?.accountId);
   const names = useTriageAssigneeNames(viewerName, directory);
   const assigneeIds = data.assigneeIds ?? UNASSIGNED;

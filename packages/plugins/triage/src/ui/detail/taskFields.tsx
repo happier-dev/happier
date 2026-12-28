@@ -977,6 +977,8 @@ export function TriageEditTaskScope(props: Readonly<{
   // A source that declares a directory but whose read carried none says so and reads the entry again on request.
   const assigneeDirectory = useTriageAssigneeDirectory({ scope: context.accountScope,
     happier: sameTriageSourceIdentity(props.row.entryRef.source, INTERNAL_TASK_SOURCE_V1),
+    // The source's own name for a sole assignee needs no directory.
+    ...(values?.assigneeIds === undefined || (values.assigneeIds.length === 1 && snapshot?.assigneeLabel) ? {} : { assignedIds: values.assigneeIds }),
     ...(capabilities?.fieldChoices === true && props.taskFieldChoices?.assigneeIds === undefined ? { otherwise: { status: 'unavailable' as const,
       unavailableLabel: text('plugins.triage.tasks.assignees.readFailed', 'The people list couldn\u2019t be read'),
       retry: () => { void props.onApplied().catch(() => undefined); } } } : {}) });

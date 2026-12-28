@@ -17,19 +17,23 @@ type TriageAssigneeDirectory = Readonly<{
 const NO_PEOPLE_NAMES: ReadonlyMap<string, string> = new Map();
 
 /**
- * The people picker for Happier-owned entries with no source directory uses the host's (the share sheet's people owner), read only once the picker opens; any other source gets the
+ * The people picker for Happier-owned entries with no source directory uses the host's (the share sheet's people owner), read once the picker opens or
+ * somebody assigned has no name yet; any other source gets the
  * `otherwise` state it can truthfully offer. Assignees are never typed.
  */
 export function useTriageAssigneeDirectory(input: Readonly<{
   happier: boolean;
   scope: Readonly<{ serverId: string; accountId: string }> | undefined;
+  assignedIds?: readonly string[];
   otherwise?: PropertyChoiceDirectory;
 }>): TriageAssigneeDirectory | undefined {
   const text = usePluginTranslation();
   const [demanded, setDemanded] = React.useState(false);
   const [query, setQuery] = React.useState('');
+  // An assigned person is stored by Account id; only the directory has their name. The viewer's own name is known.
+  const someoneAssigned = input.assignedIds?.some(id => id !== input.scope?.accountId) === true;
   const host = useHostPeopleDirectory({
-    scope: input.scope ?? NO_PEOPLE_SCOPE, enabled: input.happier && demanded && input.scope !== undefined,
+    scope: input.scope ?? NO_PEOPLE_SCOPE, enabled: input.happier && (demanded || someoneAssigned) && input.scope !== undefined,
     ...(query ? { query } : {}),
   });
   // The people become choices once per people list the host read, never per caller render: a draft re-renders on every

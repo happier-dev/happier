@@ -131,7 +131,9 @@ function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: reado
   const dueDate = taskDueDate(task);
   const ownerAccountId = ownerOf(task, list);
   const assignee = personAssigneeOf(task);
-  const assigneeName = assignee === ownerAccountId ? task.ownerDisplayName ?? undefined : assignee;
+  // An Account id is no name: the screen reads the person's name from the directory instead.
+  const assigneeName = assignee === ownerAccountId ? task.ownerDisplayName ?? undefined
+    : task.assignee === undefined ? assignee : undefined;
   const assigneeLabel = assignee === undefined && task.assignee === undefined ? null
     : assigneeName === undefined ? undefined : projectTriageDisplayTextV1(assigneeName).value || undefined;
   const ref = (id: string) => taskRef(id, ownerAccountId, list.scope.accountId);

@@ -525,6 +525,13 @@ describe('registered internal Happier task source', () => {
       if (scan.kind !== 'complete' || scan.observations[0]?.kind !== 'present') throw new Error('Expected personal task');
       expect(scan.observations[0].snapshot.assigneeLabel).toBeNull();
     });
+    const friends = { ...predecessor, state: 'unstarted', assignee: { kind: 'person', accountId: 'friend-account' } };
+    await withSource(async kit => {
+      const detail = TriageGetResultV1Schema.parse(await kit.invokeAction('internal/tasks/get-v1', { v: 1, instance, localRef }));
+      if (detail.kind !== 'present') throw new Error('Expected the friend task');
+      expect(detail).toMatchObject({ taskFields: { assigneeIds: ['friend-account'] } });
+      expect(detail.snapshot).not.toHaveProperty('assigneeLabel');
+    }, { status: 'ok', scope, todos: [friends], undoneOrder: [friends.id], completedOrder: [] });
   });
   it('keeps a claimant assigned while projecting Ready for review as unfinished work', async () => {
     const todo = { ...predecessor, state: 'ready_for_review', assignee: { kind: 'session', sessionId: 'work-session' } };

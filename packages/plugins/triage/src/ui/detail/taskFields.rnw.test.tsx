@@ -1030,10 +1030,9 @@ it('keeps names of multiple existing assignees visible while a new search loads'
       };
     },
   });
-  const unopened = await fixture.getByRole('button', { name: 'Assignees, bob-account, grace-account' });
-  expect(requests.every(request => !request.enabled)).toBe(true);
+  const unopened = await fixture.getByRole('button', { name: 'Assignees, Bob Jones, Grace Hopper' });
+  expect(requests.at(-1)).toMatchObject({ enabled: true });
   await act(async () => { await fixture.press(unopened); });
-  await expect(fixture.getByRole('button', { name: 'Assignees, Bob Jones, Grace Hopper' })).resolves.toBeDefined();
   await typeAssigneeQuery('ann');
   await expect(fixture.queryByRole('menuitemcheckbox', { name: 'Ann Lee' })).resolves.toBeUndefined();
   await expect(fixture.queryByRole('button', { name: 'Assignees, Bob Jones, Grace Hopper' })).resolves.toBeDefined();
