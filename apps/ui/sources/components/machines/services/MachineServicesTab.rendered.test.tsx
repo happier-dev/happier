@@ -1430,7 +1430,7 @@ describe('MachineServicesTab rendered production wiring', () => {
         const chart = () => screen.findHostByTestId('machine-service-usage-history');
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-vitals-range-bar')).not.toBeNull());
         expect(chart()).toBeNull();
-        expect(screen.getTextContent()).toContain(t('pluginUi.empty'));
+        expect(screen.getTextContent()).toContain(t('ui.pluginUi.empty'));
         for (const range of ['24h', '7d', '1h', '24h'] as const) {
             await screen.pressByTestIdAsync(`machine-vitals-range:${range}`);
             if (range === '7d') await vi.waitFor(() => expect(requested).toContain('7d'));

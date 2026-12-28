@@ -91,7 +91,7 @@ export const MachineServiceUsageHistory = React.memo(function MachineServiceUsag
       ) : timeline && charts || usage.status === 'loading' ? null : (
         <ItemGroup header="none" surface="none">
           <SurfaceStateCard testID="machine-service-usage-history-none" size="line" kind={hasServiceHistory ? 'empty' : 'unavailable'}
-            title={hasServiceHistory ? t('pluginUi.empty') : t('machineVitals.notReported')} />
+            title={hasServiceHistory ? t('ui.pluginUi.empty') : t('machineVitals.notReported')} />
         </ItemGroup>
       )}
     </>
