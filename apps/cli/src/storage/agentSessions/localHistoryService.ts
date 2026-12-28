@@ -433,7 +433,7 @@ export function createLocalHistoryService(deps: Readonly<{
         return permitted;
     }
 
-    async function prepareCleanup(periods: CleanupPeriods, sources: readonly LocalHistorySource[], signal = lifetime.signal) {
+    async function prepareCleanup(periods: CleanupPeriods, sources: readonly LocalHistorySource[], signal: AbortSignal = lifetime.signal) {
         const at = now();
         const cutoff = (agentId: string) => at - (readAgentCleanupDays(periods, agentId) ?? Infinity) * dayMs;
         const outcomes = await inventory.walk(sources, signal);
