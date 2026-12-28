@@ -1026,7 +1026,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "查看邮箱提供商的说明，了解如何使用 IMAP 和 SMTP 以及所需的服务器设置。",
   "plugins.channelEmail.text.defaultsToTheMailboxAddress": "默认为邮箱地址。",
   "plugins.channelEmail.text.email": "电子邮件",
-  "plugins.channelEmail.text.emailImapSmtp": "邮件账户",
+  "plugins.channelEmail.text.emailImapSmtp": "邮件",
   "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "在此处输入该密码以及对应的邮箱和服务器设置。",
   "plugins.channelEmail.text.enterTheAddressResendListsAsThe": "仅当 Resend 显示的地址与你的邮箱不同时填写。",
   "plugins.channelEmail.text.entraTenantIdOrDomain": "Entra 租户 ID 或域名",
