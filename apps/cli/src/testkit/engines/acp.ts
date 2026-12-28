@@ -29,6 +29,8 @@ import { createOpenCodeAgentRuntime } from '../../../../../packages/plugins/open
 import { OPEN_CODE_BACKEND_MODE_ENV_KEY } from '../../../../../packages/plugins/opencode/src/agent/runtime/mode';
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { getGitHubReleaseBinaryRuntimeInstallableAdapter } from '@/packagedRuntime/installables/sourceAdapters/githubReleaseBinary';
+import { CODEX_ACP_INSTALLABLE_DESCRIPTOR } from '@happier-dev/plugins-codex/agent/installables/codexAcp';
 import { createStableRunnerPluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -69,6 +71,7 @@ type AcpWire = Readonly<{
   emptyReplyFails?: true;
   /** Takes the first message without any sign of it. */
   quietStart?: true;
+  systemCodexAcp?: true;
   /** The person configured this Agent with their own executable. */
   configured?: true;
   recordLaunchArguments?: true;
@@ -379,6 +382,16 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       require('node:readline').createInterface({ input: socket }).on('line', line => line.startsWith('log ')
         ? process.stderr.write(line.slice(4) + '\\n') : process.stdout.write(line + '\\n'));
       socket.on('close', () => process.exit(0)); socket.on('error', () => process.exit(1));` });
+    function writePreflightExecutable(name: string) {
+      const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+      return writeExecutableShimSync({
+        dir: cwd, fileName: process.platform === 'win32' ? `${name}.cmd` : name,
+        contents: process.platform === 'win32'
+          ? `@echo off\r\n"${process.execPath}" "${relay}" %*\r\n`
+          : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(relay)} "$@"\n`,
+      });
+    }
+    if (wire.systemCodexAcp) writePreflightExecutable('codex-acp');
     const signal = new AbortController().signal;
     const exec = createStableRunnerPluginExecService({
       inheritedEnvironment: env,
@@ -388,6 +401,14 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         launch: { command: process.execPath, args: [relay], env } }),
       async resolveExecutable(executable: Parameters<Parameters<typeof createStableRunnerPluginExecService>[0]['resolveExecutable']>[0]) {
         if (executable.kind !== 'managedDependency' || executable.id !== 'codex-acp') throw new Error('Unexpected ACP managed executable');
+        if (wire.systemCodexAcp) {
+          const adapter = await getGitHubReleaseBinaryRuntimeInstallableAdapter(CODEX_ACP_INSTALLABLE_DESCRIPTOR);
+          const resolved = await adapter?.resolveLaunchCommand?.({
+            env: { HAPPIER_HOME_DIR: cwd, PATH: cwd }, sourcePreference: 'system-first',
+          });
+          if (!resolved?.ok || resolved.source !== 'system') throw new Error('Expected the system Codex ACP executable');
+          return { command: resolved.command, args: resolved.args };
+        }
         return { command: process.execPath, args: [relay] };
       },
       authorizeLaunch: async () => { throw new Error('Only the relay is launched'); },
@@ -453,15 +474,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           if (!existsSync(launchArgumentsPath)) return [];
           return readFileSync(launchArgumentsPath, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
         },
-        writePreflightExecutable(name) {
-          const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
-          return writeExecutableShimSync({
-            dir: cwd, fileName: process.platform === 'win32' ? `${name}.cmd` : name,
-            contents: process.platform === 'win32'
-              ? `@echo off\r\n"${process.execPath}" "${relay}" %*\r\n`
-              : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(relay)} "$@"\n`,
-          });
-        },
+        writePreflightExecutable,
         ...(registration ? { cliSessionCommand: registration.cliSessionCommand, connectedAccountLaunch: registration.connectedAccountLaunch } : {}),
         ...(wire.configured ? { configuredAcp: { id: 'own-agent', name: 'own-agent', title: 'My own agent', createdAt: 1, updatedAt: 1, env: {},
           launch: { kind: 'command' as const, command: process.execPath, args: [relay] },
@@ -627,4 +640,8 @@ export const withDevinEngine = acpEngine('devin', createHostDeclarativeAcpAgentR
 
 export const withAntigravityProfileEngine = acpEngine('antigravity', createAntigravityAgentRuntime, {
   effortOption: 'thought_level', steering: 'prompt', recordLaunchArguments: true,
+});
+
+export const withSystemCodexAcpEngine = acpEngine('codex', createCodexAgentRuntime, {
+  environment: { HAPPIER_CODEX_BACKEND_MODE: 'acp' }, systemCodexAcp: true,
 });
