@@ -14,6 +14,7 @@ import { createScmBackendRegistry } from '@/scm/registry';
 import { runScmRoute } from '@/scm/rpc/dispatch';
 import { createHostScmCommandRunner, runWithScmCommandRunner, type ScmCommandInput, type ScmCommandRunner } from '@/scm/runtime';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
+import { readStorageWorktreeItems } from '@/storage/categories/worktrees';
 import { readStorageWorktrees } from './readStorageWorktrees';
 
 const WORKTREES = 16;
@@ -89,6 +90,65 @@ const host = createHostScmCommandRunner({
 const isFingerprint = ({ args }: ScmCommandInput) => args.includes('status') && args.includes('--porcelain=v2') && args.includes('--untracked-files=all');
 
 describe('Storage worktree read launches', () => {
+    it.each([2, 20])('lists the detached-only commits once in the main checkout losses across %i worktrees', async worktreeCount => {
+        const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-storage-detached-')));
+        roots.push(root);
+        git(root, 'init', '-b', 'main');
+        git(root, 'config', 'user.name', 'Fixture');
+        git(root, 'config', 'user.email', 'fixture@example.invalid');
+        await writeFile(join(root, '.gitignore'), '.dev/\n');
+        git(root, 'add', '.');
+        git(root, 'commit', '-m', 'Initial');
+        git(root, 'update-ref', 'refs/remotes/origin/main', 'main');
+
+        const publishedBase = git(root, 'rev-parse', 'main');
+        git(root, 'checkout', '--detach', publishedBase);
+        git(root, 'commit', '--allow-empty', '-m', 'Shared detached commit');
+        const sharedCommit = git(root, 'rev-parse', 'HEAD');
+        git(root, 'commit', '--allow-empty', '-m', 'Main detached commit');
+        const linkedPaths = Array.from({ length: worktreeCount - 1 }, (_, index) => {
+            const path = join(root, '.dev', 'worktree', `linked-${index}`);
+            git(root, 'worktree', 'add', '--detach', path, sharedCommit);
+            git(path, 'commit', '--allow-empty', '-m', `Linked commit ${index}`);
+            return path;
+        });
+        const registration = createGitScmBackendRuntimeRegistration();
+        const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+            definition: { id: 'git', kind: 'git' },
+            qualifiedId: 'happier.scm.git/git', executableDefinition: registration.runtime!, registration,
+        })]);
+        const launches: ScmCommandInput[] = [];
+        const runner: ScmCommandRunner = command => { launches.push(command); return host(command); };
+        const readMainWarnings = async () => {
+            const worktrees = await runWithScmCommandRunner(runner, () => readStorageWorktrees({ cwds: [root], registry }));
+            const items = await readStorageWorktreeItems({
+                deps: { happyHomeDir: root, activeServerDir: root },
+                projects: [{ repositoryRoot: root }], worktrees, sessions: [], inUse: { paths: [], reliable: true }, discoveryIssues: [],
+            });
+            return items.find(item => canonicalAbsolutePathsEqual(item.path, root))?.loses?.filter(reason => reason.code === 'unpushed_commits');
+        };
+
+        const detached = await readMainWarnings();
+        expect.soft(detached).toEqual([{ code: 'unpushed_commits', detail: { branch: 'HEAD', count: worktreeCount + 1 } }]);
+        expect.soft(launches.filter(({ args }) => args[0] === 'rev-list' && args.includes('--branches') && args.includes('--remotes')))
+            .toHaveLength(1);
+
+        git(root, 'branch', 'saved', sharedCommit);
+        expect.soft(await readMainWarnings()).toEqual([
+            { code: 'unpushed_commits', detail: { branch: 'saved', count: 1 } },
+            { code: 'unpushed_commits', detail: { branch: 'HEAD', count: worktreeCount } },
+        ]);
+
+        // The remote contains the first linked tip by ancestry. Neither that tip nor the
+        // earlier shared commit should be counted as detached-only.
+        const firstLinked = linkedPaths[0]!;
+        const publishedDescendant = git(firstLinked, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'Published descendant');
+        git(root, 'update-ref', 'refs/remotes/origin/other', publishedDescendant);
+        expect(await readMainWarnings()).toEqual([
+            { code: 'unpushed_commits', detail: { branch: 'HEAD', count: worktreeCount - 1 } },
+        ]);
+    });
+
     it('reads repository facts and each branch patch once, however many worktrees the repository has', async () => {
         const f = await fixture();
         const globalConfig = join(f.root, '.git', 'global.config');

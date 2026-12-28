@@ -9,7 +9,7 @@ import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv
 import { GIT_WORKTREE_CHANGES_STATUS_ARGS } from '@happier-dev/plugin-sdk/scm/git';
 import { GIT_WORKTREE_REMOVAL_STATUS_OPTIONS } from '../worktreeRemovalIndex.js';
 import { parseGitStatusPorcelainV2Z } from '../statusParser.js';
-import { parseGitWorktreeListPorcelain } from '../worktreeListParser.js';
+import { parseGitWorktreeListPorcelain, parseGitWorktreeListRecords } from '../worktreeListParser.js';
 import { readGitWorktreeDefaultRefResolver } from '../worktreeDefaultRef.js';
 import { observeGitBranchIntegrations, readGitCommitReach, type GitBranchIntegrationObservations } from './branchIntegration.js';
 
@@ -157,7 +157,8 @@ export async function readGitRetentionFacts(
     if (!identity || !canonicalAbsolutePathsEqual(identity.gitDirPath, identity.commonDirPath)
         || !canonicalAbsolutePathsEqual(identity.commonDirPath, repository.commonDirPath)
         || !canonicalAbsolutePathsEqual(identity.worktreePath, path)) return undefined;
-    const command = (cwd: string, args: string[]) => runScmCommand({ bin: 'git', cwd, args, env: buildScmNonInteractiveEnv() });
+    const command = (cwd: string, args: string[], stdin?: string) =>
+        runScmCommand({ bin: 'git', cwd, args, stdin, env: buildScmNonInteractiveEnv() });
     const [branches, refs, stashes, listed] = await Promise.all([
         command(path, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:track,nobracket)', 'refs/heads']),
         command(path, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref:short)']),
@@ -255,7 +256,18 @@ export async function readGitRetentionFacts(
         losses.stashes.push({ name, oid });
     }
     const files = readRepositoryFileSystem();
-    const worktrees = parseGitWorktreeListPorcelain({ worktreesOutput: listed.stdout, currentWorktreePath: null });
+    const worktrees = [...parseGitWorktreeListRecords(listed.stdout)]
+        .sort((left, right) => left.path.localeCompare(right.path));
+    const detachedHeads = new Set(worktrees.flatMap(({ bare, branch, headRevision }) =>
+        !bare && branch === null && headRevision !== null && !remoteOids.has(headRevision) ? [headRevision] : []));
+    if (detachedHeads.size > 0) {
+        // Count the union so detached checkouts that share commits produce a single loss count.
+        const detached = await command(path, ['rev-list', '--count', '--stdin', '--not', '--branches', '--remotes'],
+            [...detachedHeads].join('\n') + '\n');
+        const count = detached.stdout.trim();
+        if (!detached.success || !/^\d+$/u.test(count)) return undefined;
+        if (count !== '0') losses.unpushedBranches.push({ name: 'HEAD', ahead: Number(count) });
+    }
     for (const worktree of worktrees) {
         if (!canonicalAbsolutePathsEqual(worktree.path, path)) losses.dependentWorktrees.push(worktree.path);
     }
