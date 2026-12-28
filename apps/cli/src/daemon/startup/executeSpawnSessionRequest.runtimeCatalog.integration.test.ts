@@ -2135,7 +2135,8 @@ describe('executeSpawnSessionRequest', () => {
     ]);
     expect(materializeAfterHooks).toHaveBeenCalledTimes(1);
     expect(revalidateBeforeCommit).toHaveBeenCalledTimes(1);
-    expect(hoisted.acquireAuthoritativePluginRuntimeRegistryLease).toHaveBeenCalledTimes(1);
+    // One for the start, one for telling plugins about the new Session afterwards.
+    expect(hoisted.acquireAuthoritativePluginRuntimeRegistryLease).toHaveBeenCalledTimes(2);
   });
 
   it('defers managed Provider sessionDemand to a current runner bootstrap without daemon allocation', async () => {
@@ -3295,7 +3296,8 @@ describe('executeSpawnSessionRequest', () => {
       type: 'success',
       sessionId: 'session-1',
     });
-    expect(hoisted.acquireAuthoritativePluginRuntimeRegistryLease).toHaveBeenCalledTimes(1);
+    // One for the start, one for telling plugins about the new Session afterwards.
+    expect(hoisted.acquireAuthoritativePluginRuntimeRegistryLease).toHaveBeenCalledTimes(2);
   });
 
   it('resolves configured Agent bootstrap ownership from the authoritative plugin runtime registry lease', async () => {
