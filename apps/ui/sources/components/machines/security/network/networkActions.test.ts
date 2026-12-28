@@ -387,6 +387,96 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
     }
   });
 
+  it('reopens a cancelled first review when SSH is closed and saves the observed posture', async () => {
+    const [{ SurfaceFreshnessLine }, { SurfaceStateCard }, { t }] = await Promise.all([
+      import('@/components/ui/surfaces/SurfaceFreshnessLine'), import('@/components/ui/surfaces/SurfaceStateCard'),
+      import('@/text'),
+    ]);
+    const inspectId = 'machines.reachability.inspect';
+    const configureId = 'machines.reachability.configure';
+    const nativeFirewall = { status: 'available', ownedTable: 'absent', externalInterfaces: ['eth0'],
+      privateInterfaces: [], retainedSshEndpoints: [] } as const;
+    const readable = MachineReachabilityInspectResultV1Schema.parse({ ...observed, posture: null,
+      observation: { ...observed.observation, management: { ...observed.observation.management, publicSsh: 'closed' },
+        nativeFirewall },
+      initialPostureReview: { kind: 'required' },
+    });
+    const firstPosture = { ...posture, revision: 0 };
+    const firstPlan = MachineReachabilityPlanV1Schema.parse({ ...plan, basis: {
+      ...plan.basis, currentPostureRevision: null, change: { kind: 'posture', posture: firstPosture }, nativeFirewall,
+    } });
+    const configureInput = { serverId: 'srv_network_actions', machineId: readable.machineId,
+      change: firstPlan.basis.change, reviewedPlanBasis: firstPlan.basis, reviewedPlanDigest: firstPlan.reviewedPlanDigest };
+    const reviewed = MachineReachabilityInspectResultV1Schema.parse({ ...readable,
+      initialPostureReview: { kind: 'required', configureInput },
+    });
+    const unread = MachineReachabilityInspectResultV1Schema.parse({ ...readable, observation: {
+      ...observed.observation, nativeFirewall: { status: 'unavailable', requiredFact: 'protectedNativeFirewall' },
+    } });
+    homes.answer(serverId, `/v1/actions/${inspectId}`, { select: body => {
+      const request = readEnvelope(body);
+      requests.push({ ...request, actionId: inspectId });
+      const { reviewCurrentPosture } = request.input as { reviewCurrentPosture?: boolean };
+      return { body: { v: 1, actionId: inspectId, requestId: request.requestId,
+        execution: reviewCurrentPosture ? { ok: true, result: reviewed } : execution } };
+    } });
+
+    execution = { ok: true, result: unread };
+    const page = await loadNetworkPage();
+    const screen = await renderScreen(page(true));
+    try {
+      const protectedRead = () => screen.root.findAllByType(SurfaceFreshnessLine)
+        .find(line => line.props.testID === 'machine-network-native-unavailable')?.props.action;
+      await vi.waitFor(() => expect(protectedRead()).toBeTruthy());
+      await act(async () => { protectedRead()?.onPress(); });
+      const firewallWarning = () => screen.root.findAllByType(SurfaceStateCard)
+        .find(card => card.props.testID === 'machine-network-firewall-off');
+      const cancel = 'machine-network-cancel';
+      await vi.waitFor(() => expect(screen.findHostByTestId(cancel) ?? firewallWarning()).toBeTruthy());
+      expect(requests.at(-1)).toMatchObject({ actionId: inspectId, input: { reviewCurrentPosture: true } });
+      if (screen.findHostByTestId(cancel)) {
+        await screen.pressByTestIdAsync(cancel);
+      } else {
+        await act(async () => { firewallWarning()?.props.secondaryAction.onPress(); });
+      }
+      expect(screen.findHostByTestId('machine-network-apply')).toBeNull();
+      expect(requests.some(request => request.actionId === configureId)).toBe(false);
+
+      await screen.update(page(false));
+      execution = { ok: true, result: readable };
+      await screen.update(page(true));
+      const firstReview = 'machine-network-initial-posture-review';
+      await vi.waitFor(() => expect(screen.findHostByTestId(firstReview)).toBeTruthy());
+      await screen.pressByTestIdAsync(firstReview);
+      await vi.waitFor(() => expect(screen.findHostByTestId('machine-network-apply')).toBeTruthy());
+      const rowText = (key: string) => {
+        const row = screen.findByTestId(`machine-network-change-${key}`);
+        return row ? screen.getTextContent(row) : '';
+      };
+      await vi.waitFor(() => {
+        expect(rowText('public-ssh')).toContain(t('machineDetailPage.network.publicSsh'));
+        expect(rowText('public-ssh')).toContain(t('machineDetailPage.network.publicSshClosed'));
+        expect(rowText('ingress')).toContain(t('machineDetailPage.network.ingressTitle'));
+        expect(rowText('ingress')).toContain(t('machineDetailPage.network.nothingPublic'));
+      });
+      const applyButton = screen.findByTestId('machine-network-apply');
+      expect(applyButton && screen.getTextContent(applyButton)).toContain(t('machineDetailPage.network.apply'));
+      const reviewCard = screen.findByTestId('machine-network-review-card');
+      expect(reviewCard).toBeTruthy();
+      expect(screen.getTextContent(reviewCard ?? undefined)).not.toContain(
+        t('machineDetailPage.network.reviewDescription', { machine: 'Network Machine' }),
+      );
+      expect(requests.at(-1)).toMatchObject({ actionId: inspectId, input: { reviewCurrentPosture: true } });
+
+      execution = { ok: true, result: { machineId: readable.machineId, metadataVersion: readable.metadataVersion + 1,
+        posture: firstPosture, selections: readable.selections, observation: readable.observation, status: 'applied' } };
+      await screen.pressByTestIdAsync('machine-network-apply');
+      await vi.waitFor(() => expect(screen.findHostByTestId('machine-network-settled')).toBeTruthy());
+      expect(requests.filter(request => request.actionId === configureId)).toMatchObject([{ input: configureInput }]);
+      expect(screen.findHostByTestId(firstReview)).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['private-only', 'two public ports'] as const)('keeps the existing Network controls without an unreviewable first save for %s', async kind => {
     const privateOnly = kind === 'private-only';
     const endpoint = { interfaceName: 'eth0', hostAddress: '192.0.2.3', port: 22, sourceCidrs: ['0.0.0.0/0'] };

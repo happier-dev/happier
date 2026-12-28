@@ -239,9 +239,16 @@ export function MachineNetworkView(
     );
   }
   const canReview = props.online === true && !needsManage;
-  const canStartReview = canReview && canStartMachineNetworkReview(props.controls.review);
+  const { review, draft } = props.controls;
+  const canStartReview = canReview && canStartMachineNetworkReview(review);
   const canEditPosture = canReview && network.facts.posture !== null;
   const editable = canStartReview && canEditPosture;
+  // The Configure result can arrive before the published posture.
+  const hasSettledPosture = review.kind === 'settled' && review.result.posture !== null;
+  const canReviewInitialPosture = canStartReview && draft === null && !hasSettledPosture
+    && network.initialPostureReview?.kind === 'required'
+    && observation.management.publicSsh === 'closed'
+    && hasNoRetainedSshEndpoints(observation.nativeFirewall);
   return (
     <View testID="machine-network">
       {needsManageLine}
@@ -282,6 +289,18 @@ export function MachineNetworkView(
         network={network}
         machineName={machine}
       />
+      {canReviewInitialPosture ? (
+        <NetworkDecision>
+          <SectionButtonRow>
+            <RoundButton
+              testID="machine-network-initial-posture-review"
+              size="small"
+              title={t('machineDetailPage.network.reviewChanges')}
+              onPress={props.controls.onPrepareObserved}
+            />
+          </SectionButtonRow>
+        </NetworkDecision>
+      ) : null}
       <NetworkReviewFoot
         providerTitle={providerTitle}
         network={network}
@@ -1125,16 +1144,16 @@ function NetworkReviewFoot(
   const change = review.kind === 'preparing' ? review.change : plan?.basis.change ?? null;
   const firewallIntent = plan?.basis.firewallTransition?.intent;
   const reviewedPublicSsh = firewallIntent?.kind === 'retainSsh' ? firewallIntent.publicSsh : null;
-  const sshClosureWarning =
-    review.kind === 'review' && change?.kind === 'posture' &&
-    (reviewedPublicSsh?.kind === 'closed' ||
-      saved?.management.publicSsh.kind === 'open' && change.posture.management.publicSsh.kind === 'closed') &&
-    !change.posture.management.independentRecovery
-      ? change.posture
-      : null;
+  const showFirstSaveValues = plan?.basis.currentPostureRevision === null && !plan.basis.firewallTransition;
+  // A row that records an already closed port does not describe a closure.
+  const closingSsh = change?.kind === 'posture' && (reviewedPublicSsh
+    ? reviewedPublicSsh.kind === 'closed'
+    : saved?.management.publicSsh.kind === 'open' && change.posture.management.publicSsh.kind === 'closed');
+  const sshClosureWarning = review.kind === 'review' && change?.kind === 'posture'
+    && closingSsh && !change.posture.management.independentRecovery ? change.posture : null;
   const changes =
     change?.kind === 'posture'
-      ? describePostureChanges(saved, change.posture, props.providerTitle, reviewedPublicSsh)
+      ? describePostureChanges(saved, change.posture, props.providerTitle, reviewedPublicSsh, showFirstSaveValues)
       : change?.kind === 'privateNetwork'
         ? [{
             key: 'private-network',
@@ -1148,12 +1167,10 @@ function NetworkReviewFoot(
             value: t(change.intent === 'leave' ? 'machineDetailPage.network.leaveNetwork' : 'machineDetailPage.network.joinNetwork'),
           }]
         : [];
-  // Closing SSH is the one change whose risk is losing the way back in: the review says what Happier checked
-  // first and which ways in remain afterwards, from the same observation the page shows (lab reachability/closeonly).
-  const closingSsh = changes.some((entry) => entry.key === 'public-ssh')
-    && (reviewedPublicSsh ?? (change?.kind === 'posture' ? change.posture.management.publicSsh : null))?.kind === 'closed';
-  // Saved as closed while SSH still answers: the review has no other change to show.
-  const stillClosingSsh = closingSsh || changes.length === 0 && change?.kind === 'posture' && change.posture.management.publicSsh.kind === 'closed';
+  const isUnchangedFirstSave = showFirstSaveValues && hasNoRetainedSshEndpoints(plan?.basis.nativeFirewall);
+  // Saved as closed while SSH still answers: first-save values are only a summary of the planned posture.
+  const stillClosingSsh = closingSsh || (!isUnchangedFirstSave && (showFirstSaveValues || changes.length === 0)
+    && change?.kind === 'posture' && change.posture.management.publicSsh.kind === 'closed');
   if (review.kind === 'review' && stillClosingSsh && !plan?.basis.firewallTransition && isHappierFirewallOff(plan?.basis.nativeFirewall)) {
     return (
       <ItemGroup surface="none">
@@ -1186,9 +1203,7 @@ function NetworkReviewFoot(
       title={closingSsh
         ? t('machineDetailPage.network.reviewTitleCloseSsh', { machine })
         : t('machineDetailPage.network.reviewTitle', { machine })}
-      description={t('machineDetailPage.network.reviewDescription', {
-        machine,
-      })}
+      description={isUnchangedFirstSave ? undefined : t('machineDetailPage.network.reviewDescription', { machine })}
     >
       {closingSsh && observation ? (
         <>
@@ -1326,26 +1341,31 @@ function isHappierFirewallOff(native: MachineReachabilityPlanV1['basis']['native
   return native?.status === 'available' && native.ownedTable === 'absent';
 }
 
+function hasNoRetainedSshEndpoints(native: MachineReachabilityPlanV1['basis']['nativeFirewall']): boolean {
+  return native?.status === 'available' && native.retainedSshEndpoints.length === 0;
+}
+
 function describePostureChanges(
   saved: MachineReachabilityPostureV1 | null,
   next: MachineReachabilityPostureV1,
   providerTitle: MachineNetworkProviderTitle,
   reviewedPublicSsh: MachineReachabilityPostureV1['management']['publicSsh'] | null,
+  showFirstSaveValues: boolean,
 ) {
   const changes: { key: string; title: string; value: string }[] = [];
-  if (reviewedPublicSsh || saved && saved.management.publicSsh.kind !== next.management.publicSsh.kind) {
+  if (showFirstSaveValues || reviewedPublicSsh || saved && saved.management.publicSsh.kind !== next.management.publicSsh.kind) {
     changes.push({
       key: 'public-ssh',
       title: t('machineDetailPage.network.publicSsh'),
       value: t(
         (reviewedPublicSsh ?? next.management.publicSsh).kind === 'open'
           ? 'machineDetailPage.network.on'
-          : 'machineDetailPage.network.off',
+          : showFirstSaveValues ? 'machineDetailPage.network.publicSshClosed' : 'machineDetailPage.network.off',
       ),
     });
   }
   if (
-    saved && saved.defaultServiceIngress !== next.defaultServiceIngress
+    showFirstSaveValues || saved && saved.defaultServiceIngress !== next.defaultServiceIngress
     && !sameStrictJsonValue(saved.defaultServiceIngress, next.defaultServiceIngress, { omitUndefinedObjectMembers: true })
   ) {
     changes.push({
