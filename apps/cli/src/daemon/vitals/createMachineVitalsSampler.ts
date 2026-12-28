@@ -168,11 +168,13 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         const cpuReading: Record<string, number> = counters.containerCpu
             ? { [`usage:${counters.containerCpu.effectiveCores}`]: counters.containerCpu.usageUsec }
             : counters.cpu ? { busy: counters.cpu.busy, total: counters.cpu.total } : {};
-        const networkIdentity = counters.network?.interfaceIds.slice().sort().join('\0');
-        const networkReading: Record<string, number> = counters.network
-            ? { [`rx:${networkIdentity}`]: counters.network.rxBytes, [`tx:${networkIdentity}`]: counters.network.txBytes } : {};
         const cpuDelta = cpuCounterDelta({ monotonicMs: counters.monotonicMs, counters: cpuReading }, MINUTE_MS);
-        const networkDelta = networkCounterDelta({ monotonicMs: counters.monotonicMs, counters: networkReading }, MINUTE_MS);
+        let networkDelta = null;
+        if (counters.network === null) {
+            networkCounterDelta = createCounterRateReader();
+        } else {
+            networkDelta = networkCounterDelta({ monotonicMs: counters.monotonicMs, counters: counters.network }, MINUTE_MS);
+        }
         let cpu: number | null = null;
         let rx: number | null = null;
         let tx: number | null = null;
@@ -184,10 +186,14 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             } else if (cpuDelta && counters.cpu && cpuDelta.deltas.total > 0) {
                 cpu = Math.min(100, cpuDelta.deltas.busy / cpuDelta.deltas.total * 100);
             }
-            if (networkDelta && counters.network) {
+            if (networkDelta) {
                 // History stores a minute's rate in byte units. A late boundary's
                 // actual counter span must not become an inflated per-minute rate.
-                observedNetworkBytes = { rx: networkDelta.deltas[`rx:${networkIdentity}`], tx: networkDelta.deltas[`tx:${networkIdentity}`] };
+                observedNetworkBytes = { rx: 0, tx: 0 };
+                for (const [key, bytes] of Object.entries(networkDelta.deltas)) {
+                    if (key.endsWith(':rx')) observedNetworkBytes.rx += bytes;
+                    else observedNetworkBytes.tx += bytes;
+                }
                 rx = observedNetworkBytes.rx * MINUTE_MS / networkDelta.elapsedMs;
                 tx = observedNetworkBytes.tx * MINUTE_MS / networkDelta.elapsedMs;
             }

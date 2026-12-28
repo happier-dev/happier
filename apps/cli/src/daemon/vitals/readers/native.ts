@@ -347,17 +347,11 @@ export function createNativeMachineVitalsReader(platform: 'darwin' | 'win32', op
             : raw.interfaces;
         const includedCounters: Record<string, number> = {};
         const excludedCounters: Record<string, number> = {};
-        const includedInterfaceIds: string[] = [];
-        let rxBytes = 0;
-        let txBytes = 0;
         for (let i = 0; i < interfaces.length; i += 1) {
             const iface = interfaces[i]!;
             if (iface.included) {
                 includedCounters[`${iface.id}:rx`] = iface.rxBytes;
                 includedCounters[`${iface.id}:tx`] = iface.txBytes;
-                includedInterfaceIds.push(iface.id);
-                rxBytes += iface.rxBytes;
-                txBytes += iface.txBytes;
             } else {
                 excludedCounters[`${iface.id}:rx`] = iface.rxBytes;
                 excludedCounters[`${iface.id}:tx`] = iface.txBytes;
@@ -422,6 +416,6 @@ export function createNativeMachineVitalsReader(platform: 'darwin' | 'win32', op
             bootedAt: Math.max(0, Math.floor((input.sampledAt - (options.readUptime ?? uptime)() * 1000) / 1000) * 1000),
             ...(raw.performanceCores !== undefined ? { performanceCores: raw.performanceCores } : {}), ...(raw.efficiencyCores !== undefined ? { efficiencyCores: raw.efficiencyCores } : {}) };
         return { state: 'reporting', sample, host, minuteCounters: { monotonicMs: input.monotonicMs, cpu: { busy: cpuBusy, total: cpuTotal },
-            network: { interfaceIds: includedInterfaceIds, rxBytes, txBytes }, ...(swap?.in !== undefined && swap.out !== undefined ? { swap: { in: swap.in, out: swap.out } } : {}) } };
+            network: includedCounters, ...(swap?.in !== undefined && swap.out !== undefined ? { swap: { in: swap.in, out: swap.out } } : {}) } };
     } };
 }

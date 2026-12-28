@@ -88,7 +88,7 @@ describe('Machine vitals Machine admission', () => {
                     } : {}),
                 },
                 minuteCounters: { monotonicMs: input.monotonicMs, cpu: { busy: input.monotonicMs / 4, total: input.monotonicMs },
-                    network: { interfaceIds: ['eth0'], rxBytes: input.monotonicMs, txBytes: input.monotonicMs / 2 } },
+                    network: { 'eth0:rx': input.monotonicMs, 'eth0:tx': input.monotonicMs / 2 } },
             };
         } };
         const result = await setup({ readers, monitoring });
