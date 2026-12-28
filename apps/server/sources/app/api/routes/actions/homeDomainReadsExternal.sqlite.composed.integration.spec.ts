@@ -1454,6 +1454,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'starts Cursor on the saved YOLO when the start names none', branch: 'saved_yolo' },
         { name: 'files a Cursor Home Start into the chosen Section and answers its replay with that Session', branch: 'filed' },
         { name: 'delivers the accepted first input when the start connection closes', branch: 'start_disconnect' },
+        { name: 'replays an interrupted Home start and delivers its first input once', branch: 'start_replay' },
         { name: 'delivers a queued Cloud input across Home replicas', branch: 'replica_send' },
     ] as const)('$name', async ({ branch }) => {
         const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
@@ -1503,6 +1504,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         let firstRunFinished = false;
         let holdTakeUpRead = false;
         const releaseTakeUpRead = Promise.withResolvers<void>();
+        const releaseReplayOpen = Promise.withResolvers<void>();
         const priorFetch = globalThis.fetch;
         const fetchVendor: typeof globalThis.fetch = async (input, init) => {
             const url = new URL(input instanceof Request ? input.url : input);
@@ -1514,6 +1516,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return Response.json({ items: [{ id: selectedModelId }, { id: 'another-hosted-model' }] });
             }
             if (url.pathname === `/v1/environments/${selectedEnvironment}`) {
+                if (branch === 'start_replay') await releaseReplayOpen.promise;
                 if (branch === 'refusal') {
                     return Response.json({ error: { code: 'UNAUTHORIZED', message: syntheticVendorCanary } }, { status: 401 });
                 }
@@ -1705,6 +1708,70 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(vendorRequests).toEqual([]);
                 expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
                 expect(await db.sessionPendingMessage.count({ where: { session: { accountId: owner.id } } })).toBe(0);
+            }
+            if (branch === 'start_replay') {
+                const input = { ...startInput, creationKey: randomUUID() };
+                const start = () => invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, input, startHeaders);
+                const open = app.openHomeCloudPublisher;
+                // Simulate Home shutdown at the handoff to the real publisher host.
+                app.openHomeCloudPublisher = options => open({
+                    ...options, openSignal: AbortSignal.abort(new PluginError({
+                        code: 'target_unavailable', effectAttempted: false,
+                    })),
+                });
+                try {
+                    const interrupted = await start();
+                    expect(interrupted.json()).toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable' } });
+                } finally {
+                    app.openHomeCloudPublisher = open;
+                }
+                const session = await db.session.findFirstOrThrow({
+                    where: { accountId: owner.id }, select: { id: true, active: true },
+                });
+                expect(session.active).toBe(false);
+                const sessionId = session.id;
+                const queued = await db.sessionPendingMessage.findMany({ where: { sessionId }, select: { localId: true, status: true } });
+                expect(queued).toEqual([{ localId: expect.any(String), status: 'queued' }]);
+                expect(vendorRequests).toEqual([]);
+
+                const expectReplay = async () => {
+                    const replay = await start();
+                    expect(replay.statusCode, replay.body).toBe(200);
+                    expect(replay.json()).toMatchObject({ execution: { ok: true } });
+                    expect(SessionSpawnNewHomeActionSuccessV1Schema.parse(replay.json().execution.result)).toMatchObject({
+                        disposition: 'rejoined', sessionId,
+                        initialInput: { status: 'alreadyAccepted', localId: queued[0]!.localId },
+                    });
+                };
+                await Promise.all([expectReplay(), expectReplay()]);
+                await vi.waitFor(() => expect(vendorRequests).toEqual([`/v1/environments/${selectedEnvironment}`]), { timeout: 30_000 });
+                await expectReplay(); // Rejoin while the vendor Open is still waiting.
+                releaseReplayOpen.resolve();
+                await vi.waitFor(async () => {
+                    const messages = await db.sessionMessage.findMany({ where: { sessionId }, select: { content: true } });
+                    expect(messages.some(message => JSON.stringify(message.content).includes('reply from run-1'))).toBe(true);
+                    await expect(db.sessionTurn.findMany({ where: { sessionId }, select: { status: true } }))
+                        .resolves.toEqual([{ status: 'completed' }]);
+                }, { timeout: 30_000 });
+
+                // A successfully delivered input does not start a retired publisher again.
+                const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId, stopIntent: 'lifecycle_control' }, startHeaders);
+                expect(stopped.json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                const readRetirement = () => db.session.findUniqueOrThrow({
+                    where: { id: sessionId }, select: { active: true, publisherGeneration: true },
+                });
+                const retired = await readRetirement();
+                expect(retired.active).toBe(false);
+                const beforeReplay = [...vendorRequests];
+                await expectReplay();
+                await expect(readRetirement()).resolves.toEqual(retired);
+                expect(vendorRequests).toEqual(beforeReplay);
+                expect(vendorRequests.filter(request => request === `/v1/environments/${selectedEnvironment}`)).toHaveLength(1);
+                expect(vendorSubmissions).toEqual([
+                    { path: '/v1/agents', input: expect.objectContaining({ prompt: { text: 'first prompt' } }) },
+                ]);
+                expect(await db.session.count({ where: { accountId: owner.id } })).toBe(1);
+                return;
             }
             if (branch === 'default' || branch === 'saved_default' || branch === 'saved_yolo' || branch === 'encrypted') {
                 // A first message that nobody present can let through must not leave a Session behind.
@@ -2640,6 +2707,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             }
         } finally {
             releaseTakeUpRead.resolve();
+            releaseReplayOpen.resolve();
             vi.unstubAllGlobals();
             vi.unstubAllEnvs();
         }

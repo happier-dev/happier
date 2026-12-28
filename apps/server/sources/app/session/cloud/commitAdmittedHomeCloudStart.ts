@@ -20,6 +20,7 @@ import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 import { projectHomeCloudActionContext, type HomeCloudRequester } from './homeCloudRequester';
 import { prepareAdmittedHomeCloudRuntime, readHomeCloudStartSelection } from './prepareAdmittedHomeCloudRuntime';
 import type { OpenHomeCloudPublisher } from './registerAdmittedHomeCloudPublisher';
+import { wakeIdleHomeCloudSession } from './reopenAdmittedHomeCloudSession';
 
 /** Resolve the first prompt and retain the new Session at Home before opening its publisher. */
 export async function commitAdmittedHomeCloudStart(params: Readonly<{
@@ -144,9 +145,20 @@ export async function startAdmittedHomeCloudSession(params: AdmittedStart & Read
                 prepared: committed.prepared,
                 requester: params.requester,
             });
+        } else if (committed.kind === 'rejoined' && pending.ok && !pending.terminal && !pending.suppressed
+            && pending.pending.deliveryStatus.status === 'queued') {
+            // The first input is saved. Its wake outlives the Start request, as it does for Send.
+            const { signal } = new AbortController();
+            void wakeIdleHomeCloudSession({
+                placement,
+                localId: initialInput.localId,
+                requester: params.requester,
+                signal,
+                context: { ...params.context, signal },
+                openPublisher: params.openPublisher,
+                reportCleanupFailure: params.reportCleanupFailure,
+            }).catch(params.reportCleanupFailure);
         }
-        // Retry uses the committed Pending identity. It never replaces an existing
-        // publisher or treats a retried Start as an admitted Open after Stop.
         const result: SessionSpawnNewHomeActionSuccessV1 = {
             type: 'success',
             disposition: birth.kind,
