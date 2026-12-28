@@ -6,14 +6,11 @@ import { SESSION_HEADER_ICON_SIZE_PX } from '@/components/sessions/actions/sessi
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Icon } from '@/components/ui/icons/Icon';
-import { useSessionSelector } from '@/sync/store/hooks';
+import { useSessionListRenderableWithServerScope, useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 
-import {
-  readSessionFollowHeaderPreset,
-  sessionFollowPresetLabel,
-} from './sessionFollowHeaderPreset';
-import { useSessionFollowDefaultPreferences } from './useSessionFollowDefaultPreferences';
+import { readSessionFollowHeaderPreset, sessionFollowPresetLabel } from './sessionFollowHeaderPreset';
+import { useSessionFollowDisplayRules } from './useSessionFollowDisplayPreset';
 
 /**
  * The session header's Follow chip (lab P2-A): how much you hear about this session, opening the one
@@ -31,11 +28,11 @@ export function SessionFollowHeaderChip(
   }>,
 ) {
   const { theme } = useUnistyles();
-  const defaultPreferences = useSessionFollowDefaultPreferences(props.serverId);
+  const row = useSessionListRenderableWithServerScope(props.serverId, props.sessionId);
+  const { defaults, matchedPolicy } = useSessionFollowDisplayRules(props.serverId, props.sessionId, row);
   const preset = useSessionSelector(
-    props.sessionId,
-    props.serverId,
-    (session) => (session ? readSessionFollowHeaderPreset(session, defaultPreferences) : null),
+    props.sessionId, props.serverId,
+    session => session ? readSessionFollowHeaderPreset(session, defaults, matchedPolicy) : null,
   );
   if (preset === null) return null;
   const label = sessionFollowPresetLabel(preset);

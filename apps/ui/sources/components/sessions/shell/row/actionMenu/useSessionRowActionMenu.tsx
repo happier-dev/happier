@@ -53,7 +53,7 @@ import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 
 import { buildSessionRowMoreMenuItems } from './buildSessionRowActionMenuItems';
-import { useSessionFollowDefaultPreferences } from '@/components/sessions/follow/useSessionFollowDefaultPreferences';
+import { useSessionFollowDisplayPreset } from '@/components/sessions/follow/useSessionFollowDisplayPreset';
 import {
     resolveSessionAppearanceColorMenuChoice,
     type SessionAppearanceColorMenuInput,
@@ -165,8 +165,9 @@ export function useSessionRowActionMenu(params: Readonly<{
     closeMenus?: () => void;
 }>): SessionRowActionMenuState {
     const target = params.target;
-    const followDefaults = useSessionFollowDefaultPreferences(
-        params.menuOpen && params.surface !== 'botsRoster' ? target.serverId : null,
+    const followPreset = useSessionFollowDisplayPreset(
+        params.menuOpen && params.surface !== 'botsRoster' && target.followEnabled ? target.serverId : null,
+        target.sessionId, target.session,
     );
     const sideChat = useSideChat();
     const address = resolveRowSideChatAddress(sideChat?.serverId ?? null, target);
@@ -323,7 +324,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         }
         return buildSessionRowMoreMenuItems({
             target,
-            followDefaults,
+            followPreset,
             archivePending,
             sideChatAvailable,
             sideChatShortcut,
@@ -349,7 +350,7 @@ export function useSessionRowActionMenu(params: Readonly<{
         spaceMembershipMenu,
         archivePending,
         canSettle,
-        followDefaults,
+        followPreset,
         pluginActions.items,
         params.iconColor,
         params.touchPrimaryPointer,

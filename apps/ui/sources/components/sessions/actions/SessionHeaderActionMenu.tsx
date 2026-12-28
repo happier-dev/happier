@@ -99,7 +99,7 @@ import {
   describeSessionActionTargetDecisions,
 } from '@/components/sessions/actions/sessionActionContext';
 import { useSessionStopComputer } from './useSessionStopComputer';
-import { useSessionFollowDefaultPreferences } from '@/components/sessions/follow/useSessionFollowDefaultPreferences';
+import { useSessionFollowDisplayPreset } from '@/components/sessions/follow/useSessionFollowDisplayPreset';
 import {
   createSessionActionDropdownItem,
 } from '@/components/sessions/actions/sessionActionPresentation';
@@ -758,7 +758,9 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     });
   }, [daemonMergedProjection.inputs?.pluginProjectionV2, daemonMergedProjection.phase, externalSessionLink]);
   const accountToolCalls = useSetting('transcriptToolCalls');
-  const followDefaults = useSessionFollowDefaultPreferences(sessionServerId);
+  const followPreset = useSessionFollowDisplayPreset(
+    actionsPresented && followEditor.enabled ? sessionServerId ?? null : null, props.sessionId, sessionActionTarget.session,
+  );
   // How much of each turn this device's transcript shows (#996): the first row of the menu, one tap away.
   const transcriptDensityChoice = useTranscriptDensityChoice();
   // Rows mount on first open and stay: later opens list the Tasks at once, as the chip form would. Only a
@@ -927,7 +929,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
         target: sessionActionTarget,
         iconColor: theme.colors.chrome.header.foreground,
         accountToolCalls,
-        followDefaults,
+        followPreset,
         archivePending: archivePending || confirmingArchive,
       });
       if (item) push(getSessionActionMetadata(actionId)?.group ?? 'session', item);
@@ -1064,7 +1066,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     reminderMenu.presets,
     reminderRecord,
     accountToolCalls,
-    followDefaults,
+    followPreset,
     transcriptDensityChoice.preference,
     transcriptDensityChoice.autoDensity,
     workspaceOpen.presentationItems,

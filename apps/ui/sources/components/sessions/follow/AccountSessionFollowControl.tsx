@@ -2,19 +2,15 @@ import * as React from 'react';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 import { resolveEffectiveAttentionDeliveryPolicy } from '@/activity/delivery/resolveActivityAttentionDeliveryPlan';
-import { useActivityFollowRulesByServerId } from '@/activity/source/activityPersonalSessionMembership';
-import { readActivityPersonalRuleSnapshot, readActivitySessionRuleMatches } from '@/activity/source/readActivitySessionRulePolicies';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { projectSessionFollowerCensus } from '@/components/sessions/collaboration/SessionPeopleFollowSections';
 import { serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useLocalSetting } from '@/sync/domains/state/storage';
-import { useProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
-import { useSessionListRenderableWithServerScope, useStoragePathsSelector } from '@/sync/store/hooks';
+import { useSessionListRenderableWithServerScope } from '@/sync/store/hooks';
 import { readExternalSessionFollowPolicy } from '@/sync/domains/session/external/externalSessionFollowMetadata';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 
@@ -23,6 +19,7 @@ import { FollowSessionMark } from './FollowSessionMark';
 import { useAccountSessionFollowController } from './useAccountSessionFollowController';
 import { useAccountVoiceFollowReadiness } from './useAccountVoiceFollowReadiness';
 import { useSessionFollowers } from './useSessionFollowers';
+import { useSessionMatchedFollowPolicies } from './useSessionMatchedFollowPolicies';
 import { useSessionInProgressTurnId } from './useSessionInProgressTurnId';
 
 /** The quiet-hours window in effect on this device ("22:00–07:00"), `on` for several, null when off. */
@@ -65,26 +62,9 @@ export function AccountSessionFollowControl(props: Readonly<{
     // Exact Home: the bare-id entity is whichever Home hydrated that id last, so on a
     // Session that exists on two Homes it could describe the other one's link.
     const session = useSessionListRenderableWithServerScope(serverId, sessionId);
-    const personalFollowRulesByServerId = useActivityFollowRulesByServerId();
-    const ruleSnapshot = readActivityPersonalRuleSnapshot({ personalFollowRulesByServerId }, serverId);
-    const readRuleFacts = enabled && session != null && state.projection != null && ruleSnapshot?.status === 'ready'
-        && ruleSnapshot.accountId === accountScope?.accountId
-        && ruleSnapshot.rules.some(rule => rule.receiver.kind === 'account' && rule.definition.enabled);
-    const organizationKey = buildSessionOrganizationSessionKey(serverId, sessionId);
-    const tags = useStoragePathsSelector(readRuleFacts ? [['state', 'sessionOrganizationTagAssignmentsBySessionKey', organizationKey]] : [],
-        store => readRuleFacts ? store.sessionOrganizationTagAssignmentsBySessionKey[organizationKey] : undefined);
-    const folder = useStoragePathsSelector(readRuleFacts ? [['state', 'sessionOrganizationFolderAssignmentsBySessionKey', organizationKey]] : [],
-        store => readRuleFacts ? store.sessionOrganizationFolderAssignmentsBySessionKey[organizationKey] : undefined);
-    const workspaceRefs = useProjectAccountWorkspaceRefs(readRuleFacts);
-    const matchedPolicies = React.useMemo(() => {
-        if (!readRuleFacts || !session) return undefined;
-        return readActivitySessionRuleMatches({
-            personalFollowRulesByServerId: { [serverId]: ruleSnapshot },
-            followRuleWorkspaceRefsV1: workspaceRefs,
-            followRuleTagAssignmentsBySessionKey: tags ? { [organizationKey]: tags } : undefined,
-            followRuleFolderAssignmentsBySessionKey: folder ? { [organizationKey]: folder } : undefined,
-        }, { serverId, sessionId }, session, Date.now()).flatMap(match => match.rule ? [match.policy] : []);
-    }, [readRuleFacts, session, serverId, sessionId, ruleSnapshot, workspaceRefs, organizationKey, tags, folder]);
+    const matchedPolicies = useSessionMatchedFollowPolicies(
+        enabled && state.projection ? serverId : null, sessionId, accountScope?.accountId, session,
+    );
     const metadata = session?.metadata ?? null;
     const sourceTurnId = useSessionInProgressTurnId(props.address);
     const notifyOnce = React.useMemo(() => ({ sourceTurnId, onOnce: controller.setOnce }), [controller, sourceTurnId]);

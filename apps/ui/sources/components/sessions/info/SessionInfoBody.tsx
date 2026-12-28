@@ -98,8 +98,8 @@ import {
   SessionHabitsSection,
   SessionSetupSections,
 } from '@/components/sessions/work/SessionSetupSections';
-import { useSessionFollowDefaultPreferences } from '@/components/sessions/follow/useSessionFollowDefaultPreferences';
-import { readSessionFollowHeaderPreset, sessionFollowPresetLabel } from '@/components/sessions/follow/sessionFollowHeaderPreset';
+import { useSessionFollowDisplayPreset } from '@/components/sessions/follow/useSessionFollowDisplayPreset';
+import { sessionFollowPresetLabel } from '@/components/sessions/follow/sessionFollowHeaderPreset';
 import { executeSessionAction, executeSessionLifecycleAction } from '@/components/sessions/actions/sessionActionExecution';
 import {
   SESSION_ACTION_ARCHIVE_ID,
@@ -638,7 +638,7 @@ function SessionInfoContent({
   });
   // Follow opens the one shared editor (header chip, menu and People use the same host) through the
   // Session Action, so an Agent and this row reach it the same way.
-  const followPreset = readSessionFollowHeaderPreset(session, useSessionFollowDefaultPreferences(sessionServerId));
+  const followPreset = useSessionFollowDisplayPreset(sessionServerId, session.id, session);
   const followLevelLabel =
     followPreset && followPreset !== 'none' ? sessionFollowPresetLabel(followPreset) : null;
   const handleOpenFollow = async () => {

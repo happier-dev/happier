@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { resolveFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
@@ -13,6 +14,7 @@ import {
 import { renderSettingsView } from '@/dev/testkit/harness/settingsViewHarness';
 
 installSettingsViewCommonModuleMocks({ storage: 'real' });
+const { t } = await import('@/text');
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -21,6 +23,7 @@ const { ActivityPersonalSessionMembershipProvider, useActivityFollowRulesByServe
     await import('@/activity/source/activityPersonalSessionMembership');
 const { readActivitySessionRuleMatches } = await import('@/activity/source/readActivitySessionRulePolicies');
 const { AccountSessionFollowControl } = await import('./AccountSessionFollowControl');
+const { SessionFollowHeaderChip } = await import('./SessionFollowHeaderChip');
 const initialState = storage.getState();
 
 afterEach(async () => {
@@ -43,6 +46,9 @@ it('allows unfollowing one of two Sessions matched by the same private Follow ru
         }),
     });
     const publishRows = () => storage.setState({
+        sessions: Object.fromEntries(sessions.map(id => [id, createSessionFixture({
+            id, serverId, access: createSessionAccessFixture('edit'), viewer: row(id).viewer,
+        })])),
         sessionListRowsByServerId: { [serverId]: Object.fromEntries(sessions.map(id => [id, row(id)])) },
     });
     const emptySessions = { body: { sessions: [], hasNext: false, nextCursor: null } };
@@ -85,8 +91,10 @@ it('allows unfollowing one of two Sessions matched by the same private Follow ru
             { serverId, sessionId }, session, Date.now()).map(match => match.policy);
         return resolveFollowDeliveryV1({ policies, event: { kind: 'finished' } }).selected;
     };
+    const anchorRef = React.createRef<React.ComponentRef<typeof import('react-native').View>>();
     const open = (sessionId: string) => renderSettingsView(<ActivityPersonalSessionMembershipProvider enabled>
         <RuleProbe />
+        <SessionFollowHeaderChip sessionId={sessionId} serverId={serverId} compact={false} anchorRef={anchorRef} open={false} onPress={() => {}} />
         <AccountSessionFollowControl address={{ serverId, sessionId }} />
     </ActivityPersonalSessionMembershipProvider>);
     try {
@@ -96,10 +104,14 @@ it('allows unfollowing one of two Sessions matched by the same private Follow ru
         try {
             await vi.waitFor(() => expect(selectsFinished('session-a')).toBe(true));
             await vi.waitFor(() => expect(first.findByTestId('session-follow-unfollow')).not.toBeNull());
+            expect(first.findByTestId('session-header-follow-chip')?.props.accessibilityLabel)
+                .toBe(`${t('session.follow.editor.title')}: ${t('session.follow.policy.important')}`);
             await act(async () => { first.findByTestId('session-follow-unfollow')?.props.onPress(); });
             await vi.waitFor(() => expect(first.findByTestId('session-follow-unfollow')).toBeNull());
             expect([...unfollowed]).toEqual(['session-a']);
             expect(selectsFinished('session-a')).toBe(false);
+            expect(first.findByTestId('session-header-follow-chip')?.props.accessibilityLabel)
+                .toBe(`${t('session.follow.editor.title')}: ${t('session.follow.follow')}`);
             expect(selectsFinished('session-b')).toBe(true);
         } finally {
             await first.unmount();

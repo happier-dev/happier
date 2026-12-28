@@ -179,7 +179,7 @@ export function buildSessionRowMoreMenuItems(params: SessionRowMoreMenuBuildPara
         const item = createSessionActionDropdownItem({
             actionId,
             target: params.target,
-            followDefaults: params.followDefaults,
+            followPreset: params.followPreset,
             archivePending: params.archivePending,
             iconColor: params.iconColor,
         });
