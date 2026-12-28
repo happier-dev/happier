@@ -36,7 +36,7 @@ import {
 import { describeServerSelectionRetry, deriveServerIdFromUrl, isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from './server/serverId';
 import { isLocalishServerUrl } from './server/serverUrlClassification';
 import { projectServerProfileObservation, readLegacyProfileObservation, readSavedProfileObservations,
-  resolveServerProfileObservationsPath, type SavedProfileObservations } from './server/serverProfileObservationsFile';
+  resolveRetainedHttpsProfileUrl, resolveServerProfileObservationsPath, type SavedProfileObservations } from './server/serverProfileObservationsFile';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { isPidPresent, isPidProvablyAbsent, parseDaemonLockSnapshot, probeProcessLiveness, type DaemonLockRecord, type DaemonLockSnapshot } from '@happier-dev/cli-common/process';
 export type { DaemonLockSnapshot } from '@happier-dev/cli-common/process';
@@ -1722,8 +1722,11 @@ function withoutInferredProfileUrls(persisted: Settings, projected: Settings, up
   return { ...updated, servers: Object.fromEntries(Object.entries(updated.servers).map(([id, profile]) => {
     const original = persisted.servers?.[id];
     const before = projected.servers?.[id];
+    const descriptor = profile.homeConnectionDescriptor;
     if (original && !('publicServerUrl' in original) && before && 'publicServerUrl' in before
-      && 'publicServerUrl' in profile && profile.publicServerUrl === before.publicServerUrl) {
+      && 'publicServerUrl' in profile && profile.publicServerUrl === before.publicServerUrl
+      && !(descriptor && typeof profile.publicServerUrl === 'string'
+        && resolveRetainedHttpsProfileUrl(profile.publicServerUrl, descriptor.canonicalServerUrl))) {
       const { publicServerUrl: _inferred, ...preferences } = profile;
       return [id, preferences];
     }

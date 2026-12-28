@@ -12,6 +12,7 @@ import { createServerAddressComparableKey } from '@happier-dev/protocol/server/u
 import { configuration } from '@/configuration';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { describeNoActiveHome, getServerProfile, type ServerProfile } from '@/server/serverProfiles';
+import { resolveRetainedHttpsProfileUrl } from '@/server/serverProfileObservationsFile';
 
 export function withCliInvocationHomeEndpoints(profile: ServerProfile): ServerProfile {
   // Configuration owns environment precedence. Retain the saved identity and
@@ -60,9 +61,14 @@ async function resolveCliHomeTargetWithProfile(
     : retainedDescriptor ? target.applicationUrl : configuration.apiServerUrl;
   // A local daemon forward is a routing hint. A credential-bearing enrollment
   // still needs the assertion-bound HTTPS audience from the retained Home.
-  const enrollmentTarget = !target.credentialDestination || isHomeCredentialDestinationAllowedV1(
+  const savedDescriptor = profile?.homeConnectionDescriptor;
+  const retainedHttps = savedDescriptor && profile?.homeConnectionDescriptorAuthority === 'exact'
+    && savedDescriptor.homeServerIdentityId === target.homeServerIdentityId
+    && savedDescriptor.canonicalServerUrl === target.canonicalAuthUrl
+    && resolveRetainedHttpsProfileUrl(profile.serverUrl, target.canonicalAuthUrl);
+  const enrollmentTarget = retainedHttps || !target.credentialDestination || isHomeCredentialDestinationAllowedV1(
     target.credentialDestination, { kind: 'https', applicationUrl },
-  ) ? { ...target, applicationUrl } : target;
+  ) ? { ...target, applicationUrl: retainedHttps || applicationUrl } : target;
   return { target: enrollmentTarget, profile, applicationUrl };
 }
 

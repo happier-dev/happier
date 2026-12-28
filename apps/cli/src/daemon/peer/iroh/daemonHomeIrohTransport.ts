@@ -506,14 +506,13 @@ async function prepareDaemonHomeIrohTransportOnce(
   };
 
   const verifyApplicationOrigin = async (applicationOrigin: string): Promise<string> => {
-    const runtimeOrigin = resolveServerProfileApiUrl(profile, {
-      canonicalAuthUrl: descriptor.canonicalServerUrl,
-      applicationUrl: applicationOrigin,
-    });
+    const target = { canonicalAuthUrl: descriptor.canonicalServerUrl, applicationUrl: applicationOrigin };
+    const runtimeOrigin = resolveServerProfileApiUrl(profile, target);
+    const declaredRoute = resolveServerProfileApiUrl({ serverUrl: profile.serverUrl }, target);
     const originKey = createServerAddressComparableKey(applicationOrigin);
     const runtimeKey = createServerAddressComparableKey(runtimeOrigin);
     const savedKey = savedPairingOrigin ? createServerAddressComparableKey(savedPairingOrigin) : undefined;
-    const usesSavedOrigin = runtimeKey === savedKey && savedKey !== originKey;
+    const usesSavedOrigin = runtimeKey === savedKey && savedKey !== originKey && runtimeOrigin !== declaredRoute;
     const isAnnounced = usesSavedOrigin || runtimeKey === originKey;
     // A handover of the saved route keeps the announced route available on reconnect.
     const savedOrigin = isAnnounced && savedKey !== originKey ? savedPairingOrigin : undefined;
@@ -522,7 +521,7 @@ async function prepareDaemonHomeIrohTransportOnce(
         && savedKey !== createServerAddressComparableKey(descriptor.canonicalServerUrl)
         && matchesServerProfileAddress({ serverUrl: savedOrigin }, process.env.HAPPIER_SERVER_URL ?? ''));
     const preferSavedOrigin = named || Boolean(savedOrigin && hasConfiguredHomeCertificateForUrl(savedOrigin));
-    const directOrigin = usesSavedOrigin ? applicationOrigin : runtimeOrigin;
+    const directOrigin = usesSavedOrigin ? declaredRoute : runtimeOrigin;
     if (savedOrigin && preferSavedOrigin && await verifySavedOrigin(savedOrigin, named)) return savedOrigin;
     try {
       await verifyDirectOrigin(directOrigin);

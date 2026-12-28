@@ -794,12 +794,22 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
 
     const rawExisting = servers[resolvedId];
     const existing = rawExisting ? coerceProfile(rawExisting) : null;
-    if (existing && isHomeApplicationTransportDowngrade(existing.serverUrl, descriptor.canonicalServerUrl)) {
+    const projected = existing && resolveObservedServerProfileUrls(rawExisting, descriptor);
+    const selectedUrl = projected?.localServerUrl ?? projected?.serverUrl ?? descriptor.canonicalServerUrl;
+    if (existing && (
+      isHomeApplicationTransportDowngrade(existing.localServerUrl ?? existing.serverUrl, selectedUrl)
+      || (existing.homeConnectionDescriptor
+        && isHomeApplicationTransportDowngrade(existing.homeConnectionDescriptor.canonicalServerUrl, descriptor.canonicalServerUrl))
+      || (opts.observation === 'advisory'
+        && isHomeApplicationTransportDowngrade(existing.serverUrl, descriptor.canonicalServerUrl))
+    )) {
       adoptedProfile = requireProfileProjection(rawExisting, resolvedId);
       return current;
     }
-    if (opts.use === true || (current?.activeServerId === resolvedId && existing && !urlsReferToSameServer(existing.serverUrl, incoming.canonicalServerUrl))) {
-      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', incoming.canonicalServerUrl);
+    const nextServerUrl = projected?.serverUrl ?? descriptor.canonicalServerUrl;
+    if (opts.use === true || (current?.activeServerId === resolvedId && existing
+      && !urlsReferToSameServer(existing.serverUrl, nextServerUrl))) {
+      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', nextServerUrl);
     }
     // Another Home's revisions say nothing about this one's.
     const previous = reestablishes ? undefined : existing?.homeConnectionDescriptor;

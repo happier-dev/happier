@@ -14,7 +14,7 @@ import {
 import { readDeclaredHomeCertificateOrigin, readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 import { deriveServerIdFromUrl, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { isLocalishServerUrl } from '@/server/serverUrlClassification';
-import { projectServerProfileObservation, readSavedProfileObservations, resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
+import { projectServerProfileObservation, readSavedProfileObservations, resolveObservedServerProfileUrls, resolveRetainedHttpsProfileUrl } from '@/server/serverProfileObservationsFile';
 import { resolveCliHomeStoragePaths } from './homeStoragePaths';
 import { readSettingsFileSnapshotSync } from './settingsFileSnapshot';
 
@@ -105,19 +105,25 @@ export function resolveServerProfileApiUrl(
   target?: Pick<ResolvedHomeTarget, 'canonicalAuthUrl' | 'applicationUrl'>,
 ): string {
   const localServerUrl = normalizeServerUrl(profile.localServerUrl ?? '');
+  const serverUrl = normalizeServerUrl(profile.serverUrl);
   // A same-Home forward changes reachability, never descriptor authority or
   // the credential audience. A route saved for another canonical URL cannot follow it.
   if (target) {
+    const retained = resolveRetainedHttpsProfileUrl(serverUrl, target.canonicalAuthUrl);
+    const forwardHomeUrl = retained && profile.homeConnectionDescriptorAuthority === 'exact'
+      ? profile.homeConnectionDescriptor?.canonicalServerUrl ?? profile.serverUrl
+      : profile.serverUrl;
     return localServerUrl
-      && createServerAddressComparableKey(profile.serverUrl) === createServerAddressComparableKey(target.canonicalAuthUrl)
+      && createServerAddressComparableKey(forwardHomeUrl) === createServerAddressComparableKey(target.canonicalAuthUrl)
       ? localServerUrl
-      : normalizeServerUrl(target.applicationUrl);
+      : retained ?? normalizeServerUrl(target.applicationUrl);
   }
   if (localServerUrl) return localServerUrl;
   // An exact observation can supply the HTTPS route while the sign-in address stays fixed.
   const descriptor = profile.homeConnectionDescriptorAuthority !== 'advisory' ? profile.homeConnectionDescriptor : undefined;
+  const retained = descriptor && resolveRetainedHttpsProfileUrl(serverUrl, descriptor.canonicalServerUrl);
   const announcedUrl = descriptor && resolveDescriptorApplicationOrigin(descriptor);
-  return announcedUrl?.startsWith('https://') ? announcedUrl : normalizeServerUrl(profile.serverUrl);
+  return retained ?? (announcedUrl?.startsWith('https://') ? announcedUrl : serverUrl);
 }
 
 function safeCreateComparableServerUrlKey(url: string | null | undefined): string {

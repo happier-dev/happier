@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
+import { isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { isLocalishServerUrl } from './serverUrlClassification';
 
 export type SavedProfileObservation = Readonly<{
@@ -62,7 +63,12 @@ export function readSavedProfileObservations(settingsFile: string): SavedProfile
   }
 }
 
-/** Resolve the observed canonical URL and the saved explicit or legacy carrier. */
+/** The entered HTTPS route survives an exact observation of a private HTTP address. */
+export function resolveRetainedHttpsProfileUrl(serverUrl: string, canonicalServerUrl: string): string | undefined {
+  return isHomeApplicationTransportDowngrade(serverUrl, canonicalServerUrl) ? serverUrl : undefined;
+}
+
+/** Resolve the saved address and the explicit or legacy carrier. */
 export function resolveObservedServerProfileUrls(
   profile: Readonly<Record<string, unknown>>,
   descriptor: HomeConnectionDescriptorV1 | undefined,
@@ -74,8 +80,10 @@ export function resolveObservedServerProfileUrls(
   const legacyCarrier = publicServerUrl && publicServerUrl !== savedServerUrl && isLocalishServerUrl(savedServerUrl)
     ? savedServerUrl : '';
   const localServerUrl = asUrl(profile.localServerUrl) || legacyCarrier;
+  const canonicalServerUrl = asUrl(descriptor?.canonicalServerUrl);
   return {
-    serverUrl: publicServerUrl || asUrl(descriptor?.canonicalServerUrl) || savedServerUrl,
+    serverUrl: publicServerUrl || resolveRetainedHttpsProfileUrl(savedServerUrl, canonicalServerUrl)
+      || canonicalServerUrl || savedServerUrl,
     ...(localServerUrl ? { localServerUrl } : {}),
   };
 }
