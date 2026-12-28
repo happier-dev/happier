@@ -53,7 +53,7 @@ export type DocThreadListItem = Readonly<{
 }>;
 
 export type DocCollaboration = Readonly<{
-  /** The authorized exact-read count; `null` while unknown or unavailable, never a guessed zero. */
+  /** How many open conversations the Doc has, as its list shows them; `null` while unknown or unavailable, never a guessed zero. */
   openCommentCount: number | null;
   /** Whether that count is still loading, authoritatively ready (including zero), or unavailable. */
   commentCountStatus: 'loading' | 'ready' | 'unavailable';
@@ -144,18 +144,22 @@ export function useDocCollaboration(
 
   const membership = React.useMemo<Readonly<{
     status: 'loading' | 'ready' | 'unavailable';
+    /** Every open comment, as `doc.read` counts them: one conversation can hold several. */
     count: number | null;
+    conversations: number;
   }>>(() => {
-    if (read.status !== 'ready') return { status: read.status, count: null };
+    if (read.status !== 'ready') return { status: read.status, count: null, conversations: 0 };
     let count = 0;
+    let conversations = 0;
     try {
       for (const summary of read.membership ?? []) {
         if (summary.firstMessage === null) continue;
         if (summary.firstMessage === undefined) throw new Error('Doc thread root was not admitted');
         count = sumDocPassageOpenCommentCountsV1(count, summary.openCommentCount);
+        if (summary.archivedAt === null) conversations += 1;
       }
-    } catch { return { status: 'unavailable', count: null }; }
-    return { status: 'ready', count };
+    } catch { return { status: 'unavailable', count: null, conversations: 0 }; }
+    return { status: 'ready', count, conversations };
   }, [read.membership, read.status]);
 
   const docRead: AdmittedDocRead = React.useMemo(() => {
@@ -175,9 +179,9 @@ export function useDocCollaboration(
   );
   // Guests' comments count with everyone else's, so the number is known once both are read.
   const guestStatus = read.guests.status === 'ready' && read.guests.reviews.length > 0 && !prose ? 'loading' : read.guests.status;
-  const comments: typeof membership = membership.status !== 'ready' ? membership
+  const comments: Pick<typeof membership, 'status' | 'count'> = membership.status !== 'ready' ? membership
     : guestStatus !== 'ready' ? { status: guestStatus, count: null }
-    : { status: 'ready', count: (membership.count ?? 0) + guestThreads.length };
+    : { status: 'ready', count: membership.conversations + guestThreads.length };
   const ownModel = React.useMemo(
     () =>
       prose && read.status === 'ready' && prose.bodyVersion !== undefined

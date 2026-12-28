@@ -232,6 +232,8 @@ describe('Doc passage thread demand', () => {
 
     it('updates membership and the admitted count after remote create/archive and admitted root withdrawal', async () => {
         const { scope, hook, entries, second, refuse } = await mountedDoc(1);
+        // One conversation can hold several comments on the Doc: a suggested edit in a reply is one more.
+        second.discussion.openCommentCount = 2;
         entries.push(second);
         await act(async () => publishMountedDiscussionChanges({ ...scope, changes: [{ cursor: 1, kind: 'discussion', entityId: 'remote-thread', changedAt: 2 }] }));
         await waitForTestEvent(hook.subscribe, () => {
