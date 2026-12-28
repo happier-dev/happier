@@ -529,7 +529,11 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
             backgroundConfirmed: true,
             ...(current.ownerScope ? { requiresOwnerConfirmation: true as const } : {}),
             ...(awaitsChildren
-              ? { awaitingChildren: true as const, ...(current.ownerScope ? { ownerScope: current.ownerScope } : {}) }
+              ? {
+                  awaitingChildren: true as const,
+                  ...(current.ownerScope ? { ownerScope: current.ownerScope } : {}),
+                  ...(current.childToolUseId ? { childToolUseId: current.childToolUseId } : {}),
+                }
               : {}),
             ...withParent(current.parentTaskId),
           });
@@ -567,6 +571,7 @@ export function createClaudeProviderActivityLedger(options?: ClaudeProviderActiv
             observed: true,
             backgroundConfirmed: true,
             ...(current.ownerScope ? { ownerScope: current.ownerScope } : {}),
+            ...(current.childToolUseId ? { childToolUseId: current.childToolUseId } : {}),
             ...withParent(current.parentTaskId),
           });
           notifyIfChanged(previous);

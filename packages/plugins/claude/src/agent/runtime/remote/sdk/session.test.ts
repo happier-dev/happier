@@ -1316,6 +1316,19 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         return children[0]!.transcript!.nativeControlToolId!;
       });
       expect(await stop('tool-shell')).toEqual({ status: 'not_running' });
+      await exec.emit({ type: 'system', subtype: 'task_started', task_id: 'nested-shell',
+        task_type: 'local_bash', is_backgrounded: true, owned_by_subagent: true, parent_task_id: 'task-one',
+        session_id: nativeSessionId });
+      await exec.emit({ type: 'system', subtype: 'task_updated', task_id: 'task-one',
+        patch: { status: 'completed' }, session_id: nativeSessionId });
+      const snapshot = () => events.filter(event => event.kind === 'runtime-activity-snapshot').at(-1);
+      await vi.waitFor(() => expect(snapshot()).toMatchObject({ state: 'active', activeCount: 3 }));
+      expect(await stop(stopToolId)).toEqual({ status: 'not_running' });
+      await exec.emit({ type: 'system', subtype: 'task_notification', task_id: 'nested-shell',
+        status: 'completed', session_id: nativeSessionId });
+      await vi.waitFor(() => expect(snapshot()).toMatchObject({ state: 'active', activeCount: 2 }));
+      await exec.emit({ type: 'system', subtype: 'task_progress', task_id: 'task-one', session_id: nativeSessionId });
+      await vi.waitFor(() => expect(snapshot()).toMatchObject({ state: 'active', activeCount: 3 }));
       const stopping = stop(stopToolId);
       const readControl = () => exec.written.filter(record => record !== null && typeof record === 'object'
         && Reflect.get(record, 'type') === 'control_request'
