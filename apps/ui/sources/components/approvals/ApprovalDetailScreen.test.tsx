@@ -1796,6 +1796,33 @@ describe('ApprovalDetailScreen', () => {
       }
     });
 
+  it('uses the capability controller in the in-place review footer', async () => {
+    const artifact = await createBuiltInApprovalArtifact({
+      actionId: 'session.capabilities.set',
+      actionArgs: { sessionId: 'session-1', kind: 'skill', id: 'skill-reviewed', state: 'on' },
+      sourceSessionId: 'session-1',
+      summary: 'Turn on a skill',
+    });
+    currentArtifact = artifact;
+    await prepareApprovalFixture();
+    const { emptyPromptLibraryRecordV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1');
+    const { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } =
+      await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+    homes.answer(account.serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, {
+      body: { status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({
+        key, revision: 1, content: key === 'skill-rules' ? { t: 'plain', v: emptyPromptLibraryRecordV1(key) } : null,
+      })) },
+    });
+    const { ApprovalReviewModal } = await import('./ApprovalReviewModal');
+    const setChrome = vi.fn();
+    await renderScreen(<ApprovalReviewModal artifactId={artifact.id} serverId={account.serverId}
+      onClose={() => {}} onDismissed={() => {}} setChrome={setChrome} />);
+    await vi.waitFor(() => expect(setChrome.mock.lastCall?.[0].footer).toBeTruthy());
+    const footer = await renderScreen(setChrome.mock.lastCall?.[0].footer);
+    expect(decisionButton(footer, 'approvals.approve')?.props.title).toBe(t('capabilities.session.ask.allowSession'));
+    await vi.waitFor(() => expect(footer.findByTestId('approvals.always')).not.toBeNull());
+  });
+
   it('keeps settled capability review fields readable without offering another approval', async () => {
     const { getActionSpec } = await import('@happier-dev/protocol/actions');
     const { settleApprovalRequestActionArgs } = await import('@happier-dev/protocol/approvals/approvalRequestTransition');

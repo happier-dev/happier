@@ -6,6 +6,7 @@ import { Text } from '@/components/ui/text/Text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -118,13 +119,13 @@ export const ApprovalDetailScreen = React.memo((props: ApprovalReviewInput) => {
       {review.confidential}
       {review.requesterContext}
       {review.sessionConsent}
-      {review.decision}
+      {review.decision && !review.pinDecision ? <ItemGroup surface="none">{review.decision}</ItemGroup> : null}
       {review.statusFollowsFacts ? review.requestGroup : null}
       {review.workspaceSyncReview}
       {review.requesterConfirmationSection}
     </ItemList>
-    {review.compactViewport && review.decisionBar && !review.capabilityDecisions ? (
-      <PagePinnedBar testID="approvals.pinned-decision">{review.decisionBar}</PagePinnedBar>
+    {review.decision && review.pinDecision ? (
+      <PagePinnedBar testID="approvals.pinned-decision">{review.decision}</PagePinnedBar>
     ) : null}
     </View>
   );

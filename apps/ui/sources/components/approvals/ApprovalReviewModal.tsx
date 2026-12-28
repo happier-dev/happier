@@ -50,7 +50,7 @@ export function ApprovalReviewModal(props: ApprovalReviewModalProps) {
     onOpenRoute: openRoute,
   });
   const ready = review.kind === 'ready' ? review : null;
-  const decision = ready ? (ready.decisionBar ?? ready.capabilityDecisions ?? null) : null;
+  const decision = ready?.decision ?? null;
   const readyTitle = ready?.title;
   const readySubtitle = ready ? (joinHappierFacts(ready.description, ready.pendingOverrideStatus) || null) : undefined;
   const chrome = React.useMemo(() => ({

@@ -160,9 +160,7 @@ type ApprovalReviewResult =
       statusFollowsFacts: boolean;
       sections: React.ReactElement;
       decision: React.ReactElement | null;
-      decisionBar: React.ReactElement | null;
-      capabilityDecisions: React.ReactElement | null;
-      compactViewport: boolean;
+      pinDecision: boolean;
       workspaceSyncReview: React.ReactElement | null;
       requesterContext: React.ReactElement;
       requesterConfirmationSection: React.ReactElement | null;
@@ -952,15 +950,13 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
       disabled={isDeciding || approveDisabled} />
   ) : null;
   const capabilityDecisions = capabilityEnable && parsed.kind === 'built_in' && artifact && sessionId ? (
-    <ItemGroup surface="none">
-      <CapabilityEnableDetailsDecisions artifact={artifact} approval={parsed.request} sessionId={sessionId}
-        serverId={approvalServerId ?? null} disabled={isDeciding || approvalRouteUnavailable}
-        onDismiss={cancellation ? () => { void decide('cancel'); } : undefined} />
-    </ItemGroup>
+    <CapabilityEnableDetailsDecisions artifact={artifact} approval={parsed.request} sessionId={sessionId}
+      serverId={approvalServerId ?? null} disabled={isDeciding || approvalRouteUnavailable}
+      onDismiss={cancellation ? () => { void decide('cancel'); } : undefined} />
   ) : null;
   // The decision follows what is decided, before who asked: Request and Requested by never stand in its way.
-  const decision = capabilityDecisions ?? (decisionBar && !compactViewport
-    ? <ItemGroup surface="none">{decisionBar}</ItemGroup> : null);
+  const decision = capabilityDecisions ?? decisionBar;
+  const pinDecision = compactViewport && capabilityDecisions === null;
 
   // What is decided, in the family's own presenter; both chromes show it whole.
   const sections = (
@@ -1089,7 +1085,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     open,
     /** The request group says something beyond its status: a failure, why it cannot run, or an unreachable Home. */
     requestNotice,
-    requestGroup: statusInHeader && !requestNotice ? null : requestGroup, statusFollowsFacts, sections, decision, decisionBar, capabilityDecisions, compactViewport,
+    requestGroup: statusInHeader && !requestNotice ? null : requestGroup, statusFollowsFacts, sections, decision, pinDecision,
     workspaceSyncReview, requesterContext, requesterConfirmationSection, confidential,
     /** "Next time in this Session", placed right above the decision by each host. */
     sessionConsent,
