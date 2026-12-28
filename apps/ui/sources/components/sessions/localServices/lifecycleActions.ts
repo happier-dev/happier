@@ -7,7 +7,7 @@ import { DaemonLocalServiceLauncherHistoryClearResponseV1Schema, DaemonLocalServ
 
 import type { LocalServiceLauncherSnapshot, LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
 import { randomUUID } from '@/platform/randomUUID';
-import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { t } from '@/text';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -320,9 +320,10 @@ export function useDetectedLocalServiceForgetAction(
     const workspaceId = normalizeNonEmptyString(context.workspaceId);
     const serverId = normalizeNonEmptyString(context.serverId);
     const runtimeActionExecute = useLocalServiceActionExecutor(context);
+    const { runtimeActionExecute: execute, expectedAccountId } = context;
 
     return React.useMemo(() => {
-        if (!runtimeActionExecute) {
+        if (!runtimeActionExecute || !execute) {
             return undefined;
         }
         return async (target: LocalServiceLaunchTarget) => {
@@ -359,30 +360,50 @@ export function useDetectedLocalServiceForgetAction(
                     undo: {
                         label: t('sessionBoard.companion.actions.undo'),
                         run: async () => {
+                            const approvalKey = `${noticeKey}:undo-approval`;
                             let reasonCode: string | null = null;
                             let result: unknown;
                             try {
-                                result = await runtimeActionExecute({
-                                    ...request,
-                                    input: buildDetectedLocalServiceForgetRequest({
-                                        inventoryEntryId, machineId,
-                                        sessionId: sessionId ?? target.sessionId,
-                                        workspaceId: workspaceId ?? target.workspaceId,
-                                        undoKey,
-                                    }),
+                                result = await executeLocalServiceActionWithAdmission({
+                                    execute,
+                                    admission: {
+                                        expectedAccountId,
+                                        onApprovalPending: approval => {
+                                            if (typeof approval === 'string') return;
+                                            publishPresentationNotice({
+                                                key: approvalKey,
+                                                message: t('approvals.waitingForYou'),
+                                                severity: 'info',
+                                                sticky: true,
+                                                approval,
+                                            });
+                                        },
+                                    },
+                                    request: {
+                                        ...request,
+                                        input: buildDetectedLocalServiceForgetRequest({
+                                            inventoryEntryId, machineId,
+                                            sessionId: sessionId ?? target.sessionId,
+                                            workspaceId: workspaceId ?? target.workspaceId,
+                                            undoKey,
+                                        }),
+                                    },
                                 });
                                 const receipt = LocalServiceActionResultV1Schema.safeParse(result);
                                 if (receipt.success && receipt.data.status === 'succeeded') return result;
                                 const outcome = readLocalServiceActionOutcome(result);
-                                if (outcome.kind === 'cancelled') return result;
+                                if (outcome.kind === 'cancelled' || outcome.kind === 'approval_pending') return result;
                                 reasonCode = outcome.kind === 'failed' ? outcome.reasonCode : null;
                             } catch {
                                 // Transport failure is visible through the same notice owner.
+                            } finally {
+                                retirePresentationNotice(approvalKey);
                             }
                             publishPresentationNotice({
                                 key: `${noticeKey}:undo-failed`,
                                 message: resolveReasonCopy({ reasonCode, kind: 'localServiceAction' }).body,
                                 severity: 'error',
+                                ...(reasonCode ? { code: reasonCode } : {}),
                             });
                             return result;
                         },
@@ -391,7 +412,7 @@ export function useDetectedLocalServiceForgetAction(
             }
             return result;
         };
-    }, [machineId, runtimeActionExecute, serverId, sessionId, workspaceId]);
+    }, [execute, expectedAccountId, machineId, runtimeActionExecute, serverId, sessionId, workspaceId]);
 }
 
 /**

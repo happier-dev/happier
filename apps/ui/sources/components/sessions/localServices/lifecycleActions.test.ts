@@ -432,7 +432,7 @@ describe('local service lifecycle action helpers', () => {
         });
     });
 
-    it.each(['cancel', 'refused'] as const)('keeps native Undo cancellation quiet and a real refusal visible through the notice owner (%s)', async decision => {
+    it.each(['cancel', 'refused', 'succeeds', 'account switched'] as const)('handles the Undo outcome after leaving Services (%s)', async decision => {
         const serverId = await home.addHome({ name: 'Services', serverUrl: 'https://services-undo.test', accountId: 'owner',
             serverIdentityId: 'srv_services_undo', currentAccount: true });
         // Restore the signed-in Account scope used by the mounted Services page.
@@ -450,14 +450,16 @@ describe('local service lifecycle action helpers', () => {
                     status: refused ? 'denied' : 'succeeded', ...(refused ? { reasonCode: 'wrong_machine' } : { undoKey: 'suppression' }) };
             } });
         const runtimeActionExecute = createFrontDoorRuntimeActionExecutor();
+        const page = new AbortController();
         let forget: ReturnType<typeof useDetectedLocalServiceForgetAction>;
         function Harness() {
+            React.useEffect(() => () => page.abort(), []);
             const continuation = useActionApprovalContinuation({ scopeKey: serverId, serverId, onExecuted: () => {} });
             forget = useDetectedLocalServiceForgetAction({ runtimeActionExecute, machineId: 'machine-a', serverId,
-                expectedAccountId: 'owner', onApprovalPending: continuation.requestApproval });
+                expectedAccountId: 'owner', signal: page.signal, onApprovalPending: continuation.requestApproval });
             return React.createElement('View');
         }
-        await renderScreen(React.createElement(Harness));
+        const screen = await renderScreen(React.createElement(Harness));
         let forgetResult: unknown;
         await act(async () => {
             forgetResult = await forget?.({ id: 'inventory:entry-a', source: 'inventory_entry', title: 'Web',
@@ -466,7 +468,16 @@ describe('local service lifecycle action helpers', () => {
         });
         const notice = readPresentationNotice();
         expect(notice?.undo, JSON.stringify(forgetResult)).toBeDefined();
-        if (decision === 'refused') {
+        await screen.unmount();
+        if (decision === 'account switched') {
+            await home.switchAccount(serverId, 'another-account', { currentAccount: true });
+            await act(async () => { await notice?.undo?.run(); });
+            expect(requests).toHaveLength(1);
+            expect(readPresentationNotice()?.severity).toBe('error');
+        } else if (decision === 'succeeds') {
+            await act(async () => { await notice?.undo?.run(); });
+            expect(requests[1]?.undoKey).toBe('suppression');
+        } else if (decision === 'refused') {
             await act(async () => { await notice?.undo?.run(); });
             expect(requests[1]?.undoKey).toBe('suppression');
             const failure = readPresentationNotice();
