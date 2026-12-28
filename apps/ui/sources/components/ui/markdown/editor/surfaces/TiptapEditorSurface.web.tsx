@@ -31,6 +31,7 @@ import { buildMarkdownProseCss } from '../markdownEditorProseStyle';
 import type { MarkdownEditorSurfaceRef } from './TiptapWebViewSurface.native';
 import { createMarkdownEditorExtensions } from '../core/tiptap/createMarkdownEditorExtensions';
 import { markdownToDoc, serializeEditedMarkdown } from '../core/tiptap/markdownSerialization';
+import { isAllowedMarkdownLinkUri } from '../core/tiptap/markdownLinkOpening';
 import { createTiptapFind } from '../core/tiptap/tiptapFind';
 import { normalizeSoftBreaks } from '../core/tiptap/normalizeSoftBreaks';
 import { runWithPreservedTiptapViewState } from '../core/tiptap/preserveTiptapViewState';
@@ -76,6 +77,7 @@ function openMarkdownLink(href: string): void {
         void requestOpenExternalUrl(href);
         return;
     }
+    if (!isAllowedMarkdownLinkUri(href)) return;
     // Other schemes and browser-relative links remain explicit, person-only operations.
     if (typeof window !== 'undefined' && typeof window.open === 'function') {
         window.open(href, '_blank', 'noopener,noreferrer');

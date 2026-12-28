@@ -65,7 +65,7 @@ describe('real rich Markdown editor', () => {
             storage.setState(state => ({ settings: { ...state.settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1 }) } }));
             await invoke();
             await vi.waitFor(() => expect(open).toHaveBeenCalledWith('https://example.test/guide', '_blank', 'noopener,noreferrer'));
-            for (const href of ['mailto:person@example.test', '../guide.md', '#part']) {
+            for (const href of ['mailto:person@example.test', '../guide.md', '#part', 'docs/guide.md']) {
                 open.mockClear();
                 storage.setState(state => ({ settings: { ...state.settings,
                     actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'links.openExternal': { enabled: false } } }),
@@ -73,6 +73,12 @@ describe('real rich Markdown editor', () => {
                 await React.act(async () => { root!.render(<TiptapEditorSurface ref={ref} resetKey={href} value={`[Open](${href})`} onChange={vi.fn()} />); });
                 await invoke();
                 expect(open).toHaveBeenCalledExactlyOnceWith(href, '_blank', 'noopener,noreferrer');
+            }
+            for (const href of ['javascript:void(0)', 'data:text/plain,note']) {
+                open.mockClear();
+                await React.act(async () => { root!.render(<TiptapEditorSurface ref={ref} resetKey={href} value={`[Open](${href})`} onChange={vi.fn()} />); });
+                await invoke();
+                expect(open).not.toHaveBeenCalled();
             }
         } finally { restoreAuth(); }
     });
