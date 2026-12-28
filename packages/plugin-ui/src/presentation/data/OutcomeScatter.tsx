@@ -69,39 +69,39 @@ export type OutcomeScatterProps = Readonly<{
 }>;
 
 type ScatterVertex = Readonly<{ point: OutcomeScatterPoint; x: number; y: number }>;
+type ScatterTarget = Readonly<{ vertex: ScatterVertex; centerX: number; centerY: number; hitBounds: ChartMarkBounds }>;
 type ScatterHit = Readonly<{ hit: ChartPlotHit; hitBounds: ChartMarkBounds; selectable: boolean }>;
 
-function findIsolatedScatterVertices(
-  vertices: readonly ScatterVertex[], width: number, height: number, target: number,
-): ReadonlySet<ScatterVertex> {
-  const horizontal = Math.max(0, width - target);
-  const cells = new Map<string, ScatterVertex[]>();
+function findIsolatedScatterTargets(
+  targets: readonly ScatterTarget[], target: number,
+): ReadonlySet<ScatterTarget> {
+  const cells = new Map<string, ScatterTarget[]>();
   const cellKey = (column: number, row: number) => `${column}:${row}`;
-  const columnOf = (vertex: ScatterVertex) => Math.floor(vertex.x * horizontal / target);
-  const rowOf = (vertex: ScatterVertex) => Math.floor(vertex.y * height / target);
-  for (const vertex of vertices) {
-    const key = cellKey(columnOf(vertex), rowOf(vertex));
+  const columnOf = (entry: ScatterTarget) => Math.floor(entry.hitBounds.x / target);
+  const rowOf = (entry: ScatterTarget) => Math.floor(entry.hitBounds.y / target);
+  for (const entry of targets) {
+    const key = cellKey(columnOf(entry), rowOf(entry));
     const cell = cells.get(key);
-    if (cell) cell.push(vertex);
-    else cells.set(key, [vertex]);
+    if (cell) cell.push(entry);
+    else cells.set(key, [entry]);
   }
-  const isolated = new Set<ScatterVertex>();
+  const isolated = new Set<ScatterTarget>();
   // Marks in one cell overlap. Only singleton cells need checks against their eight neighbors.
   for (const cell of cells.values()) {
     if (cell.length !== 1) continue;
-    const vertex = cell[0]!;
-    const column = columnOf(vertex);
-    const row = rowOf(vertex);
+    const entry = cell[0]!;
+    const column = columnOf(entry);
+    const row = rowOf(entry);
     let overlaps = false;
     for (let dx = -1; dx <= 1 && !overlaps; dx++) {
       for (let dy = -1; dy <= 1 && !overlaps; dy++) {
         if (dx === 0 && dy === 0) continue;
         const neighbors = cells.get(cellKey(column + dx, row + dy));
-        overlaps = neighbors?.some(other => Math.abs(other.x - vertex.x) * horizontal < target
-          && Math.abs(other.y - vertex.y) * height < target) ?? false;
+        overlaps = neighbors?.some(other => Math.abs(other.hitBounds.x - entry.hitBounds.x) < target
+          && Math.abs(other.hitBounds.y - entry.hitBounds.y) < target) ?? false;
       }
     }
-    if (!overlaps) isolated.add(vertex);
+    if (!overlaps) isolated.add(entry);
   }
   return isolated;
 }
@@ -166,22 +166,26 @@ export function OutcomeScatter(props: OutcomeScatterProps) {
       const y = resolveHappierDataDomainFraction(point.y, ...yDomain);
       return x === null || y === null ? [] : [{ point, x, y: 1 - y }];
     });
-    const isolated = showPlot && plotWidth !== null ? findIsolatedScatterVertices(vertices, plotWidth, plotHeight, target) : null;
-    const vertexById = new Map(vertices.map((vertex) => [vertex.point.id, vertex]));
-    const pointById = new Map(props.points.map((point) => [point.id, point]));
-    const hits: readonly ScatterHit[] = plotWidth === null ? [] : vertices.map((vertex) => {
+    const targets: readonly ScatterTarget[] = plotWidth === null ? [] : vertices.map(vertex => {
       const centerX = vertex.x * plotWidth;
       const centerY = vertex.y * plotHeight;
+      // Shift the full target into the plot at an axis, while leaving its ink at the data point.
+      const hitBounds = { x: Math.min(Math.max(0, centerX - target / 2), plotWidth - target),
+        y: Math.min(Math.max(0, centerY - target / 2), plotHeight - target), width: target, height: target };
+      return { vertex, centerX, centerY, hitBounds };
+    });
+    const isolated = showPlot ? findIsolatedScatterTargets(targets, target) : null;
+    const vertexById = new Map(vertices.map((vertex) => [vertex.point.id, vertex]));
+    const pointById = new Map(props.points.map((point) => [point.id, point]));
+    const hits: readonly ScatterHit[] = targets.map(entry => {
+      const { vertex, centerX, centerY, hitBounds } = entry;
       const bounds = { x: centerX - radius, y: centerY - radius, width: radius * 2, height: radius * 2 };
-      const selectable = isolated?.has(vertex) ?? false;
+      const selectable = isolated?.has(entry) ?? false;
       return {
         hit: { key: vertex.point.id, bounds, datum: { ...datumOf(vertex.point), accessibilityLabel: describe(vertex.point),
           placement: selectable ? 'bottom' : 'top' },
           testID: props.testID ? `${props.testID}-datum-${vertex.point.id}` : undefined },
-        // The old pressable reaches the target at an axis. The plot-level target is clipped there, so shift (never
-        // shrink) that same target back into the plot; the ink and caller-owned ring remain at the data point.
-        hitBounds: { x: Math.min(Math.max(0, centerX - target / 2), plotWidth - target),
-          y: Math.min(Math.max(0, centerY - target / 2), plotHeight - target), width: target, height: target },
+        hitBounds,
         selectable,
       };
     });

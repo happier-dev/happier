@@ -81,6 +81,25 @@ it('reads every band through one keyboard stop and opens the exact amounts as ro
   } finally { view.unmount(); }
 });
 
+it('reads the Project total on its label and the band amount on the exposed ribbon', () => {
+  const view = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual, testID) =>
+    <span data-testid={testID} title={`${datum.label}: ${datum.value}`}>{visual}</span>}>
+    <UsageWorkFlow theme={theme} paint={{ accent: '#007aff', paper: '#fff', dark: false }} width={1000} label="Flow" testID="flow" model={model}
+      labels={{ agentColumn: 'Agent', projectColumn: 'Project', outcomeColumn: 'Outcome', amountColumn: 'Tokens',
+        amount: (value, least) => `${least ? 'at least ' : ''}${value}`, values: { show: 'Exact values', hide: 'Hide' } }} />
+  </ChartInteractionProvider>);
+  try {
+    const label = [...view.container.querySelectorAll('svg text')].find(node => node.textContent === 'app  at least 70')!;
+    const x = Number(label.getAttribute('x')), y = Number(label.getAttribute('y')) - 3;
+    const plot = view.container.querySelector('[data-testid="flow-plot"]')!;
+    const hover = (clientX: number) => act(() => plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX, clientY: y })));
+    hover(x + 4);
+    expect(view.container.querySelector('[data-testid="flow-node-1-app"]')?.getAttribute('title')).toBe('app: at least 70');
+    hover(x + 130);
+    expect(view.container.querySelector('[data-testid="flow-band-outcome-app-merged"]')?.getAttribute('title')).toBe('app → merged: at least 40');
+  } finally { view.unmount(); }
+});
+
 it('cuts a long name, never its amount, and keeps the names of the rest bands whole', () => {
   const long = { ...model, outcomes: [entry('merged'), { ...entry('not linked'), label: 'Not linked to a PR' }],
     agents: [entry('claude'), entry('codex'), { ...entry('no agent'), label: 'Agent not reported' }],

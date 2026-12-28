@@ -20,7 +20,7 @@ describe('neutral intervals and outcomes', () => {
     const points = Array.from({ length: 240 }, (_, index) => ({
       id: `cost-count-${index}`, label: `Sample ${index}`, x: index % 20, y: Math.floor(index / 20),
     }));
-    const allPoints = [...points, { id: 'isolated', label: 'Isolated', x: 25, y: 0 }];
+    const allPoints = [{ id: 'isolated', label: 'Isolated', x: 25, y: 0 }, ...points];
     const abs = vi.spyOn(Math, 'abs');
     let comparisons = 0;
     let mount: ReturnType<typeof mountThroughReactNativeWeb> | undefined;
@@ -37,7 +37,7 @@ describe('neutral intervals and outcomes', () => {
       expect(comparisons).toBeLessThanOrEqual(allPoints.length * 18);
       act(() => query(mount!.container, 'cost-count-select')!.focus());
       expect(abs.mock.calls).toHaveLength(comparisons);
-      expect(mount.container.querySelectorAll('[data-tooltip="Sample 0"]')).toHaveLength(1);
+      expect(mount.container.querySelectorAll('[data-tooltip="Isolated"]')).toHaveLength(1);
     } finally { abs.mockRestore(); mount?.unmount(); }
   });
   it('keeps the named Session clear of other marks when the chart row is crowded', () => {
