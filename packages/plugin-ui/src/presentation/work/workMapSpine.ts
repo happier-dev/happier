@@ -67,7 +67,7 @@ export type WorkMapSpineMeasure = Readonly<{
    * them, each at its frame's width; `half` is how far the whole drawing reaches either side of the spine.
    */
   roots: (nodeIds: readonly string[]) => Readonly<{
-    steps: readonly string[];
+    steps: readonly Readonly<{ nodeId: string; index: number }>[];
     afterRun: readonly Readonly<{ nodeId: string; width: number }>[];
     afterRunTotal: number;
     half: number;
@@ -161,15 +161,20 @@ export function createWorkMapSpineMeasure<TNode extends HappierWorkMapNode>(
     return extent;
   }
   const roots = (nodeIds: readonly string[]) => {
-    const steps = nodeIds.filter((nodeId) => presentationOf(nodeId).afterRun === undefined);
-    const afterRun = nodeIds.filter((nodeId) => presentationOf(nodeId).afterRun !== undefined).map((nodeId) => {
-      const extent = node(nodeId);
-      return { nodeId, width: Math.max(S.runFrame, extent.l + extent.r) };
+    const steps: { nodeId: string; index: number }[] = [];
+    const afterRun: { nodeId: string; width: number }[] = [];
+    nodeIds.forEach((nodeId, index) => {
+      if (presentationOf(nodeId).afterRun === undefined) {
+        steps.push({ nodeId, index });
+      } else {
+        const extent = node(nodeId);
+        afterRun.push({ nodeId, width: Math.max(S.runFrame, extent.l + extent.r) });
+      }
     });
     const afterRunTotal =
       afterRun.reduce((sum, frame) => sum + frame.width, 0) +
       S.laneGap * Math.max(0, afterRun.length - 1);
-    const body = column(steps);
+    const body = column(steps.map(({ nodeId }) => nodeId));
     return { steps, afterRun, afterRunTotal, half: Math.max(body.l, body.r, afterRunTotal / 2) };
   };
   return { node, column, lane, lanes, besideWidth, roots };

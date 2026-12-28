@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { renderHook, renderScreen } from '@/dev/testkit';
+import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 // Collect the real picker before the interaction timeout starts on a cold host.
 import { WorkflowAddBlockMenu } from './WorkflowAddBlockMenu';
@@ -112,6 +113,72 @@ describe('workflow Add Action picker', () => {
         await addAt(`canvas-slot-${group.id}#always-0`, 'wait');
         expect(draftStore.get().blocks[1]).toMatchObject({ kind: 'group', always: [{ kind: 'wait' }] });
         await screen.unmount();
+    });
+
+    it('adds and moves steps into the intended lists on the stacked Canvas', async () => {
+        const wait = (id: string) => ({ kind: 'wait' as const, id, document: { text: id, references: [], attachments: [] } });
+        const draftStore = createWorkflowEditorReadable({
+            ...createWorkflowEditorDraft({ draftId: 'handlers', blocks: [] }),
+            onRunFailure: [wait('notify')],
+            alwaysAtEnd: [wait('cleanup')],
+        });
+        const scope = { serverId: 'home-a', accountId: 'account-a' } as const;
+        function Editor() {
+            const draft = React.useSyncExternalStore(draftStore.subscribe, draftStore.get, draftStore.get);
+            const definition = buildWorkflowDefinitionCandidate(draft);
+            return <WorkflowEditorCanvas draftStore={draftStore} definition={definition}
+                projection={projectWorkflowFlow(definition, {}, {}, { editableLists: true })}
+                selectedBlockId={null} onSelectBlock={() => {}} onEditStep={() => {}} onChange={draftStore.set}
+                dragScope={scope} triggers={null} result={null} runId={null} testIDPrefix="canvas" />;
+        }
+        const dropSlot = 'canvas-slot-#alwaysAtEnd-1';
+        const screen = await renderScreen(<Editor />, {
+            createNodeMock: ({ props }) => {
+                // The host renderer has no window geometry. Give the real drop wrapper a hit area.
+                const child = props.children;
+                return React.isValidElement<{ testID?: string }>(child) && child.props.testID === dropSlot
+                    ? { getBoundingClientRect: () => ({ x: 40, y: 440, width: 22, height: 22 }) }
+                    : null;
+            },
+        });
+        const runtime = useEntityDragDropRuntime();
+        const register = (blockId: string) => runtime.registerSource({
+            id: blockId, scope, isCurrent: () => true,
+            getItem: () => ({ kind: 'workflow-block', scope, draftId: 'handlers', blockId }),
+        });
+        const unregisterPointer = register('notify');
+        onTestFinished(unregisterPointer);
+        onTestFinished(() => screen.unmount());
+        const map = screen.findHostByTestId('canvas')!;
+        await act(async () => map.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 960 / 1.3, height: 900 } } }));
+        expect(map.props.dataSet.layout).toBe('map');
+        expect(screen.findHostByTestId('canvas-after-run')).not.toBeNull();
+
+        await screen.pressByTestIdAsync('canvas-slot-root-0');
+        await screen.pressByTestIdAsync('selection-list:add-root:option:canvas-slot-root-0-wait');
+        expect(draftStore.get().blocks).toHaveLength(1);
+        const first = draftStore.get().blocks[0]!;
+        expect(first.kind).toBe('wait');
+        expect(draftStore.get().onRunFailure?.map(block => block.id)).toEqual(['notify']);
+
+        await act(async () => {
+            const carry = runtime.begin('notify', 'pointer');
+            expect(carry).not.toBeNull();
+            carry!.move({ x: 51, y: 451 });
+            expect(runtime.getSnapshot().targetId?.startsWith(`${dropSlot}:`)).toBe(true);
+            expect(await carry!.release()).toEqual({ status: 'applied' });
+        });
+        expect(draftStore.get().alwaysAtEnd?.map(block => block.id)).toEqual(['cleanup', 'notify']);
+        expect(draftStore.get().onRunFailure ?? []).toEqual([]);
+
+        await act(async () => { expect(runtime.begin('notify', 'keyboard')).not.toBeNull(); });
+        try {
+            await screen.pressByTestIdAsync('canvas-slot-root-1');
+            expect(draftStore.get().blocks.map(block => block.id)).toEqual([first.id, 'notify']);
+            expect(draftStore.get().alwaysAtEnd?.map(block => block.id)).toEqual(['cleanup']);
+        } finally {
+            await act(async () => runtime.cancel());
+        }
     });
 
     it.each([

@@ -379,6 +379,43 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
         }
     });
 
+    it('ends the editable Canvas rail at Result before the run-end handlers across zoom widths', async () => {
+        const wait = (id: string) => ({ kind: 'wait' as const, id, document: { text: id, references: [], attachments: [] } });
+        const definition: WorkflowDefinitionV1 = {
+            version: 1, inputs: [], defaults: {}, blocks: [wait('fetch'), wait('post')],
+            onRunFailure: [wait('notify')], alwaysAtEnd: [wait('cleanup')],
+        };
+        const projection = projectWorkflowFlow(definition, {}, {}, { editableLists: true });
+        const canvasEdit: WorkflowFlowCanvasEdit = {
+            holdsList: node => resolveWorkflowCanvasNodeList(projection, node) !== null,
+            blockForNode: () => undefined,
+            renderSlot: ({ parentNodeId, index }) => <View testID={`slot-${parentNodeId ?? 'root'}-${index}`} style={{ width: 24, height: 24 }} />,
+            renderLabel: () => undefined,
+            onNodeKeyDown: () => false,
+            header: <View style={{ height: 40 }} />,
+            footer: <View testID="result" style={{ height: 44 }} />,
+        };
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        for (const [width, stacked] of [[960, false], [960 / 1.3, true], [960, false]] as const) {
+            await act(async () => root!.render(<View style={{ width }}>
+                <WorkflowFlowView projection={projection} selectedNodeId={null} testIDPrefix="zoom-flow"
+                    onSelectNode={() => {}} onEditStep={() => {}} canvasEdit={canvasEdit} />
+            </View>));
+            const layout = await measureWebLayout(host, { viewport: { width: 1000, height: 1000 }, settle: replay => act(replay) });
+            const map = host.querySelector<HTMLElement>('[data-testid="zoom-flow"]')!;
+            const group = map.querySelector('[data-testid="zoom-flow-after-run"]')!;
+            expect(map.dataset.layout).toBe(stacked ? 'map' : 'spine');
+            expect(layout.rect('slot-root-2').top).toBeLessThan(layout.rect('result').top);
+            expect(layout.rect('zoom-flow-after-run').top).toBeGreaterThan(layout.rect('result').bottom);
+            for (const handler of ['#onRunFailure', '#alwaysAtEnd']) {
+                expect(group.querySelector(`[data-testid="zoom-flow-item-${handler}"]`)).not.toBeNull();
+                expect(layout.rect(`zoom-flow-item-${handler}`).top).toBeGreaterThan(layout.rect('result').bottom);
+            }
+        }
+    });
+
     it.each([200, 240])('drops a numbered step\'s name under its ordinal and mark rather than clip a word (%spx map, large text)', async mapWidth => {
         // A phone at 200% text gives the Run map about this width. Beside the step's ordinal and Agent mark
         // the name would have less than its readable width, so it takes the card's full width under them.

@@ -687,24 +687,26 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
     });
   };
 
-  // The roots of an editable sequence: a slot on every connection, including the one under the header
-  // (the map's first) and the one after the last root, where the footer follows.
+  /** Connections use the producer's root indices even when the handlers render after the footer. */
+  const renderRootSlot = (index: number) =>
+    props.renderSlot!({ parentNodeId: null, index, count: props.map.rootNodeIds.length }) ?? null;
   const renderEditableRoots = (): ReactNode => {
-    const rootIds = props.map.rootNodeIds;
-    const count = rootIds.length;
-    const slots = Array.from({ length: count + 1 }, (_, index) => props.renderSlot!({ parentNodeId: null, index, count }) ?? null);
-    if (count === 0) return slots[0];
+    const steps = spineRoots?.steps ?? props.map.rootNodeIds.map((nodeId, index) => ({ nodeId, index }));
+    if (steps.length === 0) return renderRootSlot(0);
+    const lastIndex = steps[steps.length - 1]!.index + 1;
+    const tail = renderRootSlot(lastIndex);
     const hasHeader = props.header !== undefined && props.header !== null;
-    return rootIds.map((rootNodeId, index) => {
-      const trailing = index === count - 1 && slots[count] !== null;
-      const leading = index === 0 && hasHeader && slots[0] !== null;
+    return steps.map(({ nodeId, index }, position) => {
+      const slot = renderRootSlot(index);
+      const trailing = position === steps.length - 1 && tail !== null;
+      const leading = position === 0 && hasHeader && slot !== null;
       return (
-        <View key={rootNodeId} style={trailing ? styles.slotTrailing : null}>
+        <View key={nodeId} style={trailing ? styles.slotTrailing : null}>
           {leading ? <WorkMapSpine style={styles.spine} /> : null}
-          {index === 0 && !leading ? null : slotPoint(`root:${index}`, slots[index], { left: g.markX, top: -g.stepGap / 2 })}
-          {renderNode(rootNodeId, false, width, false, index)}
+          {position === 0 && !leading ? null : slotPoint(`root:${index}`, slot, { left: g.markX, top: -g.stepGap / 2 })}
+          {renderNode(nodeId, false, width, false, position)}
           {trailing ? <WorkMapSpine style={styles.slotTrailingSpine} /> : null}
-          {trailing ? slotPoint(`root:${count}`, slots[count], { left: g.markX, bottom: g.stepGap / 2 }) : null}
+          {trailing ? slotPoint(`root:${lastIndex}`, tail, { left: g.markX, bottom: g.stepGap / 2 }) : null}
         </View>
       );
     });
@@ -959,38 +961,36 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
 
   /** The run's steps down the spine; each connection carries the roots' slot at its place among all the roots. */
   const renderSpineRoots = (): ReactElement => {
-    const rootIds = props.map.rootNodeIds;
-    const count = rootIds.length;
     const { steps, half } = spineRoots!;
-    const slotAt = (index: number) => props.renderSlot!({ parentNodeId: null, index, count }) ?? null;
-    const slots = steps.length === 0 ? [slotAt(0)]
-      : [...steps.map((nodeId) => slotAt(rootIds.indexOf(nodeId))), slotAt(rootIds.indexOf(steps[steps.length - 1]!) + 1)];
+    const slots = steps.map(({ index }) => renderRootSlot(index));
+    slots.push(renderRootSlot(steps.length === 0 ? 0 : steps[steps.length - 1]!.index + 1));
     const hasHeader = props.header !== undefined && props.header !== null;
-    return renderSpineColumn('root', null, steps, { l: half, r: half }, slots, {
+    return renderSpineColumn('root', null, steps.map(({ nodeId }) => nodeId), { l: half, r: half }, slots, {
       ...(hasHeader ? { lead: { height: S.gap, slotY: S.gap / 2 } } : {}),
       trail: { height: S.rootTrail, slotY: S.rootTrail / 2 - 2, always: true },
     });
   };
 
-  /** What runs after the run, side by side under a captioned rule (lab `canvas-authoring-end`, `After the run`). */
-  const renderSpineAfterRun = (): ReactElement | null => {
-    const { afterRun, afterRunTotal } = spineRoots!;
+  /** What runs after the run stays under one captioned rule at either width. */
+  const renderAfterRun = (): ReactElement | null => {
+    if (spineRoots === null) return null;
+    const { afterRun, afterRunTotal } = spineRoots;
     const first = afterRun[0];
     if (first === undefined) return null;
     const caption = presentationOfId(first.nodeId).afterRun ?? '';
     const detailRole = compact ? 'mapDetailCompact' : 'mapDetail';
     return (
       <View testID={`${testIDPrefix}-after-run`} accessibilityRole="list" accessibilityLabel={caption}
-        style={[spineStyles.afterRun, { width: afterRunTotal }]}>
+        style={[spineStyles.afterRun, spine ? { width: afterRunTotal } : null]}>
         <View style={spineStyles.afterRunRule}>
           <WorkMapSpine style={spineStyles.afterRunLine} />
           <Text role={detailRole} style={{ color: theme.colors.mutedText }}>{caption}</Text>
           <WorkMapSpine style={spineStyles.afterRunLine} />
         </View>
-        <View style={spineStyles.afterRunFrames}>
-          {afterRun.map(({ nodeId, width: frameWidth }) => (
+        <View style={spine ? spineStyles.afterRunFrames : styles.container}>
+          {afterRun.map(({ nodeId, width: frameWidth }) => spine ? (
             <View key={nodeId} style={{ width: frameWidth }}>{renderSpineNode(nodeId, { l: frameWidth / 2, r: frameWidth / 2 })}</View>
-          ))}
+          ) : renderNode(nodeId))}
         </View>
       </View>
     );
@@ -1007,7 +1007,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         ? editing ? renderEditableRoots() : props.map.rootNodeIds.map((rootNodeId, index) => renderNode(rootNodeId, false, width, false, index))
         : props.map.rootNodeIds.map((rootNodeId) => renderNode(rootNodeId))}
       {props.footer}
-      {spine ? renderSpineAfterRun() : null}
+      {renderAfterRun()}
     </View>
   );
 }
