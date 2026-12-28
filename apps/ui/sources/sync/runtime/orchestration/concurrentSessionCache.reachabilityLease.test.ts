@@ -10,16 +10,21 @@ import { createAnsweredMachineFixture, createPlainMachineRowFixture } from '@/de
 let cleanup: (() => Promise<void>) | null = null;
 
 async function installHarness(options: Readonly<{ includeMachineInventory?: boolean; realClock?: boolean;
-    machineRows?: () => readonly ReturnType<typeof createPlainMachineRowFixture>[]; failingPing?: boolean }> = {}) {
+    machineRows?: () => readonly ReturnType<typeof createPlainMachineRowFixture>[]; failingPing?: boolean; observeSecondary?: boolean }> = {}) {
     const network = await installSessionOpsNetworkBoundary();
     const homeA = await network.addHome('https://lease-a.example.test', 'account-a');
     const homeB = await network.addHome('https://lease-b.example.test', 'account-b');
     const profiles = await import('@/sync/domains/server/serverProfiles');
     await profiles.setActiveServerId(homeA.id, { scope: 'device' });
+    const stopObservation = options.observeSecondary
+        ? (await import('./homeAccountChange')).subscribeHomeAccountChange(() => {}, { serverIds: [homeB.id] })
+        : undefined;
     await profiles.updateHomeViewState((state) => ({
         ...state,
         groups: [{ id: 'main', name: 'Main', serverIds: [homeA.id, homeB.id], presentation: 'grouped' }],
-        activeTargetKind: 'group', activeTargetId: 'main',
+        ...(options.observeSecondary
+            ? { activeTargetKind: 'server' as const, activeTargetId: homeA.id }
+            : { activeTargetKind: 'group' as const, activeTargetId: 'main' }),
     }));
     const pendingPings: Array<{ token: string | null; respond(): void }> = [];
     network.setHttpResponder(async (input, init) => {
@@ -53,6 +58,7 @@ async function installHarness(options: Readonly<{ includeMachineInventory?: bool
     const cache = await import('./concurrentSessionCache');
     cleanup = async () => {
         cache.stopConcurrentSessionCacheSync();
+        stopObservation?.();
         for (const ping of pendingPings) ping.respond();
         if (!options.realClock) await vi.advanceTimersByTimeAsync(1);
         await pool.resetServerReachabilitySupervisors();
@@ -69,7 +75,7 @@ async function installHarness(options: Readonly<{ includeMachineInventory?: bool
     cache.startConcurrentSessionCacheSync();
     if (!options.realClock) await vi.advanceTimersByTimeAsync(1);
     if (!options.failingPing) await vi.waitFor(() => expect(pendingPings).toHaveLength(1));
-    return { ...cache, network, homeB, profiles, pool, pendingPings, io: network.socketDials };
+    return { ...cache, network, homeA, homeB, profiles, pool, pendingPings, io: network.socketDials };
 }
 
 async function resetHarness(): Promise<void> {
@@ -203,6 +209,36 @@ describe('concurrent session cache reachability lease fencing', () => {
                 .toMatchObject({ machineId: 'machine-1', host: 'tester.local' });
         });
         expect(loadMachineDisplayWarmCacheEntries(secondaryHomeId, 'account-a')['machine-1']).toBeUndefined();
+    });
+
+    it('refreshes only the addressed Home’s usage through its observation socket', async () => {
+        const h = await installHarness({ observeSecondary: true });
+        const { subscribeTeamCredentialUsageChanged } = await import('@/sync/engine/teams/teamCredentialUsageChanges');
+        const refreshA = vi.fn();
+        const refreshB = vi.fn();
+        const subject = { kind: 'home' as const };
+        const releaseA = subscribeTeamCredentialUsageChanged({
+            serverId: h.profiles.resolveServerProfileScopeIdForIdentifier(h.homeA.id), subject,
+        }, refreshA);
+        const releaseB = subscribeTeamCredentialUsageChanged({
+            serverId: h.profiles.resolveServerProfileScopeIdForIdentifier(h.homeB.id), subject,
+        }, refreshB);
+        try {
+            h.pendingPings[0].respond();
+            await vi.advanceTimersByTimeAsync(50);
+            const boundary = h.network.socketBoundaries.find(({ serverUrl }) => serverUrl === h.homeB.serverUrl);
+            expect(boundary).toBeDefined();
+            expect(h.network.httpRequests.some(({ url }) =>
+                new URL(url).origin === h.homeB.serverUrl && new URL(url).pathname.startsWith('/v2/sessions'))).toBe(false);
+
+            boundary!.trigger('ephemeral', { type: 'team-credential-usage-changed', resourceId: 'managed-credential' });
+
+            expect(refreshB).toHaveBeenCalledTimes(1);
+            expect(refreshA).not.toHaveBeenCalled();
+        } finally {
+            releaseB();
+            releaseA();
+        }
     });
 
     it('retires a held authenticated probe after the cache stops without constructing a socket', async () => {

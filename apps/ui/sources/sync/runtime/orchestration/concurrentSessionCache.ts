@@ -24,6 +24,7 @@ import { ensureSessionDisplayProjectionsForRead } from '@/sync/runtime/orchestra
 import { fetchAndApplySessionById } from '@/sync/engine/sessions/sessionById';
 import { buildPendingChangedSessionPatch } from '@/sync/engine/socket/pendingChangedSessionPatch';
 import { applyUsageSocketUpdate } from '@/sync/engine/socket/usageUpdates';
+import { notifyTeamCredentialUsageChanged } from '@/sync/engine/teams/teamCredentialUsageChanges';
 import { buildCacheOnlyDurableMessageProjectionPatch } from '@/sync/engine/socket/durableMessageProjection';
 import type { ApiUpdateContainer } from '@/sync/api/types/apiTypes';
 import { captureSessionListRetirementFence, wasSessionRetiredSinceFence } from '@/sync/store/domains/sessions';
@@ -1835,6 +1836,10 @@ async function connectManagedServer(
                         fireAndForget(captureSessionRealtimeScope().then(scope => getSyncSingleton().consumeSessionRealtimeEphemeralForHome({
                             ...scope, update,
                         })), { tag: 'concurrentSessionCache.sessionStream' });
+                        return;
+                    }
+                    if (usage.success && usage.data.type === 'team-credential-usage-changed') {
+                        notifyTeamCredentialUsageChanged({ serverId: entry.id, ...usage.data });
                         return;
                     }
                     if (usage.success && (usage.data.type === 'usage-sources-invalidated'
