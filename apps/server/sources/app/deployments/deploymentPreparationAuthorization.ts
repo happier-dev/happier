@@ -2102,9 +2102,16 @@ export async function readDeploymentCreateHttpPurposeInTx(tx: Tx, binding: Exter
     if (method === 'POST' && proof.path === '/v1/artifacts') {
         const body = readBodyRecord(proof.body);
         if (await readDeploymentCandidatePublicationHttpPurposeInTx(tx, binding, effectActionId, proof)) return admit(true);
-        return admit(body !== null && (body.kind === undefined || body.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1
+        if (!(body !== null && (body.kind === undefined || body.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1
             || !childEffect && body.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1) && body.approvalState === undefined
-            && body.approvalSessionId === undefined && matches(body));
+            && body.approvalSessionId === undefined && matches(body))) return null;
+        // A prepared Create opens its signed input and may publish only this invocation's outputs.
+        if (binding.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1
+            && effectActionId === binding.actionId && admission.candidate !== undefined) {
+            return admit(typeof body.id === 'string'
+                && await isPreparationOutputArtifactIdInTx(tx, binding, admission, body.id, false, environmentId));
+        }
+        return admit(true);
     }
     if (method === 'POST' && proof.path === '/v1/deployments/environments') {
         const parsed = DeploymentEnvironmentCreateStorageInputV1Schema.safeParse(proof.body);
