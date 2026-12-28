@@ -184,6 +184,30 @@ describe('Account-owned managed control without a controller', () => {
         await expect(reportManagedIntent(report)).rejects.toMatchObject({ code: 'request_conflict' });
     });
 
+    it('records a gone computer whose Session belongs to a disabled Account', async () => {
+        const test = await createRetainedGuestFixture();
+        const now = Date.now();
+        const requestId = randomUUID();
+        const sessionId = randomUUID();
+        const turnId = randomUUID();
+        await db.session.create({ data: { id: sessionId, accountId: test.owner.id, tag: sessionId, metadata: '{}', encryptionMode: 'plain',
+            active: true, latestTurnId: turnId, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: BigInt(now),
+            runtimeMachineTarget: { homeId, accountId: test.owner.id, sessionId, machineId: test.guest.id, installationId: test.guest.installationId },
+            turns: { create: { turnId, status: 'in_progress', startedAt: BigInt(now), updatedAt: BigInt(now) } },
+        } });
+        await db.managedMachine.update({ where: { id: test.row.id }, data: { enrolledMachineId: test.guest.id, desired: 'delete', desiredWhen: 'now',
+            admittedInput: { enrollmentAccountId: test.owner.id, submittedEffect: {
+                homeId, managedId: test.row.id, expectedIntentRevision: test.row.intentRevision, requestId, intent: 'delete' } } } });
+        await db.account.update({ where: { id: test.owner.id }, data: { status: 'disabled' } });
+
+        const reported = await reportManagedIntent({ homeId, managedId: test.row.id, expectedIntentRevision: test.row.intentRevision, requestId,
+            result: { kind: 'confirmed' }, observation: { observedAt: now + 1, availability: 'absent' } });
+
+        expect(reported.machine.allocation).toBe('confirmed-absent');
+        expect(await db.session.findUniqueOrThrow({ where: { id: sessionId } }))
+            .toMatchObject({ active: false, runtimeMachineTarget: { lifecycleStateReason: 'machine_deleted' } });
+    });
+
     it.each([false, true])('keeps a container workspace on the admitted guest without a host-root alias (controller present=%s)', async withController => {
         const test = await createRetainedGuestFixture(withController);
         const provider = { pluginId: 'happier.devcontainer', localId: 'devcontainer' };

@@ -714,7 +714,8 @@ async function closeSessionPublisherBindingInTx(
             presetPoolSelections: params.presetPoolSelections,
             admittedAccess: params.admittedAccess,
         });
-    if (turnResult && !turnResult.ok) {
+    // A computer that is gone stays gone when its person's Account is suspended or being erased: only that turn stays open.
+    if (turnResult && !turnResult.ok && !(retiredPlacement && turnResult.error === "forbidden")) {
         throw new Error(`Failed to settle publisher-close turn: ${turnResult.error}`);
     }
     const activity = await writeSessionRuntimeActivityObserverLossInTx({
@@ -725,7 +726,7 @@ async function closeSessionPublisherBindingInTx(
     if (activity.status === "rejected") {
         throw new Error(`Failed to record Runtime Activity observer loss: ${activity.reason}`);
     }
-    if (activity.status === 'applied' || !turnResult?.didApply) {
+    if (activity.status === 'applied' || !(turnResult?.ok && turnResult.didApply)) {
         // The closed publisher cannot finish, but its manager can settle after the Activity tuple is cleared.
         await publishSettledSessionFinishedInTx({ tx, sessionId: params.binding.sessionId });
     }
