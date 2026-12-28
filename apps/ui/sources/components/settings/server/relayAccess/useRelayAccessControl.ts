@@ -19,7 +19,7 @@ import {
 import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { useLocalRuntimeActionExecution } from '@/components/approvals/useLocalRuntimeActionExecution';
+import { useHomeRuntimeTaskCancellation, useLocalRuntimeActionExecution } from '@/components/approvals/useLocalRuntimeActionExecution';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createUiHomeRuntimeActionClient } from '@/sync/ops/actions/homeRuntimeActionClient';
 
@@ -114,6 +114,7 @@ export function useRelayAccessControl(options: RelayAccessControlOptions = {}): 
     const runner = options.runner ?? getDefaultSystemTaskRunner();
     const mountedAction = useLocalRuntimeActionExecution(options.actionScope ?? options.remoteHost?.scope, { runner });
     const runtimeAction = React.useMemo(() => createUiHomeRuntimeActionClient(runner, mountedAction.execute), [runner, mountedAction.execute]);
+    const cancelRuntimeTask = useHomeRuntimeTaskCancellation(runner, mountedAction);
     const target = options.target ?? { kind: 'local' as const };
     const upstreamUrl = React.useMemo(() => {
         const value = typeof options.upstreamUrl === 'string' ? options.upstreamUrl.trim() : '';
@@ -289,16 +290,12 @@ export function useRelayAccessControl(options: RelayAccessControlOptions = {}): 
         approval: mountedAction.approval,
         cancelTask: React.useCallback(async (taskId: string) => {
             try {
-                if (!mountedAction.requiresAction) return await mountedAction.runSignedOutDraft(() => runner.cancel(taskId));
-                const outcome = await runtimeAction('relay.runtime.task.cancel', { taskId });
-                if (!('status' in outcome) || outcome.status === 'unavailable' || outcome.status === 'outcome_unknown') {
-                    throw new Error('reason' in outcome ? outcome.reason : t('errors.operationFailed'));
-                }
+                await cancelRuntimeTask(taskId);
             } catch (error) {
                 setLastErrorMessage(readSystemTaskStartErrorMessage(error) ?? t('errors.operationFailed'));
                 throw error;
             }
-        }, [mountedAction.requiresAction, mountedAction.runSignedOutDraft, runner, runtimeAction]),
+        }, [cancelRuntimeTask]),
         activeTaskSnapshot,
         actionSnapshot,
         configure: React.useCallback(async (payload: Readonly<{ config: RelayAccessConfig }>) => {

@@ -400,6 +400,9 @@ export function createSystemTaskRunner(options: Readonly<{
             const record = tasks.get(taskId);
             return record ? record.state : null;
         },
+        getTaskAccountScope(taskId: string): SystemTaskAccountScope | null {
+            return tasks.get(taskId)?.accountScope ?? null;
+        },
         getTaskSpec(taskId: string): SystemTaskSpec | null {
             return tasks.get(taskId)?.spec ?? null;
         },

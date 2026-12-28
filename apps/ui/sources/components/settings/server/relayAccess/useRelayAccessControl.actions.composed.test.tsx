@@ -340,6 +340,45 @@ it('native task cancellation is scoped to the admitted Account and requests canc
         .toMatchObject({ ok: true, result: { status: 'unavailable', reason: 'system_task_not_found' } });
 });
 
+it('cancels a move from its source page through the Account that admitted the SSH host', async () => {
+    const { serverId, host } = await openRelay({ v: 1 });
+    const sourceUrl = 'https://source-task.test';
+    const sourceIdentity = 'srv_source_task';
+    await home.addHome({ name: 'Source Home', serverUrl: sourceUrl, accountId: 'source', serverIdentityId: sourceIdentity });
+    const { adoptPersonalHomeProfileAndComplete, resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+    const profile = await adoptPersonalHomeProfileAndComplete({
+        descriptor: { v: 1, homeServerIdentityId: sourceIdentity, canonicalServerUrl: sourceUrl, revision: 1,
+            endpoints: [{ kind: 'https', url: sourceUrl }] },
+        source: 'desktop-personal-home', descriptorAuthority: 'current_connection_observation',
+    });
+    const sourceScope = { serverId: resolveServerProfileScopeId(profile), accountId: 'source' };
+    const { createUiHomeRuntimeActionClient } = await import('@/sync/ops/actions/homeRuntimeActionClient');
+    const { useLocalRelayRuntimeControl } = await import('../localControl/useLocalRelayRuntimeControl');
+    const runner = getSystemTasksRunner();
+    const runtimeAction = createUiHomeRuntimeActionClient(runner);
+    const admitted = await runtimeAction('relay.runtime.personal_home.relocate', {
+        hostId: host.id, expectedRevision: 4, sourceServerId: sourceScope.serverId,
+        operationId: 'move-home', sourceDescriptorRevision: 1,
+    }, { serverId, expectedAccountId: 'account', authority: 'present_user', actionCaller: { kind: 'host' } });
+    expect(admitted).toMatchObject({ status: 'task_started', taskId: expect.any(String) });
+    if (!('status' in admitted) || admitted.status !== 'task_started') throw new Error('Expected the move to start');
+
+    try {
+        await act(async () => { await setActiveServerId(profile.id, { scope: 'device' }); });
+        expect(getActiveServerSnapshot().serverUrl).toBe(sourceUrl);
+        const page = await renderHook(() => useLocalRelayRuntimeControl({ runner, actionScope: sourceScope }));
+        await waitForHomeGovernance(() => expect(page.getCurrent().actionServerId).toBe(sourceScope.serverId));
+        await act(async () => { await page.getCurrent().cancelTask(admitted.taskId); });
+        expect(bridge.cancelled).toEqual([admitted.taskId]);
+        expect(runner.getSnapshot(admitted.taskId)).toMatchObject({ status: 'canceling', result: null });
+    } finally {
+        await act(async () => {
+            bridge.listeners.get(admitted.taskId)?.onResult({ protocolVersion: 1, taskId: admitted.taskId,
+                ok: false, error: { code: 'cancelled' } });
+        });
+    }
+});
+
 it('ending an Action observer leaves its admitted native task running until explicit task cancellation', async () => {
     const { serverId } = await openRelay({ v: 1, actions: { 'remote_hosts.relay.access.status': { enabled: false } },
         approvalWaivedSurfaces: { 'relay.runtime.start': ['mcp'] } });

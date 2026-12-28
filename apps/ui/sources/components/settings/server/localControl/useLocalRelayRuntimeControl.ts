@@ -18,7 +18,7 @@ import { completePersonalHomeErase, type PersonalHomeEraseOutcome } from './pers
 import { bindPersonalHomeRelocationTaskContinuation } from './personalHomeRelocationTaskContinuation';
 import { createSshSystemTaskPromptContinuation } from '@/components/systemTasks/ssh/answerSshSystemTaskPrompt';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useLocalRuntimeActionExecution } from '@/components/approvals/useLocalRuntimeActionExecution';
+import { useHomeRuntimeTaskCancellation, useLocalRuntimeActionExecution } from '@/components/approvals/useLocalRuntimeActionExecution';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { createUiHomeRuntimeActionClient } from '@/sync/ops/actions/homeRuntimeActionClient';
 import { LOCAL_RELAY_RUNTIME_ACTION_IDS } from '@/sync/ops/actions/homeRuntimeTaskActions';
@@ -231,6 +231,7 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
     const runner = options.runner ?? getDefaultSystemTaskRunner();
     const mountedAction = useLocalRuntimeActionExecution(options.actionScope, { runner, onApprovalPending: options.onApprovalPending });
     const runtimeAction = React.useMemo(() => createUiHomeRuntimeActionClient(runner, mountedAction.execute), [runner, mountedAction.execute]);
+    const cancelRuntimeTask = useHomeRuntimeTaskCancellation(runner, mountedAction);
     const [bridgeUnavailable, setBridgeUnavailable] = React.useState(false);
     const isUnavailable = runner.mode === 'unavailable' || bridgeUnavailable;
     const [statusTaskId, setStatusTaskId] = React.useState<string | null>(null);
@@ -768,16 +769,12 @@ export function useLocalRelayRuntimeControl(options: Readonly<{
         actionServerId: mountedAction.binding?.serverId ?? '',
         cancelTask: React.useCallback(async (taskId: string) => {
             try {
-                if (!mountedAction.requiresAction) return await mountedAction.runSignedOutDraft(() => runner.cancel(taskId));
-                const outcome = await runtimeAction('relay.runtime.task.cancel', { taskId });
-                if (!('status' in outcome) || outcome.status === 'unavailable' || outcome.status === 'outcome_unknown') {
-                    throw new Error('reason' in outcome ? outcome.reason : t('errors.operationFailed'));
-                }
+                await cancelRuntimeTask(taskId);
             } catch (error) {
                 setLastErrorMessage(readSystemTaskStartErrorMessage(error) ?? t('errors.operationFailed'));
                 throw error;
             }
-        }, [mountedAction.requiresAction, mountedAction.runSignedOutDraft, runner, runtimeAction]),
+        }, [cancelRuntimeTask]),
         respondToTaskPrompt: React.useCallback(async (taskId: string, answer: unknown) => {
             await runner.respond(taskId, answer);
         }, [runner]),
