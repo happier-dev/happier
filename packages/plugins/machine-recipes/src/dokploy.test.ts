@@ -15,6 +15,9 @@ function removal(mode: 'inactive' | 'manager' | 'populated' | 'denied' | 'query-
   const executable = (name: string, body: string) => writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   executable('uname', 'echo Linux');
   executable('rm', 'printf "rm %s\\n" "$*" >> "$FAKE_CALLS"');
+  // Swarm ends a removed service's containers a little later; until then Docker refuses to remove their volumes.
+  const ending = join(root, 'ending');
+  executable('sleep', 'exit 0');
   executable('docker', `
 case "$1 $2" in
   'info '|'info --format')
@@ -30,17 +33,22 @@ case "$1 $2" in
       else printf '%s\\n' dokploy_auth_secret dokploy_postgres_password unrelated-secret; fi
     fi ;;
   'container ls')
+    case "$*" in *'label=com.docker.swarm.service.name=dokploy') if [ -s "$FAKE_ENDING" ]; then
+      echo task-container; tail -c +2 "$FAKE_ENDING" > "$FAKE_ENDING.next"; mv "$FAKE_ENDING.next" "$FAKE_ENDING"; fi; exit 0 ;;
+      *label=*) exit 0 ;; esac
     if [ "$FAKE_MODE" = populated ]; then printf '%s\\n' dokploy-traefik unrelated-container; fi ;;
   'volume ls')
     if [ "$FAKE_MODE" = populated ]; then printf '%s\\n' dokploy dokploy-postgres unrelated-volume; fi ;;
-  'service rm'|'secret rm'|'container rm'|'volume rm') printf 'docker %s\\n' "$*" >> "$FAKE_CALLS" ;;
+  'volume rm') if [ -s "$FAKE_ENDING" ]; then echo 'volume is in use' >&2; exit 1; fi; printf 'docker %s\\n' "$*" >> "$FAKE_CALLS" ;;
+  'service rm') [ "$3" != dokploy ] || printf 'xx' > "$FAKE_ENDING"; printf 'docker %s\\n' "$*" >> "$FAKE_CALLS" ;;
+  'secret rm'|'container rm') printf 'docker %s\\n' "$*" >> "$FAKE_CALLS" ;;
   *) echo "Unexpected Docker command: $*" >&2; exit 99 ;;
 esac`);
   const step = dokploy.removeSteps?.find(candidate => candidate.kind === 'script');
   if (step?.kind !== 'script') throw new Error('Dokploy removal must have its authored script');
   return {
     run: () => spawnSync(step.shell, ['-s', '--'], { input: step.body, encoding: 'utf8',
-      env: { ...process.env, PATH: `${root}:${process.env.PATH}`, FAKE_MODE: mode, FAKE_CALLS: calls } }),
+      env: { ...process.env, PATH: `${root}:${process.env.PATH}`, FAKE_MODE: mode, FAKE_CALLS: calls, FAKE_ENDING: ending } }),
     calls: () => readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean),
   };
 }

@@ -25,6 +25,10 @@ if [ "$swarm_manager" = true ]; then
   for name in dokploy dokploy-traefik dokploy-postgres dokploy-redis; do
     if printf '%s\n' "$services" | grep -Fxq "$name"; then docker service rm "$name"; fi
   done
+  # Docker keeps a volume until the containers of its removed service have ended.
+  for name in dokploy dokploy-traefik dokploy-postgres dokploy-redis; do
+    while docker container ls --all --quiet --filter "label=com.docker.swarm.service.name=$name" | grep -q .; do sleep 1; done
+  done
 fi
 containers=$(docker container ls --all --format '{{.Names}}')
 if printf '%s\n' "$containers" | grep -Fxq dokploy-traefik; then docker container rm --force dokploy-traefik; fi
