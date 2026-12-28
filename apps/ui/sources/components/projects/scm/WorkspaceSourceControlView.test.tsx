@@ -699,10 +699,14 @@ describe('WorkspaceSourceControlView', () => {
         expect(machineScmCommitCreateSpy).not.toHaveBeenCalled();
     });
 
-    it('creates a commit via machine RPC and clears workspace selection', async () => {
-        workspaceSnapshotMock = createSnapshot();
-        commitSelectionPaths = [];
-        commitSelectionPatches = [];
+    it.each([
+        { selectedPaths: [], patches: [] },
+        { selectedPaths: [], patches: [{ path: 'src/a.ts', patch: 'selected lines' }] },
+        { selectedPaths: ['src/b.ts'], patches: [{ path: 'src/a.ts', patch: 'selected lines' }] },
+    ])('submits the atomic commit selection and clears it after success (%j)', async ({ selectedPaths, patches }) => {
+        workspaceSnapshotMock = createMultiFileSnapshot();
+        commitSelectionPaths = selectedPaths;
+        commitSelectionPatches = patches;
         scmCommitStrategySetting = 'atomic';
 
         const renderResult = await renderScreen(
@@ -729,7 +733,11 @@ describe('WorkspaceSourceControlView', () => {
         expect(machineScmCommitCreateSpy).toHaveBeenCalledTimes(1);
         const [machineId, request] = machineScmCommitCreateSpy.mock.calls[0]!;
         expect(machineId).toBe('m1');
-        expect(request).toMatchObject({ cwd: '/repo', message: 'Test commit', scope: { kind: 'all-pending' } });
+        expect(request).toMatchObject({ cwd: '/repo', message: 'Test commit' });
+        expect(request.scope).toEqual(selectedPaths.length > 0
+            ? { kind: 'paths', include: selectedPaths }
+            : patches.length > 0 ? undefined : { kind: 'all-pending' });
+        expect(request.patches).toEqual(patches.length > 0 ? patches : undefined);
         expect(refreshSpy).toHaveBeenCalled();
         expect(clearWorkspaceScmCommitSelectionPathsSpy).toHaveBeenCalled();
         expect(clearWorkspaceScmCommitSelectionPatchesSpy).toHaveBeenCalled();

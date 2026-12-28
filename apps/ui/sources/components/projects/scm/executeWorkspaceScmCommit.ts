@@ -55,13 +55,13 @@ export async function executeWorkspaceScmCommit(input: Readonly<{
     tracking: ScmOperationTracker | null;
     shouldContinue?: () => boolean;
 }>): Promise<{ ok: boolean }> {
-    const scopeRequest = resolveCommitScopeForStrategy(input.scmCommitStrategy, {
+    const includePatches = isAtomicCommitStrategy(input.scmCommitStrategy) && input.commitSelectionPatches.length > 0;
+    const requestScope = resolveCommitScopeForStrategy(input.scmCommitStrategy, {
         selectedPaths: input.commitSelectionPaths,
         requireSelection: input.commitRequiresSelection,
+        hasPatches: includePatches,
     });
-    const includePatches = isAtomicCommitStrategy(input.scmCommitStrategy) && input.commitSelectionPatches.length > 0;
-    if (input.commitRequiresSelection && !scopeRequest && !includePatches) return { ok: false };
-    const requestScope = includePatches ? undefined : scopeRequest;
+    if (input.commitRequiresSelection && !requestScope && !includePatches) return { ok: false };
 
     let didSucceed = false;
     let operationFailure: ReturnType<typeof readUiScmActionFailure> = null;

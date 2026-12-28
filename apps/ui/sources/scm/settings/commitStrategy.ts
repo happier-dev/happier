@@ -21,7 +21,7 @@ export function allowsLiveStaging(input: {
 
 export function resolveCommitScopeForStrategy(
     strategy: ScmCommitStrategy,
-    options?: { selectedPaths?: string[] | null; requireSelection?: boolean }
+    options?: { selectedPaths?: string[] | null; requireSelection?: boolean; hasPatches?: boolean }
 ): ScmCommitCreateRequest['scope'] | undefined {
     if (isAtomicCommitStrategy(strategy)) {
         if (options?.selectedPaths?.length) {
@@ -30,7 +30,7 @@ export function resolveCommitScopeForStrategy(
                 include: normalizeCommitSelectionPaths(options.selectedPaths),
             };
         }
-        return options?.requireSelection ? undefined : { kind: 'all-pending' };
+        return options?.requireSelection || options?.hasPatches ? undefined : { kind: 'all-pending' };
     }
     return undefined;
 }

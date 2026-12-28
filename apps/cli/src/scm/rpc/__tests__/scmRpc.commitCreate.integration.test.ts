@@ -304,10 +304,12 @@ describe('git RPC handlers', () => {
         const workspace = createGitWorkspace();
         writeFileSync(join(workspace, 'a.txt'), 'base\n');
         writeFileSync(join(workspace, 'b.txt'), 'base-b\n');
-        git(workspace, ['add', 'a.txt', 'b.txt']);
+        writeFileSync(join(workspace, 'c.txt'), 'base-c\n');
+        git(workspace, ['add', 'a.txt', 'b.txt', 'c.txt']);
         git(workspace, ['commit', '-m', 'base']);
         writeFileSync(join(workspace, 'a.txt'), 'base\nline-one\nline-two\n');
         writeFileSync(join(workspace, 'b.txt'), 'base-b\nline-b\n');
+        writeFileSync(join(workspace, 'c.txt'), 'base-c\nline-c\n');
 
         const patch = [
             'diff --git a/a.txt b/a.txt',
@@ -344,7 +346,7 @@ describe('git RPC handlers', () => {
         expect(git(workspace, ['show', '--pretty=', 'HEAD'])).toContain('+line-one');
         expect(git(workspace, ['show', '--pretty=', 'HEAD'])).not.toContain('+line-two');
         expect(git(workspace, ['show', '--pretty=', 'HEAD'])).toContain('+line-b');
-        expect(git(workspace, ['diff', '--name-only'])).toBe('a.txt');
+        expect(git(workspace, ['diff', '--name-only'])).toBe('a.txt\nc.txt');
     });
 
     it('rejects patch-based commit when declared path does not match patch header paths', async () => {
