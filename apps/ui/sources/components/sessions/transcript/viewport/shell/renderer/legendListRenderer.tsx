@@ -180,8 +180,9 @@ function LegendListTranscriptRendererInner<TItem>(
     const retainedEntry = React.useMemo(() => props.viewportRetention
         ? retainedViewports.get(props.viewportRetention)?.get(props.dataKey) ?? null
         : null, [props.dataKey, props.viewportRetention]);
-    const initialPlacementAtEnd = retainedEntry?.isPinned === false
-        ? false : props.frame.rendererOptions.initialPlacement.atEnd;
+    const initialPlacementAtEnd = !props.targetWindowHasMoreNewer
+        && retainedEntry?.isPinned !== false
+        && props.frame.rendererOptions.initialPlacement.atEnd;
     const captureRetainedViewportRef = React.useRef<() => void>(() => undefined);
     const webRetainedViewportCaptureTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
     const cancelWebRetainedViewportCapture = React.useCallback(() => {
@@ -687,6 +688,7 @@ function LegendListTranscriptRendererInner<TItem>(
         pendingViewportCauseRef,
         readWebScrollMetrics,
         suppressAutoEndLatchRef,
+        targetWindowHasMoreNewer: props.targetWindowHasMoreNewer,
         toSourceIndex: resolveSourceIndex,
         webScrollableElementRef,
         webDomObservation: props.webDomObservation,
@@ -750,16 +752,13 @@ function LegendListTranscriptRendererInner<TItem>(
         // At the bottom clamp no scroll event can carry a movement fact. Direct toward-end
         // input plus current exact DOM geometry is the canonical acquisition boundary for
         // this otherwise unobservable case. Cached Legend state is not authority here.
-        suppressAutoEndLatchRef.current = false;
-        latchHeldEndIntent();
-        return true;
+        return latchHeldEndIntent();
     }, [
         heldScrollIntentRef,
         isWebFrame,
         latchHeldEndIntent,
         props.frame.rendererOptions.continuousFollow.endThresholdRatio,
         readWebScrollMetrics,
-        suppressAutoEndLatchRef,
     ]);
 
     const emitRendererAtEndState = React.useCallback((

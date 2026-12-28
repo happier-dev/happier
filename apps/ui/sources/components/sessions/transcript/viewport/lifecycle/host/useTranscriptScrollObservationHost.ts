@@ -22,6 +22,7 @@ import type { WebScrollMovementFact } from '@/components/sessions/transcript/scr
 import { applyTranscriptLifecycleScrollObservationPlan } from '@/components/sessions/transcript/viewport/lifecycle/lifecycleHostScrollObservationApplier';
 import {
     observeTranscriptScrollIngress,
+    resolveTranscriptFollowDistance,
     type TranscriptScrollIngressCallbacks,
     type TranscriptScrollIngressPlatform,
 } from '@/components/sessions/transcript/viewport/lifecycle/scrollIngressObservation';
@@ -258,6 +259,7 @@ export type TranscriptScrollObservationHostDeps = Readonly<{
     targetWindowEdgeLoadInFlightRef: MutableRef<'newer' | 'older' | null>;
     targetWindowHostFacts: Readonly<{
         activeWindowState: TranscriptTargetWindowState | null;
+        hasMoreNewer?: boolean;
     }>;
     updateNativeInitialViewportPendingObservation: (value: boolean) => void;
     updateNativeViewportPaintObserved: (value: boolean) => void;
@@ -1045,7 +1047,9 @@ export function useTranscriptScrollObservationHost(
             deps.readCurrentNativeDistanceFromBottom() ??
             null;
         const transition = deps.dispatchViewportLifecycleEvent({
-            distanceFromLiveTailPx: distanceFromBottom,
+            distanceFromLiveTailPx: distanceFromBottom === null ? null : resolveTranscriptFollowDistance(
+                distanceFromBottom, deps.pinThresholdPx, deps.targetWindowHostFacts.hasMoreNewer,
+            ),
             pinThresholdPx: deps.pinThresholdPx,
             sessionId: deps.sessionId,
             type: 'gesture-end',
@@ -1066,6 +1070,7 @@ export function useTranscriptScrollObservationHost(
         deps.platformOS,
         deps.readCurrentNativeDistanceFromBottom,
         deps.sessionId,
+        deps.targetWindowHostFacts.hasMoreNewer,
     ]);
     const recordNativeMomentumScrollBeginIntent = React.useCallback(() => {
         if (deps.platformOS === 'web') return;
@@ -1089,7 +1094,9 @@ export function useTranscriptScrollObservationHost(
         applyNativeMomentumActiveMirrorLifecycleEffects(momentumEndTransition.effects);
         const distanceFromBottom = deps.readCurrentNativeDistanceFromBottom();
         const transition = deps.dispatchViewportLifecycleEvent({
-            distanceFromLiveTailPx: distanceFromBottom,
+            distanceFromLiveTailPx: distanceFromBottom === null ? null : resolveTranscriptFollowDistance(
+                distanceFromBottom, deps.pinThresholdPx, deps.targetWindowHostFacts.hasMoreNewer,
+            ),
             pinThresholdPx: deps.pinThresholdPx,
             sessionId: deps.sessionId,
             type: 'momentum-settle',
@@ -1110,6 +1117,7 @@ export function useTranscriptScrollObservationHost(
         deps.platformOS,
         deps.readCurrentNativeDistanceFromBottom,
         deps.sessionId,
+        deps.targetWindowHostFacts.hasMoreNewer,
     ]);
 
     const applyNativeAcceptedViewportPaintEffects = React.useCallback((
@@ -1645,6 +1653,7 @@ export function useTranscriptScrollObservationHost(
                     deps.sessionEntryViewportRef.current?.shouldFollowBottom,
             },
             sessionId: deps.sessionId,
+            targetWindowHasMoreNewer: deps.targetWindowHostFacts.hasMoreNewer,
             userIntentRecentMs: deps.userIntentRecentMs,
             wantsPinned: deps.wantsPinnedRef.current,
             ...(webMovementFact ? { webMovementFact } : {}),

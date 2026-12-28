@@ -119,6 +119,33 @@ function scrollIngressCallbacks(
 }
 
 describe('observeTranscriptScrollIngress', () => {
+    it('does not treat a native layout sample at a history edge as user scroll intent', () => {
+        const lifecycleHost = createTranscriptLifecycleHost();
+        lifecycleHost.enterSession({
+            platform: 'native',
+            sessionId: 'session-a',
+            shouldFollowLiveTail: false,
+        });
+        const applyScrollObservationPlan = vi.fn<TranscriptScrollIngressCallbacks['applyScrollObservationPlan']>(() => true);
+
+        observeTranscriptScrollIngress(webScrollIngressInput({
+            eventNativeEvent: {
+                contentOffset: { y: 800 },
+                contentSize: { height: 1200 },
+                layoutMeasurement: { height: 400 },
+            },
+            hasNativeContentMeasurement: true,
+            hasNativeInitialViewportApplied: true,
+            lastScrollOffsetForIntent: 800,
+            platform: 'native',
+            targetWindowHasMoreNewer: true,
+        }), scrollIngressCallbacks({ lifecycleHost, applyScrollObservationPlan }));
+
+        const plan = applyScrollObservationPlan.mock.calls[0]?.[0];
+        expect(plan?.nativePassiveScrollObservationEffect?.reason).toBe('skipped');
+        expect(plan?.nativeUserScrollTakeoverEffects).toEqual([]);
+    });
+
     it('still observes exact-top pagination when jump promotion consumes generic viewport publication', () => {
         const observeOlderPaginationScroll = vi.fn();
         const applyScrollObservationPlan = vi.fn(() => false);

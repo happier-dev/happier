@@ -1,11 +1,13 @@
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
     chatListHarnessState, renderChatList, requireCapturedLegendListProps, resetChatListHarness,
-    triggerLegendChatListInitialFill, triggerLegendChatListScroll,
+    triggerLegendChatListInitialFill, triggerLegendChatListScroll, triggerLegendChatListWheel,
+    createChatListHarnessWebScroller, withChatListHarnessWebScrollerDom,
 } from '@/dev/testkit/harness/chatListHarness';
 import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -26,10 +28,19 @@ vi.mock('@/text', async () =>
 vi.mock('@/modal', async () =>
     (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
-vi.mock('@legendapp/list/react-native', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@legendapp/list/react-native')>(),
-    ...(await import('@/dev/testkit/harness/chatListHarness')).createLegendChatListModuleMock(),
-}));
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({
+        original: await importOriginal<Record<string, unknown>>(),
+        resolveState: () => chatListHarnessState.legendListState,
+        refHandle: {
+            getScrollableNode: vi.fn(() => Platform.OS === 'web'
+                ? document.querySelector<HTMLElement>('[data-testid="history-window-scroller"]')
+                : null),
+        },
+        onCommit: (props) => { chatListHarnessState.legendListProps = props; },
+    }).module;
+});
 
 vi.mock('react-native-safe-area-context', async () => ({
     ...(await (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock()),
@@ -75,6 +86,14 @@ async function openTargetWindow({
     computerOffline = false,
     pagedNewer = false,
     routeTarget = false,
+    onNextNewerPageRequested,
+}: {
+    active?: boolean;
+    otherHome?: boolean;
+    computerOffline?: boolean;
+    pagedNewer?: boolean;
+    routeTarget?: boolean;
+    onNextNewerPageRequested?: () => Promise<void>;
 } = {}) {
     const session = createSessionFixture({ id: sessionId, serverId, active, seq: newestSeq });
     const machine = createMachineFixture({ active: !computerOffline, activeAt: computerOffline ? 1 : Date.now() });
@@ -85,7 +104,7 @@ async function openTargetWindow({
             transcriptGroupingMode: 'linear', transcriptMotionPreset: 'off', transcriptScrollPinOffsetThresholdPx: 72,
         } }, ...(otherHome ? [{ key: 'focused', serverUrl: 'https://focused-window.test',
             serverIdentityId: 'srv_focused_window', accountId: 'focused-account' }] : [])],
-        route: createSessionReadBatchHttpBoundary(({ path, url }) => {
+        route: createSessionReadBatchHttpBoundary(async ({ path, url }) => {
             if (url.origin === homeUrl && path === `/v1/sessions/${sessionId}/messages`) {
                 messageRequests.push(url);
                 if (url.searchParams.get('beforeSeq') === '21') return Response.json({
@@ -97,6 +116,7 @@ async function openTargetWindow({
                 const newerMessages = Array.from({ length: newestSeq - 20 }, (_, index) => plainMessage(21 + index));
                 if (url.searchParams.has('afterSeq')) {
                     const afterSeq = Number(url.searchParams.get('afterSeq'));
+                    if (afterSeq === newestSeq - 1) await onNextNewerPageRequested?.();
                     const remaining = newerMessages.filter(message => message.seq > afterSeq);
                     const page = pagedNewer && afterSeq === 20 ? remaining.slice(0, -1) : remaining;
                     return Response.json({
@@ -176,6 +196,68 @@ async function renderAtBottom() {
 }
 
 describe('ChatList target-window active live-tail gating', () => {
+    it.each(['held end', 'reading position'] as const)('keeps the %s detached when wheeling to the end of a history window', async (check) => {
+        let finishNewerPage!: () => void;
+        const newerPage = new Promise<void>(resolve => { finishNewerPage = resolve; });
+        await openTargetWindow({ pagedNewer: true, onNextNewerPageRequested: () => newerPage });
+        const window = sync.getSessionTargetWindowState(sessionId);
+        const anchor = { kind: 'message' as const, itemId: 'message-20', itemOffsetPx: 0, messageId: 'message-20', seq: 20, capturedAtMs: Date.now() };
+        sync.onSessionViewportChange(sessionId, { isPinned: false, offsetY: 400, shouldRestoreViewport: true, anchor });
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        const layoutHeight = 600;
+        const contentHeight = 2520;
+        const scroller = createChatListHarnessWebScroller({
+            clientHeight: layoutHeight, scrollHeight: contentHeight, scrollTop: 1400,
+            testId: 'history-window-scroller',
+        });
+        try {
+            await withChatListHarnessWebScrollerDom(scroller, async () => {
+                const screen = await renderChatList(<ChatList
+                    session={chatListHarnessState.sessionState}
+                    sessionSurfaceKey={sessionAddressKey({ serverId, sessionId })}
+                    onViewportChange={(state) => sync.onSessionViewportChange(sessionId, state)}
+                />);
+                try {
+                    const state = { scroll: 1400, start: 23, end: 33, startBuffered: 21, endBuffered: 35,
+                        positionAtIndex: (index: number) => index * 60, sizeAtIndex: () => 60 };
+                    await triggerLegendChatListInitialFill(screen, { contentHeight, layoutHeight, state,
+                        flushOptions: { advanceTimersMs: 0, cycles: 1, turns: 1 } });
+                    await act(async () => { requireCapturedLegendListProps().onLoad?.({ elapsedTimeInMs: 12 }); });
+                    const geometry = { contentSize: { width: 400, height: contentHeight },
+                        layoutMeasurement: { width: 400, height: layoutHeight } };
+                    await triggerLegendChatListScroll(scroller.scrollTop, geometry, { advanceTimersMs: 0, cycles: 1, turns: 1 });
+                    await screen.settle({ advanceTimersMs: 160, cycles: 1, turns: 1 });
+                    sync.onSessionViewportChange(sessionId, { isPinned: false, offsetY: 400, shouldRestoreViewport: true, anchor });
+                    expect(sync.getSessionViewport(sessionId)).toMatchObject({ isPinned: false, anchor });
+                    expect(sync.getSessionTargetWindowState(sessionId)).toMatchObject({ hasMoreNewer: true });
+
+                    await triggerLegendChatListWheel(500, { advanceTimersMs: 0, cycles: 1, turns: 1 });
+                    scroller.scrollTop = contentHeight - layoutHeight - 24;
+                    chatListHarnessState.legendListState = { ...chatListHarnessState.legendListState,
+                        scroll: scroller.scrollTop, start: 31, end: 41, startBuffered: 29, endBuffered: 41 };
+                    await triggerLegendChatListScroll(scroller.scrollTop, geometry, { advanceTimersMs: 0, cycles: 1, turns: 1 });
+
+                    if (check === 'held end') {
+                        expect(requireCapturedLegendListProps().maintainScrollAtEnd?.isMaintainingScrollAtEnd?.() ?? false).toBe(false);
+                    } else {
+                        expect(sync.getSessionTargetWindowState(sessionId)).toMatchObject({ isWindowMode: true, windowId: window.windowId });
+                        expect(sync.getSessionViewport(sessionId)).toMatchObject({ isPinned: false, anchor });
+                        await screen.pressByTestIdAsync('transcript-jump-to-bottom');
+                        await screen.settle({ advanceTimersMs: 0, cycles: 10 });
+                        expect(sync.getSessionTargetWindowState(sessionId).isWindowMode).toBe(false);
+                        expect(sync.getSessionViewport(sessionId)).toMatchObject({ isPinned: true, anchor: null });
+                    }
+                } finally {
+                    await screen.unmount();
+                }
+            });
+        } finally {
+            finishNewerPage();
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
+    });
+
     it.each([
         { label: 'a stopped Session', active: false },
         { label: 'a stopped Session of another Home', active: false, otherHome: true },

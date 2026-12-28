@@ -759,21 +759,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         });
         return true;
     }, [props.onViewportChange, sessionOpenLatch, stampViewportAnchorForEmit]);
-    const { commitExplicitReturnToLiveTailState, handleRendererAtEndChange } = useTranscriptLiveTailIntentHost({
-        commitBottomFollowModeState,
-        commitJumpToBottomDistanceForVisibilityRef,
-        commitScrollPinEvent,
-        commitScrollPinState,
-        emitViewportChange,
-        isPinnedRef,
-        lastPinOffsetForIntentRef,
-        lifecycleHost,
-        scrollPinRef,
-        sessionId: props.sessionId,
-        transcriptScrollPinEnabled,
-        userScrollIntent,
-        wantsPinnedRef,
-    });
     const cancelScheduledViewportAnchorCapture = React.useCallback(() => {
         const scheduled = scheduledViewportAnchorCaptureRef.current;
         if (!scheduled) return;
@@ -1139,6 +1124,22 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         targetWindowActive,
         targetWindowHostFacts,
     } = itemsPipeline;
+    const { commitExplicitReturnToLiveTailState, handleRendererAtEndChange } = useTranscriptLiveTailIntentHost({
+        commitBottomFollowModeState,
+        commitJumpToBottomDistanceForVisibilityRef,
+        commitScrollPinEvent,
+        commitScrollPinState,
+        emitViewportChange,
+        isPinnedRef,
+        lastPinOffsetForIntentRef,
+        lifecycleHost,
+        scrollPinRef,
+        sessionId: props.sessionId,
+        targetWindowHasMoreNewer: targetWindowHostFacts.hasMoreNewer,
+        transcriptScrollPinEnabled,
+        userScrollIntent,
+        wantsPinnedRef,
+    });
     const resolveRendererDataTarget = React.useCallback((
         command: Extract<TranscriptViewportCommand, Readonly<{ kind: 'restore-anchor' | 'jump-to-seq' }>>,
     ): TranscriptRendererDataTarget | null => {
@@ -2389,6 +2390,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                     onScrollEndDrag={scrollObservationHost.onScrollEndDrag}
                     onMomentumScrollBegin={scrollObservationHost.onMomentumScrollBegin}
                     onMomentumScrollEnd={scrollObservationHost.onMomentumScrollEnd}
+                    targetWindowHasMoreNewer={targetWindowHostFacts.hasMoreNewer}
                     onRendererAtEndChange={handleRendererAtEndChange}
                     onEntryPlacementEvent={onEntryPlacementEvent}
                     renderItem={renderItem}

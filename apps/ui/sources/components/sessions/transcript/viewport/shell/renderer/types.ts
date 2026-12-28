@@ -300,6 +300,8 @@ export type TranscriptListRendererProps<TItem> = Readonly<{
     onScrollEndDrag?: FlatListProps<TItem>['onScrollEndDrag'];
     onMomentumScrollBegin?: FlatListProps<TItem>['onMomentumScrollBegin'];
     onMomentumScrollEnd?: FlatListProps<TItem>['onMomentumScrollEnd'];
+    /** The target window still has newer messages to load before its end can follow live. */
+    targetWindowHasMoreNewer?: boolean;
     onRendererAtEndChange?: (
         state: TranscriptRendererAtEndState,
         context: Readonly<{ cause: TranscriptViewportMutationCause }>,

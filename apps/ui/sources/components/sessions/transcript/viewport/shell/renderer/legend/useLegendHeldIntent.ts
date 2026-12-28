@@ -115,6 +115,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
     pendingViewportCauseRef: MutableRef<TranscriptViewportMutationCause>;
     readWebScrollMetrics: () => WebTranscriptScrollMetrics | null;
     suppressAutoEndLatchRef: MutableRef<boolean>;
+    targetWindowHasMoreNewer?: boolean;
     toSourceIndex: (legendIndex: number) => number;
     webScrollableElementRef: MutableRef<HTMLElement | null>;
     webDomObservation: WebDomScrollObservation;
@@ -133,6 +134,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         pendingViewportCauseRef,
         readWebScrollMetrics,
         suppressAutoEndLatchRef,
+        targetWindowHasMoreNewer,
         toSourceIndex,
         webScrollableElementRef,
         webDomObservation,
@@ -1272,14 +1274,17 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
     // Every native held-end acquisition, including a quiet at-end observation, enters the same
     // hold-plus-settle transaction as explicit commands. A flag-only path would leave Legend
     // maintenance without bounded confirmation after a late row/footer geometry change.
-    const latchHeldEndIntent = React.useCallback(() => {
+    const latchHeldEndIntent = React.useCallback((): boolean => {
+        if (targetWindowHasMoreNewer) return false;
+        suppressAutoEndLatchRef.current = false;
         setHeldScrollIntent({ kind: 'end' });
         heldIntentSettleUntilRef.current = Date.now() + LEGEND_HELD_INTENT_SETTLE_MS;
         lastHeldIntentCorrectionRef.current = null;
         pendingLargeResidualConfirmationRef.current = null;
         cancelScheduledHeldIntentSettle();
         requestHeldIntentSettle();
-    }, [cancelScheduledHeldIntentSettle, requestHeldIntentSettle, setHeldScrollIntent]);
+        return true;
+    }, [cancelScheduledHeldIntentSettle, requestHeldIntentSettle, setHeldScrollIntent, suppressAutoEndLatchRef, targetWindowHasMoreNewer]);
 
     const hasLiveWebHold = React.useCallback((target: TranscriptRendererWebHoldTarget): boolean => {
         const held = heldScrollIntentRef.current;

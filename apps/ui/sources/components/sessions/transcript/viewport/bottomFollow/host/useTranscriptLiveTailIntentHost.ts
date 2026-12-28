@@ -29,6 +29,7 @@ type LiveTailIntentHostDeps = Readonly<{
     lifecycleHost: Pick<TranscriptLifecycleHost, 'planExplicitReturnToLiveTail'>;
     scrollPinRef: MutableRef<TranscriptScrollPinState>;
     sessionId: string;
+    targetWindowHasMoreNewer?: boolean;
     transcriptScrollPinEnabled: boolean;
     userScrollIntent: TranscriptUserScrollIntentOwner;
     wantsPinnedRef: MutableRef<boolean>;
@@ -42,6 +43,7 @@ export function useTranscriptLiveTailIntentHost(deps: LiveTailIntentHostDeps) {
         context: Readonly<{ cause: 'user' | 'layout' | 'command' }>,
     ): void => {
         const current = depsRef.current;
+        if (state.isFollowing && current.targetWindowHasMoreNewer) return;
         const viewportChange = resolveRendererAtEndViewportChange(state, context);
         if (!viewportChange) return;
         const distanceFromLiveTailPx = state.isFollowing ? 0 : Number.MAX_SAFE_INTEGER;
