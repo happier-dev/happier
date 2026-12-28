@@ -1,3 +1,4 @@
+import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
     BrowserExternalUrlTargetV1Schema,
     type BrowserViewTargetV1,
@@ -99,7 +100,8 @@ export function resolveExternalUrlTargetFromInput(value: string): BrowserViewTar
     }
     const parsedTarget = BrowserExternalUrlTargetV1Schema.safeParse({
         kind: 'externalUrl',
-        targetId: `externalUrl:${normalizedUrl}`,
+        // The id reaches view ids and what an attached page sends, so it must not carry the address.
+        targetId: `externalUrl:${computeSha256HexDigest(normalizedUrl)}`,
         url: normalizedUrl,
         display: {
             title: host,

@@ -226,7 +226,8 @@ function buildPageReferenceItem(input: BrowserPageReferenceCaptureInput): Browse
         navigationGeneration: input.page.navigationGeneration,
         lifecycleState: 'available',
         redactionLevel: 'metadataOnly',
-        targetId: input.target.targetId,
+        // The cleaned `url` below names an outside page.
+        ...(input.target.kind === 'externalUrl' ? {} : { targetId: input.target.targetId }),
         targetKind: input.target.kind,
         display: input.target.display,
         url,
