@@ -6580,7 +6580,6 @@
     "sources/sync/domains/transfers/runtime/transferRuntime/plumbing/preparedFilesystemCopy.ts",
     "sources/sync/domains/transfers/runtime/transferRuntime/plumbing/transferFailureCode.ts",
     "sources/sync/domains/transfers/runtime/transferRuntime/plumbing/uploadBulkPayloadFromFileViaMachineCarrier.ts",
-    "sources/sync/domains/transfers/runtime/transferRuntime/routing/resolvePreferScopedMachineRpc.ts",
     "sources/sync/domains/transfers/uploadDeploymentRestoreSource.ts",
     "sources/sync/domains/usage/buildUsageCoachRemedies.ts",
     "sources/sync/domains/usage/recap/buildRecapStorySlides.ts",

@@ -2,7 +2,6 @@ import { assertRpcResponseWithSuccess } from '@/sync/runtime/assertRpcResponseWi
 import { callGuardedMachineRpcWithPolicy } from '@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc';
 
 import { readTransferFailureCode } from '../plumbing/transferFailureCode';
-import { resolvePreferScopedMachineRpc } from '../routing/resolvePreferScopedMachineRpc';
 
 type WorkspaceFileTransferRpcCallParams<TRequest> = Readonly<{
     request: TRequest;
@@ -27,17 +26,6 @@ export function createWorkspaceFileTransferRpcCaller(params: Readonly<{
     serverId?: string | null;
     accountId?: string;
 }>): WorkspaceFileTransferRpcCaller {
-    let preferScopedPromise: Promise<boolean> | null = null;
-
-    const getPreferScoped = async (): Promise<boolean> => {
-        preferScopedPromise ??= resolvePreferScopedMachineRpc({
-            machineId: params.machineId,
-            serverId: params.serverId,
-            timeoutMs: 500,
-        });
-        return await preferScopedPromise;
-    };
-
     return {
         call: async <TResponse extends Readonly<{ success: boolean }>, TRequest>(
             callParams: WorkspaceFileTransferRpcCallParams<TRequest>,
@@ -49,7 +37,7 @@ export function createWorkspaceFileTransferRpcCaller(params: Readonly<{
                     ...(params.accountId ? { accountId: params.accountId } : {}),
                     timeoutMs: typeof callParams.timeoutMs === 'number' ? callParams.timeoutMs : undefined,
                     ...(callParams.signal ? { signal: callParams.signal } : {}),
-                    preferScoped: await getPreferScoped(),
+                    preferScoped: true,
                     method: callParams.machineMethod,
                     payload: callParams.request,
                 });

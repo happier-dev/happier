@@ -2408,7 +2408,6 @@
     "sources/sync/domains/transfers/runtime/transferRuntime/plumbing/workspaceFileTransferRpcCaller.directImport.test.ts",
     "sources/sync/domains/transfers/runtime/transferRuntime/publicApi.architecture.test.ts",
     "sources/sync/domains/transfers/runtime/transferRuntime/routing/resolveMachineCarrierPreselection.test.ts",
-    "sources/sync/domains/transfers/runtime/transferRuntime/routing/resolvePreferScopedMachineRpc.test.ts",
     "sources/sync/domains/transfers/runtime/transferRuntime/routing/resolveTransferRouteDecision.test.ts",
     "sources/sync/domains/usage/buildUsageCoachRemedies.test.ts",
     "sources/sync/domains/usage/recap/buildUsageRecapCardModels.test.ts",
