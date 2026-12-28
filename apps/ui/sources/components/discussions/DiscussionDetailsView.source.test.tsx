@@ -201,6 +201,7 @@ it.each(['readable', 'deferred', 'alias', 'foreign_home', 'archived', 'missing',
             ...(mode === 'missing' ? { status: 404, body: { error: 'Session not found' } }
                 : mode === 'denied' ? { status: 403, body: { error: 'forbidden' } } : { body: { session: source } }) };
     } });
+    homes.answer(serverId, `/v1/sessions/${sourceId}/messages`, { body: { messages: [], hasMore: false } });
     const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
     homes.answer(serverId, '/v1/discussions/committed-thread/participants', { body: DiscussionParticipantsListResponseV1Schema.parse({
         discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', grants: [], participants: [],
@@ -257,7 +258,8 @@ it.each(['readable', 'deferred', 'alias', 'foreign_home', 'archived', 'missing',
     expect(screen.getTextContent()).not.toContain('Other Home secret');
     await screen.pressByTestIdAsync('session-discussion-anchor');
     expect(pushed).toHaveBeenLastCalledWith(`/session/${sourceId}/message/server%3Aexact%2Fanswer?serverId=${serverId}`);
-    expect(homes.requests.some(request => request.path.includes(`/sessions/${sourceId}/messages`))).toBe(false);
+    // This Home has no connection to ask for the Session's Runs, so their stored records are read, once.
+    await vi.waitFor(() => expect(homes.requests.filter(request => request.path.includes(`/sessions/${sourceId}/messages`))).toHaveLength(1));
     if (mode === 'readable') {
         const retainedPress = screen.findHostByTestId('session-discussion-anchor')?.props.onPress;
         expect(typeof retainedPress).toBe('function');

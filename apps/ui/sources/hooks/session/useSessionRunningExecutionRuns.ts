@@ -82,6 +82,11 @@ export function useSessionRunListAnswered(params: Omit<SessionRunRosterParams, '
     return params.enabled && answered;
 }
 
+/** Whether nobody could list the Session's Runs (its computer is away, or the read failed): only what the Home stored of them is left. */
+export function useSessionRunListUnanswered(params: Omit<SessionRunRosterParams, 'refreshKey'>): boolean {
+    return useSessionRunRoster(params, readListUnanswered);
+}
+
 /** Which of these Runs only wait for the next message, as one text that changes when the answer does. */
 export function useSessionWaitingRunIds(params: Omit<SessionRunRosterParams, 'refreshKey'> & Readonly<{ runIds: readonly string[] }>): string {
     const wanted = params.runIds.join(' ');
@@ -94,6 +99,7 @@ export function useSessionWaitingRunIds(params: Omit<SessionRunRosterParams, 're
 
 const readRunningRuns = (snapshot: RunningExecutionRunRosterSnapshot) => snapshot.runs;
 const readFinishedRuns = (snapshot: RunningExecutionRunRosterSnapshot) => snapshot.finishedRuns;
+const readListUnanswered = (snapshot: RunningExecutionRunRosterSnapshot) => !snapshot.loading && (snapshot.failed || snapshot.unreachable === true);
 const readListAnswered = (snapshot: RunningExecutionRunRosterSnapshot) => !snapshot.loading && !snapshot.failed && !snapshot.unreachable;
 
 /** One value of the Session's shared Run roster. `select` returns a value the roster itself keeps stable. */

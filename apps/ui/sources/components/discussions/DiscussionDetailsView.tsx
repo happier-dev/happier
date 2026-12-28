@@ -105,6 +105,7 @@ import { DiscussionReplySendToSession } from './DiscussionReplySendToSession';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSessionExecutionRunLaunchability } from '@/hooks/session/useSessionExecutionRunLaunchability';
 import { useSessionAgentActivityRoster } from '@/hooks/session/useSessionAgentActivity';
+import { useSessionRunListUnanswered } from '@/hooks/session/useSessionRunningExecutionRuns';
 import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { randomUUID } from '@/platform/randomUUID';
@@ -685,6 +686,14 @@ const DiscussionSourceObserver = React.memo(function DiscussionSourceObserver(pr
     const { canLaunchExecutionRuns } = useSessionExecutionRunLaunchability(props.address.sessionId, session, props.address.serverId,
         { observeRunHistory: false });
     const { subagents, readExecutionRunEntry } = useSessionAgentActivityRoster({ sessionId: props.address.sessionId, serverId: props.address.serverId });
+    const executionRunsEnabled = useFeatureEnabled('execution.runs', { scopeKind: 'spawn', serverId: props.address.serverId });
+    const runListUnanswered = useSessionRunListUnanswered({ sessionId: props.address.sessionId, serverId: props.address.serverId,
+        enabled: executionRunsEnabled && session !== null && session.metadataProjection !== 'displayOnly' });
+    React.useEffect(() => {
+        // With its computer away the Session's transcript, kept by the Home, still names the conversations started here.
+        if (!runListUnanswered) return;
+        void sync.refreshSessionMessages(props.address.sessionId, { serverId: props.address.serverId, awaitQueue: false });
+    }, [props.address, runListUnanswered]);
     const activity = React.useMemo(() => ({ subagents, readExecutionRunEntry }), [readExecutionRunEntry, subagents]);
     const canSendToSession = session != null && !isSessionWriteKnownDenied(session);
     React.useEffect(() => {

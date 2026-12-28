@@ -1195,6 +1195,45 @@ it.each(['standalone', 'embedded', 'phone'] as const)('opens a finished conversa
     }
 });
 
+it('keeps a conversation at the message it was started from while the computer of its Session is away', async () => {
+    const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const sessionId = 'away-run-source';
+    const discussionId = 'committed-thread';
+    const { serverId, client, fixture } = await prepareDiscussionHome(socket => {
+        configureConnectedServerSocketBoundary(socket);
+        socket.emitWithAck = vi.fn(async () => ({ ok: false, errorCode: 'target_unavailable', error: 'Session host is unavailable' }));
+    });
+    expect((await client.create({ creationLocalId: 'away-run', messageLocalId: 'away-root', title: 'Review receipt',
+        content: { v: 1, parts: [{ t: 'text', text: 'Is the receipt accurate?' }] } })).kind).toBe('succeeded');
+    fixture.stored()!.discussion.anchor = { kind: 'session', sessionId };
+    const session = createSessionFixture({ id: sessionId, serverId, active: false, metadata: {
+        machineId: 'run-source-machine', path: '/repo', host: 'run-source', homeDir: '/home/alice',
+    } });
+    await act(async () => { storage.getState().applySessions([session]); });
+    homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(session) });
+    // What the Session's computer had stored at the Home when it ran the conversation.
+    const stored = [
+        { type: 'tool-call', callId: 'away-call', id: 'away-start', name: 'SubAgentRun', input: { runId: 'away-run', intent: 'delegate',
+            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
+            runClass: 'long_lived', ioMode: 'streaming', display: { title: 'Receipt check' },
+            launchOrigin: { kind: 'discussion', serverId, discussionId, messageIds: [fixture.messages[0]!.id] } } },
+        { type: 'tool-result', callId: 'away-call', id: 'away-end', output: { runId: 'away-run', status: 'succeeded', summary: 'Checked.' } },
+    ].map((data, index) => ({ id: `stored-${index + 1}`, seq: index + 1, localId: null, createdAt: index + 1, updatedAt: index + 1,
+        content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'codex', data } } } }));
+    homes.answer(serverId, `/v1/sessions/${sessionId}/messages`, { select: (_input, request) => {
+        const after = Number(new URL(request.url).searchParams.get('afterSeq') ?? 0);
+        return { body: { messages: stored.filter(row => row.seq > after), hasMore: false } };
+    } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Is the receipt accurate?'));
+        await vi.waitFor(() => expect(screen.findByTestId('session-discussion-agent-activity:away-run')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Receipt check');
+    } finally { await screen.unmount(); }
+});
+
 it('loads one-round Debate facts for Agent returns on a cold Discussion and folds around the digest', async () => {
     const { serverId, fixture, newMessage, workflowRows } = await prepareLongDiscussion();
     const root = fixture.messages[0]!;
