@@ -221,6 +221,18 @@ describe('DiffHunkRow on the shared hunk contract', () => {
     expect(count()).toBe(1);
   });
 
+  it('gives no reason for a Discard that a kept change does not offer', async () => {
+    const screen = await render({
+      currentIndex: 0,
+      stateOf: () => 'kept',
+      actions: { keep: vi.fn(), discard: vi.fn() },
+      disabledReason: (_hunk, action) =>
+        action === 'discard' ? 'Untracked file' : null,
+    });
+    expect(screen.findByTestId('diff-hunk-discard-0')).toBeNull();
+    expect(screen.getTextContent()).not.toContain('Untracked file');
+  });
+
   it('leaves notes-only callers without rows', async () => {
     const screen = await render({
       renderNote: (hunk) => <>{`note-${hunk.index}`}</>,
