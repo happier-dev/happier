@@ -325,11 +325,12 @@ export function useMachineTerminalSession(params: Readonly<{
         terminalPreviewDecoderRef.current.reset();
         params.terminalRef.current?.clear();
         replaceSurfaceState(createEmptyTerminalSurfaceState());
+        setDetectedUrl(null);
         setTerminalTitle(null);
         setTerminalBell(null);
         setStatus('error');
         setError(code);
-    }, [clearActiveTerminalStream, params.terminalRef, replaceSurfaceState, resetAutoRetryState]);
+    }, [clearActiveTerminalStream, params.terminalRef, replaceSurfaceState, resetAutoRetryState, setDetectedUrl]);
     handleWithdrawalRef.current = code => {
         if (code !== 'terminal_cwd_denied' && !isTerminalAccessDenied(code)) return false;
         clearWithdrawnTerminal(code);
@@ -595,6 +596,7 @@ export function useMachineTerminalSession(params: Readonly<{
                 ? knownExit : undefined;
             const retainOwnedExit = () => {
                 if (!preserveOwnedExit || !retainedExit) return false;
+                attachmentScopeRef.current = retainedExit.scope ?? null;
                 resetAutoRetryState();
                 setExitCode(retainedExit.exitCode);
                 setExitSignal(retainedExit.signal);
@@ -637,6 +639,7 @@ export function useMachineTerminalSession(params: Readonly<{
                     knownExit = undefined;
                     cachedSurfaceState = createEmptyTerminalSurfaceState();
                     replaceSurfaceState(cachedSurfaceState);
+                    setDetectedUrl(null);
                 }
                 await hydrateCachedPreview(authority.scope);
                 return authority;
@@ -1303,6 +1306,9 @@ export function useMachineTerminalSession(params: Readonly<{
         updateSurfaceState,
     ]);
 
+    const outputBelongsToAccount = admission.lifetime?.isCurrent() === true
+        && areServerAccountScopesEqual(attachmentScopeRef.current, admission.lifetime.scope)
+        && (!params.readOnly || params.attachedTerminalId === terminalIdRef.current);
     return {
         // The reconnect attempt that follows a withdrawal has nothing left to reach.
         status: accessWithdrawn ? 'error' as const : status,
@@ -1323,9 +1329,7 @@ export function useMachineTerminalSession(params: Readonly<{
         errorReason: refusal !== null && refusal.code === error ? refusal.reason : undefined,
         exitCode,
         exitSignal,
-        outputRetention: admission.lifetime?.isCurrent()
-            && areServerAccountScopesEqual(attachmentScopeRef.current, admission.lifetime.scope)
-            && (!params.readOnly || params.attachedTerminalId === terminalIdRef.current)
+        outputRetention: outputBelongsToAccount
             && outputRetention?.terminalId === terminalIdRef.current ? outputRetention : null,
         connectionLost: status === 'error' && hasEstablishedTerminalRef.current && !accessWithdrawn,
         machineAsleep: params.machineAsleep === true,
@@ -1338,7 +1342,7 @@ export function useMachineTerminalSession(params: Readonly<{
         copyInputDraft,
         resendInputDraft,
         discardInputDraft,
-        detectedUrl,
+        detectedUrl: outputBelongsToAccount && !accessWithdrawn ? detectedUrl : null,
         onInput,
         onPaste,
         onLink,

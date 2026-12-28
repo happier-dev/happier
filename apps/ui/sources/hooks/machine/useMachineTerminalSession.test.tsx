@@ -825,7 +825,7 @@ describe('useMachineTerminalSession', () => {
     it('does not restore a finished borrowed surface before its Account scope is proven', async () => {
         const terminalKey = 'borrowed-other-account';
         replaceTerminalSurfaceState(terminalKey, {
-            terminalId: 'borrowed-other-account-pty', cursor: 7, output: 'private', detectedUrl: null,
+            terminalId: 'borrowed-other-account-pty', cursor: 7, output: 'private', detectedUrl: { kind: 'generic', url: 'http://localhost:4173/private' },
             exit: { exitCode: 17, signal: null, scope: { serverId: homeIds.primary, accountId: 'another-account' } },
             outputRetention: { mode: 'byte-offset', retainedFromCursor: 10, availableCursor: 100, truncated: true },
         });
@@ -833,16 +833,44 @@ describe('useMachineTerminalSession', () => {
         terminalOps.streamReadBytes.mockImplementation(() => read.promise);
         const terminalRef = { current: { write: vi.fn(), clear: vi.fn() } };
         const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
-        const firstStates: Array<Readonly<{ status: string; exitCode: number | null; retention: unknown }>> = [];
+        const firstStates: Array<Readonly<{ status: string; exitCode: number | null; retention: unknown; url: unknown }>> = [];
         const hook = await renderHook(() => {
             const controller = useMachineTerminalSession({ machineId: 'machine', serverId: homeIds.primary, cwd: '/repo',
                 terminalKey, terminalRef, attachedTerminalId: 'borrowed-other-account-pty', readOnly: true });
-            firstStates.push({ status: controller.status, exitCode: controller.exitCode, retention: controller.outputRetention });
+            firstStates.push({ status: controller.status, exitCode: controller.exitCode, retention: controller.outputRetention, url: controller.detectedUrl });
             return controller;
         }, { flushOptions: { cycles: 1, turns: 1 } });
-        expect(firstStates[0]).toEqual({ status: 'connecting', exitCode: null, retention: null });
+        expect(firstStates[0]).toEqual({ status: 'connecting', exitCode: null, retention: null, url: null });
+        expect(firstStates.map(state => state.url)).toEqual(firstStates.map(() => null));
         expect(terminalRef.current.write).not.toHaveBeenCalledWith('private', expect.anything());
         await hook.unmount();
+    });
+
+    it.each(['terminal-account', 'another-account'])('shows the address of a kept terminal only to its own Account (%s)', async accountId => {
+        const url = { kind: 'generic' as const, url: 'http://localhost:4173/kept' };
+        const scope = { serverId: homeIds.primary, accountId };
+        const own = accountId === 'terminal-account';
+        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
+        for (const kept of ['finished', 'away'] as const) {
+            const terminalKey = `kept-address-${accountId}-${kept}`;
+            replaceTerminalSurfaceState(terminalKey, {
+                terminalId: `${terminalKey}-pty`, cursor: 4, output: 'kept', detectedUrl: url, scope,
+                ...(kept === 'finished' ? { exit: { exitCode: 0, signal: null, scope } } : {}),
+            });
+            const shown: unknown[] = [];
+            const terminalRef = { current: { write: vi.fn(), clear: vi.fn() } };
+            const hook = await renderHook<ReturnType<typeof useMachineTerminalSession>, { draw: number }>(() => {
+                const controller = useMachineTerminalSession({ machineId: 'machine', serverId: homeIds.primary, cwd: '/repo',
+                    terminalKey, terminalRef, machineReachable: false, machineRpcTargetAvailable: false });
+                shown.push(controller.detectedUrl);
+                return controller;
+            }, { initialProps: { draw: 0 } });
+            await flushHookEffects({ cycles: 4, turns: 2 });
+            await hook.rerender({ draw: 1 });
+            expect({ kept, url: hook.getCurrent().detectedUrl }).toEqual({ kept, url: own ? url : null });
+            if (!own) expect(shown.filter(Boolean)).toEqual([]);
+            await hook.unmount();
+        }
     });
 
     it('reads borrowed output with independent credit identities while refusing all process mutations', async () => {
@@ -974,12 +1002,14 @@ describe('useMachineTerminalSession', () => {
         expect(terminalOps.ensure).toHaveBeenCalledTimes(1);
         await first.unmount();
 
+        const url = { kind: 'generic' as const, url: 'http://localhost:4173/finished' };
+        replaceTerminalSurfaceState(terminalKey, { ...readTerminalSurfaceState(terminalKey)!, detectedUrl: url });
         const reopened = await mount();
         await act(async () => reopened.getCurrent().onReady(80, 24));
         await flushHookEffects({ cycles: 4, turns: 2 });
         expect(reopened.getCurrent()).toMatchObject(kind === 'session_attach'
             ? { status: 'connected', terminalId: 'resumed-native-attachment', exitCode: null }
-            : { status: 'exited', terminalId: 'old-native-attachment', exitCode: 1 });
+            : { status: 'exited', terminalId: 'old-native-attachment', exitCode: 1, detectedUrl: url });
         expect(terminalOps.ensure).toHaveBeenCalledTimes(kind === 'session_attach' ? 2 : 1);
         expect(terminalOps.restart).not.toHaveBeenCalled();
         if (kind === 'session_attach') {
@@ -1132,6 +1162,8 @@ describe('useMachineTerminalSession', () => {
         const machine = createMachineFixture({ id: 'machine', isShared: true, activeAt: Date.now() });
         await publishMachineInventoryForTest(scope, [machine]);
         const terminalId = 'shared-shell';
+        const url = { kind: 'generic' as const, url: 'http://localhost:4173/shared' };
+        replaceTerminalSurfaceState(terminalId, { terminalId, cursor: 0, output: 'ready', detectedUrl: url, scope });
         const heldRead = createDeferred<unknown>();
         terminalOps.streamReadBytes.mockResolvedValueOnce({
             ok: true, terminalId, frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: false,
@@ -1159,12 +1191,12 @@ describe('useMachineTerminalSession', () => {
         // A failed census keeps the retained row and the usual transport recovery.
         const { storage } = await import('@/sync/domains/state/storage');
         await act(async () => storage.getState().markMachineListUnavailable(scope.serverId));
-        expect(hook.getCurrent()).toMatchObject({ status: 'error', terminalId, connectionLost: true });
+        expect(hook.getCurrent()).toMatchObject({ status: 'error', terminalId, connectionLost: true, detectedUrl: url });
 
         // A successful census drops the withdrawn Machine. Its presence consumer also rerenders.
         await act(async () => publishMachineInventoryForTest(scope, []));
         await hook.rerender({ reachable: null });
-        expect(hook.getCurrent()).toMatchObject({ status: 'error', connectionLost: false });
+        expect(hook.getCurrent()).toMatchObject({ status: 'error', connectionLost: false, detectedUrl: null });
         expect(resolveTerminalErrorCopy(hook.getCurrent().error)?.bodyKey).toBe('machines.terminals.denied');
         await hook.unmount();
     });
