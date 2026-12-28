@@ -3367,6 +3367,28 @@ describe('PendingMessagesTranscriptBlock', () => {
             .toBe(t('session.startFailure.modelUnavailable'));
     });
 
+    it('shows why a Follow report was held before provider delivery', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = { active: true };
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{
+                ...queuedMessage('follow-block', 0),
+                source: 'server_pending',
+                pendingDeliveryStatus: 'blocked',
+                pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance',
+                pendingDeliveryRuntimeIssue: {
+                    v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                    code: 'session_follow_context_unavailable', occurredAt: 2,
+                },
+            }],
+            discardedMessages: [],
+        }));
+
+        expect(screen.findByTestId('pendingMessages.blockedDeliveryReason:follow-block')?.props.children)
+            .toBe(t('session.follow.notificationBody.sourceUnavailable'));
+    });
+
     it('shows the recorded startup cause for its blocked input and keeps the reason for a Provider failure', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         sessionValue = { active: true };

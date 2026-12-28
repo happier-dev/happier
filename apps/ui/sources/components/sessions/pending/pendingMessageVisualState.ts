@@ -389,6 +389,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
         ? presentSessionContinuationFailure(session.lastRuntimeIssue) : null;
     const runnerAuthorityUnavailable = reason === 'provider_unavailable_before_acceptance'
         && message.pendingDeliveryRuntimeIssue?.code === 'native_agent_privileged_effect_authority_unavailable';
+    const followSourceUnavailable = reason === 'provider_unavailable_before_acceptance'
+        && message.pendingDeliveryRuntimeIssue?.code === 'session_follow_context_unavailable';
     const requesterSignIn = reason === 'provider_unavailable_before_acceptance'
         ? presentProjectRequesterSignInFailure(message.pendingDeliveryRuntimeIssue?.code, message.pendingDeliveryRuntimeIssue?.failureCause)
         : null;
@@ -409,7 +411,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
     // A message no start took, because the conversation is gone, waits for the same Continue as one the Agent refused.
     const neverTaken = reason === 'session_input_target_unavailable' && !message.pendingDeliveryRuntimeIssue && session?.active === false
         && readConversationGoneIssue(session.lastRuntimeIssue) !== null;
-    const startFailure = !startupIssue && !cause && !runnerAuthorityUnavailable && !requesterSignIn && !modelRefusal
+    const startFailure = !startupIssue && !cause && !runnerAuthorityUnavailable && !requesterSignIn && !modelRefusal && !followSourceUnavailable
         && (reason === 'provider_unavailable_before_acceptance' || conversationGoneIssue || neverTaken) && session
         ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true, session,
             queuedInputDeliverable: true, conversationGoneIssue }) : null;
@@ -441,7 +443,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
             ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
             ...(requesterSignIn ? { message: requesterSignIn } : {}),
             ...(providerMessage ? { message: providerMessage } : {}),
-            ...(startupIssue && !runnerAuthorityUnavailable && !requesterSignIn ? {
+            ...(followSourceUnavailable ? { message: t('session.follow.notificationBody.sourceUnavailable') } : {}),
+            ...(startupIssue && !runnerAuthorityUnavailable && !requesterSignIn && !followSourceUnavailable ? {
                 message: startupDiagnosticText || providerRefusal?.cause || t('session.startFailure.phase.client_start'),
             } : {}),
             ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
