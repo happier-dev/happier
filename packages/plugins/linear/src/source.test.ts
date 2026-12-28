@@ -300,6 +300,20 @@ describe('Linear source through provider HTTP', () => {
     });
   });
 
+  it('keeps label ids readable without offering a name editor for them', async () => {
+    const h = host(({ operationName, query }) => {
+      if (operationName === 'LinearViewer') return { viewer: { id: 'viewer-1' } };
+      if (operationName === 'LinearIssue') return { issue };
+      if (query.includes('labels(')) return { issue: { ...issue, labels: page([{ id: 'label-1', name: 'Fix' }]) } };
+      return { issue };
+    });
+    const exact = TriageGetResultV1Schema.parse(await getLinearEntry({ v: 1, instance, localRef }, h.context));
+    if (exact.kind !== 'present') throw new Error('Expected a task');
+    expect(exact.taskFields?.labelIds).toEqual(['label-1']);
+    expect(exact.snapshot.taskCapabilities?.editFields).not.toContain('labelIds');
+    expect(exact.snapshot.taskCapabilities?.createFields).not.toContain('labelIds');
+  });
+
   it.each([1, 2])('preserves the native workflow without opting into quick completion (%s completed states)', async (doneStates) => {
     const h = host(({ operationName, query }) => {
       if (operationName === 'LinearViewer') return { viewer: { id: 'viewer-1' } };

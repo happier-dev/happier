@@ -1683,6 +1683,22 @@ it('draws Blue and Purple labels in the theme\'s own hues, not its accent or inf
     .toContain(paint(theme.colors.purple!));
 });
 
+it('keeps labels read-only when the source omits the edit and writes directory IDs when offered', async () => {
+  const values = { labelIds: ['label-0'] };
+  const withoutDirectory = await mountEditor({ fields: ['labelIds'], values, snapshotCapabilities: { editFields: [] } });
+  await expect(withoutDirectory.fixture.queryByRole('button', { name: 'Labels, label-0' })).resolves.toBeUndefined();
+  expect(document.querySelector('[data-testid="triage-task-properties.labelIds.value"]')?.textContent).toContain('label-0');
+  expect(withoutDirectory.saved).toEqual([]);
+
+  const withDirectory = await mountEditor({ fields: ['labelIds'], values,
+    snapshotCapabilities: { editFields: ['labelIds'], fieldChoices: true },
+    taskFieldChoices: { labelIds: [{ id: 'label-0', label: 'Docs' }, { id: 'label-1', label: 'Fix' }] } });
+  const { fixture, saved } = withDirectory;
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Labels, label-0' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'Fix' })); });
+  expect(saved.map(write => write.fields)).toEqual([{ labelIds: ['label-0', 'label-1'] }]);
+});
+
 it.each(['refused', 'uncertain'] as const)('says a %s typed field change and leaves the read values in place', async outcome => {
   const { fixture, saved, reads } = await mountEditor({ fields: ['labelIds'], values: { labelIds: ['bug'] },
     refuse: outcome === 'refused', uncertain: outcome === 'uncertain' });

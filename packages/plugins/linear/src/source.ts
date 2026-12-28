@@ -16,7 +16,7 @@ import { fitActionResultPageV1 } from '@happier-dev/triage-sources/projection/ac
 import { fitActionResultTextV1 } from '@happier-dev/triage-sources/projection/actionResultText';
 import {
   LINEAR_PLUGIN_ID, LINEAR_SOURCE_ID, LINEAR_PURPOSE, LINEAR_SERVICE_ID, LINEAR_SORT_COLUMNS, LinearTeamSchema,
-  LINEAR_CREATE_FIELDS, LINEAR_EDIT_FIELDS,
+  LINEAR_TRIAGE_TASK_FIELDS,
   readLinearConfiguration, linearIncludesTeam, linearConfiguredTeamUnits, LinearTeamCursorSchema, LinearContinuationSchema, LinearIssueSchema,
   LinearDetailInputSchema, LinearDetailResultSchema, LinearRelatedIssueSchema,
   type LinearConfiguration, type LinearIssue, type LinearDetailResult, type LinearDetailInput,
@@ -170,7 +170,7 @@ export function projectLinearIssue(issue: LinearIssue, currentViewer: string): E
       ...(issue.state.type === 'completed' && Number.isFinite(completedAtMs) ? { completedAtMs } : {}),
       state: linearState(issue.state), facts,
       ...(issue.parent === null ? {} : { relations: { parent: linearEntryRef(issue.parent.id) } }),
-      taskCapabilities: { createFields: LINEAR_CREATE_FIELDS, editFields: LINEAR_EDIT_FIELDS },
+      taskCapabilities: LINEAR_TRIAGE_TASK_FIELDS,
       ...(truncated ? { projectionTruncated: true } : {}),
     },
     viewer: { involvement }, ...(Number.isFinite(sourceUpdatedAtMs) ? { sourceUpdatedAtMs } : {}),
