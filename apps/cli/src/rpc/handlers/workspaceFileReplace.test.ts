@@ -28,6 +28,7 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { configuration } from '@/configuration';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createCliFilesystemActionDeps } from '@/session/actions/cliActionDeps/filesystem';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -351,6 +352,44 @@ describe('registered workspace replace transport', () => {
     expect(restored).toMatchObject({ results: [{ status: 'restored' }] });
     expect(await readFile(join(root, 'a.txt'))).toEqual(bytes);
   });
+
+  it.each(['workspace.files.replace.preview', 'workspace.files.replace'] as const)(
+    'preserves a registered Machine root refusal for the CLI Action %s', async actionId => {
+      const accessPolicy = { kind: 'restrictedRoots', roots: [root] } as const;
+      const receiver = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+        workspaceFilesReplacePreview: ({ machineId: _machineId, ...request }) =>
+          previewWorkspaceFileReplace(request, root, accessPolicy),
+        workspaceFilesReplace: ({ machineId: _machineId, ...request }) => applyWorkspaceFileReplace(request, root, accessPolicy),
+      });
+      registerWorkspaceFileReplaceHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, root, {
+        machineId: 'machine', actionExecutor: receiver,
+      });
+      const invoke = async ({ method, request }: { method: string; request: unknown }) =>
+        handlers.get(method)!(request, { ...personContext(), localActionContext: { surface: 'ui', authority: 'present_user' } });
+      const deps = createCliFilesystemActionDeps({ credentials: { token: 'cli-token', encryption: null } }, {
+        callMachineAction: invoke, isMachineActionServerScopeCurrent: async () => true, readRecord: () => ({}),
+      });
+      const caller = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workspace.files.replace': ['cli'] } }),
+      });
+      const request = actionId === 'workspace.files.replace.preview'
+        ? matcher : { operation: { kind: 'replace', matcher, files: [{ path: 'file.txt', expectedHash: hash(Buffer.from('old')) }] } };
+      const target = { kind: 'machine', machineId: 'machine' } as const;
+      const context = { surface: 'cli', authority: 'present_user', externalActionTarget: target } as const;
+      const outcome = await caller.execute(actionId, { ...request, machineId: target.machineId, rootPath: join(root, '..') }, context);
+      expect(outcome).toMatchObject({ ok: false, errorCode: 'root_not_allowed' });
+
+      await writeFile(join(root, 'file.txt'), 'old');
+      const success = await caller.execute(actionId, { ...request, machineId: target.machineId, rootPath: root }, context);
+      if (actionId === 'workspace.files.replace.preview') {
+        expect(success).toMatchObject({ ok: true, result: { ok: true, files: [{ path: 'file.txt', matchCount: 1 }] } });
+        expect(await readFile(join(root, 'file.txt'), 'utf8')).toBe('old');
+      } else {
+        expect(success).toMatchObject({ ok: true, result: { ok: true, results: [{ path: 'file.txt', status: 'replaced' }] } });
+        expect(await readFile(join(root, 'file.txt'), 'utf8')).toBe('new');
+      }
+    },
+  );
 
   it('refuses a workspace command with its typed cause while the Machine has no Action owner', async () => {
     handlers.clear();
