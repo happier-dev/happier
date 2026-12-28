@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import * as fileSystem from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import os, { tmpdir } from 'node:os';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -18,6 +18,8 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineRpcE
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readProjectAccountRows, getActiveProjectAccountRowsSnapshot, withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { MachineMetadata } from '@/api/types';
+import { refreshMachineMetadataForCurrentDaemon } from '@/daemon/machine/metadata';
 import { createWorkspaceDestinationApprovalAuthorizer } from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime';
 import axios from 'axios';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
@@ -959,6 +961,68 @@ type AuthorityHarness = Readonly<{
 let harnessCounter = 0;
 
 describe('current child storage at the Sync authority', () => {
+  it('accepts a fresh image container when the daemon publishes its observed native user', async () => {
+    // Replayed from the image-backed nl3 guest. The provider observed root in
+    // /workspace on a Docker volume, with no configured workspaceFolder.
+    const homeId = 'srv_E3WfOM2rh0MTDzgGGMFYipi1rrfQuBqd';
+    const managedId = 'cmy6smf2f01eb4amcpbq6zlei';
+    const machineId = '13061278-985c-4c94-8ca6-13b0c8134e2c';
+    const installationId = '76b18540-4892-4929-819d-36f8471a2b9b';
+    const containerId = 'd06383b1dac15c635684f6a4fc83cc030094e3b0a15eabd807ae1c691c26a534';
+    const provider = { pluginId: 'happier.devcontainer', localId: 'devcontainer' };
+    const storage = { kind: 'child' as const, childPath: '/workspace' };
+    const observation = { nativeResourceId: containerId, user: 'root', workspaceFolder: '/workspace', storage };
+    const controller = { machineId: '077b46cc-55f9-4940-a60e-b795efce573c',
+      installationId: '6a725f8e-882c-4f4c-b87f-58a21cee2467' };
+    const projection = { relation: { managedMachineId: managedId, managedMachineKind: 'devcontainer' as const,
+      parentMachineId: controller.machineId }, observation };
+    const choices = { configuration: { kind: 'image', image: 'node:24-bookworm-slim' }, runtime: 'docker' };
+    const retained: ManagedMachineV1 = { id: managedId, homeId, custodianAccountId: 'account', controller,
+      launch: { provider, schemaVersion: 1, name: 'pb-projbox-predicate', choices },
+      resource: {
+        contributionRef: provider, schemaVersion: 1, devcontainerObservation: observation,
+        value: { ...choices, managedMachineId: managedId, containerId, user: 'root', workspaceRoot: '/workspace',
+          storage, volumes: [{ name: 'happier636d7936736d6632663031656234616d63706271367a6c6569-workspace', childPath: '/workspace' }],
+          homeOnControllerHost: true, reviewedEffectDigest: '00d964c6f0d2d9e4523da66a411e998471f69c600f72731f805eed499bcb6900' },
+      },
+      allocation: 'bound', creationState: 'active', enrolledMachineId: machineId, desired: 'start', desiredWhen: 'now', intentRevision: 0,
+      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+    const fields = { host: containerId.slice(0, 12), platform: 'linux', happyCliVersion: 'test',
+      homeDir: '/root', happyHomeDir: '/root/.happier', happyLibDir: '/root/.happier' };
+    const expectedFacts = [{ machineId, installationId, projection }];
+    let metadata: MachineMetadata = { ...fields, username: 'root' };
+    const userInfo = vi.spyOn(os, 'userInfo').mockReturnValue({ username: 'root', uid: 0, gid: 0, homedir: '/root', shell: '/bin/bash' });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (!url.endsWith(`/v1/machines/${machineId}`)) throw new Error(`Unexpected Home boundary: ${url}`);
+      return { status: 200, data: { machine: { id: machineId, active: true, devcontainerChild: projection, installationId,
+        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadataVersion: 1, daemonStateVersion: 0, daemonState: null,
+        metadata: encodePlainMachineStoredContent(metadata) } } };
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
+      if (!url.endsWith('/machines/managed/actions/get')) throw new Error(`Unexpected Home boundary: ${url}`);
+      return { status: 200, data: opaquePresetRead(retained) };
+    });
+    const readFacts = () => readWorkspaceSyncChildMachineFacts({ serverId: homeId, serverHttpBaseUrl: 'https://home.example',
+      credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`,
+        encryption: null }, machineIds: [machineId], purpose: 'physical_sync' });
+    try {
+      await expect(readFacts()).resolves.toMatchObject(expectedFacts);
+      // The daemon must supply its username independently of the provider.
+      // Refreshing from older stored metadata must populate the missing field.
+      metadata = refreshMachineMetadataForCurrentDaemon(fields, fields);
+      await expect(readFacts()).resolves.toMatchObject(expectedFacts);
+
+      userInfo.mockReturnValue({ username: 'operator', uid: 1000, gid: 1000, homedir: '/home/operator', shell: '/bin/bash' });
+      metadata = refreshMachineMetadataForCurrentDaemon(metadata, fields);
+      await expect(readFacts()).rejects.toMatchObject({ code: 'workspace_sync_child_unavailable' });
+    } finally {
+      userInfo.mockRestore();
+      get.mockRestore();
+      post.mockRestore();
+    }
+  });
+
   it.each(['same', 'requester', 'controller'] as const)('admits a container folder as its own endpoint without asking its host or borrowing the host folder\'s link (%s)', async role => {
     const foreign = role !== 'same';
     const homeId = 'srv_sync_native_home';
