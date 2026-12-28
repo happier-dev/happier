@@ -1031,6 +1031,79 @@ it.each(['linked message', 'summary round', 'open details', 'open phone details'
     } finally { await screen.unmount(); }
 });
 
+it.each(['standalone', 'embedded'] as const)('opens a linked Run in the visible %s Discussion details', async surface => {
+    const { socketRpcCodec } = await import('@happier-dev/sync-client');
+    const { ExecutionRunPublicStateSchema } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
+    const { createPlainV2SessionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+    const { DetailsSurfaceHost } = await import('@/components/appShell/panes/details/surfaces/DetailsSurfaceHost');
+    const { SessionDetailsPanel } = await import('@/components/sessions/panes/SessionDetailsPanel');
+    const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
+    const { createSessionDiscussionDetailsTab } = await import('@/components/sessions/panes/details/sessionDetailsTabBuilders');
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const sessionId = `linked-run-source-${surface}`;
+    const discussionId = 'committed-thread';
+    const runId = 'linked-run';
+    const answer = 'The linked Run checked the final receipt.';
+    let run: ReturnType<typeof ExecutionRunPublicStateSchema.parse>;
+    const { serverId, scope, client, fixture } = await prepareDiscussionHome(socket => {
+        configureConnectedServerSocketBoundary(socket);
+        socket.emitWithAck = vi.fn(async (event: string, payload: unknown) => {
+            if (event === SOCKET_RPC_EVENTS.CALL && payload && typeof payload === 'object'
+                && 'method' in payload && 'params' in payload && (payload.method === `${sessionId}:execution.run.list`
+                    || payload.method === `${sessionId}:execution.run.get`)) {
+                const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, payload.params, payload.method);
+                const reply = payload.method === `${sessionId}:execution.run.get` ? { run, latestToolResult: answer } : { runs: [run] };
+                return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, reply, request.callId) };
+            }
+            return { ok: false, errorCode: 'target_unavailable', error: 'Session host is unavailable' };
+        });
+    });
+    expect((await client.create({ creationLocalId: 'linked-run', messageLocalId: 'linked-root', title: 'Review receipt',
+        content: { v: 1, parts: [{ t: 'text', text: 'Is the receipt accurate?' }] } })).kind).toBe('succeeded');
+    fixture.stored()!.discussion.anchor = { kind: 'session', sessionId };
+    fixture.stored()!.discussion.roundOutcomeV1 = { runId: 'round', pattern: 'fresh_opinions',
+        answerCount: 0, synthesized: false, settled: false };
+    run = ExecutionRunPublicStateSchema.parse({
+        runId, callId: 'linked-call', sidechainId: 'linked-call', intent: 'delegate',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+        retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming', status: 'succeeded',
+        startedAtMs: 1, finishedAtMs: 2, display: { title: 'Receipt check' },
+        launchOrigin: { kind: 'discussion', serverId, discussionId, messageIds: [fixture.messages[0]!.id] },
+    });
+    const session = createSessionFixture({ id: sessionId, serverId, active: false, metadata: {
+        machineId: 'run-source-machine', path: '/repo', host: 'run-source', homeDir: '/home/alice',
+    } });
+    await act(async () => { storage.getState().applySessions([session]); });
+    homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: { session: createPlainV2SessionRecordFixture({
+        id: sessionId, active: false, metadata: session.metadata,
+    }) } });
+    const target = { kind: 'discussion' as const, address: { serverId }, discussionId };
+    const scopeId = createSessionPaneScopeId(sessionId, serverId);
+    function EmbeddedDiscussion() {
+        const { openDetailsTab } = useAppPaneScope(scopeId);
+        React.useEffect(() => {
+            openDetailsTab(createSessionDiscussionDetailsTab({ ...target, address: { serverId, sessionId } }), { intent: 'pinned' });
+        }, [openDetailsTab]);
+        return <SessionDetailsPanel sessionId={sessionId} routeServerId={serverId} scopeId={scopeId} />;
+    }
+    const screen = await renderScreen(<AppPaneProvider>{surface === 'embedded' ? <EmbeddedDiscussion /> :
+        <DiscussionPaneHost discussionId={discussionId} scope={scope}
+            main={<DiscussionDetailsView target={target} active standaloneSurface />} />}</AppPaneProvider>);
+    try {
+        const activity = `session-discussion-agent-activity:${runId}`;
+        await vi.waitFor(() => expect(screen.findByTestId(activity)).not.toBeNull());
+        expect(screen.getTextContent()).not.toContain(answer);
+        await screen.pressByTestIdAsync(activity);
+        await vi.waitFor(() => {
+            const runTab = screen.findAllByType(DetailsSurfaceHost).find(node => node.props.tab.key === `execution-run:${runId}`);
+            expect(runTab?.props).toMatchObject({ active: true, tab: { resource: { runId, sessionId } } });
+            expect(screen.getTextContent()).toContain(answer);
+        });
+    } finally { await screen.unmount(); }
+});
+
 it('loads one-round Debate facts for Agent returns on a cold Discussion and folds around the digest', async () => {
     const { serverId, fixture, newMessage, workflowRows } = await prepareLongDiscussion();
     const root = fixture.messages[0]!;

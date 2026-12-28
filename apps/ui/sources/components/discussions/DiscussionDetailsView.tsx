@@ -38,7 +38,7 @@ import { buildDiscussionPaneScopeId, useCarryDraftPane } from './discussionPaneS
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { requestRegisteredSessionComposerFocus } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
-import { createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
+import { createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab, createExecutionRunDetailsTab } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
 import { SessionDraftConflictResolution } from '@/components/sessions/drafts/SessionDraftConflictResolution';
 import { useSessionAwareness } from '@/sync/domains/session/awareness/useSessionAwareness';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
@@ -153,7 +153,6 @@ import { formatShortRelativeTimeAt, readShortRelativeTimeRefreshAtMs } from '@/u
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { DiscussionAgentActivityReference } from '@/components/discussions/DiscussionAgentActivityReference';
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
-import { useOpenSessionAgentConversation } from '@/components/sessions/conversations/useOpenSessionAgentConversation';
 import { DiscussionWorkflowRoundRow, DiscussionWorkflowRunEndRow, DiscussionWorkflowRunRow } from '@/components/discussions/DiscussionWorkflowRunRow';
 import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import { useDiscussionManagedWorkflowRuns } from '@/components/discussions/useDiscussionManagedWorkflowRuns';
@@ -640,7 +639,6 @@ type DiscussionSource = Readonly<{
     canLaunchExecutionRuns: boolean;
     canSendToSession: boolean;
     activity: Pick<ReturnType<typeof useSessionAgentActivityRoster>, 'subagents' | 'readExecutionRunEntry'>;
-    agentConversation: ReturnType<typeof useOpenSessionAgentConversation>;
 }>;
 /** Source navigation has archive eligibility in addition to ordinary title readability. */
 function readableDiscussionAnchorTitle(source: SessionDisplayNameSource | null): string | null {
@@ -688,12 +686,11 @@ const DiscussionSourceObserver = React.memo(function DiscussionSourceObserver(pr
     const { subagents, readExecutionRunEntry } = useSessionAgentActivityRoster({ sessionId: props.address.sessionId, serverId: props.address.serverId,
         executionRunRosterEnabled: props.executionRunRosterEnabled });
     const activity = React.useMemo(() => ({ subagents, readExecutionRunEntry }), [readExecutionRunEntry, subagents]);
-    const agentConversation = useOpenSessionAgentConversation({ address: props.address });
     const canSendToSession = session != null && !isSessionWriteKnownDenied(session);
     React.useEffect(() => {
-        props.onChange({ scope: props.scope, address: props.address, contentPending, canLaunchExecutionRuns, canSendToSession, activity, agentConversation });
+        props.onChange({ scope: props.scope, address: props.address, contentPending, canLaunchExecutionRuns, canSendToSession, activity });
         return () => props.onChange(null);
-    }, [activity, agentConversation, contentPending, canLaunchExecutionRuns, canSendToSession, props.address, props.onChange, props.scope]);
+    }, [activity, contentPending, canLaunchExecutionRuns, canSendToSession, props.address, props.onChange, props.scope]);
     return null;
 });
 
@@ -1402,10 +1399,15 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         const current = selectCurrentDocEditProposalsV1(proposals, proposal => proposal.docArtifactId);
         return new Set(proposals.filter(proposal => current.get(proposal.docArtifactId) !== proposal).map(proposal => proposal.id));
     }, [messageTimelineItems]);
+    const runSessionId = props.source?.address.sessionId;
+    const { openDetailsTab } = pane;
     const openRun = React.useCallback((item: Extract<DiscussionTimelineItem, { kind: 'agent_activity_reference' }>) => {
         const runId = item.entry.runId ?? item.subagent.runRef?.runId;
-        if (runId) props.source?.agentConversation.openAgentConversation(runId, resolveSessionAgentActivityPresentation({ entry: item.entry, subagent: item.subagent }).title);
-    }, [props.source]);
+        if (!runId || !runSessionId) return;
+        const { title } = resolveSessionAgentActivityPresentation({ entry: item.entry, subagent: item.subagent });
+        const tab = createExecutionRunDetailsTab(runId, undefined, title);
+        openDetailsTab({ ...tab, resource: { ...tab.resource, sessionId: runSessionId } }, { intent: 'preview' });
+    }, [openDetailsTab, runSessionId]);
     const askAgentAboutSelection = React.useCallback((selected: ReadonlyArray<TranscriptSelectionToolbarMessage>) => {
         const prepared = prepareSelection(selected);
         if (!prepared || !props.source) return;

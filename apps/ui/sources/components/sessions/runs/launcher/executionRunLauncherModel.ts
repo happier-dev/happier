@@ -170,7 +170,7 @@ export function createExecutionRunDetailsTab(
     title?: string | null,
     detachedWorkspace?: Readonly<{ machineId: string; cwd: string }>,
     review?: ExecutionRunReviewPresentation,
-): DetailsTab {
+) {
     return {
         key: `execution-run:${runId}`,
         kind: 'executionRun',
@@ -178,5 +178,5 @@ export function createExecutionRunDetailsTab(
         resource: { kind: 'executionRun', runId, ...(recovery ?? {}),
             ...(review ?? {}),
             ...(detachedWorkspace ? { sessionId: null, workspace: detachedWorkspace } : {}) },
-    };
+    } satisfies DetailsTab;
 }
