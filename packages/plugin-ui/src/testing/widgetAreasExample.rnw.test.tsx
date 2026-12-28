@@ -125,6 +125,21 @@ it('mounts the registered page area, changes followed context and reloads config
       expect(await execute({ actionId: 'widgets.item.add', instance: instance('pinned', true) })).toMatchObject({ ok: true });
       expect(await execute({ actionId: 'widgets.item.size.set', instanceId: 'following', size: 'full' })).toMatchObject({ ok: true });
       expect(await execute({ actionId: 'widgets.item.move', instanceId: 'pinned', toIndex: 0 })).toMatchObject({ ok: true });
+      // Exercising the real input and both submit paths keeps the applied context
+      // available to the following widget while the pinned copy keeps its own.
+      await act(async () => {
+        setValue.call(directoryField, '   ');
+        directoryField.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        directoryField.dispatchEvent(new KeyboardEvent('keydown', {
+          bubbles: true, key: 'Enter', code: 'Enter', keyCode: 13,
+        }));
+      });
+      expect(presented?.context).toEqual({ directory, filter: 'files' });
+      await pageMount.press(await pageMount.getByRole('button', { name: 'Use directory' }));
+      expect(presented?.context).toEqual({ directory, filter: 'files' });
+      await pageMount.getByText('Enter a directory.');
       await pageMount.press(await pageMount.getByRole('radio', { name: 'Folders' }));
       expect(presented?.context).toEqual({ directory, filter: 'folders' });
       for (const [id, pinned, filter, count] of [['following', false, 'folders', 1], ['pinned', true, 'files', 2]] as const) {
