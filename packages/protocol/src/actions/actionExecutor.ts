@@ -54,7 +54,7 @@ import { buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js'
 import type { StampedStartV1 } from '../account/settings/admitAgentStartV1.js';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX, isApprovalRequestV2InFlightStatus } from '../approvals/approvalRequestV1.js';
 import { isPluginActionInvokeConfirmationV1 } from './invocationAuthority.js';
-import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isCurrentUiContextActionId, isSessionMessageApprovalActionV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, AUTOMATION_EVENT_ADMIT_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isCurrentUiContextActionId, isSessionMessageApprovalActionV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from './actionIds.js';
 import { isContributedActionRoot } from '../plugins/actions/qualifiedActionId.js';
 import { isProjectSourceActionIdV1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from './filesystemActionIdsV1.js';
@@ -1779,8 +1779,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         effectAttempted: false,
         details: { reason, actionId: contributedQualifiedId ?? actionId },
       });
+      // A full personal token can report its read to an existing trigger. The
+      // Event owner binds the observation to the signed caller and saved trigger.
+      const reportsObservation = actionId === AUTOMATION_EVENT_ADMIT_ACTION_ID_V1
+        && binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && !isApiTokenGrantRestrictedV1(grant);
       // A contributed child still consumes its leased read-only declaration at dispatch.
-      if (!contributedQualifiedId && (!nativeId.success || getActionSpec(nativeId.data).sideEffectClass !== 'read')) {
+      if (!contributedQualifiedId && !reportsObservation
+        && (!nativeId.success || getActionSpec(nativeId.data).sideEffectClass !== 'read')) {
         return deny('action_not_granted');
       }
       const boundSessionId = binding.target.kind === 'session' ? binding.target.sessionId : undefined;

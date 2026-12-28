@@ -310,11 +310,13 @@ export function isScmReviewWorkspaceMaterializationActionIdV1(actionId: string):
   return actionId === 'scm.reviewWorkspace.materializePrepared';
 }
 
+export const AUTOMATION_EVENT_ADMIT_ACTION_ID_V1 = 'automation.event.admit' as const;
+
 /** Native Actions whose input stays with the plugin invocation through approval and settlement. */
 export function isPluginRetainedInputActionIdV1(actionId: string): boolean {
   return actionId === 'automation.event.source.status.report'
     || actionId === 'discussion.post' || actionId === 'discussion.reply'
-    || actionId === 'automation.event.admit';
+    || actionId === AUTOMATION_EVENT_ADMIT_ACTION_ID_V1;
 }
 
 export const MACHINE_ADD_LOCAL_CANCEL_ACTION_ID_V1 = 'machines.add.local.cancel' as const;
@@ -1495,7 +1497,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   automation_occurrences: AUTOMATION_OCCURRENCE_ACTION_IDS,
   automation_events: [
     'automation.event.sources.list',
-    'automation.event.admit',
+    AUTOMATION_EVENT_ADMIT_ACTION_ID_V1,
     'automation.event.source.status.report',
   ],
   automation_conversation: [

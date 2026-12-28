@@ -13,11 +13,20 @@ import {
   ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema, readActionOperationTerminalResultV1,
 } from '@happier-dev/protocol/actions/operations/v1';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
-import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import {
+  ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensServerErrorV1Schema,
+  type AccountApiTokenEncryptionAccess,
+} from '@happier-dev/protocol/auth/accountApiTokens';
+import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import { AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import {
+  createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, wrapApiTokenEncryptionAccessV2,
+} from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { readOwnMachineRecipientV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 
 import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
@@ -29,16 +38,20 @@ import { fetchJson } from './http';
 import { resolveCliTestLaunchSpec, resolveCliTestLaunchSpecOrOverride, type CliTestLaunchSpec } from './process/cliLaunchSpec';
 import { waitFor } from './timing';
 
-export function requestJson(endpoint: string, bearer: string, path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST') {
+export function requestJson(endpoint: string, bearer: string, path: string, body?: unknown, method = body === undefined ? 'GET' : 'POST',
+  accept?: string) {
   return fetchJson<unknown>(new URL(path, endpoint).href, {
-    method, headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
+    method, headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json', ...(accept ? { Accept: accept } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 }
 
 export async function readJson(...args: Parameters<typeof requestJson>) {
   const response = await requestJson(...args);
-  if (response.status < 200 || response.status >= 300) throw new Error(`${args[2]} returned HTTP ${response.status}`);
+  if (response.status < 200 || response.status >= 300) {
+    const refusal = AccountApiTokensServerErrorV1Schema.safeParse(response.data);
+    throw new Error(`${args[2]} returned HTTP ${response.status}${refusal.success ? ` (${refusal.data.error})` : ''}`);
+  }
   return response.data;
 }
 
@@ -51,21 +64,24 @@ export async function withEncryptedMint(
   use: (mint: {
     tokenId: string;
     label: Awaited<ReturnType<typeof prepareCliPrivateLabel>>;
-    access: Awaited<ReturnType<typeof wrapApiTokenEncryptionAccessV2>>;
+    access: AccountApiTokenEncryptionAccess;
     formatCredential: (bearer: string) => string;
   }) => Promise<void>,
+  limited?: Readonly<{ grant: ApiTokenGrantV1; machineId: string }>,
 ) {
   const { actionServerApiUrl: endpoint, serverId } = home;
   const accountId = readAccountIdFromToken(owner.auth.token);
   if (!accountId) throw new Error('Missing fixture Account ID');
-  const enrollment = AccountPqEnrollmentMutationResponseV1Schema.parse(await readJson(
-    endpoint, owner.auth.token, '/v1/account/encryption', { operation: 'prepare_pq_enrollment' }, 'PATCH',
-  ));
-  if (enrollment.status !== 'enrolled') throw new Error(`Expected enrolled content keys, got ${enrollment.status}`);
   const contentPublicKey = Buffer.from(nacl.box.keyPair.fromSecretKey(owner.auth.accountMachineKey).publicKey).toString('base64');
-  const context = {
-    serverIdentityId: serverId, accountId, contentPublicKey, accountXWingPublicKey: enrollment.enrollment.binding.xWingDraft11Pk,
-  };
+  const context = { serverIdentityId: serverId, accountId, contentPublicKey };
+  let accountXWingPublicKey: string | undefined;
+  if (!limited) {
+    const enrollment = AccountPqEnrollmentMutationResponseV1Schema.parse(await readJson(
+      endpoint, owner.auth.token, '/v1/account/encryption', { operation: 'prepare_pq_enrollment' }, 'PATCH',
+    ));
+    if (enrollment.status !== 'enrolled') throw new Error(`Expected enrolled content keys, got ${enrollment.status}`);
+    accountXWingPublicKey = enrollment.enrollment.binding.xWingDraft11Pk;
+  }
   const tokenId = randomUUID();
   const label = await prepareCliPrivateLabel({
     endpoint, token: owner.auth.token, accountId, accountMode: 'e2ee',
@@ -76,12 +92,46 @@ export async function withEncryptedMint(
   const wrappingSecret = randomBytes(32);
   const contentRoot = deriveAccountContentRootV2(owner.auth.accountSigningSeed);
   try {
-    const access = await wrapApiTokenEncryptionAccessV2({
-      context: { ...context, tokenId }, wrappingSecret, contentRoot,
-      contentPrivateKey: owner.auth.accountMachineKey, randomBytes,
-    });
+    let access: AccountApiTokenEncryptionAccess;
+    let permissionPublicKey: string | undefined;
+    if (limited) {
+      // The owner's token settings sign the grant and the confirmed recipient of the chosen Machine.
+      const machines = MachineReadBatchResponseV1Schema.parse(await readJson(
+        endpoint, owner.auth.token, '/v1/machines/read-batch', { machineIds: [limited.machineId] }, 'POST', MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1,
+      ));
+      const row = machines.results.find(result => result.machineId === limited.machineId);
+      const computer = row?.status === 'found' ? readOwnMachineRecipientV1({
+        homeId: serverId, accountId, contentRoot, machine: row.machine,
+      }) : null;
+      if (!computer) throw new Error('Limited token fixture could not read its confirmed Machine recipient');
+      const { machineId, installationId, installationXWingPublicKey } = computer;
+      const recipient = await createApiTokenEmbedSessionRecipientV1(wrappingSecret);
+      try {
+        const recipientPublicKey = Buffer.from(recipient.publicKey).toString('base64url');
+        const proof = deriveApiTokenProofKeyPairV1(wrappingSecret);
+        proof.secretKey.fill(0);
+        permissionPublicKey = deriveApiTokenPermissionPublicKeyV1(contentRoot);
+        const binding = signEmbedSessionRecipientBindingV2({ contentRoot, payload: {
+          v: 2, homeId: serverId, accountId, tokenId, recipientPublicKey,
+          proofPublicKey: Buffer.from(proof.publicKey).toString('base64url'), grant: limited.grant, expiresAt: null,
+          computers: [{ machineId, installationId, installationXWingPublicKey }],
+        } });
+        access = { v: 3, serverIdentityId: serverId, contentPublicKey,
+          embedSessionRecipientPublicKey: recipientPublicKey, embedSessionRecipientBinding: binding };
+      } finally {
+        recipient.secretKey.fill(0);
+      }
+    } else {
+      assert(accountXWingPublicKey, 'Missing fixture Account recipient');
+      access = await wrapApiTokenEncryptionAccessV2({
+        context: { ...context, tokenId, accountXWingPublicKey }, wrappingSecret, contentRoot,
+        contentPrivateKey: owner.auth.accountMachineKey, randomBytes,
+      });
+    }
     await use({ tokenId, label, access, formatCredential: bearer => formatAccountApiTokenCredentialV1({
       ...context, bearer, wrappingSecret: wrappingSecret.toString('base64url'),
+      ...(accountXWingPublicKey ? { accountXWingPublicKey } : {}),
+      ...(permissionPublicKey ? { permissionPublicKey } : {}),
     }) });
   } finally {
     wrappingSecret.fill(0);
