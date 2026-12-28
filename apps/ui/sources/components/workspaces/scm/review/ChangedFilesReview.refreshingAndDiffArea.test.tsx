@@ -13,6 +13,7 @@ import {
 import { installFilesContentCommonModuleMocks } from './filesContentTestHelpers';
 import { toTestIdSafeValue } from '@/utils/ui/toTestIdSafeValue';
 import type { Theme } from '@/theme';
+import { openChangedFileFromList, readActiveReviewFile, resetActiveReviewFilesForTests } from './activeReviewFile';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1356,6 +1357,35 @@ describe('ChangedFilesReview', () => {
             return String(((node as any).children ?? []).join('')) === 'files.noChanges';
         });
         expect(emptyTexts.length).toBeGreaterThan(0);
+    });
+
+    it('opens a file directly when Included Review excludes it and focuses an included file', async () => {
+        const key = 'session:review-file-admission';
+        const open = vi.fn();
+        const included = { ...fileB, isIncluded: true };
+        try {
+            const screen = await renderChangedFilesReview({
+                activeReviewFile: { key, presented: true },
+                allRepositoryChangedFiles: [fileA, included],
+                snapshot: {
+                    ...snapshot,
+                    capabilities: { readDiffFile: true, writeInclude: true, writeExclude: true },
+                    totals: { ...snapshot.totals, includedFiles: 1, pendingFiles: 1 },
+                },
+            });
+            act(() => screen.pressByTestId('scm-review-diff-area-included'));
+            await flushReviewEffects();
+
+            act(() => openChangedFileFromList(key, fileA.fullPath, open));
+            expect(open.mock.calls).toEqual([[fileA.fullPath]]);
+            expect(readActiveReviewFile(key).focusRequest).toBeNull();
+
+            act(() => openChangedFileFromList(key, included.fullPath, open));
+            expect(readActiveReviewFile(key).focusRequest?.path).toBe(included.fullPath);
+            expect(open).toHaveBeenCalledTimes(1);
+        } finally {
+            resetActiveReviewFilesForTests();
+        }
     });
 
     it('defaults to Included when only included changes exist', async () => {

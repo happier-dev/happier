@@ -24,7 +24,8 @@ export type ActiveReviewFileState = Readonly<{
 const EMPTY: ActiveReviewFileState = Object.freeze({ presented: false, activePath: null, focusRequest: null });
 
 // Each mounted presentation retires only itself; live selection still has one scope owner.
-const states = new Map<string, { state: ActiveReviewFileState; presenters: Set<string> }>();
+type CanFocusPath = (path: string) => boolean;
+const states = new Map<string, { state: ActiveReviewFileState; presenters: Map<string, CanFocusPath | undefined> }>();
 const listeners = new Map<string, Set<() => void>>();
 let nextNonce = 1;
 
@@ -37,7 +38,7 @@ function write(key: string, next: ActiveReviewFileState): void {
     if (isEmptyState(next) && (!existing || existing.presenters.size === 0)) {
         states.delete(key);
     } else {
-        const entry = existing ?? { state: EMPTY, presenters: new Set<string>() };
+        const entry = existing ?? { state: EMPTY, presenters: new Map<string, CanFocusPath | undefined>() };
         entry.state = next;
         states.set(key, entry);
     }
@@ -74,13 +75,13 @@ export function subscribeActiveReviewFile(key: string, listener: () => void): ()
 }
 
 /** Review reports whether it is on screen and which file it is on. Unchanged facts notify nobody. */
-export function publishActiveReviewFile(key: string, input: Readonly<{ presented: boolean; activePath: string | null; presenterId?: string }>): void {
+export function publishActiveReviewFile(key: string, input: Readonly<{ presented: boolean; activePath: string | null; presenterId?: string; canFocusPath?: CanFocusPath }>): void {
     const existing = states.get(key);
     if (!input.presented && !existing) return;
     const current = readActiveReviewFile(key);
-    const entry = states.get(key) ?? { state: EMPTY, presenters: new Set<string>() };
+    const entry = states.get(key) ?? { state: EMPTY, presenters: new Map<string, CanFocusPath | undefined>() };
     const presenterId = input.presenterId ?? 'legacy';
-    if (input.presented) entry.presenters.add(presenterId);
+    if (input.presented) entry.presenters.set(presenterId, input.canFocusPath);
     else entry.presenters.delete(presenterId);
     const presented = entry.presenters.size > 0;
     const activePath = presented ? input.presented ? input.activePath : current.activePath : null;
@@ -171,6 +172,10 @@ export function activeReviewFileKeyForComparison(scopeKey: string, comparison: S
  * to it); otherwise the list keeps its own action and opens the file.
  */
 export function openChangedFileFromList(key: string | null, path: string, open: (path: string) => void): void {
-    if (key && requestActiveReviewFile(key, path)) return;
+    if (key) {
+        const presenters = states.get(key)?.presenters.values();
+        const files = presenters ? Array.from(presenters).filter((canFocusPath) => canFocusPath !== undefined) : [];
+        if ((files.length === 0 || files.some((canFocusPath) => canFocusPath(path))) && requestActiveReviewFile(key, path)) return;
+    }
     open(path);
 }

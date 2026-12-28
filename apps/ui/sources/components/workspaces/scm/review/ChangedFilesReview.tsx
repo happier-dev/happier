@@ -1115,13 +1115,16 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     const reviewNavigationKey = props.activeReviewFile?.navigationKey ?? null;
     const reviewPresenterId = React.useId();
     const activeReviewFilePresented = props.activeReviewFile?.presented === true;
+    const canFocusPath = React.useCallback((path: string) => pathToRowIndex.has(path)
+        || Boolean(snapshot && props.onLoadFile && diffArea === 'both' && !props.hideViewed),
+    [pathToRowIndex, snapshot, props.onLoadFile, diffArea, props.hideViewed]);
     React.useEffect(() => {
         // The file owner publishes one selection, projected to the tab and its Git list. Restores
         // stay on the tab's comparison channel and never become scope-wide navigation requests.
         for (const key of [activeReviewFileKey, reviewNavigationKey]) {
-            if (key) publishActiveReviewFile(key, { presented: activeReviewFilePresented, activePath: activeReviewPath, presenterId: reviewPresenterId });
+            if (key) publishActiveReviewFile(key, { presented: activeReviewFilePresented, activePath: activeReviewPath, presenterId: reviewPresenterId, canFocusPath });
         }
-    }, [activeReviewFileKey, reviewNavigationKey, activeReviewFilePresented, activeReviewPath, reviewPresenterId]);
+    }, [activeReviewFileKey, reviewNavigationKey, activeReviewFilePresented, activeReviewPath, reviewPresenterId, canFocusPath]);
     React.useEffect(() => () => {
         for (const key of [activeReviewFileKey, reviewNavigationKey]) {
             if (key) publishActiveReviewFile(key, { presented: false, activePath: null, presenterId: reviewPresenterId });
