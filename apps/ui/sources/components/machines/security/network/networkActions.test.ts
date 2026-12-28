@@ -437,7 +437,7 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
       if (screen.findHostByTestId(cancel)) {
         await screen.pressByTestIdAsync(cancel);
       } else {
-        await act(async () => { firewallWarning()?.props.secondaryAction.onPress(); });
+        await act(async () => { firewallWarning()?.props.secondaryAction?.onPress(); });
       }
       expect(screen.findHostByTestId('machine-network-apply')).toBeNull();
       expect(requests.some(request => request.actionId === configureId)).toBe(false);
@@ -512,8 +512,8 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
     const inspectId = 'machines.reachability.inspect';
     const configureId = 'machines.reachability.configure';
     const unsaved = { ...observed, posture: null, selections: [] };
-    const join = { kind: 'privateNetwork', intent: 'join',
-      selection: { provider: { kind: 'builtin', id: 'tailscale' }, config: {}, credentialRefs: [] } } as const;
+    const join = { kind: 'privateNetwork' as const, intent: 'join' as const,
+      selection: { provider: { kind: 'builtin' as const, id: 'tailscale' }, config: {}, credentialRefs: [] } };
     const joinPlan = MachineReachabilityPlanV1Schema.parse({ reviewedPlanDigest: 'b'.repeat(64), basis: {
       ...plan.basis, currentPostureRevision: null, change: join } });
     const page = await loadNetworkPage();

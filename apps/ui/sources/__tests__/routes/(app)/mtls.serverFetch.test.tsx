@@ -251,7 +251,7 @@ describe('MtlsCallbackScreen', () => {
     it('reports an unconfirmed address when another Home answers for the saved certificate target', async () => {
         const kept = 'http://kept-home.localhost:3033';
         await adoptHomeProfile({
-            descriptor: { canonicalServerUrl: home.serverUrl, homeServerIdentityId: 'srv_home_a' },
+            descriptor: { serverUrl: home.serverUrl, canonicalServerUrl: home.serverUrl, homeServerIdentityId: 'srv_home_a' },
             source: 'manual',
             addressSelection: { serverIdentityId: 'srv_home_a', enteredUrl: kept, canonicalServerUrl: home.serverUrl, useCanonical: false },
         });
