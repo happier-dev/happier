@@ -66,13 +66,16 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
             let stageId: string | null = null;
             let canceled = request.raw.aborted;
             const cancelStage = async () => {
-                if (stageId) await cancelArtifactBlobAccountEncryptionConversion({ accountId: request.userId, uploadId: stageId });
+                if (!stageId) return;
+                await cancelArtifactBlobAccountEncryptionConversion({ accountId: request.userId, uploadId: stageId })
+                    .catch(error => log({ module: 'artifact-upload', level: 'warn',
+                        failureCause: projectActionFailureCauseV1(error, 'artifact.upload') }, 'Artifact stage cancellation failed'));
             };
             const onAbort = () => { canceled = true; };
             const onResponseClose = () => {
                 if (reply.raw.writableFinished) return;
                 canceled = true;
-                void cancelStage().catch(error => log({ module: 'api', level: 'error' }, `Artifact stage cancellation failed: ${error}`));
+                void cancelStage();
             };
             request.raw.once('aborted', onAbort);
             reply.raw.once('close', onResponseClose);
@@ -149,7 +152,10 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
                                     const refusal = readArtifactPrivateStorageHttpRefusal(error);
                                     if (!refusal) throw error;
                                     return { success: true, path: destination.artifactId, sizeBytes, result: refusal };
-                                } finally { await rm(tempPath, { force: true }); }
+                                } finally {
+                                    await rm(tempPath, { force: true }).catch(error => log({ module: 'artifact-upload', level: 'warn',
+                                        failureCause: projectActionFailureCauseV1(error, 'artifact.upload') }, 'Artifact scratch cleanup failed'));
+                                }
                             },
                         } });
                         uploadId = session.uploadId;

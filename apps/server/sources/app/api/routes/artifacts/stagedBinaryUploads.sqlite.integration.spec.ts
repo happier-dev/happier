@@ -21,7 +21,7 @@ import { createAttachmentApp } from '../discussions/discussionAttachments.testki
 import { artifactsRoutes } from './artifactsRoutes';
 import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
 
-const staging = vi.hoisted(() => ({ fullReads: 0, fullStoragePrefix: '' }));
+const staging = vi.hoisted(() => ({ fullReads: 0, fullStoragePrefix: '', failUploadRemoval: false }));
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof fs>();
     const readFile: typeof actual.readFile = (async (...args: Parameters<typeof actual.readFile>) => {
@@ -34,7 +34,13 @@ vi.mock('node:fs/promises', async importOriginal => {
         }
         await actual.writeFile(path, data, options);
     };
-    return { ...actual, readFile, writeFile };
+    const rm: typeof actual.rm = async (path, options) => {
+        if (staging.failUploadRemoval && String(path).endsWith('.upload')) {
+            throw Object.assign(new Error('Scratch file busy'), { code: 'EBUSY' });
+        }
+        await actual.rm(path, options);
+    };
+    return { ...actual, readFile, writeFile, rm };
 });
 
 const profile = process.env.HAPPIER_TEST_PROFILE_STAGED_BINARY_UPLOAD;
@@ -60,6 +66,34 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
         });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('returns the committed artifact when scratch cleanup fails', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { app, restoreEnvironment } = createAttachmentApp(() => owner.id);
+        registerArtifactUploadRoutes(app);
+        const artifactId = randomUUID();
+        const blobId = randomUUID();
+        const metadata = {
+            kind: 'create', t: 'plain', artifactId, blobId, sizeBytes,
+            header: encodePlainArtifactStoredContent({ title: 'Upload fixture' }),
+            body: encodePlainArtifactStoredContent({ body: { blobId, sizeBytes, sha256, mime: 'application/octet-stream' } }),
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        };
+        try {
+            staging.failUploadRemoval = true;
+            const response = await app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+                headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+                payload: Buffer.concat([Buffer.from(JSON.stringify(metadata) + '\n'), ...payload()]),
+            });
+            expect(await db.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true } }))
+                .toEqual({ currentBlobId: blobId });
+            expect(response.statusCode, response.body).toBe(200);
+        } finally {
+            staging.failUploadRemoval = false;
+            await app.close();
+            restoreEnvironment();
+        }
+    }, 60_000);
 
     it('replaces a shared Team Design Blob for an Agent of its editor', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
