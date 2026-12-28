@@ -143,7 +143,7 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                                 const stopSessionProcess = async () => {
                                     if (!sessionId) return;
                                     if (!stopExecution.isCurrent()) return;
-                                    const stopResult = await stopExecution.execute('session.stop', { sessionId, stopIntent: 'lifecycle_control' });
+                                    const stopResult = await stopExecution.execute('session.stop', { sessionId });
                                     if (!stopExecution.isCurrent() || isExecutionRunMutationCancelled(stopResult)) return;
                                     const response = stopResult.ok ? readSessionStopActionResponse(stopResult.result) : null;
                                     if (response && (response.success || isAcceptedPendingSessionStop(response))) return;
