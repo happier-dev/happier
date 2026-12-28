@@ -526,6 +526,76 @@ describe('Sign-in providers page', () => {
     });
 
     // TH-OWNER-UI-1123 (owner 2026-11-23): the GitHub row offers the address this Home's callback answers at.
+    describe.each(['AUTH_GITHUB_ALLOWED_USERS', 'AUTH_GITHUB_ALLOWED_ORGS'])('GitHub access list %s', (key) => {
+        const card = 'home-sign-in-platform:github';
+        const disclosure = `${card}.access.header`;
+        const list = `home-sign-in-platform-setting:${key}.list`;
+
+        async function openList() {
+            const serverId = await harness.addHome({ name: 'Acme Home', serverUrl: 'https://acme-github-list.example', accountId: 'owner-1' });
+            harness.answer(serverId, '/v1/home/governance/get', { body: homeGovernanceProjectionFixture() });
+            const entries = [
+                ...githubEntries(),
+                githubEntry(key, {
+                    value: ['first-entry'], source: 'home',
+                    declaration: { type: 'list', section: 'policies', group: 'oauth' },
+                }),
+            ];
+            harness.answer(serverId, '/v1/home/settings/get', {
+                body: homeSettingsProjectionFixture({ revision: 4, entries }),
+            });
+            harness.answer(serverId, '/v1/home/settings/set', {
+                body: homeSettingsProjectionFixture({ revision: 5, entries }),
+            });
+            const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${card}.header`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${card}.header`);
+            await screen.pressByTestIdAsync(disclosure);
+            expect(screen.findByTestId(`${list}.item.0`)?.props.value).toBe('first-entry');
+            return screen;
+        }
+
+        it('keeps in-progress input and shows the staged entries on reopening before Save', async () => {
+            const screen = await openList();
+            await screen.pressByTestIdAsync(`${list}.add`);
+            expect(screen.findByTestId(`${list}.item.1`)?.props.value).toBe('');
+            await act(async () => { screen.changeTextByTestId(`${list}.item.1`, '   sec'); });
+            expect(screen.findByTestId(`${list}.item.1`)?.props.value).toBe('   sec');
+            await act(async () => { screen.changeTextByTestId(`${list}.item.1`, 'second-entry'); });
+            await screen.pressByTestIdAsync(disclosure);
+            expect(screen.findByTestId(`${list}.item.0`)).toBeNull();
+            await screen.pressByTestIdAsync(disclosure);
+            const shown = [0, 1].map((index) => screen.findByTestId(`${list}.item.${index}`)?.props.value);
+            expect(shown).toEqual(['first-entry', 'second-entry']);
+            await screen.pressByTestIdAsync(`${card}.save`);
+            await waitForHomeGovernance(() => {
+                expect(harness.requestsFor('/v1/home/settings/set').map((request) => request.input)).toEqual([
+                    { expectedRevision: 4, values: { [key]: shown } },
+                ]);
+            });
+        });
+
+        it('discards the open list edits on Cancel and excludes them from the next Save', async () => {
+            const screen = await openList();
+            await screen.pressByTestIdAsync(`${list}.add`);
+            await act(async () => { screen.changeTextByTestId(`${list}.item.1`, 'canceled-entry'); });
+            await screen.pressByTestIdAsync(`${card}.cancel`);
+            expect(harness.requestsFor('/v1/home/settings/set')).toHaveLength(0);
+            expect(screen.findByTestId(`${list}.item.0`)?.props.value).toBe('first-entry');
+            expect(screen.findByTestId(`${list}.item.1`)?.props.value).toBeUndefined();
+            await screen.pressByTestIdAsync(`${list}.add`);
+            await act(async () => { screen.changeTextByTestId(`${list}.item.1`, 'next-entry'); });
+            const shown = [0, 1].map((index) => screen.findByTestId(`${list}.item.${index}`)?.props.value);
+            expect(shown).toEqual(['first-entry', 'next-entry']);
+            await screen.pressByTestIdAsync(`${card}.save`);
+            await waitForHomeGovernance(() => {
+                expect(harness.requestsFor('/v1/home/settings/set').map((request) => request.input)).toEqual([
+                    { expectedRevision: 4, values: { [key]: shown } },
+                ]);
+            });
+        });
+    });
+
     describe('GitHub callback address', () => {
         const CALLBACK_ROW = 'home-sign-in-platform-setting:GITHUB_REDIRECT_URL';
         async function openGithub(entries: HomeSettingEntryV1[], viewer: 'owner' | 'admin' = 'owner') {
