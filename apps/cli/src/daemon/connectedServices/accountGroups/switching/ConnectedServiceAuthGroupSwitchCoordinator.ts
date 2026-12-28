@@ -1673,12 +1673,21 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         groupId: string;
         observedProfileId: string | null;
         modelId?: string | null;
+        /** An unregistered recipient may follow a replacement but cannot handle the failed sign-in. */
+        replacementOnly?: true;
         failure?: Pick<ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity>,
             'reason' | 'retryAtMs' | 'retryAfterMs' | 'resetsAtMs' | 'replayedFailureObservedAtMs'
             | 'usageLimitRecoveryStartedAtMs' | 'allowUnprovenUsageLimitRetry' | 'limitCategory' | 'quotaScope' | 'providerLimitId' | 'planType'>;
     }>): Promise<ConnectedServiceAuthGroupSwitchResult> {
         const startedAtMs = this.deps.nowMs();
         let initial = await this.deps.loadState(input);
+        if (input.replacementOnly) {
+            if (!initial.activeProfileId || initial.activeProfileId === input.observedProfileId) {
+                return { status: 'stale_context', generation: initial.generation };
+            }
+            return { status: 'observed_generation', activeProfileId: initial.activeProfileId,
+                generation: initial.generation, credentialRevision: initial.credentialRevision ?? null };
+        }
         if (input.failure && !input.failure.allowUnprovenUsageLimitRetry && input.observedProfileId && this.deps.recordObservedFailureState) {
             await this.deps.recordObservedFailureState({ ...input, ...input.failure, loaded: initial });
             initial = await this.deps.loadState(input);

@@ -9422,6 +9422,9 @@ export async function startDaemonSessionControlRuntime(
       }),
     );
   };
+  const readRuntimeAuthFailurePoolCurrentProfile: NonNullable<
+    Parameters<typeof authorizeConnectedServiceRuntimeAuthFailureSource>[0]['readRuntimeAuthFailurePoolCurrentProfile']
+  > = async input => (await readQualifiedConnectedServiceAuthGroup(input))?.activeConnectedAccountId ?? null;
   const resolveRegisteredRuntimeAuthFailureSourceForSession: NonNullable<
     Parameters<
       typeof authorizeConnectedServiceRuntimeAuthFailureSource
@@ -9745,6 +9748,7 @@ export async function startDaemonSessionControlRuntime(
               currentMachineId: params.machineId,
             });
           },
+          readRuntimeAuthFailurePoolCurrentProfile,
           resolveRegisteredRuntimeAuthFailureSource:
             resolveRegisteredRuntimeAuthFailureSourceForSession,
           resolveCurrentRuntimeAuthFailureSource:
@@ -17418,6 +17422,7 @@ export async function startDaemonSessionControlRuntime(
                     currentMachineId: params.machineId,
                   });
                 },
+                readRuntimeAuthFailurePoolCurrentProfile,
                 resolveRegisteredRuntimeAuthFailureSource: resolveRegisteredRuntimeAuthFailureSourceForSession,
                 resolveCurrentRuntimeAuthFailureSource: resolveCurrentRuntimeAuthFailureSourceForSession,
                 resolveProviderQualifiedRuntimeAuthFailureSource: resolveProviderQualifiedRuntimeAuthFailureSourceForSession,

@@ -195,26 +195,48 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
     it.each([
         ['A', 'daemon_report', true], ['A', 'scheduler_retry', true], ['B', 'daemon_report', true], ['B', 'scheduler_retry', true],
         ['A', 'scheduler_retry', false],
-    ] as const)('admits predecessor failure %s from %s with coordinator available=%s once', async (failedProfile, recoveryInvocationSource, coordinatorAvailable) => {
+        ['B', 'daemon_report', true, 'complete'],
+        ['A', 'daemon_report', true, 'complete'],
+        ['A', 'daemon_report', true, 'complete', 'auth_expired'],
+        ['B', 'daemon_report', true, 'current', 'usage_limit'],
+        ['A', 'daemon_report', true, 'moved', 'usage_limit'],
+        ['B', 'daemon_report', true, 'unreadable', 'usage_limit'],
+        ['B', 'daemon_report', true, 'current', 'auth_expired'],
+        ['A', 'daemon_report', true, 'moved', 'auth_expired'],
+        ['B', 'daemon_report', true, 'unreadable', 'auth_expired'],
+        ['B', 'daemon_report', true, 'unreadable', 'auth_expired', 'renew'],
+        ['B', 'daemon_report', true, 'unreadable', 'auth_expired', 'old-revision'],
+        ['B', 'daemon_report', true, 'complete', 'auth_expired', 'old-revision'],
+    ] as const)('settles failure from account %s via %s (coordinator=%s, report=%s, kind=%s, registration returns=%s)', async (
+        failedProfile, recoveryInvocationSource, coordinatorAvailable, report = 'legacy', kind = 'usage_limit', registrationReturns,
+    ) => {
+        const registrationInFlight = report === 'complete' || report === 'unreadable';
+        const reattached = report === 'current' || report === 'moved' || report === 'unreadable';
         const serviceId = 'happier.agent.codex/openai-codex';
-        const tracked = { trackingKey: legacyPidSessionTrackingKey(100), startedBy: 'daemon' as const, pid: 100, happySessionId: 'legacy-report', spawnOptions: {
+        const launchProfile = report === 'complete' && failedProfile === 'A' ? 'B' : 'A';
+        const tracked = { trackingKey: legacyPidSessionTrackingKey(100), startedBy: 'daemon' as const, pid: 100, happySessionId: 'legacy-report',
+            reattachedFromDiskMarker: reattached, spawnOptions: {
             directory: '/project', environmentVariables: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([
-                { kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'A', fallbackProfileId: 'A', generation: 1 },
+                { kind: 'group', serviceId, groupId: 'pool', activeProfileId: launchProfile, fallbackProfileId: launchProfile, generation: 1 },
             ]) },
         } };
         const registry = new ConnectedServiceRuntimeRegistry();
-        registry.registerTarget({ pid: tracked.pid, sessionId: tracked.happySessionId, agentId: 'codex',
+        const reportedRevision = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
+        const renewedRevision = 'csr_dddddddddddddddddddddd';
+        const register = (credentialRevision = reportedRevision) => registry.registerTarget({ pid: tracked.pid, sessionId: tracked.happySessionId, agentId: 'codex',
             connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: { [serviceId]: {
                 source: 'connected', selection: 'group', groupId: 'pool', profileId: 'A',
             } } }, connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([
                 { kind: 'group', serviceId, groupId: 'pool', activeProfileId: 'B', fallbackProfileId: 'A', generation: 2,
-                    credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb' },
+                    credentialRevision },
             ]) } });
+        if (!registrationInFlight) register();
+        const members = registrationReturns === 'renew' ? ['B'] : ['A', 'B', 'C'];
         let current: ConnectedServiceAuthGroupSwitchState = { serviceId, groupId: 'pool', activeProfileId: 'B', generation: 2,
             credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb',
             policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority', autoSwitch: true },
-            members: ['A', 'B', 'C'].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
-            memberStatesByProfileId: new Map(['A', 'B', 'C'].map(profileId => [profileId, {
+            members: members.map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
+            memberStatesByProfileId: new Map(members.map(profileId => [profileId, {
                 quotaSnapshot: { capturedAtMs: 1_000, staleAfterMs: 60_000, effectiveRemainingPercent: profileId === 'A' ? 0 : 60 },
             }])),
         };
@@ -226,17 +248,64 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
                 current = { ...current, activeProfileId: toProfileId, generation: 3, credentialRevision: 'csr_cccccccccccccccccccccc' }; return current; },
             applyGeneration: async ({ activeProfileId }) => { effects.push(`apply:${activeProfileId}`); return { ok: true, mode: 'hot_apply' }; },
         });
-        const result = await handleConnectedServiceRuntimeAuthFailureForSession({ getChildren: () => [tracked],
+        const recover = () => handleConnectedServiceRuntimeAuthFailureForSession({ getChildren: () => [tracked],
             sessionId: tracked.happySessionId, switchesThisTurn: 0, switchCoordinator: coordinatorAvailable ? coordinator : null, recoveryInvocationSource,
+            readRuntimeAuthFailurePoolCurrentProfile: async () => current.activeProfileId,
+            settleSupersedingRuntimeGroupGeneration: async ({ serviceId, groupId, result }) => {
+                const { activeProfileId, generation, credentialRevision } = result;
+                if (!activeProfileId || !credentialRevision) throw new Error('Expected a complete adopted target');
+                effects.push(`apply:${activeProfileId}`);
+                return { serviceId, groupId, profileId: activeProfileId, generation, credentialRevision,
+                    proof: { status: 'verified', source: 'test', credentialFingerprint: 'verified' } };
+            },
             resolveRegisteredRuntimeAuthFailureSource: async () => {
                 const target = registry.getBySessionId(tracked.happySessionId);
                 return target ? readConnectedServiceRuntimeAuthFailureSourceBinding(target, serviceId) : null;
-            }, classification: { kind: 'usage_limit', serviceId, groupId: recoveryInvocationSource === 'daemon_report' ? null : 'pool', profileId: failedProfile,
+            },
+            ...(registrationInFlight && kind === 'auth_expired' ? {
+                refreshConnectedServiceCredentialForRuntimeAuthFailure: async ({ profileId }) => {
+                    if (registrationReturns !== 'renew') throw new Error(`Unexpected refresh of ${profileId}`);
+                    effects.push(`renew:${profileId}`);
+                    current = { ...current, credentialRevision: renewedRevision };
+                    return { status: 'refreshed' as const, credential: null, diagnostic: {
+                        serviceId: 'openai-codex' as const, profileId, reason: 'runtime_auth_failure' as const,
+                        status: 'refreshed' as const, expiresAt: null, expiryAgeMs: null, refreshWindowMs: 0,
+                    } };
+                },
+            } : {}),
+            classification: { kind, serviceId, profileId: failedProfile,
+                groupId: report === 'legacy' && recoveryInvocationSource === 'daemon_report' ? null : 'pool',
+                ...(report === 'complete' ? {
+                    groupGeneration: failedProfile === 'A' ? 1 : 2,
+                    expectedCredentialRevision: failedProfile === 'A'
+                        ? 'csr_aaaaaaaaaaaaaaaaaaaaaa' : 'csr_bbbbbbbbbbbbbbbbbbbbbb',
+                } : registrationReturns === 'old-revision' ? { expectedCredentialRevision: reportedRevision } : {}),
                 resetsAtMs: null, planType: null, rateLimits: null, quotaScope: 'account', source: 'structured_provider_error' },
         });
+        if (registrationInFlight && failedProfile === 'B' && kind === 'auth_expired') {
+            if (registrationReturns === 'old-revision') current = { ...current, credentialRevision: renewedRevision };
+            await expect(recover()).rejects.toThrow('connected-service registered runtime binding unavailable');
+            expect(effects).toEqual([]);
+            if (registrationReturns === 'renew') {
+                register();
+                await expect(recover()).resolves.toMatchObject({ status: 'credential_refreshed', profileId: 'B' });
+                expect(effects).toEqual(['renew:B']);
+            } else if (registrationReturns === 'old-revision') {
+                register(renewedRevision);
+                await expect(recover()).resolves.toMatchObject({ status: 'recovery_superseded', reason: 'source_tuple_mismatch' });
+                expect(effects).toEqual([]);
+            }
+            expect(current).toMatchObject({ activeProfileId: 'B', generation: 2 });
+            return;
+        }
+        const result = await recover();
         if (!coordinatorAvailable) {
             expect(result).toMatchObject({ status: 'switch_coordinator_unavailable' });
             expect(effects).toEqual([]);
+        } else if (failedProfile === 'A' && registrationInFlight) {
+            expect(result).toMatchObject({ status: 'switch_attempted', result: { status: 'observed_generation', activeProfileId: 'B', generation: 2 } });
+            expect(current).toMatchObject({ activeProfileId: 'B', generation: 2 });
+            expect(effects.filter(effect => effect.startsWith('select:'))).toEqual([]);
         } else if (failedProfile === 'A' && recoveryInvocationSource === 'daemon_report') {
             expect(result).toMatchObject({ status: 'recovery_superseded' });
             expect(effects).toEqual([]);
@@ -567,8 +636,8 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         expect(result.status).toBe('recovery_superseded');
     });
 
-    it.each([[true, 'authorized'], [undefined, 'recovery_superseded']] as const)(
-        'lets the owner ask for another account after a daemon restart, but blames none on an incomplete report (requested: %s)', async (requestedSwitch, status) => {
+    it.each([true, undefined] as const)(
+        'lets the owner or a named account report recover after a daemon restart (requested: %s)', async (requestedSwitch) => {
             await expect(authorizeConnectedServiceRuntimeAuthFailureSource({
                 getChildren: () => [{ trackingKey: legacyPidSessionTrackingKey(111), startedBy: 'daemon', pid: 111, happySessionId: 'sess_reattached',
                     reattachedFromDiskMarker: true, spawnOptions: { directory: '/tmp/project', environmentVariables: {} } }],
@@ -578,7 +647,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
                     resetsAtMs: null, planType: null, rateLimits: null, source: 'provider_runtime_marker' },
                 resolveRegisteredRuntimeAuthFailureSource: async () => ({ serviceId: 'happier.agent.codex/openai-codex', groupId: 'main',
                     profileId: 'primary', generation: 7, credentialRevision: 'csr_abcdefghijklmnopqrstuv' }),
-            })).resolves.toMatchObject({ status });
+            })).resolves.toMatchObject({ status: 'authorized' });
         });
 
     it('authorizes an exact quota report from a reattached live runtime when spawn selections are absent', async () => {
@@ -828,7 +897,8 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         expect(resolveCurrentRuntimeAuthFailureSource).not.toHaveBeenCalled();
     });
 
-    it('propagates unavailable registered runtime truth so the existing report outbox retains custody', async () => {
+    it('propagates a runtime registration read error so the existing report outbox retains custody', async () => {
+        const readError = new Error('registration read failed');
         await expect(authorizeConnectedServiceRuntimeAuthFailureSource({
             getChildren: () => [{
                 trackingKey: legacyPidSessionTrackingKey(111), startedBy: 'daemon' as const,
@@ -849,9 +919,9 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
                 rateLimits: null,
                 source: 'structured_provider_error',
             },
-            resolveRegisteredRuntimeAuthFailureSource: async () => null,
+            resolveRegisteredRuntimeAuthFailureSource: async () => { throw readError; },
             resolveCurrentRuntimeAuthFailureSource: vi.fn(),
-        })).rejects.toThrow('registered runtime binding unavailable');
+        })).rejects.toBe(readError);
     });
 
     it('authorizes a complete hot-applied credential failure from the exact live binding', async () => {
