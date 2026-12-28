@@ -1218,6 +1218,25 @@ describe('the registered formal Review transition', () => {
         }
     });
 
+    it.each([
+        ['on gitlab.com', 'https://gitlab.com', 'https://gitlab.com/example/repository', undefined],
+        ['on a server below a path', 'https://code.example.test/gitlab', 'https://code.example.test/gitlab/example/repository', undefined],
+        ['compared on another server', 'https://gitlab.com', 'https://other.example.test/example/repository', 'invalid_input'],
+        ['compared outside the server path', 'https://code.example.test/gitlab', 'https://code.example.test/example/repository', 'invalid_input'],
+        ['compared in another project', 'https://gitlab.com', 'https://gitlab.com/example/other', 'invalid_input'],
+        ['with a changed head', 'https://gitlab.com', 'https://gitlab.com/example/repository', 'invalid_input'],
+    ] as const)('prepares a manual GitLab merge request %s', async (label, deployment, comparisonRepository, refusal) => {
+        const h = await createTriagePullRequestReviewActionTestkit({ manualCheckout: {
+            repository: 'example/repository', gitlab: { deployment, comparisonRepository } } });
+        const input = await h.resolveManualInput(`${deployment}/example/repository/-/merge_requests/17`);
+        if (input.comparisonSource.kind !== 'pullRequest') throw new Error('Expected a merge request comparison');
+        const result = h.invoke('entries/prepare-pull-request-review-v1', label !== 'with a changed head' ? input : { ...input,
+            comparisonSource: { ...input.comparisonSource, locator: { ...input.comparisonSource.locator, headOid: '3'.repeat(40) } } });
+        if (refusal === undefined) await expect(result).resolves.toMatchObject({ status: 'prepared' });
+        else await expect(result).rejects.toMatchObject({ code: refusal });
+        expect(h.prepareInputs).toHaveLength(refusal === undefined ? 1 : 0);
+    });
+
     it('prepares an upstream PR from a fork checkout with the upstream remote configured', async () => {
         const h = await createTriagePullRequestReviewActionTestkit({ manualCheckout: {
             repository: 'contributor/fork', remotes: [

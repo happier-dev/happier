@@ -421,7 +421,9 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
     observationFailure?: TriageSourceFailureV1;
     repositoryConnected?: () => boolean;
     resolveManualResourceNumber?: (resource: Readonly<{ kind: string; url: string }>) => string | undefined;
-    manualCheckout?: Readonly<{ repository?: string; localHome?: boolean; prState?: 'closed' | 'merged'; remotes?: ScmWorkingSnapshot['repo']['remotes'] }>;
+    manualCheckout?: Readonly<{ repository?: string; localHome?: boolean; prState?: 'closed' | 'merged';
+        /** A forge whose comparison names the repository by its web address. */
+        gitlab?: Readonly<{ deployment: string; comparisonRepository: string }>; remotes?: ScmWorkingSnapshot['repo']['remotes'] }>;
     /** The host-stamped caller, as a workflow run's Action invocation carries it. */
     caller?: Readonly<{ kind: 'automationRun'; runId: string; automationId: string; cause: unknown }>;
 }> = {}) {
@@ -439,7 +441,9 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
     let currentEntryRef = request.entryRef;
     let currentPullRequestNumber = 17;
     const currentLocator = () => options.manualCheckout
-        ? testkitLocator({ webUrl: `https://github.com/example/repository/pull/${currentPullRequestNumber}` })
+        ? testkitLocator({ webUrl: options.manualCheckout.gitlab
+            ? `${options.manualCheckout.gitlab.deployment}/example/repository/-/merge_requests/${currentPullRequestNumber}`
+            : `https://github.com/example/repository/pull/${currentPullRequestNumber}` })
         : request.lastKnownLocator;
     const events: string[] = [];
     const prepareInputs: unknown[] = [];
@@ -518,8 +522,10 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                             ...(options.manualCheckout?.prState ? { state: { presentation: 'closed' as const,
                                 nativeLabel: options.manualCheckout.prState } } : {}) }), viewer: testkitViewer(),
                         ...(options.manualCheckout ? {
-                            repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' },
+                            repository: { kind: options.manualCheckout.gitlab ? 'gitlab' : 'github',
+                                deployment: options.manualCheckout.gitlab?.deployment ?? 'https://github.com', repository: 'example/repository' },
                             comparisonSource: { ...comparisonSource, locator: { ...comparisonSource.locator,
+                                ...(options.manualCheckout.gitlab ? { providerId: 'gitlab', repository: options.manualCheckout.gitlab.comparisonRepository } : {}),
                                 number: currentPullRequestNumber, baseOid: currentRevision.baseSha, headOid: currentRevision.headSha } },
                         } : {}) };
                 }
@@ -562,7 +568,8 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                 if (action === 'scm.status.snapshot' && options.manualCheckout) {
                     return { success: true, snapshot: { repo: { isRepo: true, rootPath: TESTKIT_SELECTED_WORKSPACE.rootPath,
                         remotes: options.manualCheckout.remotes ?? [] }, ...(options.manualCheckout.repository === undefined ? {} : {
-                            hostingProvider: { id: 'github', kind: 'github', baseUrl: 'https://github.com',
+                            hostingProvider: { id: options.manualCheckout.gitlab ? 'gitlab' : 'github', kind: options.manualCheckout.gitlab ? 'gitlab' : 'github',
+                                baseUrl: options.manualCheckout.gitlab?.deployment ?? 'https://github.com',
                                 nameWithOwner: options.manualCheckout.repository },
                         }) } };
                 }

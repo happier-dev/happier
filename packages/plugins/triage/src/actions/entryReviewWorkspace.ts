@@ -4,6 +4,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { produceScmPullRequestReviewScope, type ScmPullRequestReviewScopeV1 } from '@happier-dev/plugin-sdk/reviews';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity, ScmComparisonSchema, type ScmComparison, type ScmComparisonSource } from '@happier-dev/plugin-sdk/scm';
+import { readScmHostingRepositoryIdentityFromWebUrl } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { projectTriagePrepareReviewWorkspaceInputV1, projectTriageReviewSkipRulesV1, TriagePullRequestReviewTargetV1Schema, type TriagePrepareReviewWorkspaceInputV1, type TriageVerifyReviewWorkspaceInputV1, type TriageVerifyReviewWorkspaceResultV1 } from '@happier-dev/triage-protocol/v1';
 import { projectTriageNewSessionFailureV1 } from '../ui/header/newSessionSeedCommand.js';
 import { renderSourceQualifiedId } from '../corpus/identity/components.js';
@@ -313,7 +314,10 @@ async function prepareManualPullRequestReview(
     const identity = input.observation.outcome.kind === 'present' ? input.observation.outcome.repository : undefined;
     const repository = normalizeScmHostingRepositoryIdentity(identity);
     if (!preparation || source.kind !== 'pullRequest' || !repository) throw unreadable();
-    const comparisonRepository = normalizeScmHostingRepositoryIdentity({ ...repository, repository: source.locator.repository });
+    // GitLab names the comparison by the project's web address, other forges by its path.
+    const comparisonRepository = /^https?:\/\//i.test(source.locator.repository)
+        ? readScmHostingRepositoryIdentityFromWebUrl(repository, source.locator.repository, 'project')
+        : normalizeScmHostingRepositoryIdentity({ ...repository, repository: source.locator.repository });
     if (!sameScmHostingRepositoryIdentity(repository, comparisonRepository)
         || source.locator.headOid !== preparation.observed.headSha || source.locator.baseOid !== preparation.observed.baseSha) {
         throw new PluginError({ code: 'invalid_input', effectAttempted: false,
