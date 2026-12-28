@@ -28,6 +28,8 @@ const SOURCE_ICON: Readonly<Record<FilesComparisonScopeOption['sourceKind'], Ico
     pullRequest: 'git-pull-request',
 };
 
+const MORE_SESSIONS_ID = 'more-sessions';
+
 export type ScmComparisonScopePickerProps = Readonly<{
     options: readonly FilesComparisonScopeOption[];
     current: SessionScmReviewComparison | null;
@@ -36,6 +38,7 @@ export type ScmComparisonScopePickerProps = Readonly<{
     currentLabel: string;
     fileCount: number | null;
     onSelect: (comparison: SessionScmReviewComparison, evidenceSessionId?: string) => void;
+    onLoadMoreEvidenceSessions?: () => void;
     testID?: string;
     renderTrigger?: (controls: Readonly<{ toggle: () => void; open: boolean }>) => React.ReactNode;
 }>;
@@ -63,7 +66,8 @@ export const ScmComparisonScopePicker = React.memo(function ScmComparisonScopePi
     const currentKey = props.current ? filesComparisonScopeOptionKey({ comparison: props.current,
         evidenceSessionId: props.current.kind === 'session' || props.current.kind === 'turnCheckpoint' ? props.currentEvidenceSessionId : undefined,
         sourceKind: props.current.kind }) : null;
-    const items = React.useMemo<DropdownMenuItem[]>(() => props.options.filter(option =>
+    const { onLoadMoreEvidenceSessions } = props;
+    const items = React.useMemo<DropdownMenuItem[]>(() => [...props.options.filter(option =>
         option.comparison || option.sourceKind !== 'pullRequest' || pullRequests.affordance !== null,
     ).map((option) => ({
         id: filesComparisonScopeOptionKey(option),
@@ -76,13 +80,23 @@ export const ScmComparisonScopePicker = React.memo(function ScmComparisonScopePi
             : t('scmComparison.scopePicker.explainOnly'),
         checked: filesComparisonScopeOptionKey(option) === currentKey,
         disabled: !option.comparison && option.sourceKind === 'turnCheckpoint',
-    })), [currentKey, props.fileCount, props.options, pullRequests.affordance, theme.colors.text.secondary]);
+    })), ...(onLoadMoreEvidenceSessions ? [{
+        id: MORE_SESSIONS_ID,
+        testID: 'scm-comparison-more-sessions',
+        title: t('projects.widgets.sessionsMore'),
+        category: t('scmComparison.scopePicker.explainOnly'),
+        keepMenuOpen: true,
+    }] : [])], [currentKey, props.fileCount, props.options, pullRequests.affordance, theme.colors.text.secondary, onLoadMoreEvidenceSessions]);
     const byKey = React.useMemo(
         () => new Map(props.options.map((option) => [filesComparisonScopeOptionKey(option), option] as const)),
         [props.options],
     );
     const onSelect = props.onSelect;
     const select = React.useCallback((id: string) => {
+        if (id === MORE_SESSIONS_ID) {
+            onLoadMoreEvidenceSessions?.();
+            return;
+        }
         const option = byKey.get(id);
         if (!option) return;
         if (option.comparison) { onSelect(option.comparison, option.evidenceSessionId); return; }
@@ -105,7 +119,7 @@ export const ScmComparisonScopePicker = React.memo(function ScmComparisonScopePi
             }
         };
         void chooseRefs();
-    }, [byKey, onSelect, pullRequests.affordance, pullRequests.open]);
+    }, [byKey, onSelect, onLoadMoreEvidenceSessions, pullRequests.affordance, pullRequests.open]);
     const testID = props.testID ?? 'scm-comparison-scope';
 
     return (

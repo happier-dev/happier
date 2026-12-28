@@ -43,7 +43,7 @@ function ProjectReviewSurface(props: WorkspaceScmReviewDetailsViewProps) {
     return <>
         {roster.identityConflictServerId ? <SessionListQueryHomeIdentityRefusal
             serverId={roster.identityConflictServerId} testID="project-review-evidence.home-identity" /> : null}
-        <WorkspaceScmReviewDetailsView {...props} evidenceSessions={evidenceSessions} />
+        <WorkspaceScmReviewDetailsView {...props} evidenceSessions={evidenceSessions} onLoadMoreEvidenceSessions={roster.loadMore} />
     </>;
 }
 

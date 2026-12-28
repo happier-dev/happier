@@ -85,9 +85,9 @@ export function useProjectSessions(project: QualifiedProjectKeyV1 | null, filter
         : { items: [], unavailableCount: 0 }, [project?.serverId, project?.projectKey, viewer, source, rows, refs]);
     // Account cursors describe candidates, not Project matches. Advance at the
     // roster owner so an empty candidate page never asks the viewer to page it.
-    const seekingMatches = viewer !== null && roster.items.length === 0
-        && Object.values(query.statesByServerId).some(state => state?.phase === 'ready'
-            && (state.hasNext || state.attentionHasNext));
+    const homeState = query.statesByServerId[projectHomeId];
+    const hasMore = Boolean(homeState?.hasNext || homeState?.attentionHasNext);
+    const seekingMatches = viewer !== null && roster.items.length === 0 && homeState?.phase === 'ready' && hasMore;
     React.useEffect(() => {
         if (seekingMatches) void query.loadNext();
     }, [seekingMatches, query.loadNext, query.statesByServerId]);
@@ -97,8 +97,11 @@ export function useProjectSessions(project: QualifiedProjectKeyV1 | null, filter
         retainedRowCount: roster.items.length }), [seekingMatches, homeIds, query.statesByServerId, query.coverageComplete, roster]);
     const identityConflictServerId = projectSelectionSupport[projectHomeId] === 'identity_conflict'
         || query.statesByServerId[projectHomeId]?.failureReason === 'identity_conflict' ? projectHomeId : null;
-    return React.useMemo(() => ({ ...roster, filters, presentation, query, identityConflictServerId,
-        access: viewer && project ? 'available' as const : 'unavailable' as const }), [roster, filters, presentation, query, identityConflictServerId, viewer, project?.serverId, project?.projectKey]);
+    const loadMore = hasMore && !identityConflictServerId && presentation.kind !== 'error' && presentation.kind !== 'partial'
+        ? query.loadNext : undefined;
+    return React.useMemo(() => ({ ...roster, filters, presentation, query, hasMore, loadMore, identityConflictServerId,
+        access: viewer && project ? 'available' as const : 'unavailable' as const }),
+    [roster, filters, presentation, query, hasMore, loadMore, identityConflictServerId, viewer, project?.serverId, project?.projectKey]);
 }
 
 export type ProjectSessionsState = ReturnType<typeof useProjectSessions>;

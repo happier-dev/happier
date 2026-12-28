@@ -85,6 +85,7 @@ export type WorkspaceScmReviewDetailsViewProps = WorkspaceScopeBase & Readonly<{
     /** Independently authorized Session evidence; never inferred from Machine/Project access. */
     evidenceSessionId?: string;
     evidenceSessions?: readonly Readonly<{ sessionId: string; label: string; latestTurnId?: string | null }>[];
+    onLoadMoreEvidenceSessions?: () => void;
     onShowInGit?: () => void;
     /** The host's own mode control (the Project page's Review | Git), led into the comparison bar. */
     hostSwitch?: React.ReactNode;
@@ -131,7 +132,8 @@ export const WorkspaceScmReviewDetailsView = React.memo((props: WorkspaceScmRevi
     const evidenceSessionId = (props.evidenceSessions ? admittedChoice : hasEvidenceSession) && sessionMachine?.machineId === props.machineId
         && normalizeWorkspaceRootPath(sessionMachine.basePath) === normalizeWorkspaceRootPath(props.rootPath) ? target.evidenceSessionId : undefined;
     if (props.workspace) return <MachineBoundWorkspaceReview {...props}
-        comparison={{ kind: 'workingTree' }} view="files" evidenceSessionId={undefined} evidenceSessions={undefined} />;
+        comparison={{ kind: 'workingTree' }} view="files" evidenceSessionId={undefined} evidenceSessions={undefined}
+        onLoadMoreEvidenceSessions={undefined} />;
     const boundProps = { ...props, ...target, evidenceSessionId, onSelectTarget: selectTarget };
     return privateEvidence && evidenceSessionId ? <SessionBoundWorkspaceReview {...boundProps} evidenceSessionId={evidenceSessionId} />
         : <MachineBoundWorkspaceReview {...boundProps} />;
@@ -465,7 +467,7 @@ const WorkspaceReviewBody = React.memo((props: WorkspaceScmReviewDetailsViewProp
                             : snapshot?.repo.isRepo === false ? <NotSourceControlRepositoryState /> : null
                     : !capture.comparison ? capture.loading ? <PaneLoadingFallback />
                         : <SourceControlUnavailableState details={capture.error ?? t('scmComparison.unsupportedReason')} onRetry={capture.retry} /> : null}
-                scopeOptions={scopeOptions} evidenceSessionId={props.evidenceSessionId}
+                scopeOptions={scopeOptions} evidenceSessionId={props.evidenceSessionId} onLoadMoreEvidenceSessions={props.onLoadMoreEvidenceSessions}
                 onSelectComparison={onSelectComparison}
                 onSelectView={onSelectView} rootPath={props.rootPath}
                 fileCount={fileCount}
