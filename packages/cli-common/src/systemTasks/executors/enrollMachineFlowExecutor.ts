@@ -161,6 +161,12 @@ export function createEnrollMachineFlowExecutorFromHappierJsonExecutor(params: R
   const buildServiceTakeoverArgs = (takeover?: boolean): string[] => (
     (takeover ?? takeOverManualRelayRuntime) ? ['--takeover'] : []
   );
+  // A command given a wait limit ends itself there and says why. The transport's own default would cut off a
+  // slowly starting computer earlier and report a service that did start as failed.
+  const runServiceCommand = async (args: readonly string[], waitTimeoutMs: number | undefined): Promise<void> => {
+    if (waitTimeoutMs === undefined) await executor.runHappierJson([...args, '--json']);
+    else await executor.runHappierJson([...args, '--wait-timeout-ms', String(waitTimeoutMs), '--json'], { timeoutMs: null });
+  };
 
   const readDaemonStatus = async (options: Pick<RunHappierOptions, 'signal' | 'timeoutMs'>): Promise<EnrollMachineDaemonStatus> => {
     const parsed = await executor.runHappierJson(['daemon', 'status', '--json'], options);
@@ -325,25 +331,21 @@ export function createEnrollMachineFlowExecutorFromHappierJsonExecutor(params: R
     },
 
     async installDaemonService(opts) {
-      await executor.runHappierJson([
+      await runServiceCommand([
         'service',
         'install',
         ...buildServiceTakeoverArgs(opts?.takeover),
         // The CLI removes exactly its conflict plan's services for this target (R3-7).
         ...(opts?.replaceExisting ? ['--replace-existing=all', '--yes'] : []),
-        ...(opts?.timeoutMs === undefined ? [] : ['--wait-timeout-ms', String(opts.timeoutMs)]),
-        '--json',
-      ]);
+      ], opts?.timeoutMs);
     },
 
     async startDaemonService(opts) {
-      await executor.runHappierJson(['service', 'start', ...buildServiceTakeoverArgs(opts?.takeover),
-        ...(opts?.timeoutMs === undefined ? [] : ['--wait-timeout-ms', String(opts.timeoutMs)]), '--json']);
+      await runServiceCommand(['service', 'start', ...buildServiceTakeoverArgs(opts?.takeover)], opts?.timeoutMs);
     },
 
     async restartDaemonService(opts) {
-      await executor.runHappierJson(['service', 'restart',
-        ...(opts?.timeoutMs === undefined ? [] : ['--wait-timeout-ms', String(opts.timeoutMs)]), '--json']);
+      await runServiceCommand(['service', 'restart'], opts?.timeoutMs);
     },
 
     waitForReadyDaemon,
