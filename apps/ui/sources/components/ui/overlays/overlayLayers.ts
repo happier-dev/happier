@@ -42,8 +42,17 @@ export const POPOVER_PORTAL_HOST_ATTRIBUTE = 'data-happy-popover-portal-host';
  * orders it above every popover layer. A host kept inside a route modal's dialog is that dialog's
  * containment boundary, and the modal stays in it.
  */
-export function resolveModalWebPortalTarget<Target>(inherited: Target | null, body: Target | null): Target | null {
-    const candidate = inherited as unknown as { parentElement?: unknown; hasAttribute?: (name: string) => boolean } | null;
-    if (candidate && candidate.parentElement === body && candidate.hasAttribute?.(POPOVER_PORTAL_HOST_ATTRIBUTE) === true) return body;
-    return inherited ?? body;
+export function resolveModalWebPortalTarget(
+    target: Element | DocumentFragment | null,
+    body: HTMLElement | null,
+): Element | DocumentFragment | null {
+    // A stacked dialog is a sibling of the dialog it covers, in the same route or body host.
+    // The local host inside the covered dialog still serves its popovers.
+    while (target && 'closest' in target) {
+        const modalRoot = target.closest('[data-happy-modal-root]');
+        if (!modalRoot) break;
+        target = modalRoot.parentElement;
+    }
+    if (target && 'hasAttribute' in target && target.parentElement === body && target.hasAttribute(POPOVER_PORTAL_HOST_ATTRIBUTE)) return body;
+    return target ?? body;
 }

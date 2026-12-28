@@ -241,10 +241,10 @@ export function BaseModal({
     if (isWeb) {
         if (!modalPresence.present) return null;
 
-        const resolvedWebPortalTarget: ModalPortalTarget = (() => {
-            if (webPortalTarget) return webPortalTarget;
-            return resolveModalWebPortalTarget(inheritedWebPortalTarget, typeof document === 'undefined' ? null : document.body ?? null);
-        })();
+        const resolvedWebPortalTarget = resolveModalWebPortalTarget(
+            webPortalTarget ?? inheritedWebPortalTarget,
+            typeof document === 'undefined' ? null : document.body ?? null,
+        );
 
         const { Branch: DismissableLayerBranch, Root: DismissableLayer } = radixDismissableLayer!;
         const { Root: FocusScope } = radixFocusScope!;
@@ -353,7 +353,7 @@ export function BaseModal({
                         {...(webEventHandlers as any)}
                     />
                 ) : null}
-                <DismissableLayerBranch style={{ display: 'contents' }}>
+                <DismissableLayerBranch data-happy-modal-root="" style={{ display: 'contents' }}>
                     <DismissableLayer asChild>
                     <FocusScope
                         asChild
