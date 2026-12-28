@@ -501,7 +501,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             const source = await sourcePort.materialize({ environmentId: environment.environment.id, deploymentId: materializationId },
                 { get signal() { return snapshot.signal; } });
             const custody = createDeploymentPhaseGrantCustodyForHost({ machineId: host.machineId,
-                installationId: source.installationId, installationXWingSeed: runtime.secrets.installationXWingSeed });
+                installationId: source.installationId, installationXWingSeed: runtime.secrets.installationXWingSeed,
+                requiredGrantAnchor: runtime.secrets.requiredGrantAnchor });
             try {
                 const manifest = (await readProjectManifest({ root: source.rootPath })).document;
                 if (manifest && manifest.status !== 'valid') refuse('deployment_invalid');

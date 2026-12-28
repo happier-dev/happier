@@ -13,7 +13,8 @@ import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { runningDeploymentDigestForEnvironment } from './environmentSecretAnchor';
+import { createEnvironmentSecretAnchorForHost, runningDeploymentDigestForEnvironment } from './environmentSecretAnchor';
+import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
@@ -110,6 +111,7 @@ it.each([
     { placementChange: true, mode: 'plain' as const, external: false, name: 'refreshes exact shared-resource uses after the current placement writer moves builder C to runtime A' },
     { placementChange: true, mode: 'plain' as const, external: true, name: 'acquires one selected vault field for build and runtime through real deployment preparation' },
     { placementChange: false, mode: 'plain' as const, external: true, name: 'refreshes a linked vault value only on an explicit same-revision variable save' },
+    { placementChange: false, mode: 'e2ee' as const, external: true, name: 'keeps encrypted grants during a vault outage and reseals earlier grants on Variables save' },
 ])('$name', async ({ placementChange, mode, external, replay, atomicMove, preTarget, preTargetWithBuilder, configureChild, templateChild, missingCustody, managedDataRole, replaceManagedDataRole, readAccessChild, ownDataRole, removeOwnDataRole, unregisteredCli, uncodedReadFailure, providerRuntime, metadataRollback }) => {
     const linkedDeploy = external && !placementChange;
     const detail = createDeploymentEnvironmentDetailV1();
@@ -236,10 +238,15 @@ it.each([
     if (placementChange) bindings.push({ purpose: 'variable', phase: 'build', name: 'BUILD_SECRET',
         grantRef: bindingGrantRef(3), source: { kind: 'secret', ref, resourceRevision: 1 } });
     const otherRef = formatSharedSavedSecretRefV1('other-credential');
+    const secretAnchor = linkedDeploy && encrypted ? createEnvironmentSecretAnchorForHost({ credentials, mode,
+        owner: environment.owner, environmentId: environment.id }) : undefined;
+    if (secretAnchor) detail.content.secretAnchor = secretAnchor;
+    const secretMark = secretAnchor && environmentSecretMarkV1(secretAnchor, 'grant');
     const otherGrant = linkedDeploy ? await sealMachineSecretGrant({ issuer: { ...machineSecretGrantTestIssuer, homeId: serverId },
         subject: { v: 1, kind: 'secret', environmentId: environment.id, machineId: installation.machineId,
             installationId: installation.installationId, resourceId: 'other-credential', resourceRevision: 1 },
         installationXWingPublicKey: Buffer.from(installation.xWingPublicKey, 'base64url'),
+        environmentAnchor: secretAnchor, secretMark,
         content: { kind: 'secret', value: 'other-prepared-value' },
     }) : undefined;
     if (otherGrant) detail.content.bindings.push({ purpose: 'variable', phase: 'runtime', name: 'OTHER_SECRET',
@@ -668,7 +675,7 @@ it.each([
                 expect(await prepare({ input: { ...authored, expectedRevision: environment.revision }, context: {} }))
                     .not.toHaveProperty('errorCode');
             };
-            const deploy = async (deploymentId: string) => {
+            const deploy = async (deploymentId: string, authority: 'account_automation' | 'present_user' = 'account_automation') => {
                 const artifact = await createCredentialedAccountArtifactStore(credentials)
                     .read(environment.contentArtifactId, { prepareRecipients: false, includeSharedAudience: false });
                 const opened = readDeploymentEnvironmentArtifactV1(environment, artifact);
@@ -679,9 +686,9 @@ it.each([
                 const installationXWingSeed = (await machineSecretGrantTestKeys(seed)).xWingSeed;
                 const admitted = await readEnvironmentSecretLaunchAdmissionForHost({ credentials, serverId, serverHttpBaseUrl,
                     machineId: installation.machineId, installationId: installation.installationId,
-                    environmentId: environment.id, environment: { content: opened.content },
+                    environmentId: environment.id, environment: { content: opened.content, ...(!encrypted ? { plainContent: true } : {}) },
                     materialization: { kind: 'deployment', deploymentId }, actionOperationId: `operation-${deploymentId}`,
-                    targetLinkId, context: {}, signal });
+                    targetLinkId, context: { authority }, signal });
                 try {
                     const launch = await prepareEnvironmentSecretBindingsForLaunch({ ...admitted,
                         environmentId: environment.id, machineId: installation.machineId, installationId: installation.installationId,
@@ -712,6 +719,24 @@ it.each([
             expect({ grants, writes: writes.length, artifacts: artifactWrites.length }).toEqual(beforeFailure);
             expect(await deploy('after-refused-save')).toBe('two');
             expect(nativeVaultReads).toBe(3);
+            if (secretAnchor) {
+                const earlierGrant = await sealMachineSecretGrant({ issuer: { ...machineSecretGrantTestIssuer, homeId: serverId },
+                    subject: { v: 1, kind: 'secret', environmentId: environment.id, machineId: installation.machineId,
+                        installationId: installation.installationId, resourceId: 'credential', resourceRevision: 1 },
+                    installationXWingPublicKey: Buffer.from(installation.xWingPublicKey, 'base64url'), secretMark,
+                    content: { kind: 'secret', value: 'earlier-saved-value' } });
+                grants = grants.map(grant => grant.kind === 'secret' && grant.resourceId === earlierGrant.resourceId ? earlierGrant : grant);
+                expect(await deploy('pressed-with-earlier-grant', 'present_user')).toBe('earlier-saved-value');
+                await expect(deploy('unattended-with-earlier-grant')).rejects.toMatchObject({ errorCode: 'client_required',
+                    details: { requiredFact: 'environmentVariablesSavedForContent' } });
+                expect(await prepare({ input: { ...authored, expectedRevision: environment.revision }, context: {} })).toMatchObject({
+                    ok: false, errorCode: 'secret_missing', failureCause: { phase: 'secrets.vault_read', errorCode: 'source_unavailable' },
+                });
+                expect(grants).toContainEqual(earlierGrant);
+                vaultUnavailable = false;
+                await save();
+                expect(await deploy('unattended-after-saving-earlier-grant-again')).toBe('two');
+            }
             return;
         }
         if (readAccessChild && managedDataLink) {

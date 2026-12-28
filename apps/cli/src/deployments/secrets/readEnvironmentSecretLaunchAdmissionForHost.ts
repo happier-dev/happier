@@ -58,7 +58,9 @@ type BindingPreparationAdmissionRequest = Omit<HostSecretAdmissionRequest, 'targ
 export async function readEnvironmentSecretLaunchAdmissionForHost(input: OwnServerSecretLaunchAdmissionRequest): Promise<OwnServerSecretLaunchAdmission> {
     const admitted = await readEnvironmentSecretAdmissionForHost(input);
     if (admitted.bindingPreparation) { admitted.release(); return refuse('invalid_action_output'); }
-    return admitted;
+    const requiredGrantAnchor = input.context.authority === 'account_automation' && input.materialization.kind !== 'copySourceRead'
+        && !input.environment?.plainContent ? input.environment?.content?.secretAnchor : undefined;
+    return requiredGrantAnchor ? { ...admitted, requiredGrantAnchor } : admitted;
 }
 
 /** Query opens only its private service or exact managed-link binding; Home supplies installed custody. */

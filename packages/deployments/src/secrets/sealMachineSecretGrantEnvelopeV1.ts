@@ -10,9 +10,11 @@ type GrantContent = Readonly<{ kind: 'secret'; value: string }>
 export async function sealMachineSecretGrantEnvelopeV1(input: Readonly<{
     subject: MachineSecretGrantSubjectV1;
     content: GrantContent;
+    environmentProof?: string;
     seal(plaintext: Uint8Array): Promise<string>;
 }>): Promise<ReturnType<typeof MachineSecretGrantV1Schema.parse>> {
-    const plaintext = new TextEncoder().encode(JSON.stringify({ subject: input.subject, content: input.content }));
+    const plaintext = new TextEncoder().encode(JSON.stringify({ subject: input.subject, content: input.content,
+        environmentProof: input.environmentProof }));
     try { return { ...input.subject, sealedContent: await input.seal(plaintext) }; }
     finally { plaintext.fill(0); }
 }

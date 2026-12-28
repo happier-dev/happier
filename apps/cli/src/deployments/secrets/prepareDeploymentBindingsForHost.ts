@@ -547,7 +547,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                     ...(retainedAdmission.bindingPreparation.buildInstallation
                         ? { buildInstallation: decodeInstallation(retainedAdmission.bindingPreparation.buildInstallation) } : {}),
                 } } : {}),
-                existingGrants: retainedAdmission.grants, writtenVariables, materializer, assertCurrent });
+                existingGrants: retainedAdmission.grants, refreshEarlierGrants: Boolean(variableSave), writtenVariables, materializer, assertCurrent });
             if (!matchesDeploymentBindingSavedSecretCapturesV1(writer
                 ? captureDeploymentBindingSavedSecretRevisionsV1(preparedBindings) : selectedCaptures,
                 prepared.referencedSavedSecretRevisions)) return refuse('deployment_invalid');

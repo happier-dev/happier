@@ -70,7 +70,7 @@ export type OwnServerSecretLaunchAdmissionRequest = Readonly<{
     installationId: string;
     environmentId: string;
     /** The opened Environment these secrets will be used with, or null when none of them is opened. */
-    environment: Parameters<typeof requireSecretsSavedForEnvironment>[0]['environment'] | null;
+    environment: (Parameters<typeof requireSecretsSavedForEnvironment>[0]['environment'] & Readonly<{ plainContent?: true }>) | null;
     materialization: OwnServerDeploymentMaterialization
         | Extract<EnvironmentSecretLaunchAdmissionBodyV1['materialization'], { kind: 'copySourceRead' }>;
     /** Restoration consumes the current receipt's original accepted generation. */
@@ -81,6 +81,7 @@ export type OwnServerSecretLaunchAdmissionRequest = Readonly<{
 }>;
 export type OwnServerSecretLaunchAdmission = Readonly<{
     grants: LaunchInput['grants'];
+    requiredGrantAnchor?: LaunchInput['requiredGrantAnchor'];
     assertCurrent(): Promise<void>;
     release?(): void | Promise<void>;
 }>;
@@ -388,6 +389,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     installationId: identity.installationId, privateKey: decodeBase64(identity.privateKey, 'base64url') };
                 const secrets: OwnServerDeploymentRuntimeAcquisition['secrets'] = {
                     installationXWingSeed: privateSeed, grants: admission.grants,
+                    requiredGrantAnchor: admission.requiredGrantAnchor,
                     registryConfigBaseDir: registryConfigDirectory,
                     async resolveNonSecret(source) {
                         // These primitives belong to the already admitted acquisition.

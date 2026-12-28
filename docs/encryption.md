@@ -146,6 +146,10 @@ details; this list is the overview.
 - **A Deploy you press yourself uses the Environment as the Home shows it.** Happier doesn't refuse
   it when nothing proves who saved that Environment, so a dishonest Home could choose what then
   runs on your computer. A Deploy that starts by itself requires that proof.
+  In 0.3, when the encrypted Environment has a secret anchor, each grant used by that
+  automatic Deploy must also have been sealed for that anchor and exact grant subject.
+  For grants saved by earlier 0.3 development builds, save the Variables again from a
+  device that can read their sources.
 - **When a saved Workflow starts is the Home's word.** An Action or Workflow that starts by itself
   still needs content your Account made.
 - **An AI account used through its owner's computer** is reached on the computer the Home names.

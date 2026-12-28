@@ -39,6 +39,7 @@ export async function prepareEnvironmentSecretBindings(input: Destinations & Rea
     /** Placement mutations supply the prior admitted assignment for exact retained-use comparison. */
     previousDestinations?: Destinations;
     existingGrants: readonly MachineSecretGrantV1[];
+    refreshEarlierGrants?: boolean;
     writtenVariables?: Parameters<typeof prepareEnvironmentSecretBindingsV1>[0]['writtenVariables'];
     materializer?: SavedSecretMaterializerV1 | ((
         requests: readonly EnvironmentSecretMaterialRequestV1[],
@@ -55,14 +56,15 @@ export async function prepareEnvironmentSecretBindings(input: Destinations & Rea
         existingGrants: input.existingGrants.filter(grant => {
             const envelope = readEnvironmentMachineSecretGrantEnvelope(grant.sealedContent);
             return envelope?.issuer.homeId === input.issuer.homeId
-                && (envelope.secretMark === undefined || envelope.secretMark === secretMark);
+                && (envelope.secretMark === undefined || envelope.secretMark === secretMark)
+                && (!secretMark || !input.refreshEarlierGrants || envelope.v === 3);
         }),
         sealGrant: async draft => {
             const { homeId, accountId } = input.issuer;
             if (!accountId) throw new PluginError({ code: 'client_required', message: 'Grant issuer custody is unavailable' });
             await input.recipientProof?.prove({ machineId: draft.subject.machineId, installationId: draft.subject.installationId,
                 xWingPublicKey: draft.installationXWingPublicKey });
-            return sealMachineSecretGrant({ ...draft, issuer: { homeId, accountId }, ...(secretMark ? { secretMark } : {}) });
+            return sealMachineSecretGrant({ ...draft, issuer: { homeId, accountId }, secretMark, environmentAnchor: input.secretAnchor });
         },
         ...(materializer ? { resolveSecrets: async (requests) => {
             const opened = typeof materializer === 'function' ? await materializer(requests) : materializer;

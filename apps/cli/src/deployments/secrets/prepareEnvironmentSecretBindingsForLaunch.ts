@@ -16,12 +16,14 @@ import type { DeploymentReferenceAddressV1 } from '@happier-dev/protocol/deploym
 import { listMissingProjectSecretRequirements, type ProjectSecretReferenceEnvironmentInput } from '@/settings/secrets/secretReferenceOverlay';
 import type { DeploymentMissingRequiredSecretsV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { BackupDestinationOpenV1 } from '@happier-dev/plugin-sdk';
+import type { EnvironmentSecretAnchorV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 
 /** A finite phase may render several command environments from the same grants. */
 export function createDeploymentPhaseGrantCustodyForHost(input: Readonly<{
     machineId: string;
     installationId: string;
     installationXWingSeed: Uint8Array;
+    requiredGrantAnchor?: EnvironmentSecretAnchorV1;
 }>) {
     const opened = new Map<MachineSecretGrantV1, Promise<MachineSecretGrantContentV1 | null>>();
     return {
@@ -53,6 +55,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     installationId: string;
     /** The installation's `machine-secret-grant` X-Wing seed; the caller zeroes it. */
     installationXWingSeed: Uint8Array;
+    requiredGrantAnchor?: EnvironmentSecretAnchorV1;
     phase?: 'build' | 'runtime';
     /** Runtime definitions from an admitted serving receipt. Secret contents still require current grants. */
     useRecordedRuntimeVariables?: true;
@@ -147,7 +150,7 @@ export async function prepareEnvironmentSecretBindingsForLaunch(input: Readonly<
     }
     const grants = new Map(input.grants.map(grant => [machineSecretGrantSubjectKey(grant), grant]));
     const custody = phaseCustody ?? createDeploymentPhaseGrantCustodyForHost({ machineId: input.machineId,
-        installationId: input.installationId, installationXWingSeed: input.installationXWingSeed });
+        installationId: input.installationId, installationXWingSeed: input.installationXWingSeed, requiredGrantAnchor: input.requiredGrantAnchor });
     const definitions = new Map<string, Readonly<{ name: string; value: string }>>();
     const referenceAddresses: DeploymentReferenceAddressV1[] = [];
     const refs = new Map<string, { resourceId: string; resourceRevision: number }>();

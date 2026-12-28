@@ -3,6 +3,7 @@ import nacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -17,6 +18,7 @@ import { requireDeploymentSavedForEnvironment } from './environmentSecretAnchor'
 import { sealMachineSecretGrant } from './machineSecretGrant';
 import { environmentSecretMarkFixture, machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity, serveHomeIdentity } from './machineSecretGrant.testkit';
 import { createPrepareDeploymentBindingsForHost } from './prepareDeploymentBindingsForHost';
+import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
 import { readEnvironmentSecretLaunchAdmissionForHost } from './readEnvironmentSecretLaunchAdmissionForHost';
 
 afterEach(() => vi.restoreAllMocks());
@@ -78,10 +80,27 @@ async function createFixture(owner: ArtifactOwnerV1, homes: Readonly<Record<stri
             return openContent();
         },
         /** A computer's sealed secret, as the first save leaves it. */
-        async sealSecret(value: string) {
-            grant = await sealMachineSecretGrant({ issuer: { homeId, accountId: 'owner' }, secretMark: environmentSecretMarkFixture(value, 'grant'),
+        async sealSecret(value?: string) {
+            grant = await sealMachineSecretGrant({ issuer: { homeId, accountId: 'owner' },
+                ...(value ? { secretMark: environmentSecretMarkFixture(value, 'grant') } : {}),
                 subject: { v: 1, kind: 'secret', environmentId: environment.id, resourceId: 'resource', resourceRevision: 1, machineId: 'machine', installationId: 'installation' },
                 installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'saved' } });
+        },
+        async deploySavedSecret(authority: 'account_automation' | 'present_user') {
+            const content = await openContent();
+            const admission = await readEnvironmentSecretLaunchAdmissionForHost({ credentials: person.credentials, serverId: homeId, serverHttpBaseUrl,
+                machineId: 'machine', installationId: 'installation', environmentId: environment.id, targetLinkId: 'link', environment: { content },
+                materialization: { kind: 'deployment', deploymentId: 'deployment' }, signal: new AbortController().signal,
+                context: { authority, operationAcceptance: { operationId: 'operation', accept() {} } } });
+            try {
+                const materialized = await prepareEnvironmentSecretBindingsForLaunch({ ...admission, environmentId: environment.id,
+                    machineId: 'machine', installationId: 'installation', phase: 'runtime',
+                    installationXWingSeed: (await machineSecretGrantTestKeys(keys.secretKey)).xWingSeed,
+                    bindings: [{ purpose: 'variable', name: 'SECRET', phase: 'runtime',
+                        source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('resource'), resourceRevision: 1 } }],
+                });
+                try { return materialized.env.SECRET; } finally { materialized.dispose(); }
+            } finally { admission.release(); }
         },
         /** The secrets a deployment by this person starts with, and its use of an earlier deployment. */
         async deploy(earlierMark: string) {
@@ -96,6 +115,21 @@ async function createFixture(owner: ArtifactOwnerV1, homes: Readonly<Record<stri
         },
     };
 }
+
+it.each([true, false])('asks for a fresh Variables save on unattended Deploy with an earlier encrypted grant (marked: %s)', async (marked) => {
+    const reader = await createEnrolledArtifactReader(homeId, 'owner', new Uint8Array(32).fill(61));
+    const f = await createFixture({ kind: 'account', accountId: 'owner' }, { owner: createKeepingArtifactHome('owner', {}) });
+    f.as({ credentials: reader.credentials, currentness: await createAccountSealCurrentnessFixture(reader.credentials, homeId) });
+    await f.start();
+    const { secretAnchor } = await f.save('BEFORE');
+    expect(secretAnchor).toBeDefined();
+    await f.sealSecret(marked ? secretAnchor!.value : undefined);
+
+    await expect(f.deploySavedSecret('present_user')).resolves.toBe('saved');
+    await expect(f.deploySavedSecret('account_automation')).rejects.toMatchObject({
+        errorCode: 'client_required', details: { requiredFact: 'environmentVariablesSavedForContent' },
+    });
+});
 
 it('keeps saved secrets and earlier deployments usable after the recovery key is replaced', async () => {
     const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId: 'owner' });

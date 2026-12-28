@@ -115,7 +115,7 @@ export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectS
 
 const environmentMachineSecretGrantIssuer = z.strictObject({ homeId: id, accountId: id });
 const environmentMachineSecretGrantEnvelope = z.strictObject({
-    v: z.literal(2), issuer: environmentMachineSecretGrantIssuer, ciphertext: z.string().check(z.minLength(1)),
+    v: z.union([z.literal(2), z.literal(3)]), issuer: environmentMachineSecretGrantIssuer, ciphertext: z.string().check(z.minLength(1)),
     /** The encrypted Environment content this was saved with; also part of the sealed context. */
     secretMark: z.optional(EnvironmentSecretMarkV1Schema),
 });
@@ -131,6 +131,7 @@ export function readEnvironmentMachineSecretGrantEnvelope(sealedContent: string)
 }
 
 export function encodeEnvironmentMachineSecretGrantEnvelope(input: Readonly<{
+    v?: 2 | 3;
     issuer: MachineSecretGrantIssuerV1;
     ciphertext: string;
     secretMark?: string;
@@ -144,14 +145,16 @@ export function encodeEnvironmentMachineSecretGrantEnvelope(input: Readonly<{
  * Subject-only context is retained for predecessor fixtures.
  */
 export function machineSecretGrantXWingContextV1(subject: MachineSecretGrantSubjectStoredReadV1): Uint8Array;
-export function machineSecretGrantXWingContextV1(subject: MachineSecretGrantSubjectStoredReadV1 | MachineSessionSecretGrantSubjectV1, issuer: MachineSecretGrantIssuerV1, secretMark?: string): Uint8Array;
+export function machineSecretGrantXWingContextV1(subject: MachineSecretGrantSubjectStoredReadV1 | MachineSessionSecretGrantSubjectV1, issuer: MachineSecretGrantIssuerV1, secretMark?: string, envelopeVersion?: 2 | 3): Uint8Array;
 export function machineSecretGrantXWingContextV1(
     subject: MachineSecretGrantSubjectStoredReadV1 | MachineSessionSecretGrantSubjectV1,
     issuer?: MachineSecretGrantIssuerV1,
     secretMark?: string,
+    envelopeVersion: 2 | 3 = 2,
 ): Uint8Array {
     const scope = issuer ? `${JSON.stringify([issuer.homeId, issuer.accountId, ...(secretMark === undefined ? [] : [secretMark])])}\0` : '';
-    return new TextEncoder().encode(`happier:machine-secret-grant:v1\0${scope}${machineSecretGrantSubjectKey(subject)}`);
+    const format = envelopeVersion === 3 ? 'v3' : 'v1';
+    return new TextEncoder().encode(`happier:machine-secret-grant:${format}\0${scope}${machineSecretGrantSubjectKey(subject)}`);
 }
 
 /** The one `machine-secret-grant` X-Wing box: every grant family and recipient seals and opens here. */
