@@ -628,11 +628,11 @@ export function useTranscriptScrollObservationHost(
         if (startY == null && currentY != null) {
             deps.nativeTranscriptTouchStartYRef.current = currentY;
         }
-        const movedVertically =
+        const movedTowardOlderRows =
             startY != null &&
             currentY != null &&
-            Math.abs(currentY - startY) >= TRANSCRIPT_NATIVE_TOUCH_ESCAPE_MOVE_THRESHOLD_PX;
-        if (movedVertically && !hasActiveNativeRestore && deps.wantsPinnedRef.current) {
+            currentY - startY >= TRANSCRIPT_NATIVE_TOUCH_ESCAPE_MOVE_THRESHOLD_PX;
+        if (movedTowardOlderRows && !hasActiveNativeRestore && deps.wantsPinnedRef.current) {
             deps.nativeTranscriptTouchStartYRef.current = currentY;
             recordNativeGestureTakeover();
             const releaseThresholdPx = deps.pinThresholdPxRef.current;
