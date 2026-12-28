@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import type { SystemTaskRunState } from '../types';
+
 import { mapThisComputerSetupExecutionToStages } from './mapThisComputerSetupExecutionToStages';
 
 describe('mapThisComputerSetupExecutionToStages', () => {
@@ -215,6 +217,36 @@ describe('mapThisComputerSetupExecutionToStages', () => {
         }, ['setup.thisComputer.installService', 'setup.thisComputer.startService', 'setup.thisComputer.verifyService']);
 
         expect(execution['setup.thisComputer.stage.backgroundService']?.status).toBe('done');
+    });
+
+    it('keeps Background Service running during restart and reports a failed restart on that stage', () => {
+        const restart: SystemTaskRunState = {
+            taskId: 'task-1',
+            status: 'running',
+            currentStepId: 'setup.thisComputer.restartService',
+            latestMessage: 'Restarting background service',
+            awaitingInput: false,
+            cancelRequested: false,
+            events: [
+                { protocolVersion: 1, taskId: 'task-1', tsMs: 20, type: 'progress',
+                    stepId: 'setup.thisComputer.installService', message: 'Installing background service' },
+                { protocolVersion: 1, taskId: 'task-1', tsMs: 30, type: 'progress',
+                    stepId: 'setup.thisComputer.restartService', message: 'Restarting background service' },
+            ],
+            result: null,
+        };
+        const selected = ['setup.thisComputer.installService', 'setup.thisComputer.startService', 'setup.thisComputer.verifyService'];
+        const stage = 'setup.thisComputer.stage.backgroundService';
+        const failure = { code: 'cli_command_failed', message: 'The service could not be restarted.' };
+
+        expect(mapThisComputerSetupExecutionToStages({
+            ...restart, status: 'failed',
+            result: { ok: false, protocolVersion: 1, taskId: restart.taskId, error: failure },
+        }, selected)[stage]).toMatchObject({
+            status: 'error',
+            error: { message: failure.message },
+        });
+        expect(mapThisComputerSetupExecutionToStages(restart, selected)[stage]).toMatchObject({ status: 'running' });
     });
 
     it('surfaces child-step failure details and aggregates them back to the parent stage', () => {
