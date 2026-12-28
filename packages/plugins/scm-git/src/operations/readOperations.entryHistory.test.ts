@@ -63,6 +63,28 @@ describe('Git demanded entry history', () => {
             { path: '', kind: 'commit', commit: { oid: git(root, ['rev-parse', 'HEAD']) } },
         ] });
     });
+    it('reports a parent repository pointer update for an initialized submodule', async () => {
+        const upstream = await mkdtemp(join(tmpdir(), 'happier-history-submodule-'));
+        roots.push(upstream);
+        git(upstream, ['init']);
+        git(upstream, ['-c', 'user.name=History Author', '-c', 'user.email=history@example.test',
+            'commit', '--allow-empty', '-m', 'first submodule revision']);
+        git(root, ['-c', 'protocol.file.allow=always', 'submodule', 'add', upstream, 'module']);
+        git(root, ['commit', '-m', 'add submodule']);
+        await mkdir(join(root, 'dir'));
+        const descendant = await commit('dir/child', 'descendant');
+        git(upstream, ['-c', 'user.name=History Author', '-c', 'user.email=history@example.test',
+            'commit', '--allow-empty', '-m', 'next submodule revision']);
+        git(root, ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--remote', 'module']);
+        git(root, ['add', 'module']);
+        git(root, ['commit', '-m', 'advance submodule pointer']);
+        const pointer = git(root, ['rev-parse', 'HEAD']);
+
+        expect(await history(['module', 'dir'])).toMatchObject({ success: true, entries: [
+            { path: 'module', kind: 'commit', commit: { oid: pointer } },
+            { path: 'dir', kind: 'commit', commit: { oid: descendant } },
+        ] });
+    });
     it('reports unborn as no commits, and conflicting witnesses as source changed', async () => {
         expect(await history(['untracked'])).toEqual({ success: true, headOid: null, entries: [{ path: 'untracked', kind: 'none' }] });
         const before = await commit('one', 'before');

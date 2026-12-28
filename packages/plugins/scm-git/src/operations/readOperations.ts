@@ -196,9 +196,16 @@ function createEntryHistoryReader(demanded: readonly { path: string; historyPath
     const demandedCount = seenDemandedPaths.size;
     let commit: Extract<ScmEntryHistoryV1, { kind: 'commit' }>['commit'] | undefined;
     let phase: 'frame' | 'author' | 'timestamp' | 'subject' | 'path' = 'frame';
+    let gitlink = false;
     let oid = '';
     let authorName = '';
     let committedAt = 0;
+    const settle = (unsettled: Map<string, string[]>, key: string, entryCommit: NonNullable<typeof commit>) => {
+        const paths = unsettled.get(key);
+        if (!paths) return;
+        unsettled.delete(key);
+        for (const path of paths) settled.set(path, { path, kind: 'commit', commit: entryCommit });
+    };
     const consumeToken = (token: string) => {
         if (phase === 'author') { authorName = token; phase = 'timestamp'; return; }
         if (phase === 'timestamp') {
@@ -224,27 +231,14 @@ function createEntryHistoryReader(demanded: readonly { path: string; historyPath
                 }
                 unsettledRootPaths.length = 0;
             }
-            const exactPaths = unsettledFiles.get(token);
-            if (exactPaths !== undefined) {
-                unsettledFiles.delete(token);
-                for (let i = 0; i < exactPaths.length; i += 1) {
-                    const p = exactPaths[i]!;
-                    settled.set(p, { path: p, kind: 'commit', commit });
-                }
-            }
+            settle(unsettledFiles, token, commit);
+            if (gitlink) settle(unsettledDirs, token, commit);
             if (unsettledDirs.size > 0) {
                 let slash = token.indexOf('/');
                 while (slash > 0) {
                     const prefix = token.slice(0, slash);
-                    const dirPaths = unsettledDirs.get(prefix);
-                    if (dirPaths !== undefined) {
-                        unsettledDirs.delete(prefix);
-                        for (let i = 0; i < dirPaths.length; i += 1) {
-                            const p = dirPaths[i]!;
-                            settled.set(p, { path: p, kind: 'commit', commit });
-                        }
-                        if (unsettledDirs.size === 0) break;
-                    }
+                    settle(unsettledDirs, prefix, commit);
+                    if (unsettledDirs.size === 0) break;
                     slash = token.indexOf('/', slash + 1);
                 }
             }
@@ -254,6 +248,7 @@ function createEntryHistoryReader(demanded: readonly { path: string; historyPath
         const metadata = token.startsWith('\n') ? token.slice(1) : token;
         if (metadata.startsWith(':')) {
             if (!commit || !/^:[0-7]{6} [0-7]{6} [a-f0-9]+ [a-f0-9]+ [A-Z]$/.test(metadata)) throw new Error('Invalid history diff frame');
+            gitlink = metadata.startsWith(':160000 ') || metadata.startsWith(' 160000 ', 7);
             phase = 'path';
             return;
         }
