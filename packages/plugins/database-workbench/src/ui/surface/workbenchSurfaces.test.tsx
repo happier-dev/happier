@@ -5568,10 +5568,10 @@ describe('Database workbench surfaces', () => {
     const sql = 'SELECT code, note FROM coupons';
     const columns = [{ name: 'code', nativeType: 'text', semanticType: 'text' }, { name: 'note', nativeType: 'text', semanticType: 'text' }];
     const row = (code: string, note: string) => ({ cells: [{ type: 'text', value: code }, { type: 'text', value: note }] });
+    const continuation = { kind: 'rerun', snapshot: false, input: 'original',
+      demand: { rows: CONSOLE_RESULT_PAGE_ROWS, window: { kind: 'rows', offset: CONSOLE_RESULT_PAGE_ROWS } } };
     const answers = [
-      { columns, rows: [row('SPRING', 'ten, off'), row('SUMMER', 'free')], completeness: { complete: false, reason: 'page', continuation: {
-        kind: 'rerun', snapshot: false, input: 'original',
-        demand: { rows: CONSOLE_RESULT_PAGE_ROWS, window: { kind: 'rows', offset: CONSOLE_RESULT_PAGE_ROWS } } } } },
+      { columns, rows: [row('SPRING', 'ten, off'), row('SUMMER', 'free')], completeness: { complete: false, reason: 'page', continuation } },
       { columns, rows: [row('WINTER', 'last')], completeness: { complete: true } },
       { columns, rows: [row('ONLY', 'one')], completeness: { complete: true } },
       { columns, rows: [], completeness: { complete: true } },
@@ -5619,14 +5619,16 @@ describe('Database workbench surfaces', () => {
       await press('Save file…');
       expect(saved.at(-1)!.fileName).toBe('database-rows.json');
       expect(JSON.parse(saved.at(-1)!.source.text)).toMatchObject({ columns,
-        rows: [row('SPRING', 'ten, off'), row('SUMMER', 'free')], completeness: { complete: false } });
+        rows: [row('SPRING', 'ten, off'), row('SUMMER', 'free')], completeness: { complete: false, reason: 'page', continuation } });
       // The last page answers "complete", but the rows before it are not in this file.
       await press('Next page');
       await openExport();
       expect(document.body.textContent).toContain('1 loaded · not the whole result');
       await fixture.press(await fixture.getByRole('radio', { name: 'JSON' }));
       await press('Save file…');
-      expect(JSON.parse(saved.at(-1)!.source.text)).toMatchObject({ rows: [row('WINTER', 'last')], completeness: { complete: false } });
+      const laterPage = JSON.parse(saved.at(-1)!.source.text);
+      expect(laterPage.rows).toEqual([row('WINTER', 'last')]);
+      expect(laterPage.completeness).toEqual({ complete: false, reason: 'page' });
       await fixture.press(await fixture.getByRole('radio', { name: 'Write' }));
       const editor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')!;
       await act(async () => {
