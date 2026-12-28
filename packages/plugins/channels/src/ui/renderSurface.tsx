@@ -9472,7 +9472,7 @@ function OnlineBindingsContent({
   const onCreated = React.useCallback((bindingId: string) => {
     showConversation(channelsJustLinkedSubPath(bindingId, false));
   }, [showConversation]);
-  // The link step opens the journey at once: on the bot the location names (a session tab's "+"), else on the
+  // The link step opens the journey at once: on the bot the location names, else on the
   // first healthy bot that can link (`defaultLinkConnectionId`), or on the bot just connected inside this step.
   const linkableConnections = bindingsProps.connections.filter((connection) => connection.deletionState === 'none');
   const linkConnectionId = linkableConnections.find((connection) => (
@@ -15409,54 +15409,17 @@ function SessionConversationRow(props: Readonly<{
   );
 }
 
-/** The header "+": Channels' own link journey, on the bot the person picks (skipped when there is one). */
 function SessionConversationLinkControl(props: Readonly<{
   sessionId: string;
-  connections: readonly ChannelsConnection[] | null;
   t: Translate;
 }>): React.ReactElement {
-  const { t, sessionId } = props;
   const page = useOpenChannelsPage();
-  const [open, setOpen] = React.useState(false);
-  const resolveProviderDisplayName = useConversationProviderDisplayNameResolver();
-  const bots = (props.connections ?? []).filter((connection) => connection.deletionState === 'none');
-  const label = t('plugins.channels.session.link', 'Link a conversation');
-  if (props.connections === null || bots.length <= 1) {
-    const subPath = channelsLinkSubPath({
-      ...(bots.length === 1 ? { connectionId: bots[0]!.connectionId } : {}),
-      sessionId,
-    });
-    return (
-      <IconButton
-        testID="channels-session-conversations-link"
-        accessibilityLabel={label}
-        icon={<Icon name="add" size="medium" tone="neutral" />}
-        onPress={() => { void page.open(subPath); }}
-      />
-    );
-  }
   return (
-    <Menu
+    <IconButton
       testID="channels-session-conversations-link"
-      open={open}
-      onOpenChange={setOpen}
-      trigger={label}
-      triggerIcon="add"
-      triggerAccessibilityLabel={label}
-      items={[
-        ...bots.map((connection) => ({
-          id: `bot:${connection.connectionId}`,
-          label: connectionLabel(connection),
-          subtitle: resolveProviderDisplayName(connection.providerPluginId) ?? t('plugins.channels.surface.providerFallback', 'Integration provider'),
-        })),
-        { id: 'open-channels', label: t('plugins.channels.session.openChannels', 'Open Channels') },
-      ]}
-      onSelect={(id) => {
-        setOpen(false);
-        void page.open(id.startsWith('bot:')
-          ? channelsLinkSubPath({ connectionId: id.slice('bot:'.length), sessionId })
-          : '');
-      }}
+      accessibilityLabel={props.t('plugins.channels.session.link', 'Link a conversation')}
+      icon={<Icon name="add" size="medium" tone="neutral" />}
+      onPress={() => { void page.open(channelsLinkSubPath({ sessionId: props.sessionId })); }}
     />
   );
 }
@@ -15511,14 +15474,12 @@ function SessionConversationsFreshness(props: Readonly<{
 
 function SessionConversationsEmpty(props: Readonly<{
   sessionId: string;
-  connections: readonly ChannelsConnection[] | null;
   t: Translate;
 }>): React.ReactElement {
   const { locale } = useSurfaceContext();
   const { t } = props;
   const page = useOpenChannelsPage();
   const providerNames = useInstalledProviderNames();
-  const bots = (props.connections ?? []).filter((connection) => connection.deletionState === 'none');
   return (
     <EmptyState
       testID="channels-session-conversations-empty"
@@ -15537,12 +15498,7 @@ function SessionConversationsEmpty(props: Readonly<{
           testID="channels-session-conversations-empty-link"
           variant="primary"
           title={t('plugins.channels.session.link', 'Link a conversation')}
-          onPress={() => {
-            void page.open(channelsLinkSubPath({
-              ...(bots.length === 1 ? { connectionId: bots[0]!.connectionId } : {}),
-              sessionId: props.sessionId,
-            }));
-          }}
+          onPress={() => { void page.open(channelsLinkSubPath({ sessionId: props.sessionId })); }}
         />
       )}
     />
@@ -15569,8 +15525,6 @@ function SessionConversationsTab(props: Readonly<{
   presentations: readonly BindingPresentation[];
   attentionByBindingId: ReadonlyMap<string, ConversationSessionBindingAttentionV1>;
   lastDeliveries: ReadonlyMap<string, ConversationSessionLastDeliveryV1>;
-  /** `null` while the bots are not known (the Account-local read). */
-  connections: readonly ChannelsConnection[] | null;
   resource: ResourcePresentation;
   offline: boolean;
   inInspector: boolean;
@@ -15590,8 +15544,8 @@ function SessionConversationsTab(props: Readonly<{
   );
   const needsYou = sections.find((section) => section.key === 'need')?.count ?? 0;
   const headerActions = React.useMemo(
-    () => <SessionConversationLinkControl sessionId={props.sessionId} connections={props.connections} t={t} />,
-    [props.connections, props.sessionId, t],
+    () => <SessionConversationLinkControl sessionId={props.sessionId} t={t} />,
+    [props.sessionId, t],
   );
   const header = (
     <PaneHeaderContent
@@ -15615,7 +15569,7 @@ function SessionConversationsTab(props: Readonly<{
     />
   );
   const empty = presentations.length === 0
-    ? <SessionConversationsEmpty sessionId={props.sessionId} connections={props.connections} t={t} />
+    ? <SessionConversationsEmpty sessionId={props.sessionId} t={t} />
     : null;
   const freshness = <SessionConversationsFreshness resource={props.resource} offline={props.offline} onRefresh={props.onRefresh} t={t} />;
   const listLabel = t('plugins.channels.session.title', 'External conversations');
@@ -15716,7 +15670,6 @@ function SessionConversationsSurface(props: Readonly<{
       presentations={presentations}
       attentionByBindingId={attentionByBindingId}
       lastDeliveries={sessionConversations?.lastDeliveries ?? NO_LAST_DELIVERIES}
-      connections={connections}
       resource={resource}
       offline={false}
       inInspector={props.inInspector}
@@ -15760,7 +15713,6 @@ function AccountLocalSessionConversationsSurface(props: Readonly<{
       presentations={presentations}
       attentionByBindingId={NO_ATTENTION}
       lastDeliveries={NO_LAST_DELIVERIES}
-      connections={null}
       resource={resource}
       offline
       inInspector={props.inInspector}

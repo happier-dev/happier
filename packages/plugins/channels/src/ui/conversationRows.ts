@@ -549,6 +549,7 @@ export function useAccountLocalBindingRows(
   signal: AbortSignal,
   sessionId?: string,
 ): Readonly<AccountLocalBindingReadState & { refresh: () => void; publishBinding: (binding: ChannelsBinding) => void }> {
+  const dataClient = usePluginUiDataClient();
   const [refreshRevision, setRefreshRevision] = React.useState(0);
   const [state, setState] = React.useState<AccountLocalBindingReadState>(
     ACCOUNT_LOCAL_BINDING_INITIAL_STATE,
@@ -558,6 +559,33 @@ export function useAccountLocalBindingRows(
   if (useReplacedAccountCollectionScope([collection, sessionId])) {
     setState(ACCOUNT_LOCAL_BINDING_INITIAL_STATE);
   }
+
+  const refresh = React.useCallback(() => {
+    setRefreshRevision((current) => current + 1);
+  }, []);
+
+  React.useEffect(() => {
+    if (signal.aborted) return;
+    let watch: Readonly<{ dispose(): void }> | undefined;
+    const controller = new AbortController();
+    const dispose = () => {
+      controller.abort();
+      watch?.dispose();
+    };
+    signal.addEventListener('abort', dispose, { once: true });
+    void dataClient.watchAccountData({ kind: 'collection', collectionId: CHANNEL_STATE_COLLECTION.id }, () => {
+      if (!controller.signal.aborted) refresh();
+    }, { signal: controller.signal }).then(opened => {
+      if (controller.signal.aborted) opened.dispose();
+      else watch = opened;
+    }, () => {
+      // The direct reader and its explicit refresh still work without observation.
+    });
+    return () => {
+      signal.removeEventListener('abort', dispose);
+      if (!controller.signal.aborted) dispose();
+    };
+  }, [dataClient, refresh, signal]);
 
   React.useEffect(() => {
     let retired = false;
@@ -609,9 +637,6 @@ export function useAccountLocalBindingRows(
     };
   }, [collection, refreshRevision, sessionId, signal]);
 
-  const refresh = React.useCallback(() => {
-    setRefreshRevision((current) => current + 1);
-  }, []);
   const publishBinding = React.useCallback((binding: ChannelsBinding) => {
     if (signal.aborted) return;
     setState((previous) => {

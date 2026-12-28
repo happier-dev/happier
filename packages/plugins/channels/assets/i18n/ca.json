@@ -175,6 +175,7 @@
   "plugins.channels.surface.bindingCreateTargetSearch": "Cerca entre les destinacions carregades",
   "plugins.channels.surface.bindingCreateTargetSearchPlaceholder": "Cerca Sessions i fluxos de treball",
   "plugins.channels.surface.bindingCreateAutomationLoad": "Mostra les Automàtiques",
+  "plugins.channels.surface.bindingAutomationEmpty": "No hi ha cap flux de treball disponible per enllaçar.",
   "plugins.channels.surface.bindingCreateInputDirect": "Només quan s’esmenta el bot",
   "plugins.channels.surface.bindingCreateInputAddressed": "Mencions i respostes al bot",
   "plugins.channels.surface.bindingCreateInputAll": "Tots els missatges de les persones que has permès",

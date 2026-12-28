@@ -47,6 +47,7 @@ import {
   type ConversationConnectionFixtureAuthority,
 } from '../testkit/currentConnectionFixture.js';
 import { renderSurface } from './renderSurface.js';
+import { renderSurface as renderGlance } from './glance/channelsGlance.js';
 import { formatConversationTime } from './conversationRows.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { createSessionCandidatePageFixture } from '../testkit/sessionCandidatePageFixture.js';
@@ -1210,7 +1211,8 @@ function offlineAmbiguousDeliveryRow() {
   };
 }
 
-function createOfflineChannelStateFixture() {
+function createOfflineChannelStateFixture(observeChanges = false) {
+  const changeListeners = new Set<() => void>();
   const collection = new MemoryCollection<OfflineChannelStateRow['value']>();
   const rows = collection.rows;
   for (const row of [offlineConnectionRow(), offlineBindingRow()]) rows.set(row.rowId, row);
@@ -1260,6 +1262,7 @@ function createOfflineChannelStateFixture() {
         rows.set(value.id, { rowId: value.id, revision, value });
         return [{ rowId: value.id, revision, deleted: false as const }];
       });
+      for (const listener of changeListeners) listener();
       return { status: 'updated' as const, results };
     },
     watch: () => ({ dispose() { /* no host invalidation in this fixture */ } }),
@@ -1323,6 +1326,12 @@ function createOfflineChannelStateFixture() {
   // Boundary fixture only: the private Data client is a host capability with no
   // public constructor, so the fake is asserted at this one seam.
   const dataClient = {
+    async watchAccountData(selection: Parameters<PluginUiDataClient['watchAccountData']>[0], listener: () => void) {
+      if (observeChanges && selection.kind === 'collection' && selection.collectionId === CHANNEL_STATE_COLLECTION.id) {
+        changeListeners.add(listener);
+      }
+      return { dispose() { changeListeners.delete(listener); } };
+    },
     collection: (definition: Readonly<{ id: string }>) => (
       definition.id === CHANNEL_STATE_COLLECTION.id ? stateCollection : emptyCollection
     ),
@@ -5294,17 +5303,18 @@ describe('Channels mounted binding creation', () => {
       },
     });
     // The bot that needs you sorts first; the healthy one is later in the list.
-    const connections = jsonResource({ connections: [
+    const baseConnections = [
       connectionRow('connection-tele1111', 'Happier QA Bot', true),
       connectionRow('connection-disc2222', 'Happier QA Bot', false),
-    ] }, '8');
+    ];
+    let connections = jsonResource({ connections: baseConnections }, '8');
     const openedSurfaces: (readonly [string, string])[] = [];
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'fixture-instance-ch-g', mountNonce: 'fixture-mount-ch-g' },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
       surfaceContext: createChannelsPageSurfaceContext(),
-      subPath: 'link',
+      subPath: 'link/session/session-under-test',
       adapter: createChannelsSemanticAdapter(),
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
@@ -5318,6 +5328,10 @@ describe('Channels mounted binding creation', () => {
           if (localId === CONNECTIONS_RESOURCE.localId) return connections;
           throw new Error(`Unexpected Resource: ${localId}`);
         },
+        watchResource: ({ resource }) => ({
+          digest: resourceFixtureLocalId(resource) === CONNECTIONS_RESOURCE.localId
+            ? connections.digest : bindingsResource.digest,
+        }),
         openSurface: ({ view, subPath }) => {
           openedSurfaces.push([typeof view === 'string' ? view : view.localId, subPath ?? '']);
         },
@@ -5331,6 +5345,14 @@ describe('Channels mounted binding creation', () => {
       // G3: the healthy bot is chosen even though the broken one is listed first.
       await vi.waitFor(() => expect(row('connection-disc2222')?.getAttribute('aria-checked')).toBe('true'));
       expect(row('connection-tele1111')?.getAttribute('aria-checked')).toBe('false');
+
+      const newBot = connectionRow('connection-new3333', 'New bot', false);
+      connections = jsonResource({ connections: [...baseConnections, newBot] }, '9');
+      await act(async () => { fixture.invalidateResource(CONNECTIONS_RESOURCE, connections.digest); });
+      await vi.waitFor(() => expect(row(newBot.connectionId)).not.toBeNull());
+      connections = jsonResource({ connections: baseConnections }, 'a');
+      await act(async () => { fixture.invalidateResource(CONNECTIONS_RESOURCE, connections.digest); });
+      await vi.waitFor(() => expect(row(newBot.connectionId)).toBeNull());
 
       await pressByTestId('channels-binding-create-connection-connection-tele1111');
       await enterTextByTestId('channels-binding-create-endpoint-query', bindingEndpointSelection.query);
@@ -5490,6 +5512,7 @@ describe('Channels mounted binding creation', () => {
   });
 
   it('submits the selected generic result delivery for an Automation target without a client-side verifier', async () => {
+    let firstPageReads = 0;
     const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
       if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve) {
         return (input as Readonly<{ kind?: unknown }>).kind === 'endpoint'
@@ -5500,6 +5523,11 @@ describe('Channels mounted binding creation', () => {
         return createSessionCandidatePageFixture({ sessions: [{ id: 'session-1', title: 'Project review' }], nextCursor: null });
       }
       if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList) {
+        if ((input as Readonly<{ cursor?: unknown }>).cursor === undefined) {
+          firstPageReads += 1;
+          if (firstPageReads === 1) return { items: [], nextCursor: null };
+          if (firstPageReads === 2) throw new Error('Workflow store unavailable');
+        }
         if ((input as Readonly<{ cursor?: unknown }>).cursor === undefined) {
           return {
             items: [{
@@ -5552,6 +5580,12 @@ describe('Channels mounted binding creation', () => {
           input: { view: 'awareness', limit: 100 },
         }));
       });
+      await fixture.press(await fixture.getByRole('button', { name: 'Show Workflows' }));
+      await expect(fixture.getByText('There are no Workflows available to link.')).resolves.toBeDefined();
+      await expect(fixture.queryByText('This workflow isn’t available')).resolves.toBeUndefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Show Workflows' }));
+      await expect(fixture.getByText('This workflow isn’t available')).resolves.toBeDefined();
+      await expect(fixture.queryByText('There are no Workflows available to link.')).resolves.toBeUndefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Show Workflows' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
@@ -5770,6 +5804,7 @@ describe('Channels mounted binding creation', () => {
     };
     let bindingReadCount = 0;
     const updateInputs: unknown[] = [];
+    let firstPageReads = 0;
     const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
       if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead) {
         bindingReadCount += 1;
@@ -5781,6 +5816,11 @@ describe('Channels mounted binding creation', () => {
         return createSessionCandidatePageFixture({ sessions: [{ id: 'session-1', title: 'Project review' }], nextCursor: null });
       }
       if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingAutomationTargetsList) {
+        if ((input as Readonly<{ cursor?: unknown }>).cursor === undefined) {
+          firstPageReads += 1;
+          if (firstPageReads === 1) return { items: [], nextCursor: null };
+          if (firstPageReads === 2) throw new Error('Workflow store unavailable');
+        }
         return {
           items: [{
             automationId: 'automation-2',
@@ -5832,6 +5872,12 @@ describe('Channels mounted binding creation', () => {
           input: { view: 'awareness', limit: 100 },
         }));
       });
+      await fixture.press(await fixture.getByRole('button', { name: 'Show Workflows' }));
+      await expect(fixture.getByText('There are no Workflows available to link.')).resolves.toBeDefined();
+      await expect(fixture.queryByText('Workflows are unavailable. Keep this draft and reload Workflows before choosing a target.')).resolves.toBeUndefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Show Workflows' }));
+      await expect(fixture.getByText('Workflows are unavailable. Keep this draft and reload Workflows before choosing a target.')).resolves.toBeDefined();
+      await expect(fixture.queryByText('There are no Workflows available to link.')).resolves.toBeUndefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Show Workflows' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
@@ -10056,6 +10102,49 @@ describe('Channels offline Account-local binding policy', () => {
     });
   });
 
+  it('updates the mounted Channels column after pausing a link in offline detail', async () => {
+    const account = createOfflineChannelStateFixture(true);
+    const binding = offlineBindingRow();
+    account.collection.rows.set(binding.rowId, {
+      ...binding,
+      value: { ...binding.value, payload: { ...binding.value.payload, enabled: true } },
+    });
+    const adapter = createChannelsSemanticAdapter(account.dataClient);
+    const authorPlugin = { id: 'happier.channels', version: '0.0.0' };
+    const detail = await createPluginUiTestkit({
+      identity: { instanceId: 'offline-detail', mountNonce: 'offline-detail' },
+      authorPlugin,
+      surface: renderSurface,
+      surfaceContext: createChannelsPageSurfaceContext(),
+      subPath: binding.rowId,
+      adapter,
+      handlers: { admitAction: async () => true },
+    });
+    try {
+      const column = await createPluginUiTestkit({
+        identity: { instanceId: 'offline-column', mountNonce: 'offline-column' },
+        authorPlugin,
+        surface: renderGlance,
+        surfaceContext: createChannelsPageSurfaceContext(),
+        adapter,
+      });
+      try {
+        await column.findByRole('button', { name: 'Example conversation' });
+
+        await pressByTestId('channels-binding-pause-binding-1');
+        await vi.waitFor(() => expect(account.collection.rows.get(binding.rowId)).toMatchObject({
+          revision: binding.revision + 1,
+          value: { payload: { enabled: false } },
+        }));
+        await column.findByRole('button', { name: 'Example conversation, Paused' });
+      } finally {
+        await column.dispose();
+      }
+    } finally {
+      await detail.dispose();
+    }
+  });
+
   it('settles each selected Account-local binding once through admission and CAS', async () => {
     const account = createOfflineChannelStateFixture();
     const second = offlineBindingRow();
@@ -11566,13 +11655,13 @@ describe('Channels Session tab (round 2)', () => {
     }
   });
 
-  it('puts "+" in the pane header, opening Channels\' link journey on the one connected bot', async () => {
+  it('puts "+" in the pane header, opening the live Channels link journey for this Session', async () => {
     const opened: (readonly [string, string])[] = [];
     const fixture = await mountSessionTab({ conversations: threeConversations, opened });
     try {
       await fixture.press(await fixture.findByRole('button', { name: 'Link a conversation' }));
       // The Session the "+" was pressed in travels with the journey, so it is not chosen twice.
-      await vi.waitFor(() => expect(opened).toContainEqual(['conversations', 'link/connection-1/session/session-under-test']));
+      await vi.waitFor(() => expect(opened).toContainEqual(['conversations', 'link/session/session-under-test']));
     } finally {
       await fixture.dispose();
     }
@@ -11587,7 +11676,7 @@ describe('Channels Session tab (round 2)', () => {
       // The header "+" and the empty state's primary: the add sits in the same place before and after the first link.
       expect(links.length).toBe(2);
       await fixture.press(links[links.length - 1]!);
-      await vi.waitFor(() => expect(opened).toContainEqual(['conversations', 'link/connection-1/session/session-under-test']));
+      await vi.waitFor(() => expect(opened).toContainEqual(['conversations', 'link/session/session-under-test']));
     } finally {
       await fixture.dispose();
     }

@@ -175,6 +175,7 @@
   "plugins.channels.surface.bindingCreateTargetSearch": "Rechercher dans les cibles chargées",
   "plugins.channels.surface.bindingCreateTargetSearchPlaceholder": "Rechercher des Sessions et des workflows",
   "plugins.channels.surface.bindingCreateAutomationLoad": "Afficher les Workflows",
+  "plugins.channels.surface.bindingAutomationEmpty": "Aucun workflow ne peut être associé.",
   "plugins.channels.surface.bindingCreateInputDirect": "Seulement quand le bot est mentionné",
   "plugins.channels.surface.bindingCreateInputAddressed": "Mentions du bot et réponses à ses messages",
   "plugins.channels.surface.bindingCreateInputAll": "Tous les messages des personnes que tu as autorisées",

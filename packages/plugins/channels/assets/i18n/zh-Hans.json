@@ -175,6 +175,7 @@
   "plugins.channels.surface.bindingCreateTargetSearch": "搜索已加载的目标",
   "plugins.channels.surface.bindingCreateTargetSearchPlaceholder": "搜索会话和工作流",
   "plugins.channels.surface.bindingCreateAutomationLoad": "显示工作流",
+  "plugins.channels.surface.bindingAutomationEmpty": "没有可关联的工作流。",
   "plugins.channels.surface.bindingCreateInputDirect": "仅当有人提及机器人时",
   "plugins.channels.surface.bindingCreateInputAddressed": "提及机器人和回复机器人的消息",
   "plugins.channels.surface.bindingCreateInputAll": "你允许的人发来的所有消息",

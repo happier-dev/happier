@@ -175,6 +175,7 @@
   "plugins.channels.surface.bindingCreateTargetSearch": "Поиск среди загруженных целей",
   "plugins.channels.surface.bindingCreateTargetSearchPlaceholder": "Поиск сессий и рабочих процессов",
   "plugins.channels.surface.bindingCreateAutomationLoad": "Показать рабочие процессы",
+  "plugins.channels.surface.bindingAutomationEmpty": "Нет рабочих процессов, которые можно привязать.",
   "plugins.channels.surface.bindingCreateInputDirect": "Только когда упоминают бота",
   "plugins.channels.surface.bindingCreateInputAddressed": "Упоминания бота и ответы ему",
   "plugins.channels.surface.bindingCreateInputAll": "Все сообщения от тех, кого вы допустили",

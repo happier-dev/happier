@@ -175,6 +175,7 @@
   "plugins.channels.surface.bindingCreateTargetSearch": "Cerca tra le destinazioni caricate",
   "plugins.channels.surface.bindingCreateTargetSearchPlaceholder": "Cerca Sessioni e flussi di lavoro",
   "plugins.channels.surface.bindingCreateAutomationLoad": "Mostra i flussi di lavoro",
+  "plugins.channels.surface.bindingAutomationEmpty": "Non ci sono flussi di lavoro disponibili da collegare.",
   "plugins.channels.surface.bindingCreateInputDirect": "Solo quando il bot viene menzionato",
   "plugins.channels.surface.bindingCreateInputAddressed": "Menzioni e risposte al bot",
   "plugins.channels.surface.bindingCreateInputAll": "Tutti i messaggi delle persone che hai ammesso",

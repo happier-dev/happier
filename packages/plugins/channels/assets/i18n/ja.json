@@ -175,6 +175,7 @@
   "plugins.channels.surface.bindingCreateTargetSearch": "読み込み済みのターゲットを検索",
   "plugins.channels.surface.bindingCreateTargetSearchPlaceholder": "セッションとワークフローを検索",
   "plugins.channels.surface.bindingCreateAutomationLoad": "ワークフローを表示する",
+  "plugins.channels.surface.bindingAutomationEmpty": "リンクできるワークフローがありません。",
   "plugins.channels.surface.bindingCreateInputDirect": "ボットがメンションされたときだけ",
   "plugins.channels.surface.bindingCreateInputAddressed": "ボットへのメンションと返信",
   "plugins.channels.surface.bindingCreateInputAll": "許可した人からのすべてのメッセージ",

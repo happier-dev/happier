@@ -51,7 +51,7 @@ export function useBindingAutomationTargetPages(options: Readonly<{
       return;
     }
     const page = parseBindingCreateAutomationPage(settled.result);
-    if (page === undefined || (cursor === undefined && page.candidates.length === 0)) {
+    if (page === undefined) {
       current.onUnavailable();
       return;
     }
@@ -66,8 +66,16 @@ export function useBindingAutomationTargetPages(options: Readonly<{
     });
     setNextCursor(page.nextCursor);
   }, [execute]);
-  const reset = React.useCallback(() => { setCandidates([]); setNextCursor(undefined); }, []);
-  return { candidates, nextCursor, load, reset, loading: action.execution.status === 'pending' };
+  const resetExecution = action.reset;
+  const reset = React.useCallback(() => {
+    setCandidates([]);
+    setNextCursor(undefined);
+    resetExecution();
+  }, [resetExecution]);
+  const empty = candidates.length === 0 && nextCursor === undefined
+    && action.execution.status === 'success'
+    && parseBindingCreateAutomationPage(action.execution.result)?.candidates.length === 0;
+  return { candidates, nextCursor, load, reset, empty, loading: action.execution.status === 'pending' };
 }
 
 type TargetRow =
@@ -145,6 +153,8 @@ export function BindingTargetLoadControls(props: Readonly<{
       {discussions.incomplete ? <Text tone="secondary" value={t('plugins.channels.surface.bindingDiscussionIncomplete', 'Some Discussions could not be opened.')} /> : null}
       {discussions.loaded && !discussions.unavailable && !discussions.incomplete && discussions.candidates.length === 0 && discussions.nextCursor === undefined
         ? <Text tone="secondary" value={t('plugins.channels.surface.bindingDiscussionEmpty', 'There are no active Discussions you can post to.')} /> : null}
+      {automations.empty
+        ? <Text tone="secondary" value={t('plugins.channels.surface.bindingAutomationEmpty', 'There are no Workflows available to link.')} /> : null}
       <Row gap="small" align="center" wrap>
         {load(t('plugins.channels.surface.bindingCreateSessionReload', 'Reload Sessions'), sessions.loading, () => { void sessions.load(); })}
         {sessions.nextCursor === undefined ? null

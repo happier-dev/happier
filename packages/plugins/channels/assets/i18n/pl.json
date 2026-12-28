@@ -175,6 +175,7 @@
   "plugins.channels.surface.bindingCreateTargetSearch": "Przeszukaj wczytane cele",
   "plugins.channels.surface.bindingCreateTargetSearchPlaceholder": "Szukaj Sesji i Automatyzacji",
   "plugins.channels.surface.bindingCreateAutomationLoad": "Pokaż Przepływy pracy",
+  "plugins.channels.surface.bindingAutomationEmpty": "Brak przepływów pracy, które można powiązać.",
   "plugins.channels.surface.bindingCreateInputDirect": "Tylko gdy ktoś wspomni bota",
   "plugins.channels.surface.bindingCreateInputAddressed": "Wzmianki o bocie i odpowiedzi do niego",
   "plugins.channels.surface.bindingCreateInputAll": "Każda wiadomość od osób, które dopuścisz",

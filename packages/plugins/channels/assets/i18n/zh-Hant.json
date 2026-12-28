@@ -175,6 +175,7 @@
   "plugins.channels.surface.bindingCreateTargetSearch": "搜尋已載入的目標",
   "plugins.channels.surface.bindingCreateTargetSearchPlaceholder": "搜尋工作階段和工作流程",
   "plugins.channels.surface.bindingCreateAutomationLoad": "显示自动化",
+  "plugins.channels.surface.bindingAutomationEmpty": "沒有可連結的工作流程。",
   "plugins.channels.surface.bindingCreateInputDirect": "僅當有人提及機器人時",
   "plugins.channels.surface.bindingCreateInputAddressed": "提及機器人和回覆機器人的訊息",
   "plugins.channels.surface.bindingCreateInputAll": "你允許的人傳來的所有訊息",

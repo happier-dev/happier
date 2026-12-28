@@ -175,6 +175,7 @@
   "plugins.channels.surface.bindingCreateTargetSearch": "Search loaded targets",
   "plugins.channels.surface.bindingCreateTargetSearchPlaceholder": "Search Sessions and Workflows",
   "plugins.channels.surface.bindingCreateAutomationLoad": "Show Workflows",
+  "plugins.channels.surface.bindingAutomationEmpty": "There are no Workflows available to link.",
   "plugins.channels.surface.bindingCreateInputDirect": "Only when the bot is mentioned",
   "plugins.channels.surface.bindingCreateInputAddressed": "Mentions and replies to the bot",
   "plugins.channels.surface.bindingCreateInputAll": "Every message from people you let in",
