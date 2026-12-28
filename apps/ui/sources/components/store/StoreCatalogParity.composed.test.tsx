@@ -523,10 +523,16 @@ it('compares and replaces each child Workflow with its own next version after th
     const { answer, fixture, sourceId } = await setup('workflow-children-recipient', 'workflow');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { adoptStoreWorkflow } = await import('./community/adoptStoreItem');
-    const { applyStoreCopyWorkflowUpdate, readStoreCopyWorkflowVersion } = await import('./community/storeCopyUpdate');
+    const { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate, readStoreCopyWorkflowVersion } = await import('./community/storeCopyUpdate');
     const source = { sourceId, itemId: 'release-bundle', version: '1' };
     for (const payload of [authored.base, authored.next]) answer(`/v1/community-index/listings/release-bundle/versions/${payload.version}`, {
         body: { fetchedAt: 1, summary: { ...source, version: payload.version, kind: 'workflow', title: 'Release bundle' }, payload } });
+    answer('/v1/community-index/listings/release-bundle', { body: {
+        status: 'live',
+        summary: { ...source, version: authored.next.version, kind: 'workflow', title: 'Release bundle' },
+        markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+        versions: [{ version: authored.next.version, changelog: null, createdAt: 1 }],
+    } });
     const recipient = captureActiveServerAccountScopeLifetime();
     if (!recipient) throw new Error('Expected the recipient Account');
     const definitionId = await adoptStoreWorkflow(source, recipient);
@@ -540,7 +546,11 @@ it('compares and replaces each child Workflow with its own next version after th
     await updateWorkflowDefinition({ definitionId: links.definitionId, accountLifetime: recipient,
         expectedRevision: links.revision, metadata: links.metadata, definition: mine });
 
-    const compared = await readStoreCopyWorkflowVersion({ definitionId, latestVersion: '2', recipient });
+    const offer = await checkStoreCopyUpdate({ kind: 'workflow', definitionId, lineage: saved.metadata.storeCopy!.lineage,
+        definition: saved.definition, recipient });
+    expect(offer).toMatchObject({ state: 'needs_choice', latestVersion: authored.next.version });
+    if (offer?.state !== 'needs_choice') throw new Error('Expected the edited bundle to offer a choice');
+    const compared = await readStoreCopyWorkflowVersion({ definitionId, latestVersion: offer.latestVersion, recipient });
     const pairs = compared.comparison!.members.map(member => [member.local?.title, member.current?.title]);
     expect(pairs).toHaveLength(3);
     expect(pairs).toEqual(expect.arrayContaining([['Check links', 'Check every link'], ['Check build', 'Check build'],
@@ -550,7 +560,7 @@ it('compares and replaces each child Workflow with its own next version after th
     expect(refs(compared.definition)).toMatchObject({ links: held.links, build: held.build });
 
     expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: saved.revision,
-        latestVersion: '2', mode: 'replace_confirmed', recipient })).toMatchObject({ kind: 'replaced' });
+        latestVersion: offer.latestVersion, mode: 'replace_confirmed', recipient })).toMatchObject({ kind: 'replaced' });
     const replaced = await read(definitionId);
     const titles = await Promise.all(Object.entries(refs(replaced.definition)).map(async ([name, id]) => [name, (await read(id)).metadata.title]));
     expect(titles).toEqual([['notes', 'Check notes'], ['build', 'Check build'], ['links', 'Check every link']]);
@@ -627,7 +637,7 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     const { saveWorkflowEditorDefinition } = await import('@/components/workflows/editor/saveWorkflowEditorDefinition');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
-    const { applyStoreCopyWorkflowUpdate } = await import('./community/storeCopyUpdate');
+    const { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate } = await import('./community/storeCopyUpdate');
     const itemId = 'custom-agent-review';
     const acceptedWrites: number[] = [];
     serve(async (path, init) => {
@@ -645,11 +655,14 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     const original = listing('1', 'Review it');
     // The Store leaves out the author's own Agent, so the published definition names none.
     expect(original.payload?.definition.defaults).toEqual({});
-    answer(`/v1/community-index/listings/${itemId}/versions/1`, { body: original });
-    answer(`/v1/community-index/listings/${itemId}/versions/2`, { body: listing('2', 'Review it twice') });
-    answer(`/v1/community-index/listings/${itemId}/versions/2.1`, { body: listing('2.1', 'Review it slowly') });
-    answer(`/v1/community-index/listings/${itemId}/versions/2.2`, { body: listing('2.2', 'Review it calmly') });
-    answer(`/v1/community-index/listings/${itemId}/versions/3`, { body: listing('3', 'Review it again', publicAgent) });
+    const listingPath = `/v1/community-index/listings/${itemId}`;
+    const offer = (release: ReturnType<typeof listing>) => {
+        const { summary } = release;
+        answer(listingPath, { body: { status: 'live', summary, markdownDescription: '', galleryKeys: [], cover: null,
+            creatorAccountId: null, versions: [{ version: summary.version, changelog: null, createdAt: 1 }] } });
+        answer(`${listingPath}/versions/${summary.version}`, { body: release });
+    };
+    offer(original);
     const opened: unknown[] = [];
     let state: ListingState = { kind: 'unavailable' };
     await renderScreen(<StoreListingController reference={{ type: 'registryItem', ...original.summary }}
@@ -689,32 +702,40 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
         { blockId: 'review', selection: { agentTarget: chosenAgent } },
     ] } });
 
-    await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: copy.revision,
-        latestVersion: '2', mode: 'replace_confirmed', recipient });
+    const replaceOffered = async (release: ReturnType<typeof listing>) => {
+        offer(release);
+        const savedCopy = await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient });
+        const update = await checkStoreCopyUpdate({ kind: 'workflow', definitionId: copy.definitionId,
+            lineage: savedCopy.metadata.storeCopy!.lineage, definition: savedCopy.definition, recipient });
+        expect(update).toMatchObject({ state: 'needs_choice', latestVersion: release.summary.version });
+        if (update?.state !== 'needs_choice') throw new Error('Expected the edited Workflow to offer a choice');
+        expect(await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: savedCopy.revision,
+            latestVersion: update.latestVersion, mode: 'replace_confirmed', recipient })).toMatchObject({ kind: 'replaced' });
+    };
+    await replaceOffered(listing('2', 'Review it twice'));
     const updated = await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient });
     expect(updated.definition.blocks).toMatchObject([{ document: { text: 'Review it twice' } }]);
     expect(updated.definition.defaults.agentTarget).toEqual(chosenAgent);
 
     // An Agent the person set on the step itself stays too.
     const { defaults: _defaults, ...onStep } = updated.definition;
-    const moved = await updateWorkflowDefinition({ definitionId: copy.definitionId, expectedRevision: updated.revision,
+    await updateWorkflowDefinition({ definitionId: copy.definitionId, expectedRevision: updated.revision,
         definition: { ...onStep, defaults: {}, blocks: [{ ...onStep.blocks[0], execution: { agentTarget: chosenAgent } }] },
         metadata: updated.metadata, accountLifetime: recipient });
-    await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: moved.revision,
-        latestVersion: '2.1', mode: 'replace_confirmed', recipient });
+    await replaceOffered(listing('2.1', 'Review it slowly'));
     const onAgent = await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient });
     expect(onAgent.definition.blocks).toMatchObject([{ document: { text: 'Review it slowly' }, execution: { agentTarget: chosenAgent } }]);
 
     // So does a Role they picked for it instead.
-    const withRole = await updateWorkflowDefinition({ definitionId: copy.definitionId, expectedRevision: onAgent.revision,
+    await updateWorkflowDefinition({ definitionId: copy.definitionId, expectedRevision: onAgent.revision,
         definition: { ...onAgent.definition, blocks: [{ ...onStep.blocks[0], execution: { roleId: 'assistant' } }] },
         metadata: onAgent.metadata, accountLifetime: recipient });
-    await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: withRole.revision,
-        latestVersion: '2.2', mode: 'replace_confirmed', recipient });
+    await replaceOffered(listing('2.2', 'Review it calmly'));
     const kept = await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient });
     expect(kept.definition.blocks).toMatchObject([{ document: { text: 'Review it calmly' }, execution: { roleId: 'assistant' } }]);
 
     // The chosen Agent stays the person's own change: a version that brings an Agent asks before it replaces theirs.
+    offer(listing('3', 'Review it again', publicAgent));
     expect(await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: kept.revision,
         latestVersion: '3', mode: 'replace_unedited', recipient })).toMatchObject({ kind: 'needs_choice' });
     expect((await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient })).definition.blocks)

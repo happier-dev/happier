@@ -15,6 +15,7 @@ import type { WorkflowMaterializationEffectsV1 } from '../workflows/materializeW
 import { materializeWorkflowAcceptedSnapshotV1 } from '../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { hashRegistryCopyContentV1 } from '../registries/registryCopyLineageV1.js';
 import { createRegistryHostV1 } from '../registries/registryHostV1.js';
+import { REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
 import type { RegistrySourceStatusV1 } from '../registries/registryListV1.js';
 import type { RegistrySourceDescriptorV1 } from '../registries/registrySourcesV1.js';
 import { ActionApprovalRequestCreatedResultSchema } from './actionExecutionResult.js';
@@ -217,9 +218,30 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
   expect(stored.get(definitionId)).toEqual(acceptedVersion);
   expect(stored.size).toBe(2);
   expect(requestedVersions).toEqual(['1', '2', '2', '2']);
+  const editedV2 = { ...v2, blocks: [{ ...v2.blocks[0]!,
+    document: { ...v2.blocks[0]!.document, text: 'My edits to Version two' } }] };
+  expect(await executor.execute('workflow.definition.update', { definitionId, expectedRevision: acceptedVersion.revision,
+    definition: editedV2, metadata: WorkflowDefinitionArtifactHeaderV1Schema.parse(acceptedVersion.header).metadata,
+  }, context)).toMatchObject({ ok: true, result: { definition: editedV2 } });
+  const editedV2Before = structuredClone(stored.get(definitionId)!);
+  expect(await applyApproved({ definitionId, expectedRevision: editedV2Before.revision, latestVersion: '1',
+    mode: 'replace_confirmed' }, 'store-older-confirmed-version-request'))
+    .toMatchObject({ ok: true, result: { execution: { ok: true, result: { kind: 'needs_choice' } } } });
+  expect(stored.get(definitionId)).toEqual(editedV2Before);
+  expect(stored.size).toBe(2);
+
   latestVersion = '3';
-  expect(await applyApproved({ definitionId, expectedRevision: acceptedVersion.revision,
-    latestVersion, mode: 'replace_unedited' }, 'store-offered-version-request'))
+  const beforeSeparate = new Set(stored.keys());
+  expect(await applyApproved({ definitionId, expectedRevision: editedV2Before.revision,
+    latestVersion, mode: 'copy_separate' }, 'store-newer-separate-request'))
+    .toMatchObject({ ok: true, result: { execution: { ok: true, result: { kind: 'separate', version: '3' } } } });
+  expect(stored.get(definitionId)).toEqual(editedV2Before);
+  const addedIds = [...stored.keys()].filter(id => !beforeSeparate.has(id));
+  expect(addedIds).toHaveLength(1);
+  expect(WorkflowDefinitionArtifactHeaderV1Schema.parse(stored.get(addedIds[0]!)!.header).metadata.storeCopy?.lineage.source.version).toBe('3');
+
+  expect(await applyApproved({ definitionId, expectedRevision: editedV2Before.revision,
+    latestVersion, mode: 'replace_confirmed' }, 'store-offered-version-request'))
     .toMatchObject({ ok: true, result: { execution: { ok: true, result: { kind: 'replaced', version: '3' } } } });
   expect(WorkflowDefinitionArtifactHeaderV1Schema.parse(stored.get(definitionId)!.header).metadata.storeCopy?.lineage.source.version).toBe('3');
   latestVersion = '2';
@@ -255,7 +277,7 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
         ok: false, errorCode: 'currentness_conflict',
       } } });
     expect(stored.get(editedDefinitionId)).toEqual(editedBefore);
-    expect(stored.size).toBe(3);
+    expect(stored.size).toBe(4);
   }
   // Asking for the version the copy already follows is no update, so the person's edits stay.
   latestVersion = '1';
@@ -264,7 +286,7 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
       ok: true, result: { update: { state: 'up_to_date', currentVersion: '1', locallyModified: true } },
     } } });
   expect(stored.get(editedDefinitionId)).toEqual(editedBefore);
-  expect(stored.size).toBe(3);
+  expect(stored.size).toBe(4);
   latestVersion = '2';
   registryFailure = { state: 'restricted', reason: 'listing_restricted' };
   expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
@@ -472,8 +494,12 @@ it.each(['root_conflict', 'member_failure', 'cleanup_failure', 'member_projectio
       members: memberRefs.map((sourceRef, index) => ({ key: memberKeys[index]!, sourceRef, title: `Review ${index}`, definition: member })) });
     const source = { sourceId: 'community', itemId: 'bundle', version: '1' };
     const executor = createActionExecutor({ workflowAction, randomUUID,
-      registryActionExecute: async ({ input, context }) => {
+      registryActionExecute: async ({ actionId, input, context }) => {
         expect(context.runtimeAccountId).toBe('requester');
+        if (actionId === REGISTRY_UPDATES_CHECK_ACTION_ID_V1) {
+          return { checkedAt: 1, results: [{ kind: 'workflow', key: source.itemId,
+            upstream: { state: 'update_available', latest: { kind: 'version', version: '2' } } }] };
+        }
         const version = (input as { version: string }).version;
         return { item: { summary: { ...source, version, kind: 'workflow', title: 'Review bundle' },
           payload: publication(version), fetchedAt: 1 } };

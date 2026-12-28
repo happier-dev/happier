@@ -153,6 +153,7 @@ import { useServerMachineRemoved } from '@/sync/domains/machines/useServerMachin
 import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
+import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
 import { readWorkflowActionFieldRequests } from '@/components/workflows/presentation/workflowActionFieldRequests';
 import { formatWorkflowProblemMessage, resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useWorkflowRunsStartingComputer } from '@/components/workflows/presentation/useWorkflowRunsStartingComputer';
@@ -2270,6 +2271,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (storeCopyUpdate === null || saved === null || lineage === undefined) return storeCopyUpdate;
         return updateStoreCopyStatusForSavedWorkflow({ checked: storeCopyUpdate, lineage, definition: saved.definition });
     }, [saved, storeCopyUpdate]);
+    const storeCopyRefusal = currentStoreCopyUpdate?.state === 'removed'
+        ? t('capabilities.skills.home.removedFromSource')
+        : currentStoreCopyUpdate?.state === 'restricted' || currentStoreCopyUpdate?.state === 'unreachable'
+            ? currentStoreCopyUpdate.failure ? formatWorkflowProblemMessage(currentStoreCopyUpdate.failure)
+                : currentStoreCopyUpdate.reason ?? describeRegistrySourceFailure(currentStoreCopyUpdate.sourceStatus ?? null)
+            : null;
     const storeCopyComparisonFocusReturnRef = React.useRef<FocusReturnTarget>(null);
     React.useEffect(() => {
         const opening = savedRef.current;
@@ -2312,7 +2319,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             });
             if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
             if (applied.kind === 'needs_choice') {
-                setStoreCopyUpdate({ ...applied.update, latestTitle: update.latestTitle });
+                const next = applied.update;
+                const sameOffer = (next.state === 'needs_choice' || next.state === 'update_available')
+                    && next.latestVersion === update.latestVersion;
+                if (!sameOffer) setStoreCopyComparison(null);
+                setStoreCopyUpdate(sameOffer && update.latestTitle !== undefined ? { ...next, latestTitle: update.latestTitle } : next);
                 return;
             }
             if (applied.kind === 'separate') {
@@ -2964,13 +2975,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 if (currentStoreCopyUpdate.state === 'needs_choice') actions.push({ id: 'storeUpdate', title: t('common.update'), testID: 'workflow-editor-menu-store-update',
                     disabled: !canEditDefinition || routeDraftDirty || storeCopyUpdatePending,
                     loading: storeCopyUpdatePending, onSelect: () => applyStoreCopyUpdate('replace') });
-            } else if (currentStoreCopyUpdate.state === 'restricted' || currentStoreCopyUpdate.state === 'removed'
-                || currentStoreCopyUpdate.state === 'unreachable') {
+            } else if (storeCopyRefusal !== null) {
                 actions.push({ id: 'storeUpdateUnavailable', title: t('common.update'),
                     testID: 'workflow-editor-menu-store-update-unavailable', disabled: true,
-                    subtitle: 'failure' in currentStoreCopyUpdate && currentStoreCopyUpdate.failure
-                        ? formatWorkflowProblemMessage(currentStoreCopyUpdate.failure)
-                        : ('reason' in currentStoreCopyUpdate ? currentStoreCopyUpdate.reason : undefined) ?? t('common.unavailable'),
+                    subtitle: storeCopyRefusal,
                     onSelect: () => {} });
             }
         }
@@ -3045,7 +3053,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         return actions;
     }, [accountLifetime, activeAccountScope, accessResolved, applyStoreCopyUpdate, canEditDefinition, compareStoreCopyUpdate, detailsPaneAvailable,
         canManagePersonalTriggers, definitionAccess, editWithAgent, handleCopyDocument, handleDelete, handleCopyTo, handlePasteWorkflow, mention, presentDraftCommand, readShareName,
-        currentStoreCopyUpdate, routeDraftDirty, savePending, deletePending, saved, storeCopyUpdatePending]);
+        currentStoreCopyUpdate, routeDraftDirty, savePending, deletePending, saved, storeCopyRefusal, storeCopyUpdatePending]);
 
     React.useEffect(() => {
         if (props.source.kind !== 'new' || props.source.requestImport !== true || importRequestedRef.current) return;
@@ -3376,12 +3384,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     disabled: !canEditDefinition || routeDraftDirty || storeCopyUpdatePending,
                     busy: storeCopyUpdatePending,
                     onPress: currentStoreCopyUpdate.state === 'needs_choice' ? compareStoreCopyUpdate : () => applyStoreCopyUpdate('replace') }}
-            /> : saved !== null && (currentStoreCopyUpdate?.state === 'restricted' || currentStoreCopyUpdate?.state === 'unreachable')
-                && currentStoreCopyUpdate.failure ? <SurfaceStateCard
+            /> : saved !== null && storeCopyRefusal !== null ? <SurfaceStateCard
                     testID="workflow-editor-store-update-unavailable" size="line"
-                    kind={currentStoreCopyUpdate.state === 'restricted' ? 'denied' : 'unavailable'}
-                    title={resolveWorkflowProblemPresentation(currentStoreCopyUpdate.failure).title}
-                    reason={formatWorkflowProblemMessage(currentStoreCopyUpdate.failure)}
+                    kind={currentStoreCopyUpdate?.state === 'restricted' ? 'denied' : 'unavailable'}
+                    title={currentStoreCopyUpdate && 'failure' in currentStoreCopyUpdate && currentStoreCopyUpdate.failure
+                        ? resolveWorkflowProblemPresentation(currentStoreCopyUpdate.failure).title : t('common.update')}
+                    reason={storeCopyRefusal}
                     accessibilitySemantics="status"
                 /> : null}
             {/* The editor body owns this page's one scroll, because it also owns

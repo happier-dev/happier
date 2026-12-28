@@ -363,21 +363,19 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
     const definitionId = await adoptStoreWorkflow(nextSource, input.ports, saved.definition);
     return { kind: 'separate', definitionId, version: input.latestVersion };
   }
-  if (input.mode === 'replace_unedited' || input.latestVersion === lineage.source.version) {
-    const memberContentChanged = await workflowBundleMemberContentChanged({ ...input, definition: saved.definition, lineage });
-    const currentContentHash = hashRegistryCopyContentV1(saved.definition);
-    const localStatus = evaluateStoreCopyUpdateV1({
-      lineage,
-      currentContentHash,
-      memberContentChanged,
-      upstream: { kind: 'available', latestVersion: input.latestVersion },
-    });
-    if (localStatus.state !== 'update_available') return { kind: 'needs_choice',
-      update: { ...localStatus, ...(memberContentChanged ? { memberContentChanged: true } : {}) } };
-    const { observation, upstream } = await readWorkflowStoreUpdateOffer(input.ports, lineage.source);
-    if (!isRegistryVersionUpdateV1(observation, input.latestVersion)) return { kind: 'needs_choice',
-      update: evaluateStoreCopyUpdateV1({ lineage, currentContentHash, upstream }) };
+  const readCopyFacts = async () => ({
+    currentContentHash: hashRegistryCopyContentV1(saved.definition),
+    memberContentChanged: await workflowBundleMemberContentChanged({ ...input, definition: saved.definition, lineage }),
+  });
+  const local = input.mode === 'replace_unedited' || input.latestVersion === lineage.source.version ? await readCopyFacts() : null;
+  if (local) {
+    const status = evaluateStoreCopyUpdateV1({ lineage, ...local, upstream: { kind: 'available', latestVersion: input.latestVersion } });
+    if (status.state !== 'update_available') return { kind: 'needs_choice',
+      update: { ...status, ...(local.memberContentChanged ? { memberContentChanged: true } : {}) } };
   }
+  const { observation, upstream } = await readWorkflowStoreUpdateOffer(input.ports, lineage.source);
+  if (!isRegistryVersionUpdateV1(observation, input.latestVersion)) return { kind: 'needs_choice',
+    update: evaluateStoreCopyUpdateV1({ lineage, ...(local ?? await readCopyFacts()), upstream }) };
 
   const read = await readStoreCopyWorkflowPublication({ ...input, source: nextSource });
   const publication = read.publication;

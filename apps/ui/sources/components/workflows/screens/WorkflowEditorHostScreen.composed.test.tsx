@@ -1631,16 +1631,14 @@ describe('WorkflowEditorHostScreen composition', () => {
             kind: 'wait', id: 'review', document: { text: 'Owner content', references: [], attachments: [] },
         }] });
         const catalogUrl = 'https://workflow-mcp.test/v1/community-index/catalog.json';
-        const source = { sourceId: deriveMarketplaceSourceId(catalogUrl), itemId: 'review', version: '1' };
+        const source = { sourceId: deriveMarketplaceSourceId(catalogUrl), itemId: 'weekly-review', version: '1' };
         const publication = freezeRegistryWorkflowV1({ version: '2', definition });
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         const artifactRequests: Array<{ path: string; method: string; status: number; response: unknown }> = [];
         const boundary = await serveMountedDraftActionHome(definition, true, undefined, undefined, 'plain', [], [], undefined,
             undefined, undefined, { source: { id: source.sourceId, title: 'Store', url: catalogUrl,
                 format: 'happier-catalog', kinds: ['workflow'], enabled: true, addedAt: 1 },
-                handleRequest: request => request.path === '/v1/community-index/listings/review/versions/2'
-                    ? Response.json({ summary: { sourceId: source.sourceId, itemId: source.itemId, kind: 'workflow', title: 'Review', version: '2' },
-                        payload: publication, fetchedAt: 1 }) : undefined }, { handle: async (path, init) => {
+                handleRequest: serveWeeklyReviewListing(source, publication, []) }, { handle: async (path, init) => {
                 const response = await artifacts.handle(path, init);
                 if (response) artifactRequests.push({ path, method: init?.method ?? 'GET', status: response.status,
                     response: await response.clone().json() });
@@ -1687,7 +1685,7 @@ describe('WorkflowEditorHostScreen composition', () => {
             ...definition.blocks[0]!, kind: 'wait', document: { text: 'Reviewed replacement', references: [], attachments: [] },
         }] });
         const catalogUrl = 'https://workflow-mcp.test/v1/community-index/catalog.json';
-        const source = { sourceId: deriveMarketplaceSourceId(catalogUrl), itemId: 'review', version: '1' };
+        const source = { sourceId: deriveMarketplaceSourceId(catalogUrl), itemId: 'weekly-review', version: '1' };
         let authenticatedAccount = 'account-a';
         let artifactRequestAccount: string | null = null;
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => artifactRequestAccount, encryptionMode: 'plain' });
@@ -1695,9 +1693,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         const boundary = await serveMountedDraftActionHome(definition, true, 'srv_store_approval', undefined, 'plain', [], [], undefined,
             undefined, undefined, { source: { id: source.sourceId, title: 'Store', url: catalogUrl,
                 format: 'happier-catalog', kinds: ['workflow'], enabled: true, addedAt: 1 },
-                handleRequest: request => request.path === '/v1/community-index/listings/review/versions/2'
-                    ? Response.json({ summary: { sourceId: source.sourceId, itemId: source.itemId, kind: 'workflow', title: 'Review', version: '2' },
-                        payload: freezeRegistryWorkflowV1({ version: '2', definition: nextDefinition }), fetchedAt: 1 }) : undefined },
+                handleRequest: serveWeeklyReviewListing(source, freezeRegistryWorkflowV1({ version: '2', definition: nextDefinition }), []) },
             { handle: async (path, init) => {
                 const authorization = new Headers(init?.headers).get('Authorization');
                 artifactRequestAccount = authorization?.startsWith('Bearer ') ? parseToken(authorization.slice(7)) : null;
@@ -1923,7 +1919,7 @@ describe('WorkflowEditorHostScreen composition', () => {
         ]);
     });
 
-    it.each(['unedited', 'keep', 'replace', 'cancel', 'deleted-child'] as const)('compares a Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
+    it.each(['unedited', 'keep', 'replace', 'cancel', 'deleted-child', 'offline'] as const)('compares a Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
         const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
         const v1Definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
             kind: 'wait', id: 'review', document: { text: 'Review version one', references: [], attachments: [] },
@@ -1949,11 +1945,17 @@ describe('WorkflowEditorHostScreen composition', () => {
             : { version: '2', definition: v2Definition });
         if (!publication) throw new Error('Expected a valid Store Workflow fixture');
         const registryPaths: string[] = [];
+        const serveListing = serveWeeklyReviewListing(source, publication, registryPaths);
+        let offline = false;
         const storedDefinition = choice === 'unedited' ? v1Definition
             : choice === 'deleted-child' ? withChild(localDefinition, deletedId) : localDefinition;
         const boundary = await serveMountedDraftActionHome(storedDefinition, true, undefined, undefined, 'plain', [], [], undefined,
             undefined, undefined, { source: { id: source.sourceId, title: 'Store', url: catalogUrl, format: 'happier-catalog',
-                kinds: ['workflow'], enabled: true, addedAt: 1 }, handleRequest: serveWeeklyReviewListing(source, publication, registryPaths) });
+                kinds: ['workflow'], enabled: true, addedAt: 1 }, handleRequest: request => {
+                    const response = serveListing(request);
+                    return offline && request.path === '/v1/community-index/listings/weekly-review'
+                        ? Response.json({}, { status: 503 }) : response;
+                } });
         boundary.artifact.header = encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({
             kind: 'workflow-definition.v1', definitionId: SAVED_TRIGGER_WORKFLOW_ID,
             revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'My weekly review', storeCopy: { lineage: { source,
@@ -1997,9 +1999,16 @@ describe('WorkflowEditorHostScreen composition', () => {
             await vi.waitFor(() => expect(readConfirmation()).toBeDefined());
             expect(readConfirmation()?.message).toEqual(expect.any(String));
             expect(readConfirmation()?.message).not.toBe('');
-            await pressConfirmation(choice === 'replace');
+            offline = choice === 'offline';
+            await pressConfirmation(choice === 'replace' || choice === 'offline');
             if (choice === 'replace') await vi.waitFor(() => expect(boundary.updates).toHaveLength(1));
-            else expect(boundary.updates).toHaveLength(0);
+            else if (choice === 'offline') {
+                await vi.waitFor(() => {
+                    expect(readCustomModal('workflow-editor-store-update-comparison-modal')).toBeUndefined();
+                    expect(screen.getTextContent()).toContain(t('promptLibrary.registriesStatus.unreachable'));
+                });
+                expect(boundary.updates).toHaveLength(0);
+            } else expect(boundary.updates).toHaveLength(0);
             expect(boundary.creates).toHaveLength(0);
         }
         const storedBody = decodePlainArtifactStoredContent(boundary.artifact.body) as { body: string };
