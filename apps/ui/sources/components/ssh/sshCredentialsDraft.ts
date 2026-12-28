@@ -37,8 +37,8 @@ export function applyConfiguredSshHostSuggestionToDraft(
     return {
         ...draft,
         host,
-        // A port belongs to the host it was entered for.
-        ...(previousHost && previousHost !== host ? { port: '' } : {}),
+        // Explicit user and port overrides belong to the previous host.
+        ...(previousHost && previousHost !== host ? { username: '', port: '' } : {}),
         // OpenSSH reads the user, port and everything else of a config alias itself. A known host has only its port.
         ...(suggestion.source === 'known-hosts' && suggestion.port ? { port: String(suggestion.port) } : {}),
     };

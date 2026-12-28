@@ -164,7 +164,7 @@ describe('RemoteHostEditorSections', () => {
         expect(hook.getCurrent().buildSavePayload()).toMatchObject({ credentialChanges: { password: { kind: 'clear' } } });
     });
 
-    it('prefills SSH credential fields from a configured-host suggestion as an unsaved change', async () => {
+    it('saves only the selected alias when a populated SSH draft changes hosts', async () => {
         const { screen, editorSpy } = await renderEditor(createDiscoveryRunner());
 
         await flushHookEffects({ cycles: 3, turns: 3 });
@@ -174,7 +174,15 @@ describe('RemoteHostEditorSections', () => {
             node.props.items?.some((item: { id: string }) => item.id === 'ssh-config:devbox'));
         expect(menu).toBeTruthy();
         await act(async () => {
-            menu!.props.onSelect('ssh-config:devbox');
+            editorSpy.current?.setState(current => ({
+                ...current, sshDraft: { ...current.sshDraft, username: 'previous-user', host: 'devbox-old', port: '2200' },
+            }));
+        });
+        const suggestions = screen.findAllByType(DropdownMenu).find(node =>
+            node.props.items?.some((item: { id: string }) => item.id === 'ssh-config:devbox'));
+        expect(suggestions).toBeTruthy();
+        await act(async () => {
+            suggestions!.props.onSelect('ssh-config:devbox');
         });
 
         // Only the alias: OpenSSH reads user, port and everything else for it from the person's own config.

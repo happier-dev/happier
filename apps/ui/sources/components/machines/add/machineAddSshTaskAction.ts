@@ -14,6 +14,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { withRemoteHostSshConfig } from '@/sync/ops/remoteHosts/remoteHostOperations';
 import { startAdmittedRemoteHostSystemTask } from '@/components/settings/remoteHosts/remoteHostTaskOperations';
+import { createSshSystemTaskPromptContinuation } from '@/components/systemTasks/ssh/answerSshSystemTaskPrompt';
 import { buildRemoteSshBootstrapFormStateFromSshConfig, resolveRemoteSshBootstrapFormState } from '@/components/onboarding/checklists/remoteSsh/resolveRemoteSshBootstrapFormState';
 import { persistRemoteHostAfterRemoteSshCompletion } from '@/components/onboarding/checklists/remoteSsh/persistRemoteHostAfterRemoteSshCompletion';
 import { readRemoteHostCatalogForOperationInContext } from '@/sync/api/account/apiRemoteHostCatalog';
@@ -129,7 +130,11 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
                 let settled = false;
                 let unsubscribe: (() => void) | undefined;
                 let retirement: Readonly<{ dispose(): void }> | undefined;
-                const release = () => { unsubscribe?.(); retirement?.dispose(); };
+                const release = () => {
+                    settled = true;
+                    unsubscribe?.();
+                    retirement?.dispose();
+                };
                 let passwordAnswered = false;
                 const finish = () => {
                     const snapshot = runner.getSnapshot(taskId);
@@ -141,7 +146,6 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
                     }
                     const result = snapshot?.result;
                     if (!result || settled) return;
-                    settled = true;
                     release();
                     if (!result.ok || !lifetime?.isCurrent() || expectedRevision === null
                         || !areAccountSettingsScopesEqual(storage.getState().settingsScope, scope)) return;
@@ -159,6 +163,14 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
                     release();
                     void runner.cancel(taskId).catch(() => {});
                 });
+                if (runner.mode === 'native' && runner.registerPromptContinuation) {
+                    const answer = createSshSystemTaskPromptContinuation(runner, taskId,
+                        () => !settled && lifetime?.isCurrent() === true);
+                    runner.registerPromptContinuation(taskId, prompt =>
+                        prompt.kind === 'ssh.privateKeyPassphrase' || prompt.kind === 'ssh.keyboardInteractive'
+                            ? answer(prompt)
+                            : Promise.resolve(undefined));
+                }
                 finish();
                 if (settled) release();
                 return release;

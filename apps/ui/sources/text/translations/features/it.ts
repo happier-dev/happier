@@ -21829,7 +21829,7 @@ const it: ThisComputerConnectionTranslation = {
     },
     removal: {
         uninstallFailedTitle: 'Impossibile scollegare questa macchina',
-        uninstallFailedBody: ({ home, command }: { home: string; command: string }) => `Non è stato possibile rimuovere il servizio in background di questa macchina per ${home}, che resta su questa macchina. Per rimuoverlo in seguito, esegui: ${command}\n\nRimuovere comunque ${home} da Happier?`,
+        uninstallFailedBody: ({ home }: { home: string }) => `Non è stato possibile rimuovere il servizio in background di questa macchina per ${home}, che resta su questa macchina.\n\nRimuovere comunque ${home} da Happier?`,
         inventoryUnavailableTitle: 'Impossibile controllare questa macchina',
         inventoryUnavailableBody: ({ home }: HomeParams) => `Happier non è riuscito a leggere i servizi in background di questa macchina, quindi non sa se questa macchina serve ancora ${home}. Rimuoverla comunque da Happier?`,
         removeAnyway: 'Rimuovi comunque',

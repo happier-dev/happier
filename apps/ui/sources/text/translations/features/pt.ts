@@ -21814,7 +21814,7 @@ const pt: ThisComputerConnectionTranslation = {
     },
     removal: {
         uninstallFailedTitle: 'Não foi possível desligar esta máquina',
-        uninstallFailedBody: ({ home, command }: { home: string; command: string }) => `Não foi possível remover o serviço em segundo plano desta máquina para ${home}, e ele continua nesta máquina. Para removê-lo mais tarde, execute: ${command}\n\nRemover ${home} do Happier mesmo assim?`,
+        uninstallFailedBody: ({ home }: { home: string }) => `Não foi possível remover o serviço em segundo plano desta máquina para ${home}, e ele continua nesta máquina.\n\nRemover ${home} do Happier mesmo assim?`,
         inventoryUnavailableTitle: 'Não foi possível verificar esta máquina',
         inventoryUnavailableBody: ({ home }: HomeParams) => `O Happier não conseguiu ler os serviços em segundo plano desta máquina, por isso não sabe se esta máquina ainda serve ${home}. Remover do Happier mesmo assim?`,
         removeAnyway: 'Remover mesmo assim',

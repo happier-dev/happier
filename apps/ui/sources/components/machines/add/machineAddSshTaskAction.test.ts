@@ -39,6 +39,75 @@ async function admitSsh(serverId: string, accountId: string) {
 beforeEach(async () => { await harness.reset(); });
 afterEach(() => { discardMachineAddFlowDraft(); publishAppliedActiveServerRuntimeAvailability(false); standardCleanup(); });
 describe('standalone SSH enrollment Actions', () => {
+    it.each(['answers', 'cancels the task', 'retires the Account'] as const)('handles native SSH secrets when the person %s', async (scenario) => {
+        const previous = storage.getState();
+        const serverId = await harness.addHome({ serverUrl: 'https://native-prompts.example.test', name: 'Native prompts', accountId: 'alice' });
+        const manual = createManualSystemTaskRunner('native');
+        const prompt = vi.mocked(Modal.prompt);
+        prompt.mockClear();
+        const passphrase = createDeferred<string>();
+        vi.stubGlobal('isTauri', true);
+        try {
+            await setActiveServerId(serverId);
+            await admitSsh(serverId, 'alice');
+            const executor = createActionExecutor(createActionExecutorBoundaryFixture({ machineAddSshTaskAction: createMachineAddSshTaskAction(manual.runner) }));
+            const context = { surface: 'ui', authority: 'present_user', serverId, actionsSettings: normalizeActionsSettingsV1(sshPolicy) } as const;
+            const taskId = 'personal-home-task-1';
+            expect(await executor.execute('machines.add.ssh.start', { serverId, host: 'server', username: 'root', authMode: 'keyfile',
+                identityFilePath: '/keys/setup' }, context)).toEqual({ ok: true, result: { taskId } });
+            prompt.mockReturnValueOnce(passphrase.promise);
+            const keyPrompt = { type: 'prompt', stepId: 'ssh.auth', tsMs: 10, data: {
+                kind: 'ssh.privateKeyPassphrase', promptId: 'key-1', host: 'server', port: 22, username: 'root',
+                keyLabel: '/keys/setup', attemptsRemaining: null,
+            } };
+            manual.emitEvent(taskId, keyPrompt);
+            manual.emitEvent(taskId, keyPrompt);
+            await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1));
+            expect(prompt.mock.calls[0]?.[2]).toMatchObject({ inputType: 'secure-text' });
+
+            if (scenario !== 'answers') {
+                if (scenario === 'cancels the task') {
+                    expect(await executor.execute('machines.add.ssh.cancel', { taskId }, context)).toMatchObject({ ok: true });
+                } else {
+                    await harness.switchAccount(serverId, 'bob');
+                    await admitSsh(serverId, 'bob');
+                }
+                await vi.waitFor(() => expect(manual.bridge.cancel).toHaveBeenCalledWith(taskId));
+                passphrase.resolve('fixture-late-passphrase');
+                await passphrase.promise;
+                expect(manual.bridge.respond).not.toHaveBeenCalled();
+                return;
+            }
+
+            passphrase.resolve('fixture-key-passphrase');
+            await vi.waitFor(() => expect(manual.bridge.respond).toHaveBeenCalledExactlyOnceWith(taskId, { passphrase: 'fixture-key-passphrase' }));
+            prompt.mockResolvedValueOnce('fixture-interactive-answer');
+            const interactivePrompt = { type: 'prompt', stepId: 'ssh.auth', tsMs: 20, data: {
+                kind: 'ssh.keyboardInteractive', promptId: 'interactive-1', host: 'server', port: 22, username: 'root',
+                name: null, instruction: null, prompts: [{ id: 'one-time-code', label: 'One-time code', echo: false }],
+            } };
+            manual.emitEvent(taskId, interactivePrompt);
+            manual.emitEvent(taskId, interactivePrompt);
+            await vi.waitFor(() => expect(manual.bridge.respond).toHaveBeenCalledTimes(2));
+            expect(manual.bridge.respond).toHaveBeenLastCalledWith(taskId, {
+                keyboardInteractiveAnswers: [{ id: 'one-time-code', value: 'fixture-interactive-answer' }],
+            });
+            expect(prompt.mock.calls[1]?.[2]).toMatchObject({ inputType: 'secure-text' });
+
+            manual.emitEvent(taskId, { type: 'prompt', stepId: 'ssh.auth', tsMs: 30, message: 'Password needed',
+                data: { kind: 'ssh.password', target: 'server' } });
+            const status = await executor.execute('machines.add.ssh.status', { taskId }, context);
+            expect(status).toMatchObject({ ok: true, result: { awaitingInput: true, prompt: { kind: 'ssh.password' } } });
+            expect(prompt).toHaveBeenCalledTimes(2);
+            expect(manual.bridge.respond).toHaveBeenCalledTimes(2);
+            const retained = JSON.stringify([readMachineAddFlowDraft(), manual.runner.getSnapshot(taskId), manual.bridge.start.mock.calls, status]);
+            expect(retained).not.toMatch(/fixture-key-passphrase|fixture-interactive-answer/);
+        } finally {
+            passphrase.resolve('');
+            discardMachineAddFlowDraft(); storage.setState(previous); vi.unstubAllGlobals();
+        }
+    });
+
     it('keeps immutable draft identity across an in-place public draft edit and desktop continuation', async () => {
         const previous = storage.getState();
         const serverId = await harness.addHome({ serverUrl: 'https://immutable-identity.example.test', name: 'Immutable identity', accountId: 'alice' });
