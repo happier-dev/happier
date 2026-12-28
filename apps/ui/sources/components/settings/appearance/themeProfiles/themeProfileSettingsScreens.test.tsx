@@ -1219,6 +1219,56 @@ describe('Theme profile editor', () => {
             .toEqual({ kind: 'artifact', id: 'ocean' });
     });
 
+    it.each(['corners', 'CSS', 'accent seed'] as const)('keeps edited %s when cancelling Start from', async (edit) => {
+        if (edit === 'CSS') {
+            const { JSDOM } = await import('jsdom');
+            const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' });
+            // Keep the synthetic Home's existing credential storage when installing the editor DOM.
+            Object.defineProperty(dom.window, 'localStorage', { configurable: true, value: globalThis.localStorage });
+            vi.stubGlobal('window', dom.window);
+            vi.stubGlobal('document', dom.window.document);
+            onTestFinished(() => { vi.unstubAllGlobals(); dom.window.close(); });
+        }
+        shared.modalConfirm.mockResolvedValueOnce(false);
+        setThemeProfiles({
+            activeProfileIds: { light: null, dark: null },
+            profiles: [baseProfile('ocean', { light: { 'background.canvas': '#ABCDEF' }, dark: {} })],
+        });
+        const screen = await renderEditorScreen('new');
+        const view = () => screen.findAllByType(ThemeProfileEditorView)[0]!.props;
+        const css = '[data-surface="composer"] { color: red; }';
+        if (edit === 'corners') {
+            await screen.pressByTestIdAsync('settings-theme-profile-view:style');
+            await screen.pressByTestIdAsync('settings-theme-profile-corners:round');
+        } else if (edit === 'CSS') {
+            await screen.pressByTestIdAsync('settings-theme-profile-view:css');
+            await act(async () => { view().css.onChange(css); });
+        } else {
+            await act(async () => { screen.changeTextByTestId('settings-theme-color-input-seed-accent', '#2468AC'); });
+        }
+
+        await screen.pressByTestIdAsync('settings-theme-profile-view:colors');
+        await chooseStartFrom(screen, 'ocean');
+
+        expect(shared.modalConfirm).toHaveBeenCalledOnce();
+        expect(view().startFrom?.selectedKey).toBe('light');
+        if (edit === 'corners') {
+            await screen.pressByTestIdAsync('settings-theme-profile-view:style');
+            expect(screen.findByTestId('settings-theme-profile-corners:round')?.props.accessibilityState?.selected).toBe(true);
+        } else if (edit === 'CSS') {
+            await screen.pressByTestIdAsync('settings-theme-profile-view:css');
+            expect(view().css.value).toBe(css);
+            await saveEditor(screen);
+            expect(getThemeProfiles().profiles.at(-1)?.css).toBe(css);
+        } else {
+            expect(screen.findByTestId('settings-theme-color-input-seed-accent')?.props.value).toBe('#2468AC');
+            await screen.pressByTestIdAsync('settings-theme-color-reset-seed-accent');
+            await chooseStartFrom(screen, 'ocean');
+            expect(shared.modalConfirm).toHaveBeenCalledOnce();
+            expect(screen.findByTestId('settings-theme-color-input-light-background.canvas')?.props.value).toBe('#ABCDEF');
+        }
+    });
+
     it('replaces a clean draft from a selected preset without confirmation', async () => {
         setThemeProfiles({
             activeProfileIds: { light: null, dark: null },

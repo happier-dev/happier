@@ -241,12 +241,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
             return;
         }
         const source = { ...option, profile: document?.profile ?? option.profile };
-        const next = replaceThemeProfileDraftFromPresetSource(draft, source, nowThemeProfileTimestamp());
-        // Starts from takes the chosen theme's presentation while retaining this draft's identity.
-        const { seeds: _seeds, style: _style, css: _css, ...envelope } = next;
-        const replacement = { ...envelope, ...(source.profile?.seeds ? { seeds: source.profile.seeds } : {}),
-            ...(source.profile?.style ? { style: source.profile.style } : {}),
-            ...(source.profile?.css !== undefined ? { css: source.profile.css } : {}) };
+        const replacement = replaceThemeProfileDraftFromPresetSource(draft, source, nowThemeProfileTimestamp());
         retainedDocument.current = document ? mergeThemeProfileDocumentEdit(document, {
             id: draft.id, name: draft.name, createdAt: draft.createdAt, updatedAt: replacement.updatedAt, source: { kind: 'yours' },
         }) : null;
