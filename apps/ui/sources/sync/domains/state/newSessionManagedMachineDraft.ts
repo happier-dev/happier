@@ -19,6 +19,8 @@ import { MachinePoolIdV1Schema } from '@happier-dev/protocol/machines/pools';
 import {
     ManagedMachinePresetContentV1Schema,
     ManagedMachinePresetLaunchNameOverrideV1Schema,
+    ManagedMachinePresetRecipientProjectionV1Schema,
+    type ManagedMachinePresetRecipientProjectionV1,
     type ManagedMachinePresetContentV1,
     type ManagedMachinePresetLaunchNameOverrideV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -27,7 +29,7 @@ import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-
 import type { ManagedMachinePresetAcquireOriginV1, ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
 /**
- * Public provenance from the exact opened Preset selected by the person. It is
+ * Provenance from the exact opened Preset selected by the person. It is
  * local continuation state only: acquire input still contains only the opaque
  * Preset selection and its sealed override or the Home's funding choice.
  */
@@ -42,20 +44,29 @@ export const ManagedMachinePresetAcquireOriginDraftSchema = z.strictObject({
     wakeOnAcceptedMessage: z.optional(z.boolean()),
     homeCreates: z.optional(z.literal(true)),
     homeFunding: z.optional(HomeComputerFundingV1Schema),
+    /** Opens the staged encrypted carrier even after a save rotates the preset's content key. */
+    recipientEnvelope: z.optional(ManagedMachinePresetRecipientProjectionV1Schema.shape.recipientEnvelope),
     teamAcquireDelegated: z.optional(z.literal(true)),
 });
 export type ManagedMachinePresetAcquireOriginDraft = z.infer<typeof ManagedMachinePresetAcquireOriginDraftSchema>;
 
 type OriginPreset = ManagedMachinePresetAcquireOriginV1 & Pick<ManagedMachinePresetV1, 'owner' | 'contentEncryptionMode' | 'teamAcquireDelegated'>
-    & Pick<ManagedMachinePresetContentV1, 'launch' | 'hostedProviderSecretRef' | 'funding'>;
+    & Pick<ManagedMachinePresetContentV1, 'launch' | 'hostedProviderSecretRef' | 'funding'>
+    & { recipientProjection?: ManagedMachinePresetRecipientProjectionV1 };
 
 /** What the start of a computer keeps from the Preset it was opened from. */
-export function managedMachinePresetOrigin(preset: OriginPreset): ManagedMachinePresetAcquireOriginDraft {
+export function managedMachinePresetOrigin(preset: OriginPreset, directHomeRental = false): ManagedMachinePresetAcquireOriginDraft {
+    // Only the interactive rental passes opened funding to a Home that cannot read the encrypted preset.
+    const encryptedFunding = directHomeRental && preset.contentEncryptionMode === 'e2ee' && preset.owner.kind === 'account'
+        && !preset.controller && !preset.controllerPoolId && !preset.launch && preset.funding?.kind === 'home'
+        ? preset.funding : undefined;
     return { id: preset.id, homeId: preset.homeId, revision: preset.revision,
         controller: preset.controller, controllerPoolId: preset.controllerPoolId,
         retention: preset.retention, wakeOnAcceptedMessage: preset.wakeOnAcceptedMessage,
         ...(preset.teamAcquireDelegated ? { teamAcquireDelegated: true as const } : {}),
-        ...(isHomeManagedPreset(preset) && canHomeCreateFromPresetContentV1(preset) ? { homeCreates: true as const } : {}) };
+        ...(encryptedFunding ? { homeCreates: true as const, homeFunding: encryptedFunding,
+            recipientEnvelope: preset.recipientProjection?.recipientEnvelope }
+            : isHomeManagedPreset(preset) && canHomeCreateFromPresetContentV1(preset) ? { homeCreates: true as const } : {}) };
 }
 
 /** Local reviewed intent; admission and acquired resource identity stay with their real owners. */

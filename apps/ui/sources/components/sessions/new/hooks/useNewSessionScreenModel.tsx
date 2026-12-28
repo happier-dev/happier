@@ -38,6 +38,7 @@ import type { AutocompleteSuggestionUpdate } from '@/components/autocomplete/aut
 import { buildSpawnEnvironmentVariablesFromUiState, buildSpawnSessionExtrasFromUiState } from '@/agents/catalog/catalog';
 import { resolveNewSessionBehaviorAgentId } from '@/components/sessions/new/modules/newSessionBehaviorAgent';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
+import { describeManagedPresetReadFailure } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
 import { resolveStrictV2ProfileSecretReadiness } from '@/components/sessions/new/modules/resolveStrictV2ProfileSecretReadiness';
 import { resolveNewSessionCapabilityProbeContext } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { NEW_SESSION_CAPABILITY_PROBE_TIMEOUT_MS } from '@/components/sessions/new/modules/newSessionCapabilityProbeTimeoutMs';
@@ -5036,21 +5037,46 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const configureManagedOneOff = useManagedMachineConfigurator({ serverId: targetServerId ?? '',
         binding: temporaryComputerTargetBinding, initialConfiguration: managedOneOffConfiguration,
         onUse: useManagedMachine, startsSession: managedMachineStartsSession });
-    const isCurrentPresetPreparation = useEventCallback((draft: ManagedMachineSelectionDraft,
-        preset: typeof managedPlacementPresetRecord.state.value, scope: ServerAccountScope) =>
+    const isCurrentPresetPreparation = useEventCallback((draft: ManagedMachineSelectionDraft, scope: ServerAccountScope,
+        preset?: NonNullable<typeof managedPlacementPresetRecord.state.value>) =>
         newSessionComposerDocument.isCurrent() && temporaryComputerTargetBinding?.isCurrent()
-        && areServerAccountScopesEqual(scope, temporaryComputerTargetScope)
-        && managedMachineSelection === draft && managedPlacementPresetRecord.state.value === preset);
+        && areServerAccountScopesEqual(scope, temporaryComputerTargetScope) && managedMachineSelection === draft
+        && (!preset || managedPlacementPresetRecord.state.value === preset && !managedPlacementPresetRecord.state.error));
+    const presentPresetReadFailure = useEventCallback((code: string | null) => {
+        const failure = describeManagedPresetReadFailure(code);
+        Modal.alert(t('common.error'), failure.title, [
+            { text: t('common.cancel'), style: 'cancel' },
+            failure.retryable
+                ? { text: t('common.retry'), onPress: managedPlacementPresetRecord.refresh }
+                : { text: t('managedMachines.creation.changeMachine'), onPress: changeManagedMachine },
+        ]);
+    });
     const prepareManagedMachinePresetForFirstStart = useEventCallback((draft: ManagedMachineSelectionDraft,
-        options?: HandleCreateSessionOptions) => {
-        const preset = managedPlacementPresetRecord.state.value;
+        signal: AbortSignal, options?: HandleCreateSessionOptions) => {
+        if (draft.selection.kind !== 'preset') return;
         const scope = temporaryComputerTargetScope;
-        if (draft.selection.kind !== 'preset' || !preset || !scope
-            || draft.selection.id !== preset.id || draft.selection.homeId !== preset.homeId
-            || draft.selection.revision === preset.revision) return;
+        const { value: preset, error } = managedPlacementPresetRecord.state;
+        const pending = managedPlacementPresetRecord.joinPendingRead(signal);
+        if (pending) return pending.then(result => () => {
+            if (!scope || !isCurrentPresetPreparation(draft, scope) || !result) return false;
+            if (result.kind === 'failed') {
+                presentPresetReadFailure(result.code);
+                return false;
+            }
+            // The read owner has published its answer. Use the same first-Start path as a ready preset.
+            setManagedMachineSubmission({ draft, options });
+            return true;
+        });
+        if (!scope || error || !preset || draft.selection.id !== preset.id || draft.selection.homeId !== preset.homeId) {
+            return Promise.resolve(() => {
+                if (newSessionComposerDocument.isCurrent()) presentPresetReadFailure(error);
+                return false;
+            });
+        }
+        if (draft.selection.revision === preset.revision && preset.archivedAt === undefined) return;
         const { poolId } = draft.selection;
         return reviseManagedMachinePresetSelection(draft, preset, scope).catch(() => null).then(revised => () => {
-            if (!isCurrentPresetPreparation(draft, preset, scope)) return false;
+            if (!isCurrentPresetPreparation(draft, scope, preset)) return false;
             if (revised) {
                 managedDraftTouchedRef.current = true;
                 setManagedMachineTarget(revised, scope.serverId);

@@ -182,15 +182,36 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
     const [revision, refresh] = React.useReducer(value => value + 1, 0);
     const callbacks = React.useRef(input);
     callbacks.current = input;
-    const pendingRead = React.useRef<AbortController | null>(null);
+    const pendingRead = React.useRef<Readonly<{
+        queryKey: string;
+        controller: AbortController;
+        result: Promise<MachinePresetCollectionSettledResult<T> | null>;
+    }> | null>(null);
+    const joinPendingRead = React.useCallback((signal: AbortSignal) => {
+        const pending = pendingRead.current;
+        if (!pending || pending.queryKey !== queryKey || pending.controller.signal.aborted || signal.aborted) return;
+        const readSignal = pending.controller.signal;
+        return new Promise<MachinePresetCollectionSettledResult<T> | null>(resolve => {
+            const settle = (result: MachinePresetCollectionSettledResult<T> | null) => {
+                readSignal.removeEventListener('abort', cancel);
+                signal.removeEventListener('abort', cancel);
+                resolve(result);
+            };
+            const cancel = () => settle(null);
+            readSignal.addEventListener('abort', cancel, { once: true });
+            signal.addEventListener('abort', cancel, { once: true });
+            void pending.result.then(settle);
+        });
+    }, [queryKey]);
     const pendingRefreshResult = React.useRef<{ queryKey: string; binding: typeof binding; receive: (value: T) => void } | null>(null);
     const refreshWithResult = (receive: (value: T) => void) => {
         pendingRefreshResult.current = { queryKey, binding, receive };
         refresh();
     };
     const approvalRead = React.useRef<{ controller: AbortController; pending: number } | null>(null);
-    const withdraw = React.useCallback((code: string) => {
-        pendingRead.current?.abort();
+    const withdraw = React.useCallback((code: string, settledRead?: AbortController) => {
+        const read = pendingRead.current;
+        if (read && read.controller !== settledRead) read.controller.abort();
         setState(current => retainQueryReceipt(current, { queryKey, value: null, loading: false, error: code }));
         callbacks.current.onAccessLost?.(code);
     }, [queryKey]);
@@ -199,7 +220,7 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
         // Only a retained row or failure can be left behind by another scope; a read that has shown nothing yet
         // (the Account or Home was still resolving) simply starts again under the resolved scope.
         if (state.value || state.error) { withdraw('action_account_scope_changed'); return; }
-        pendingRead.current?.abort();
+        pendingRead.current?.controller.abort();
         setState({ queryKey, value: null, loading: !!presetId, error: null });
     }, [queryKey, state.queryKey, state.value, state.error, presetId, withdraw]);
     React.useEffect(() => {
@@ -207,11 +228,10 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
         pendingRefreshResult.current = null;
         if (!presented || !binding?.isCurrent() || !read || !presetId) return;
         const controller = new AbortController();
-        pendingRead.current = controller;
         const retirement = binding.onRetire(() => controller.abort());
         setState(current => current.queryKey === queryKey ? current
             : { queryKey, value: null, loading: true, error: null });
-        void read({ signal: controller.signal, onApprovalPending: approval => {
+        const result = read({ signal: controller.signal, onApprovalPending: approval => {
             if (!controller.signal.aborted && binding.isCurrent()) {
                 approvalRead.current = { controller, pending: approvalRead.current?.controller === controller ? approvalRead.current.pending + 1 : 1 };
                 callbacks.current.onApprovalPending?.(approval);
@@ -222,18 +242,26 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
             current.pending -= 1;
             if (current.pending === 0) approvalRead.current = null;
         } }).then(result => {
-            if (controller.signal.aborted || !binding.isCurrent()) return;
-            if (result.kind === 'failed' && isMachinePresetAccessLost(result.code)) { withdraw(result.code); return; }
+            if (controller.signal.aborted || !binding.isCurrent()) return null;
+            if (result.kind === 'failed' && isMachinePresetAccessLost(result.code)) {
+                withdraw(result.code, controller);
+                return result;
+            }
             if (result.kind === 'succeeded' && refreshResult?.queryKey === queryKey && refreshResult.binding === binding) {
                 refreshResult.receive(result.value);
             }
             setState(current => retainQueryReceipt(current, { queryKey, loading: false, error: result.kind === 'failed' ? result.code : null,
                 value: result.kind === 'succeeded' ? result.value : current.queryKey === queryKey ? current.value : null }));
+            return result;
         }).catch(() => {
-            if (!controller.signal.aborted && binding.isCurrent()) setState(current => retainQueryReceipt(current, { ...current, loading: false, error: 'request_failed' }));
+            if (controller.signal.aborted || !binding.isCurrent()) return null;
+            setState(current => retainQueryReceipt(current, { ...current, loading: false, error: 'request_failed' }));
+            return { kind: 'failed' as const, code: 'request_failed' };
         }).finally(() => {
+            if (pendingRead.current?.controller === controller) pendingRead.current = null;
             if (approvalRead.current?.controller === controller) approvalRead.current = null;
         });
+        pendingRead.current = { queryKey, controller, result };
         return () => { controller.abort(); retirement.dispose(); if (approvalRead.current?.controller === controller) approvalRead.current = null; };
     }, [presented, binding, read, presetId, queryKey, withdraw, revision, refreshRevision]);
     const retainedValue: MachinePresetQueryValue | null = state.queryKey === queryKey ? state.value : null;
@@ -248,8 +276,8 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
             && event.changeKinds.every(kind => kind === 'machine') && event.entityIds?.length
             && (!selectedPreset.controller || !event.entityIds.includes(selectedPreset.controller.machineId))) return;
         // This read has not executed yet: its post-decision result satisfies preceding wakes.
-        if (approvalRead.current?.controller === pendingRead.current && approvalRead.current && !approvalRead.current.controller.signal.aborted) return;
-        pendingRead.current?.abort();
+        if (approvalRead.current?.controller === pendingRead.current?.controller && approvalRead.current && !approvalRead.current.controller.signal.aborted) return;
+        pendingRead.current?.controller.abort();
         callbacks.current.onInvalidated?.();
         refresh();
     }, { reconnect: 'refresh' }) : undefined, [presented, serverId, presetId, selectedPreset, includeManagedHistory]);
@@ -259,7 +287,7 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
         : sameScope
         ? binding?.isCurrent() ? state : { ...state, loading: !!presetId }
         : { queryKey, value: null, loading: !!presetId && (resolution.kind === 'bound' || resolution.kind === 'resolving'),
-            error: resolution.kind === 'bound' || resolution.kind === 'resolving' ? null : resolution.kind }, setState, queryKey, refresh, refreshWithResult, refreshRevision: revision, withdraw };
+            error: resolution.kind === 'bound' || resolution.kind === 'resolving' ? null : resolution.kind }, setState, queryKey, refresh, refreshWithResult, refreshRevision: revision, withdraw, joinPendingRead };
 }
 
 /** Current future-launch facts use the same native selection and policy model as its editor. */
@@ -540,8 +568,8 @@ export function useMachinePreset(serverId: string, presetId: string,
             return result.value.kind === 'refused' ? { kind: 'failed', code: result.value.code }
                 : { kind: 'succeeded', value: result.value.preset };
         } : null, [client, homeId, presetId]);
-    const { state, refresh } = useMachinePresetQuery({ serverId, homeId, presetId, binding, resolution, read, onApprovalPending });
-    return { state, refresh };
+    const { state, refresh, joinPendingRead } = useMachinePresetQuery({ serverId, homeId, presetId, binding, resolution, read, onApprovalPending });
+    return { state, refresh, joinPendingRead };
 }
 
 /** Mounted detail reads the one preset and actual admitted rows; archive never rewrites those rows. */

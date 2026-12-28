@@ -63,16 +63,16 @@ function presetReviewContent({ name: _name, controllerDisplayName: _label, enrol
 export async function reviseManagedMachinePresetSelection(draft: ManagedMachineSelectionDraft,
     preset: OpenedManagedMachinePresetV1, scope: ServerAccountScope): Promise<ManagedMachineSelectionDraft | null> {
     if (draft.selection.kind !== 'preset' || !draft.presetContentOverride || !draft.presetOrigin || preset.archivedAt !== undefined) return null;
-    const { revision: _previousRevision, name: _previousName, homeFunding, ...previousOrigin } = draft.presetOrigin;
-    const { revision: _revision, ...currentOrigin } = managedMachinePresetOrigin(preset);
+    const { revision: _previousRevision, name: _previousName, recipientEnvelope, ...previousOrigin } = draft.presetOrigin;
+    const presetOrigin = managedMachinePresetOrigin(preset, previousOrigin.homeFunding !== undefined);
+    const { revision: _revision, recipientEnvelope: _currentEnvelope, ...currentOrigin } = presetOrigin;
     if (!sameStrictJsonValue(previousOrigin, currentOrigin, { omitUndefinedObjectMembers: true })) return null;
 
     const client = createMachinePresetCollectionClient(scope, preset.homeId);
-    const [previous, current] = await client.readAcquireContents(preset, draft.presetContentOverride);
+    const [previous, current] = await client.readAcquireContents(preset, draft.presetContentOverride, recipientEnvelope);
     if (!previous || !current || !sameStrictJsonValue(presetReviewContent(previous), presetReviewContent(current))) return null;
 
     const selection = { ...draft.selection, revision: preset.revision };
-    const presetOrigin = { ...currentOrigin, revision: preset.revision };
     // A selected custom instance name is independent of the reusable preset's title.
     const launchName = previous.launch?.name === previous.name ? current.launch?.name : previous.launch?.name;
     if (isDeferredManagedMachineAuthorPresetDraft(draft)) {
@@ -80,7 +80,7 @@ export async function reviseManagedMachinePresetSelection(draft: ManagedMachineS
             ? await client.prepareAcquireOverride(preset, { launchName }) : null;
         if (prepared?.kind === 'failed') return null;
         return { ...draft, selection, presetContentOverride: prepared?.override ?? { content: preset.recipientProjection.content },
-            presetOrigin: { ...presetOrigin, name: launchName ?? preset.name, ...(homeFunding ? { homeFunding } : {}) } };
+            presetOrigin: { ...presetOrigin, name: launchName ?? preset.name } };
     }
 
     const enrollmentIdentity = draft.enrollmentIdentity ?? previous.enrollmentIdentity;

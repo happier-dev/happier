@@ -27,6 +27,7 @@ import { SelectionList, type SelectionListOption, type SelectionListProps } from
 import { createConnectedServiceOptionId } from '../components/buildNewSessionConnectedServicesSelectionListModel';
 import { createDeferred, createMachineFixture, createPlainMachineRowFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { AcpCatalogRecordV1Schema, ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema,
     ProfileReferenceGuardReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
@@ -2525,10 +2526,13 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         onTestFinished(await installRealActionExecutorModuleLoader());
         const launch = { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Box', choices: {} };
         const presses: { originalActionEnvelope?: { input?: { agentStart?: unknown } } }[] = [];
+        let preset: ReturnType<typeof createPlainManagedMachinePresetFixture> | undefined;
         const fixture = await restoreCatalogAuthoringFixture({ name: 'no-computer', target: bundledTarget, seedDraft: false, serverIdentityId: 'srv_no_computer',
             credentials: { token: createAccountTokenForTests('catalog-authoring-no-computer', { currentAccount: true }) },
             externalActionRequest: async (request, init) => {
-                if (request.pathname === '/v1/machines/presets/get') return Response.json({ kind: 'not_found' });
+                if (request.pathname === '/v1/machines/presets/get') {
+                    return Response.json(preset ? { kind: 'found', preset } : { kind: 'refused', code: 'preset_not_found' });
+                }
                 if (request.pathname !== '/v1/machines/managed/controller/admit') return null;
                 presses.push(JSON.parse(String(init?.body)));
                 return Response.json({ error: 'acquisition_disabled', code: 'acquisition_disabled' }, { status: 409 });
@@ -2539,11 +2543,13 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         authoringRoute.machineId = undefined;
         authoringRoute.directory = undefined;
         const selection = { kind: 'preset' as const, homeId: fixture.scope.serverId, id: 'box', revision: 2 };
+        preset = createPlainManagedMachinePresetFixture({
+            id: selection.id, homeId: selection.homeId, revision: selection.revision, name: 'Box', launch,
+            owner: { kind: 'account', accountId: fixture.scope.accountId },
+            hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } });
         const managedMachineSelection = createDraft({ deferredAuthorPreset: true, selection,
-            presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Box', launch } } },
-            presetOrigin: { ...managedMachinePresetOrigin({ id: 'box', homeId: selection.homeId, revision: 2,
-                owner: { kind: 'account', accountId: fixture.scope.accountId }, contentEncryptionMode: 'plain', launch,
-                hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } }), name: 'Box' } });
+            presetContentOverride: { content: preset.content },
+            presetOrigin: { ...managedMachinePresetOrigin(preset.opened), name: preset.opened.name } });
         writeNewSessionDraftToRepository({ ...fixture, draft: { input: 'Reply once', targetServerId: fixture.scope.serverId,
             selectedMachineId: null, selectedPath: '', agentType: 'claude', backendTarget: bundledTarget, acpSessionModeId: null,
             selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', updatedAt: 1, managedMachineSelection } });
@@ -3111,6 +3117,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 action: 'setConnectionVisibility', connectionId, shown: true,
             }), {})).toMatchObject({ ok: true });
         }
+        let preset: ReturnType<typeof createPlainManagedMachinePresetFixture> | undefined;
         const name = `preset-router-${choice}`;
         const token = createAccountTokenForTests(`catalog-authoring-${name}`, { currentAccount: true });
         const accountKey = Buffer.alloc(32, 7);
@@ -3149,7 +3156,9 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                     entry: { ref: savedSecretId, source: 'shared_resource', relationship: 'owner', name: 'Work', kind: 'apiKey',
                         revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
                 }] });
-                if (request.pathname === '/v1/machines/presets/get') return Response.json({ kind: 'not_found' });
+                if (request.pathname === '/v1/machines/presets/get') {
+                    return Response.json(choice !== 'encrypted' && preset ? { kind: 'found', preset } : { kind: 'refused', code: 'preset_not_found' });
+                }
                 if (request.pathname === '/v1/machines/managed/controller/admit') {
                     presses.push(JSON.parse(String(init?.body)));
                     return Response.json({ error: 'acquisition_disabled', code: 'acquisition_disabled' }, { status: 409 });
@@ -3179,11 +3188,13 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         authoringRoute.machineId = undefined;
         authoringRoute.directory = undefined;
         const selection = { kind: 'preset' as const, homeId: fixture.scope.serverId, id: 'box', revision: 2 };
+        preset = createPlainManagedMachinePresetFixture({
+            id: selection.id, homeId: selection.homeId, revision: selection.revision, name: 'Box', launch,
+            owner: { kind: 'account', accountId: fixture.scope.accountId },
+            hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } });
         const managedMachineSelection = createManagedMachineSelectionDraft({ deferredAuthorPreset: true, selection,
-            presetContentOverride: { content: { t: 'plain', v: { v: 1, name: 'Box', launch } } },
-            presetOrigin: { ...managedMachinePresetOrigin({ id: 'box', homeId: selection.homeId, revision: 2,
-                owner: { kind: 'account', accountId: fixture.scope.accountId }, contentEncryptionMode: 'plain', launch,
-                hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } }), name: 'Box' } });
+            presetContentOverride: { content: preset.content },
+            presetOrigin: { ...managedMachinePresetOrigin(preset.opened), name: preset.opened.name } });
         writeNewSessionDraftToRepository({ ...fixture, draft: { input: 'Reply once', targetServerId: fixture.scope.serverId,
             selectedMachineId: null, selectedPath: '', agentType: 'opencode', backendTarget: openCodeTarget, acpSessionModeId: null,
             selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', updatedAt: 1, managedMachineSelection } });

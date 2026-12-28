@@ -1053,7 +1053,9 @@ describe('multi-Home Session creation composition', () => {
         } finally { await reopened.unmount(); }
     });
 
-    it.each(['send', 'route-send', 'manual-send', 'preset-renamed', 'preset-renamed-reopened', 'preset-edited', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-project-open', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
+    it.each(['send', 'route-send', 'manual-send', 'preset-renamed', 'preset-renamed-reopened', 'preset-edited',
+        'home-preset-renamed', 'home-preset-resized', 'home-preset-setup-changed', 'preset-read-pending', 'preset-read-pending-changed',
+        'preset-read-cancelled', 'preset-read-pending-failed', 'preset-read-failed', 'preset-read-deleted', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-project-open', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
         'instructions-one-off', 'instructions-preset', 'instructions-after-enrollment', 'instructions-replay',
         'instructions-cancel', 'instructions-failure'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
         const withInstructions = intent.startsWith('instructions-');
@@ -1061,9 +1063,12 @@ describe('multi-Home Session creation composition', () => {
         const presetRenamed = intent === 'preset-renamed' || intent === 'preset-renamed-reopened';
         const presetEdited = intent === 'preset-edited';
         const replays = intent === 'instructions-replay';
-        const presetStart = intent === 'instructions-preset' || appStartsAfterEnrollment || presetRenamed || presetEdited || replays;
+        const homePreset = intent.startsWith('home-preset-');
+        const reopenedBeforeRead = intent.startsWith('preset-read-');
+        const presetStart = intent === 'instructions-preset' || appStartsAfterEnrollment || presetRenamed || presetEdited
+            || replays || homePreset || reopenedBeforeRead;
         const cancelsBeforeAcquisition = intent === 'instructions-cancel';
-        const secret = appStartsAfterEnrollment ? new Uint8Array(32).fill(17) : null;
+        const secret = appStartsAfterEnrollment || homePreset ? new Uint8Array(32).fill(17) : null;
         const { createLegacyAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
         const { Encryption } = await import('@/sync/encryption/encryption');
@@ -1096,7 +1101,15 @@ describe('multi-Home Session creation composition', () => {
         const { seedNewSessionDraftV1 } = await import('../newSessionDraftSeed');
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
-        if (secret) sealingCurrentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({
+        if (homePreset && secret) {
+            const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const { projection } = await makeSignedAccountResourceRecipient({
+                homeId: homeA.serverIdentityId!, accountId: scope.accountId, recoverySecret: secret,
+                pqSigningSeed: deriveAccountSigningSeedV2(secret),
+            });
+            sealingCurrentness = { ...createLegacyAccountEncryptionCurrentnessFixture({ secret }), ...projection };
+        } else if (secret) sealingCurrentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({
             secret, homeId: homeA.serverIdentityId!, accountId: scope.accountId,
         });
         const spaceMembership = { spaceId: 'managed-captured-space', spaceSettingsTarget: scope };
@@ -1158,12 +1171,38 @@ describe('multi-Home Session creation composition', () => {
         });
         const preset = { id: 'guest-preset', homeId: homeA.serverIdentityId!, revision: 1 };
         const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'FIX30 guest', choices: {} };
-        const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
-        let savedPreset = presetStart ? createPlainManagedMachinePresetFixture({
+        const { createPlainManagedMachinePresetFixture, createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount } =
+            await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+        const { ManagedMachinePresetV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+        const plainPreset = presetStart ? createPlainManagedMachinePresetFixture({
             ...preset, name: launch.name, launch, controller,
             owner: appStartsAfterEnrollment ? { kind: 'team', teamId: 'guest-team' } : { kind: 'account', accountId: scope.accountId },
             ...(appStartsAfterEnrollment ? { teamAcquireDelegated: true } : {}),
         }) : null;
+        const recipient = homePreset && encryption && sealingCurrentness ? createManagedPresetRecipientCensusFixture({
+            accountId: scope.accountId, contentPublicKey: encryption.contentDataKey, currentness: sealingCurrentness,
+        }) : null;
+        const sealHomePreset = async (revision: number, name: string) => {
+            if (!encryption || !recipient) throw new Error('Expected the Home preset owner\'s recovery key');
+            const sealed = await sealManagedPresetForFixtureAccount({
+                homeId: preset.homeId, accountId: scope.accountId, encryption, provesAccount: true, preset: {
+                    presetId: preset.id, content: {
+                        v: 1, name,
+                        funding: { kind: 'home', size: intent === 'home-preset-resized' && revision === 2 ? 'standard' : 'small' },
+                        ...(intent === 'home-preset-setup-changed' && revision === 2
+                            ? { setup: { scripts: [{ body: 'echo new setup', affects: 'none' }] } } : {}),
+                    },
+                    recipientCensus: [recipient],
+                    randomBytes: length => new Uint8Array(length).fill(revision + 33),
+                },
+            });
+            return ManagedMachinePresetV1Schema.parse({ ...preset, revision, owner: { kind: 'account', accountId: scope.accountId },
+                contentEncryptionMode: 'e2ee', ...sealed });
+        };
+        let savedPreset = homePreset ? await sealHomePreset(1, launch.name) : plainPreset;
+        const releasePresetRead = createDeferred<void>();
+        const pendingPresetRead = createDeferred<void>();
+        const presetReads: number[] = [];
         const controllerAccess = {
             installationPublicKey: Buffer.from(acquireHttp.machine.installationPublicKey!, 'base64').toString('base64url'),
             custodian: { accountId: controllerCustodian.accountId },
@@ -1241,7 +1280,34 @@ describe('multi-Home Session creation composition', () => {
             const path = new URL(url).pathname;
             const accountResponse = encryptionHttp(url, init);
             if (accountResponse) return accountResponse;
-            if (path === '/v1/machines/presets/get' && savedPreset) return Response.json({ kind: 'found', preset: savedPreset });
+            if (path === '/v1/machines/presets/get' && savedPreset) {
+                const reading = savedPreset;
+                presetReads.push(reading.revision);
+                if (reopenedBeforeRead && reading.revision === 2) {
+                    pendingPresetRead.resolve();
+                    await releasePresetRead.promise;
+                    if (intent === 'preset-read-deleted') return Response.json({ kind: 'refused', code: 'preset_not_found' });
+                    if (intent === 'preset-read-failed' || intent === 'preset-read-pending-failed') return new Response(null, { status: 503 });
+                }
+                return Response.json({ kind: 'found', preset: reading });
+            }
+            if (homePreset && path === '/v1/machines/presets/list') return Response.json({ kind: 'listed', presets: [savedPreset] });
+            if (homePreset && path === '/v1/machines/managed/cloud-computers') return Response.json({
+                sizes: ['small', 'standard'], encryptedStartReady: true,
+                sources: [{ includedMillicredits: 30_000, availableMillicredits: 30_000 }],
+            });
+            if (homePreset && path === '/v1/machines/presets/recipient-census') {
+                return Response.json({ kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [recipient] });
+            }
+            if (homePreset && path === '/v1/machines/managed/controller/admit' && savedPreset) {
+                const { input, requestId } = JSON.parse(String(init?.body));
+                acquisitions.push({ input, requestId, instructionWriteCount: 0 });
+                return Response.json({ machine: { id: managed.id, homeId: preset.homeId, custodianAccountId: scope.accountId,
+                    allocation: 'unsubmitted', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+                    homeCreation: {}, retention: selection.receipt.retention, wakeOnAcceptedMessage: false,
+                    preset: { id: savedPreset.id, revision: savedPreset.revision, contentEncryptionMode: 'e2ee' } },
+                    presetContent: { content: savedPreset.content, recipients: savedPreset.recipients }, replayed: false });
+            }
             if (path === '/v1/machines/presets/resolve-acquire' && savedPreset) {
                 return Response.json({ kind: 'resolved', controller, controllerAccess });
             }
@@ -1335,7 +1401,14 @@ describe('multi-Home Session creation composition', () => {
                 expect(picker().props.managedMachineStartsSession?.()).toBe(true);
                 socketBoundary.emits.mockClear();
                 socketBoundary.fetches.mockClear();
-                await act(async () => {
+                if (homePreset) {
+                    const row = `${picker().props.testIdPrefix}-managed-machine:${preset.homeId}:preset:${preset.id}:1`;
+                    await vi.waitFor(() => expect(pickerScreen.findByTestId(row)).not.toBeNull());
+                    await act(async () => pickerScreen.pressByTestId(row));
+                    await vi.waitFor(() => expect(hook.getCurrent().managedMachineDraft?.selection).toMatchObject({
+                        selection: { id: preset.id, revision: 1 }, presetOrigin: { homeCreates: true, homeFunding: { size: 'small' } },
+                    }));
+                } else await act(async () => {
                     if (intent === 'route-send') {
                         const { setNewSessionPickerReturnParams } = await import('../navigation/setNewSessionPickerReturnParams');
                         setNewSessionPickerReturnParams({
@@ -1386,27 +1459,66 @@ describe('multi-Home Session creation composition', () => {
                     const current = hook.getCurrent();
                     expect(current.variant === 'simple' && current.simpleProps.machineName).toBe(launch.name);
                 });
-                if (intent === 'preset-renamed-reopened') await hook.unmount();
-                savedPreset = createPlainManagedMachinePresetFixture({
+                if (intent === 'preset-renamed-reopened' || reopenedBeforeRead) await hook.unmount();
+                savedPreset = homePreset ? await sealHomePreset(2, 'Renamed guest') : createPlainManagedMachinePresetFixture({
                     ...preset, revision: 2, name: 'Renamed guest', launch: changedLaunch, controller, owner: { kind: 'account', accountId: scope.accountId },
                 });
-                if (intent === 'preset-renamed-reopened') {
+                if (intent === 'preset-renamed-reopened' || reopenedBeforeRead) {
                     hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId });
                 } else {
                     await act(async () => { publishHomeAccountChange(homeAScopeId, undefined, { source: 'socket' }); });
                 }
+                if (reopenedBeforeRead) { await pendingPresetRead.promise; return; }
                 await vi.waitFor(() => {
                     const current = hook.getCurrent();
                     expect(current.variant === 'simple' && current.simpleProps.machineName).toBe('Renamed guest');
                 });
             };
             const changedLaunch = { ...launch, choices: { size: 'larger' } };
-            if (presetRenamed || presetEdited) await updatePreset(presetEdited ? changedLaunch : launch);
-            if (presetEdited) modalBoundary.show.mockClear();
-            if (intent === 'manual-send' || handedBack || withInstructions || presetRenamed || presetEdited) {
+            const needsReview = presetEdited || intent === 'preset-read-pending-changed';
+            const refusedRead = intent === 'preset-read-failed' || intent === 'preset-read-deleted';
+            if (presetRenamed || needsReview || homePreset || reopenedBeforeRead) await updatePreset(needsReview ? changedLaunch : launch);
+            if (needsReview) modalBoundary.show.mockClear();
+            if (refusedRead) await act(async () => { releasePresetRead.resolve(); await flushHookEffects(); });
+            if (intent === 'manual-send' || handedBack || withInstructions || presetRenamed || needsReview || homePreset || reopenedBeforeRead) {
                 await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
             }
-            if (presetEdited) {
+            if (reopenedBeforeRead && !refusedRead) {
+                try {
+                    const current = hook.getCurrent();
+                    expect(current.variant === 'simple' && current.simpleProps.isCreating).toBe(true);
+                    expect(acquisitions).toEqual([]);
+                    if (intent === 'preset-read-cancelled') {
+                        await act(async () => { current.managedMachineDraft?.cancel?.(); });
+                        const cancelled = hook.getCurrent();
+                        expect(cancelled.variant === 'simple' && cancelled.simpleProps.isCreating).toBe(false);
+                    }
+                } finally { await act(async () => { releasePresetRead.resolve(); }); }
+                if (intent === 'preset-read-cancelled') {
+                    await flushHookEffects();
+                    expect(acquisitions).toEqual([]);
+                    return;
+                }
+            }
+            if (refusedRead || intent === 'preset-read-pending-failed') {
+                const deleted = intent === 'preset-read-deleted';
+                await vi.waitFor(() => expect(modalBoundary.alert).toHaveBeenCalledWith(
+                    expect.any(String), deleted ? 'machinePresets.accessLost' : 'machinePresets.loadFailed',
+                    expect.arrayContaining([expect.objectContaining({ text: deleted ? 'managedMachines.creation.changeMachine' : 'common.retry' })]),
+                ));
+                expect(acquisitions).toEqual([]);
+                expect(presetReads.filter(revision => revision === 2)).toHaveLength(1);
+                return;
+            }
+            if (homePreset && intent !== 'home-preset-renamed') {
+                await vi.waitFor(() => {
+                    const current = hook.getCurrent();
+                    expect(current.variant === 'simple' && current.simpleProps.composerPickerRequest).toMatchObject({ kind: 'machine' });
+                });
+                expect(acquisitions).toEqual([]);
+                return;
+            }
+            if (needsReview) {
                 await vi.waitFor(() => expect(modalBoundary.show).toHaveBeenCalledWith(expect.objectContaining({
                     props: expect.objectContaining({ preset: expect.objectContaining({ revision: 2, launch: changedLaunch }), startsSession: true }),
                 })));
@@ -1444,8 +1556,10 @@ describe('multi-Home Session creation composition', () => {
                     requests: socketBoundary.fetches.mock.calls,
                 })).toBe(1);
             });
-            if (presetRenamed) {
+            if (presetRenamed || reopenedBeforeRead || homePreset) {
                 expect(acquisitions[0]?.input).toHaveProperty('selection.revision', 2);
+                if (reopenedBeforeRead) expect(presetReads.filter(revision => revision === 2)).toHaveLength(1);
+                if (homePreset) expect(acquisitions[0]?.input).toMatchObject({ homeFunding: { kind: 'home', size: 'small' } });
                 return;
             }
             const instructionsStack = () => [{
@@ -1462,9 +1576,11 @@ describe('multi-Home Session creation composition', () => {
                 // Home already holds the first Start, so a newer unsaved edit must stay only in the form.
                 const edited = { title: 'Newer instructions', markdown: 'Keep this edit for another Start.' };
                 await act(async () => { hook.getCurrent().instructionsCreation?.onDraftChange(edited); });
+                const readsBeforeRetry = presetReads.length;
                 await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
                 await vi.waitFor(() => expect(acquisitions).toHaveLength(2));
                 expect(acquisitions[1]).toEqual(acquisitions[0]);
+                expect(presetReads).toHaveLength(readsBeforeRetry);
                 expect(acquisitions[0]?.requestId).toBeTruthy();
                 expect(recoveryRequestIds).toEqual([acquisitions[0]?.requestId]);
                 expect(instructionWrites).toHaveLength(1);

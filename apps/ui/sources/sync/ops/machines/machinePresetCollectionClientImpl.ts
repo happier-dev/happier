@@ -657,14 +657,18 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
     }
 
-    /** Read the staged carrier in the displayed preset's existing recipient custody. */
-    async function readAcquireContents(preset: OpenedMachinePreset, override: ManagedMachinePresetLaunchNameOverrideV1) {
+    /** Read each carrier with its revision's recipient envelope in the same Account custody. */
+    async function readAcquireContents(preset: OpenedMachinePreset, override: ManagedMachinePresetLaunchNameOverrideV1,
+        recipientEnvelope?: ManagedMachinePresetRecipientProjectionV1['recipientEnvelope']) {
         const mode = preset.contentEncryptionMode;
         const custody = mode === 'e2ee' ? await resolveReaderKey(scope) : null;
         const open = (projection: ManagedMachinePresetRecipientProjectionV1) =>
             openManagedMachinePresetRecipientProjectionAtCustodyV1({ presetId: preset.id, mode, projection, custody });
         try {
-            return await Promise.all([open({ ...preset.recipientProjection, content: override.content }), open(preset.recipientProjection)]);
+            return await Promise.all([
+                open({ content: override.content, recipientEnvelope: recipientEnvelope ?? preset.recipientProjection.recipientEnvelope }),
+                open(preset.recipientProjection),
+            ]);
         } finally { custody?.dispose(); }
     }
 

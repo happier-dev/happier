@@ -302,8 +302,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
             input.onUse?.(createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
                 selection: { kind: 'preset', homeId: preset.homeId, id: preset.id, revision: preset.revision, ...(poolId ? { poolId } : {}) },
                 presetContentOverride: { content: preset.recipientProjection.content },
-                presetOrigin: { ...managedMachinePresetOrigin(preset), name: preset.name,
-                    ...(offer?.encrypted ? { homeCreates: true, homeFunding: funding } : {}) } }));
+                presetOrigin: { ...managedMachinePresetOrigin(preset, !poolId), name: preset.name } }));
         } catch {
             if (mounted.current) Modal.alert(t('common.error'), t('cloudComputers.makeFailed'));
         } finally { making.current = false; }

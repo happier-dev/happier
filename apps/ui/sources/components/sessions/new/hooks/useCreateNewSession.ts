@@ -512,7 +512,7 @@ export function useCreateNewSession(params: Readonly<{
     getRequestedPath?: () => string;
     selectedMachine: any;
     managedMachineSelection?: ManagedMachineSelectionDraft | null;
-    prepareManagedMachinePresetForFirstStart?: (draft: ManagedMachineSelectionDraft, opts?: HandleCreateSessionOptions) => Promise<() => boolean> | undefined;
+    prepareManagedMachinePresetForFirstStart?: (draft: ManagedMachineSelectionDraft, signal: AbortSignal, opts?: HandleCreateSessionOptions) => Promise<() => boolean> | undefined;
     managedMachineAcquisition?: ManagedMachineAcquisitionDraft | null;
     managedMachinePrewarm?: Readonly<{ draft: ManagedMachineSelectionDraft; accountId: string }> | null;
     onManagedMachineAcquisitionChange?: (value: ManagedMachineAcquisitionDraft | null) => void;
@@ -908,11 +908,18 @@ export function useCreateNewSession(params: Readonly<{
         // An admitted acquire (including a prewarm or replay) keeps its exact selection and carrier.
         if (current.managedMachineSelection?.selection.kind === 'preset' && !managedAcquisitionRef.current
             && !prewarmRef.current && !opts?.managedMachineSetupRecovery) {
-            const preparation = current.prepareManagedMachinePresetForFirstStart?.(current.managedMachineSelection, opts);
+            const cancellation = new AbortController();
+            const preparation = current.prepareManagedMachinePresetForFirstStart?.(current.managedMachineSelection, cancellation.signal, opts);
             if (preparation) {
+                launchAbortRef.current = cancellation;
                 createInFlightRef.current = true;
-                const finish = await preparation.finally(() => { createInFlightRef.current = false; });
-                if (!mountedRef.current || !finish()) reportAfterCreatedSettlement({ status: 'rejected' });
+                current.setIsCreating(true);
+                const finish = await preparation.finally(() => {
+                    if (launchAbortRef.current === cancellation) launchAbortRef.current = null;
+                    createInFlightRef.current = false;
+                    if (mountedRef.current) latestParamsRef.current.setIsCreating(false);
+                });
+                if (!mountedRef.current || cancellation.signal.aborted || !finish()) reportAfterCreatedSettlement({ status: 'rejected' });
                 return;
             }
         }
