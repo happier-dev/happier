@@ -32,10 +32,7 @@ import {
 type ReadField = HomePlansEditorReadV1['fields'][number];
 export type HomePlansChange = HomePlansEditorPreviewInputV1['changes'][number];
 /** What preview and apply take besides the revision and the date. */
-export type HomePlansChangeInput = Pick<
-  HomePlansEditorPreviewInputV1,
-  'changes' | 'resetAll'
->;
+export type HomePlansChangeInput = Pick<HomePlansEditorPreviewInputV1, 'changes'>;
 
 /** One unsaved edit of a cell: what was typed, or one of the two values that cannot be typed. */
 export type HomePlansDraftEntry =
@@ -681,16 +678,25 @@ export function settleHomePlansDraftEntry(
       };
 }
 
-/** What the draft would send: one change per edited field in the Home's own order, and Reset all when staged. */
+/**
+ * What the draft would send: one change per moved field, in the Home's own order. A staged Reset all sends a reset for
+ * each override the page shows, never the Home's full reset: that one would also clear overrides no row shows.
+ */
 export function homePlansChangeInput(
   fields: HomePlansFields,
   draft: HomePlansDraft,
   locale: string | undefined,
 ): HomePlansChangeInput {
-  const changes = fields.ordered.flatMap(
-    (field) => resolveHomePlansCell(fields, field, draft, locale).change ?? [],
-  );
-  return draft.resetAll ? { changes, resetAll: true } : { changes };
+  return {
+    changes: fields.ordered.flatMap((field) => {
+      const cell = resolveHomePlansCell(fields, field, draft, locale);
+      return cell.state === 'pendingReset'
+        ? { path: field.path, reset: true as const }
+        : cell.state === 'edited' && cell.change
+          ? cell.change
+          : [];
+    }),
+  };
 }
 
 export type HomePlansStaged = Readonly<{
