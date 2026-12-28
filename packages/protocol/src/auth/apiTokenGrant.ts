@@ -3,14 +3,15 @@ import { ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmission
   readApiTokenGrantAvailabilityV1, hasApiTokenUsageAppCallsScopeV1,
   isApiTokenGrantCreationMachineCoveredV1, isApiTokenGrantTargetMemberV1, isApiTokenPlacementWithinTargetsV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
 export * from './apiTokenGrantSchemaV1.js';
-import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1, API_TOKEN_DISCOVERY_ACTION_IDS_V1, API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1, API_TOKEN_PRODUCT_CATALOG_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
+import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1, API_TOKEN_OTHER_COMPUTER_FIELDS_V1, API_TOKEN_DISCOVERY_ACTION_IDS_V1, API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1, API_TOKEN_PRODUCT_CATALOG_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
 export { API_TOKEN_CI_DEPLOY_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
 import type { ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
 export { ApiTokenGrantDenialReasonV1Schema, type ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
 import type { CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 export { CallerInputConstraintsV1Schema, type CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
-import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, MACHINE_LIST_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, isCommunityIndexPublisherActionIdV1, isSessionListActionId, type ActionIdFamilyV1 } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, MACHINE_LIST_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1, isCommunityIndexPublisherActionIdV1, isSessionListActionId, type ActionIdFamilyV1 } from '../actions/actionIds.js';
 import type { ActionSurfaceKey } from '../actions/actionSettings.js';
+import { PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1 } from '../actions/specs/projectWorkersActionIdsV1.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import type { AccountApiTokenApprovalProfileUpdateV1 } from './accountApiTokens.js';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '../actions/approvalProfileIdV1.js';
@@ -30,7 +31,7 @@ import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedAction
 import { SessionSpawnNewTargetedAuthoringInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION } from '../connect/configurationActionIdsV1.js';
 import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
-import { isDeploymentActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isBotTemplateCopyOrUpdateActionIdV1 } from '../bots/templates/botTemplateActionIdsV1.js';
 import type { ActionExecutionPlacement } from '../actions/metadata.js';
@@ -481,8 +482,13 @@ function inputNamesSubject(schema: z.core.$ZodType, namesHome: boolean): boolean
 
 const CONNECT_ACCOUNT_ACTION_IDS: ReadonlySet<string> = new Set(Object.values(CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION));
 
-/** Follow and mute name their Session one level down, a new Environment and Teardown their computers. */
-const NAMED_TARGET_PARENTS: ReadonlySet<string> = new Set(['receiver', 'source', 'scope', 'firstTargetLink', 'machines']);
+/** Follow and mute name their Session one level down, an Action of an Environment its computers. */
+const NAMED_TARGET_PARENTS: ReadonlySet<string> = new Set(['receiver', 'source', 'scope', 'firstTargetLink', 'machines',
+  'environment', 'destination', 'collector', 'placements', 'membershipMachines', 'temporaryOrigin']);
+
+/** Without named computers the first two reach every computer of the target link, the last one the computer that syncs the folder. */
+const REACHES_UNNAMED_COMPUTERS_ACTION_IDS: ReadonlySet<string> = new Set([DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1,
+  WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1]);
 
 /** Whether some form of this input must say which Session or Machine it changes. */
 function inputNamesTarget(schema: z.core.$ZodType): boolean {
@@ -499,11 +505,13 @@ function inputNamesTarget(schema: z.core.$ZodType): boolean {
   }
 }
 
-function readNamedTargets(input: unknown): ExternalActionTargetV1[] {
-  if (Array.isArray(input)) return input.flatMap(readNamedTargets);
+function readNamedTargets(input: unknown, otherComputerFields: readonly string[] = []): ExternalActionTargetV1[] {
+  if (Array.isArray(input)) return input.flatMap(value => readNamedTargets(value, otherComputerFields));
   if (!input || typeof input !== 'object') return [];
   return Object.entries(input).flatMap(([key, value]): ExternalActionTargetV1[] => {
-    if (NAMED_TARGET_PARENTS.has(key)) return readNamedTargets(value);
+    // Teardown lists its computers as plain IDs.
+    if (key === 'machines' && Array.isArray(value) && value.every(id => typeof id === 'string')) return readNamedTargets({ machineIds: value });
+    if (NAMED_TARGET_PARENTS.has(key) || otherComputerFields.includes(key)) return readNamedTargets(value, otherComputerFields);
     // An expected value is only compared with the current one.
     const kind = /^(?!expected)\w*(session|machine)Ids?$/i.exec(key)?.[1]?.toLowerCase();
     return !kind ? [] : (Array.isArray(value) ? value : [value]).flatMap((id): ExternalActionTargetV1[] => typeof id !== 'string' ? []
@@ -511,9 +519,15 @@ function readNamedTargets(input: unknown): ExternalActionTargetV1[] {
   });
 }
 
-/** The Sessions and Machines an opened Account Action names besides the target it was sent to. A target-restricted token needs each of them. */
-export function readApiTokenActionNamedTargetsV1(actionId: string, input: unknown): readonly ExternalActionTargetV1[] {
+/** The Sessions and Machines an opened Account Action names besides the target it was sent to. A target-restricted token needs each of them.
+ *  `null` stands for computers the request reaches without naming them, which no such token has. */
+export function readApiTokenActionNamedTargetsV1(actionId: string, input: unknown): readonly (ExternalActionTargetV1 | null)[] {
   const spec = readLoadedActionSpecLookup()?.(actionId);
+  if (REACHES_UNNAMED_COMPUTERS_ACTION_IDS.has(actionId) && input !== undefined && readNamedTargets(input).length === 0) return [null];
+  // Only its folder ID tells which computer holds the copy to delete.
+  if (actionId === PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1 && !!input && typeof input === 'object' && 'removeTargetCopy' in input && input.removeTargetCopy !== undefined) return [null];
+  const otherComputerFields = API_TOKEN_OTHER_COMPUTER_FIELDS_V1.get(actionId);
+  if (otherComputerFields) return readNamedTargets(input, otherComputerFields);
   // Home checks each Session of a list itself, with the computer it runs on.
   return spec?.executionPlacement === 'account' && spec.serverTransport?.sessionBatchOp === undefined && (spec.serverTransport || spec.sideEffectClass !== 'read' && spec.sideEffectClass !== 'write')
     ? readNamedTargets(input) : [];

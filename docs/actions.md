@@ -2250,7 +2250,7 @@ keeps a change only when the input names Sessions or Machines, when it runs on t
 saved Workflow. An ID of anything else isn't enough: `workflow.trigger.remove` is refused. So is every change to a
 managed computer (`machines.managed.*`), whose Machine is only its controller, and every Store Action that isn't a read
 of one named listing. The computer that opens the
-input checks that each named Session and Machine belongs to the grant; Home checks a list of Sessions on the request. Actions on the grant's Environments keep their
+input checks that each named Session and Machine belongs to the grant, also the other Machines a request reaches from the one it runs on, such as those of a deployment target link, an Environment's build or edge Machine, a backup destination, an update rollout or a folder sync. A Teardown or a new Domain that names no Machines reaches all of the link's, so it is refused, like removing a synced copy or reading a sync conflict without its Machine; Home checks a list of Sessions on the request. Actions on the grant's Environments keep their
 Environment admission. A grant that names no targets keeps every Action it lists.
 A plugin-composed Review's in-process Machine transport retains its requester's
 private ingress proof through the reviewed-child issuer, including comparison

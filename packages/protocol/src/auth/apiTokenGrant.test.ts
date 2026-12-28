@@ -562,6 +562,51 @@ describe('API token grant admission', () => {
       .toEqual(['m1', 'm2', 'm3'].map(machineId => ({ kind: 'machine', machineId })));
   });
 
+  it('names every computer a target link or a teardown changes', () => {
+    const named = ['m1', 'm2'].map(machineId => ({ kind: 'machine', machineId }));
+    expect.soft(readApiTokenActionNamedTargetsV1('deployments.targets.link', { replacesLinkId: 'runtime',
+      machines: [{ machineId: 'm1', installationId: 'i1' }, { machineId: 'm2', installationId: 'i2' }] })).toEqual(named);
+    expect.soft(readApiTokenActionNamedTargetsV1('deployments.targets.link', { machines: [], machineId: 'm1' })).toEqual([named[0]]);
+    expect.soft(readApiTokenActionNamedTargetsV1('deployments.teardown', { machines: ['m1', 'm2'] })).toEqual(named);
+    // Without computers both reach every computer of the link.
+    for (const actionId of ['deployments.teardown', 'deployments.domains.add']) {
+      expect.soft(readApiTokenActionNamedTargetsV1(actionId, { targetLinkId: 'runtime' }), actionId).toEqual([null]);
+    }
+  });
+
+  it.each([
+    ['deployments.templates.instantiate', { machineId: 'm1', environment: { controllerMachineId: 'm1', buildMachineId: 'm2' } }],
+    ['deployments.domains.add', { telemetryMachineId: 'm1', placements: [{ machineId: 'm2' }] }],
+    ['deployments.domains.add', { membershipMachines: [{ machineId: 'm1' }], temporaryOrigin: { machineId: 'm2' } }],
+    ['deployments.environments.telemetry.set', { collector: { machineId: 'm2' } }],
+    ['machines.services.adopt', { machineId: 'm1', destination: { controllerMachineId: 'm1', buildMachineId: 'm2' } }],
+    ['deployments.environments.update', { patch: { savedHealthWatcherPin: { machineId: 'm2' } } }],
+    ['deployments.backups.configure', { destinationSetup: { machineId: 'm2' } }],
+    ['deployments.targets.check', { controllerMachineId: 'm2' }],
+    ['machines.access.prepareKeys', { machineId: 'm2' }],
+    ['machines.setup.updates.rollout', { machineId: 'm1', batches: [[{ machineId: 'm1' }], [{ machineId: 'm2' }]] }],
+    ['projects.service.relocate', { sourceMachineId: 'm1', currentTarget: { machineId: 'm1' }, selectedTarget: { machineId: 'm2' } }],
+    ['projects.service.relocate', { sourceMachineId: 'm1', currentTarget: { machineId: 'm2' }, selectedTarget: { machineId: 'm1' } }],
+    ['projects.worker.copy.inspect', { machineId: 'm1', targetMachineId: 'm2' }],
+    ['workspace.sync.relationship.create', { targetMachineId: 'm2' }],
+    ['workspace.sync.relationship.replace', { targetMachineId: 'm2' }],
+    ['workspace.sync.conflicts.list', { controllerMachineId: 'm2' }],
+    ['workspace.sync.conflict.inspect', { controllerMachineId: 'm2' }],
+    ['browser.profile.logins.import', { machineId: 'm1', sourceMachineId: 'm2' }],
+    ['review.import', { machine: { machineId: 'm2' } }],
+    ['providers.connections.create_contribution', { machineId: 'm1', gatewayPlacement: { machineId: 'm2' } }],
+    ['launch_profiles.legacy.convert', { machineId: 'm1', reviewedMapping: { connection: { gatewayPlacement: { machineId: 'm2' } } } }],
+  ])('names every computer that %s names', (actionId, input) => {
+    expect(readApiTokenActionNamedTargetsV1(actionId, input)).toContainEqual({ kind: 'machine', machineId: 'm2' });
+  });
+
+  it('does not let a computer in an Environment patch open that change to the whole Account', () => {
+    const limited = grant({ targets: { sessions: [], machines: ['m1'] } });
+    for (const patch of [{ buildMachineId: 'm1' }, { ingress: { kind: 'edgeCaddy', edgeMachineId: 'm1' } }, { savedHealthWatcherPin: { machineId: 'm1' } }]) {
+      expect(isApiTokenActionEffectWithinTargetV1(limited, 'deployments.environments.update', machine, 'account', { environmentId: 'staging', patch })).toBe(false);
+    }
+  });
+
   it('admits opaque contributed requests only at the pre-open stage and still requires exact resolved identity', () => {
     const allowedId = 'acme.workflow/actions/update-team';
     const g = grant({ actions: { families: [], ids: [allowedId] }, targets: { sessions: ['s1'], machines: [] } });

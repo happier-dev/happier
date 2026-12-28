@@ -1820,12 +1820,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       isApiTokenGrantTargetMemberV1(grant, { kind: 'machine', machineId: normalizeId(readRecord(setupTarget).machineId) }))
       ? { ok: false, reason: 'target_not_granted' } : result;
     const refusedOperand = result.ok && grant.targets !== null && !rootInputAction && !environmentScoped
-      ? readApiTokenActionNamedTargetsV1(actionId, input).find(named => !isApiTokenGrantTargetMemberV1(grant, named, named.kind !== 'session' ? undefined
+      ? readApiTokenActionNamedTargetsV1(actionId, input).find(named => !isApiTokenGrantTargetMemberV1(grant, named, named?.kind !== 'session' ? undefined
         : sourceMachineIds?.get(named.sessionId) ?? (named.sessionId === sessionId && target?.kind === 'session' ? targetMachineId : undefined))) : undefined;
-    if (refusedOperand) return {
+    if (refusedOperand !== undefined) return {
       ok: false, errorCode: 'credential_scope_denied',
       error: readApiTokenGrantDenialMessageV1('target_not_granted', actionId) ?? 'credential_scope_denied',
-      details: { reason: 'target_not_granted', actionId, ...(refusedOperand.kind === 'session' ? { sourceSessionId: refusedOperand.sessionId } : {}) },
+      details: { reason: 'target_not_granted', actionId, ...(refusedOperand?.kind === 'session' ? { sourceSessionId: refusedOperand.sessionId } : {}) },
     };
     const boundSession = actionId === 'widgets.catalog.list' ? readWidgetCatalogBoundSessionV1(input) : null;
     const boundResult = setupResult.ok && boundSession ? evaluateScope({ grant, actionId,

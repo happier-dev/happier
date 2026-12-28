@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createDefaultWorkspaceContentPolicyV1 } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { createActionExecutorWithEmptyAutomationPort as createActionExecutor } from './executor/actionAutomationAdmission.testkit.js';
 
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
@@ -238,6 +239,87 @@ describe('ActionExecutor API token grant admission', () => {
     expect(await executor.execute(actionId, input, { ...ctx, externalActionExecutionAuthorization: undefined }))
       .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     expect(effects).toEqual(['staging']);
+  });
+
+  it.each([
+    { actionId: 'deployments.targets.link' as const, operands: (machines: string[]) => ({ expectedRevision: 1, targetId: 'own-server', role: 'runtime',
+      machines: machines.map(machineId => ({ machineId, installationId: `${machineId}-installation` })),
+      contentArtifactId: 'link', contentHeaderVersion: 1, contentBodyVersion: 1 }) },
+    { actionId: 'deployments.teardown' as const, operands: (machines: string[]) => ({ targetLinkId: 'runtime', reason: 'manual', machines }) },
+  ])('keeps $actionId of a token limited to computers on those computers', async ({ actionId, operands }) => {
+    const effects: string[] = [];
+    // Only the HTTP storage boundary is substituted; scope and token policy stay real.
+    const deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']> = async calledId => {
+      effects.push(calledId);
+      return { ok: false, error: 'deployment_conflict' };
+    };
+    const executor = createActionExecutor({ deploymentAction,
+      resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(deploymentAction) } as unknown as ActionExecutorDeps);
+    const run = (machines: string[], targets: typeof API_TOKEN_FULL_GRANT_V1.targets) => {
+      const ctx = { ...context([actionId], []), serverId: 'home', bypassApprovals: true,
+        externalActionTarget: { kind: 'machine' as const, machineId: 'chosen' } };
+      ctx.externalActionCredential!.grant.targets = targets;
+      return executor.execute(actionId, { serverId: 'home', environmentId: 'staging', requestKey: 'a', ...operands(machines) }, ctx);
+    };
+    const chosen = { sessions: [], machines: ['chosen'] };
+    expect.soft(await run(['chosen', 'other'], chosen)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+      details: { reason: 'target_not_granted' } });
+    expect.soft(effects).toEqual([]);
+    expect(await run(['chosen'], chosen)).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+    expect(await run(['chosen', 'other'], null)).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+  });
+
+  const forms = (input: (machineId: string) => object) => ({ other: input('other'), own: input('chosen') });
+  const adoptedService = { serverId: 'home', machineId: 'chosen', serviceId: 'web', expectedGeneration: 'g1', requestKey: 'a', profiles: [], mode: 'apply',
+    reviewedDigest: `sha256:${'a'.repeat(64)}`, bindingsConfirmed: true, bindings: [] };
+  const domainOn = (machineId: string) => ({ serverId: 'home', environmentId: 'staging', domainId: 'web', expectedRevision: 1,
+    requestKey: 'a', targetLinkId: 'runtime', expectedTargetLinkRevision: 1, contentArtifactId: 'domain', contentHeaderVersion: 1, contentBodyVersion: 1,
+    placements: [{ machineId, installationId: 'i', nativeServer: 'caddy', dockerEngineId: 'docker', listener: 'public' }] });
+  const updateWith = (patch: object) => ({ serverId: 'home', environmentId: 'staging', expectedRevision: 1,
+    contentArtifactId: 'content', contentHeaderVersion: 1, contentBodyVersion: 1, patch });
+  const retiredCopy = { workspace: { serverId: 'home', refId: 'folder' }, machineId: 'chosen', expectedRelationship: { v: 1, relationshipId: 'pair',
+    controllerMachineId: 'chosen', alphaWorkspaceRefId: 'folder', betaWorkspaceRefId: 'copy', mode: 'keep_synced',
+    contentPolicy: createDefaultWorkspaceContentPolicyV1(), enabled: true, createdAtMs: 1, updatedAtMs: 1 } };
+  const conflict = { workspaceRefId: 'folder', path: 'a.txt' };
+  it.each([
+    // The input names the computer that runs it, never the one that holds the copy.
+    { name: 'the removal of a synced copy', actionId: 'projects.worker.copy.retire' as const, own: retiredCopy,
+      other: { ...retiredCopy, removeTargetCopy: { workspaceRefId: 'copy', rootFingerprint: 'a'.repeat(64) } } },
+    { name: 'a sync conflict', actionId: 'workspace.sync.conflict.inspect' as const, other: conflict, own: { ...conflict, controllerMachineId: 'chosen' } },
+    { name: 'the build computer of an Environment', actionId: 'deployments.environments.update' as const, ...forms(buildMachineId => updateWith({ buildMachineId })) },
+    { name: 'the edge computer of an Environment', actionId: 'deployments.environments.update' as const,
+      ...forms(edgeMachineId => updateWith({ ingress: { kind: 'edgeCaddy', edgeMachineId } })) },
+    { name: 'the watcher computer of an Environment', actionId: 'deployments.environments.update' as const,
+      ...forms(machineId => updateWith({ savedHealthWatcherPin: { machineId, installationId: 'i', installationKeyFingerprint: 'a'.repeat(43) } })) },
+    { name: 'a teardown of a whole link', actionId: 'deployments.teardown' as const, other: { serverId: 'home', environmentId: 'staging', targetLinkId: 'runtime', reason: 'manual' },
+      own: { serverId: 'home', environmentId: 'staging', targetLinkId: 'runtime', reason: 'manual', machines: ['chosen'] } },
+    { name: 'a template', actionId: 'deployments.templates.instantiate' as const, ...forms(buildMachineId => ({ mode: 'apply', serverId: 'home', machineId: 'chosen',
+      projectSourceId: 'source', templateRef: { sourceId: 'registry', itemId: 'app', version: '1.0.0', ref: { kind: 'version', version: '1.0.0' } },
+      environment: { kind: 'create', name: 'Staging', requestKey: 'a', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+        controllerMachineId: 'chosen', buildMachineId }, target: { kind: 'new', installationId: 'i' }, destination: { kind: 'stored' }, bindings: [] })) },
+    { name: 'a Domain', actionId: 'deployments.domains.add' as const, ...forms(domainOn) },
+    { name: 'a Domain of a whole link', actionId: 'deployments.domains.add' as const, other: { ...domainOn('chosen'), placements: undefined }, own: domainOn('chosen') },
+    { name: 'a telemetry collector', actionId: 'deployments.environments.telemetry.set' as const, ...forms(machineId => ({ serverId: 'home', environmentId: 'staging',
+      expectedRevision: 1, collector: { machineId } })) },
+    { name: 'an adopted service', actionId: 'machines.services.adopt' as const, ...forms(buildMachineId => ({ ...adoptedService,
+      destination: { name: 'Staging', projectSourceId: 'source', protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+        controllerMachineId: 'chosen', buildMachineId } })) },
+  ])('keeps $name of a token limited to computers on those computers', async ({ actionId, other, own }) => {
+    const executor = createActionExecutor({} as unknown as ActionExecutorDeps);
+    const run = (input: unknown, targets: typeof API_TOKEN_FULL_GRANT_V1.targets) => {
+      const ctx = { ...context([actionId], []), serverId: 'home', bypassApprovals: true,
+        externalActionTarget: { kind: 'machine' as const, machineId: 'chosen' } };
+      ctx.externalActionCredential!.grant.targets = targets;
+      return executor.execute(actionId, input, ctx);
+    };
+    const chosen = { sessions: [], machines: ['chosen'] };
+    // The host behind the policy is absent, so an admitted call ends there.
+    const stopped = ['credential_scope_denied', 'invalid_parameters'];
+    expect(await run(other, chosen)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+    for (const [input, targets] of [[own, chosen], [other, null]] as const) {
+      const admitted = await run(input, targets);
+      expect(admitted.ok ? 'ok' : admitted.errorCode).not.toSatisfy((code: string) => stopped.includes(code));
+    }
   });
 
   it.each(['action.invoke', 'wait', 'account.security.get', 'approval.request.create'] as const)('refuses %s effects when Home-origin preparation is cancelled', async actionId => {

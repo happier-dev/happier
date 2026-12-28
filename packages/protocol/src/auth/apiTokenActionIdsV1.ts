@@ -10,3 +10,16 @@ export const API_TOKEN_DISCOVERY_ACTION_IDS_V1 = ['action.spec.search', 'action.
 export const API_TOKEN_PRODUCT_CATALOG_ACTION_IDS_V1 = ['settings.list', 'workflow.starters.list', 'workflow.starters.resolve',
   'connectedServices.catalog.list', 'providers.gateways.choose'] as const;
 export const API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1 = ['approval.request.list', 'approval.request.get'] as const;
+/** These reach computers besides the one they are sent to: each computer ID at the top of the input, and under the fields listed here. */
+export const API_TOKEN_OTHER_COMPUTER_FIELDS_V1: ReadonlyMap<string, readonly string[]> = new Map([
+  ['deployments.targets.link', []], ['deployments.targets.check', []], ['deployments.templates.instantiate', []], ['deployments.domains.add', []],
+  ['deployments.environments.telemetry.set', []], ['deployments.environments.update', ['patch', 'ingress', 'savedHealthWatcherPin']],
+  ['deployments.backups.configure', ['destinationSetup']],
+  ['machines.services.adopt', []], ['machines.access.prepareKeys', []], ['machines.setup.updates.rollout', ['batches']],
+  ['projects.service.relocate', ['currentTarget', 'selectedTarget']], ['projects.worker.copy.inspect', []],
+  ['workspace.sync.relationship.create', []], ['workspace.sync.relationship.replace', []],
+  ['workspace.sync.conflicts.list', []], ['workspace.sync.conflict.inspect', []],
+  ['browser.profile.logins.import', []], ['review.import', ['machine']],
+  ['providers.connections.create_contribution', ['gatewayPlacement']],
+  ['launch_profiles.legacy.convert', ['reviewedMapping', 'connection', 'gatewayPlacement']],
+]);
