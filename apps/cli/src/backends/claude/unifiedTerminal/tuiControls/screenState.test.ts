@@ -496,6 +496,50 @@ describe('parseClaudeScreenState — dialogs and editors', () => {
     expect(withoutCursor.unrecognizedConfirmationDialogVisible).toBe(true);
   });
 
+  it.each([
+    ['a numbered dialog after an unfocused list', ['  1. first step', '  2. second step'], ['❯ 1. No, keep it', '  2. Yes, enable it']],
+    ['an unindexed dialog', [], ['   ❯ Not now', '     Yes, enable it']],
+  ] as const)('does not name %s after a quoted title', (_name, list, choices) => {
+    const rows = [
+      '● The dialog title is:',
+      '  Switch model?',
+      ...list,
+      '',
+      '────────────────────',
+      ' Use the experimental cache?',
+      '',
+      ...choices,
+    ];
+    const state = parseClaudeScreenState(rows.join('\n'), { cursor: { x: 3, y: rows.length - 2 } });
+    expect(state.switchModelDialogVisible).toBe(false);
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(true);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+
+  it.each([
+    ['empty', ['❯ '], { x: 2, y: 8 }, ''],
+    ['multi-line', ['❯ first line', '  second line'], { x: 13, y: 9 }, 'first line\nsecond line'],
+  ] as const)('keeps a quoted unindexed chooser from hiding an %s composer that has the cursor', (_name, composer, cursor, content) => {
+    const state = parseClaudeScreenState([
+      '● The nudge looks like this:',
+      '  Use Fable 5.1 at high effort by default?',
+      '',
+      '   ❯ Keep xhigh',
+      '     Switch Fable 5.1 to high effort',
+      '',
+      '  Enter to confirm · Esc to cancel',
+      '────────────────────',
+      ...composer,
+      '────────────────────',
+      '  ⏵⏵ auto mode on (shift+tab to cycle)',
+    ].join('\n'), { cursor });
+    expect(state.visibleDialogSelection).toBeNull();
+    expect(state.effortChangeDialogVisible).toBe(false);
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
+    expect(state.composerContent).toBe(content);
+    expect(state.userDraftPresent).toBe(content.length > 0);
+  });
+
   it('detects the native permission prompt', () => {
     const state = parseClaudeScreenState(CLAUDE_2_1_170.permissionPrompt);
     expect(state.permissionPromptVisible).toBe(true);

@@ -251,7 +251,7 @@ export function createFakeUnifiedTui(options: FakeUnifiedTuiOptions = {}): FakeU
     if (dialog === 'switchModel') {
       lines.push('Reading model configuration from cache…');
       lines.push('Switch model?');
-      lines.push('  1. Yes, switch');
+      lines.push('❯ 1. Yes, switch');
       lines.push('  2. No, go back');
     } else if (dialog === 'permissionPrompt') {
       lines.push('Bash(rm -rf build)');

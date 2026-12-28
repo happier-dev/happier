@@ -687,8 +687,7 @@ function resolveGenericNumberedDialog(
   minimumOptionCount: number,
   cursorLine: number | null,
 ): Readonly<{
-  /** Screen rows from the end of an earlier quoted menu, so its title is not taken for this one's. */
-  ownText: string;
+  start: number;
   dialog: ClaudeUnifiedGenericNumberedDialog;
   presentation: ClaudeUnifiedDialogSelectionPresentation;
 }> | null {
@@ -714,10 +713,9 @@ function resolveGenericNumberedDialog(
   // Ignore ordinary transcript lists. Competing focused menus stay ambiguous unless the cursor is on one.
   // The selected block owns both the options and the cursor.
   const focusedBlocks = blocks.filter((candidate) => candidate.some((option) => option.focused));
-  const blockIndex = focusedBlocks.length === 1
-    ? 0
-    : focusedBlocks.findIndex((candidate) => candidate.some((option) => option.focused && option.index === cursorLine));
-  const block = focusedBlocks[blockIndex];
+  const block = focusedBlocks.length === 1
+    ? focusedBlocks[0]
+    : focusedBlocks.find((candidate) => candidate.some((option) => option.focused && option.index === cursorLine));
   if (!block || block.length < minimumOptionCount || block.length > 9) return null;
   if (block.filter((candidate) => candidate.focused).length !== 1) return null;
   if (block.some((candidate, index) => candidate.number !== index + 1)) return null;
@@ -737,7 +735,7 @@ function resolveGenericNumberedDialog(
   });
   if (signature.length > 1_024) return null;
   return {
-    ownText: lines.slice((focusedBlocks[blockIndex - 1]?.at(-1)?.index ?? -1) + 1).join('\n'),
+    start: firstIndex,
     dialog: {
       context,
       options: block.map((candidate) => ({ choice: String(candidate.number), label: candidate.label })),
@@ -773,7 +771,23 @@ function isFooterlessChooserBlock(lines: readonly string[], start: number, end: 
   return !lines.slice(end + 1).some((line) => FOCUSED_SELECTION_LINE.test(line) || COMPOSER_LINE.test(line));
 }
 
-function resolveFocusedSelectionBlock(text: string): FocusedSelectionBlock | null {
+/**
+ * Rows that can title the menu starting at `menuStart`. Claude draws a dialog under a rule, so rows above
+ * the nearest rule or earlier menu are transcript, which can quote another dialog's title.
+ */
+function readMenuHeading(text: string, menuStart: number): string {
+  const lines = text.split('\n').slice(0, menuStart);
+  let headingStart = lines.length;
+  while (headingStart > 0) {
+    const line = lines[headingStart - 1] ?? '';
+    if (COMPOSER_BORDER_LINE.test(line) || NUMBERED_DIALOG_OPTION_LINE.test(line)) break;
+    headingStart -= 1;
+  }
+  return lines.slice(headingStart).join('\n');
+}
+
+/** `composerInputLine` is the composer's row when the cursor is in it; a menu above it is a quote. */
+function resolveFocusedSelectionBlock(text: string, composerInputLine: number | null): FocusedSelectionBlock | null {
   const lines = text.split('\n');
   const focusedIndexes = lines.flatMap((line, index) => (
     FOCUSED_UNINDEXED_SELECTION_LINE.test(line) ? [index] : []
@@ -784,6 +798,7 @@ function resolveFocusedSelectionBlock(text: string): FocusedSelectionBlock | nul
   let end = focusedIndex;
   while (start > 0 && (lines[start - 1] ?? '').trim().length > 0) start -= 1;
   while (end + 1 < lines.length && (lines[end + 1] ?? '').trim().length > 0) end += 1;
+  if (composerInputLine !== null && composerInputLine > end) return null;
   const block = lines.slice(start, end + 1);
   if (block.length < 2 || block.length > 9) return null;
   const options = block.map((line, index) => {
@@ -809,11 +824,9 @@ function resolveFocusedSelectionBlock(text: string): FocusedSelectionBlock | nul
 function resolveGenericSelectionDialog(
   text: string,
   numbered: ClaudeUnifiedGenericNumberedDialog | null,
-  presentation: ClaudeUnifiedDialogSelectionPresentation | null,
+  focused: FocusedSelectionBlock | null,
 ): ClaudeUnifiedGenericNumberedDialog | null {
   if (numbered) return numbered;
-  if (presentation?.kind !== 'focused') return null;
-  const focused = resolveFocusedSelectionBlock(text);
   if (!focused) return null;
   const lines = text.split('\n');
   const context = lines
@@ -829,16 +842,6 @@ function resolveGenericSelectionDialog(
   const signature = JSON.stringify({ context, options });
   if (signature.length > 1_024) return null;
   return { context, options, signature };
-}
-
-function resolveDialogSelectionPresentation(
-  text: string,
-  numbered: ReturnType<typeof resolveGenericNumberedDialog>,
-): ClaudeUnifiedDialogSelectionPresentation | null {
-  if (numbered) return numbered.presentation;
-
-  const focused = resolveFocusedSelectionBlock(text);
-  return focused ? { kind: 'focused', options: focused.options } : null;
 }
 
 export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenParseContext): ClaudeScreenState {
@@ -862,7 +865,14 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   const selectionTailStart = selectionText.split('\n').length - selectionTail.split('\n').length;
   const cursorLine = context?.cursor ? context.cursor.y - selectionTailStart : null;
   const numberedDialogCandidate = resolveGenericNumberedDialog(selectionTail, 1, cursorLine);
-  const selectionCandidate = resolveDialogSelectionPresentation(selectionTail, numberedDialogCandidate);
+  const composerStart = activeScrolledMatch?.index ?? lastComposerMatch?.index ?? null;
+  const composerLine = composerStart === null ? null : lineIndexAt(text, composerStart) - selectionTailStart;
+  const composerInputLine = composerLine !== null && cursorLine !== null && cursorLine >= composerLine ? composerLine : null;
+  const focusedBlock = resolveFocusedSelectionBlock(selectionTail, composerInputLine);
+  const focusedPresentation: ClaudeUnifiedDialogSelectionPresentation | null = focusedBlock
+    ? { kind: 'focused', options: focusedBlock.options }
+    : null;
+  const selectionCandidate = numberedDialogCandidate?.presentation ?? focusedPresentation;
   const usageLimitSemanticMatch = USAGE_LIMIT_DIALOG_HEADING.test(visibleTail)
     && selectionCandidate !== null
     && (
@@ -878,7 +888,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     : null;
   const visibleNumberedDialog = numberedDialog?.dialog ?? null;
   const visibleDialogSelection = numberedDialogCandidate && !numberedDialog
-    ? resolveDialogSelectionPresentation(selectionTail, null)
+    ? focusedPresentation
     : selectionCandidate;
   const rewindSelectionVisible = REWIND_SELECTION.test(visibleTail);
   // A notice above the current composer belongs to transcript history, not the active footer.
@@ -917,11 +927,10 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   // selection-shaped transcript row elsewhere in the pane, owns keyboard input. Preserve
   // fail-closed handling when cursor ownership is unavailable or remains on a real chooser.
   const activeComposerOwnsInput = hasComposer && composerState.cursorRelation !== null;
-  const titledDialogMayBeOpen = visibleDialogSelection !== null && !activeComposerOwnsInput;
-  const titleText = numberedDialog?.ownText ?? selectionTail;
-  const switchModelDialogVisible = titledDialogMayBeOpen && SWITCH_MODEL_DIALOG.test(titleText);
-  const effortChangeDialogVisible = titledDialogMayBeOpen
-    && (EFFORT_CHANGE_DIALOG.test(titleText) || EFFORT_DEFAULT_NUDGE_DIALOG.test(titleText));
+  const menuStart = numberedDialog?.start ?? focusedBlock?.start;
+  const titleText = menuStart === undefined || activeComposerOwnsInput ? '' : readMenuHeading(selectionTail, menuStart);
+  const switchModelDialogVisible = SWITCH_MODEL_DIALOG.test(titleText);
+  const effortChangeDialogVisible = EFFORT_CHANGE_DIALOG.test(titleText) || EFFORT_DEFAULT_NUDGE_DIALOG.test(titleText);
   const effortChangeDialogTarget = effortChangeDialogVisible
     ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(titleText)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(titleText)?.[1])?.toLowerCase() ?? null)
     : null;
@@ -949,7 +958,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     && !permissionEditorOpen
     && nativeQuestionPresentation === null;
   const genericNumberedDialog = unrecognizedConfirmationDialogVisible && !securityNotesVisible
-    ? resolveGenericSelectionDialog(selectionTail, visibleNumberedDialog, visibleDialogSelection)
+    ? resolveGenericSelectionDialog(selectionTail, visibleNumberedDialog, focusedBlock)
     : null;
 
   const anyDialog =
