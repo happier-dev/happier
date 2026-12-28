@@ -26,6 +26,7 @@ export const PromptDocSelectionGroup = React.memo(function PromptDocSelectionGro
     selectedArtifactId: string;
     onSelect: (artifactId: string) => void;
     menuOpen: boolean;
+    disabled: boolean;
     onMenuOpenChange: (open: boolean) => void;
 }>) {
     const router = useRouter();
@@ -50,6 +51,7 @@ export const PromptDocSelectionGroup = React.memo(function PromptDocSelectionGro
                     testID="promptTemplate.target.new"
                     title={t('promptLibrary.surface.addPrompt')}
                     icon="plus"
+                    disabled={props.disabled}
                     onPress={() => router.push(promptCollectionDraftHref('doc') as never)}
                 />
             )}
@@ -65,6 +67,7 @@ export const PromptDocSelectionGroup = React.memo(function PromptDocSelectionGro
                     icon: <Icon name="file-text" />,
                     title: t('promptLibrary.templateTargetPromptLabel'),
                     subtitle: selectedPrompt?.title ?? t('promptLibrary.templateTargetPromptPlaceholder'),
+                    itemProps: { disabled: props.disabled },
                 }}
                 rowKind="item"
                 connectToTrigger
@@ -75,7 +78,7 @@ export const PromptDocSelectionGroup = React.memo(function PromptDocSelectionGro
                 icon={<Icon name="pencil-simple" />}
                 title={t('promptLibrary.editSelectedPrompt')}
                 subtitle={selectedPrompt ? selectedPrompt.title : t('promptLibrary.editSelectedPromptDisabled')}
-                disabled={!selectedPrompt}
+                disabled={props.disabled || !selectedPrompt}
                 onPress={() => {
                     if (!selectedPrompt) return;
                     router.push(promptCollectionItemHref('doc', selectedPrompt.id) as never);
