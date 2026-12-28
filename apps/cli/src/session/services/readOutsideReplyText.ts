@@ -1,5 +1,6 @@
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { hasSessionInputPromptReplyRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isTranscriptAssistantReply } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
 import { ExternalSessionTranscriptPageResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
@@ -27,7 +28,7 @@ export async function selectOutsideReplyText(localId: string, readPage: (cursor:
     for (const item of [...page.items].reverse()) {
       const said = decodeTranscriptBody(item.raw);
       if (said?.semanticRole === 'user') {
-        if (said.text?.includes(localId)) return answer;
+        if (said.text && hasSessionInputPromptReplyRequestV1(said.text, localId)) return answer;
         // What came after this message belongs to it, not to an earlier one.
         answer = null;
       } else if (isTranscriptAssistantReply(said) && !said.sidechainId) {

@@ -147,6 +147,29 @@ function encodeContextIdentifier(value: string | Readonly<Record<string, unknown
     .replaceAll('>', '\\u003e');
 }
 
+const REPLY_ACTION_LINE = 'reply_action="session.message.reply"';
+
+function renderRequestLocalIdField(localId: string): string {
+  return `request_local_id=${encodeContextIdentifier(localId)}`;
+}
+
+/** Descriptive correlation for native transcripts. This carries no reply authority. */
+export function hasSessionInputPromptReplyRequestV1(text: string, localId: string): boolean {
+  const requestField = renderRequestLocalIdField(localId);
+  const lines = text.split(/\r?\n/u);
+  let frameStart = -1;
+  for (const [index, line] of lines.entries()) {
+    if (line === INPUT_CONTEXT_OPEN) {
+      frameStart = index;
+    } else if (line === INPUT_CONTEXT_CLOSE && frameStart !== -1) {
+      const fields = lines.slice(frameStart + 1, index);
+      if (fields.includes(REPLY_ACTION_LINE) && fields.includes(requestField)) return true;
+      frameStart = -1;
+    }
+  }
+  return false;
+}
+
 function sourceKindForProvenance(provenance: SessionInputPromptProvenanceV1): string {
   if (provenance.kind === 'legacyUnknown') return provenance.kind;
   return provenance.kind === 'host' ? provenance.producer : provenance.kind;
@@ -193,7 +216,7 @@ export function renderSessionInputContextBlockV1(params: Readonly<{
   if (returnedAnswer) {
     lines.push('input_kind="returned_answer"');
     lines.push(`request_session_id=${encodeContextIdentifier(returnedAnswer.requestSessionId)}`);
-    lines.push(`request_local_id=${encodeContextIdentifier(returnedAnswer.requestLocalId)}`);
+    lines.push(renderRequestLocalIdField(returnedAnswer.requestLocalId));
     lines.push(`reply_outcome=${encodeContextValue(returnedAnswer.outcome)}`);
   }
   if (provenance.kind === 'happierSession') {
@@ -201,9 +224,9 @@ export function renderSessionInputContextBlockV1(params: Readonly<{
   }
   if (!returnedAnswer && params.replyObligation) {
     const obligation = params.replyObligation;
-    lines.push('reply_action="session.message.reply"',
+    lines.push(REPLY_ACTION_LINE,
       `reply_session_id=${encodeContextIdentifier(obligation.sessionId)}`,
-      `request_local_id=${encodeContextIdentifier(obligation.requestLocalId)}`,
+      renderRequestLocalIdField(obligation.requestLocalId),
       `reply_mode=${encodeContextValue(obligation.mode)}`,
       'reply_fallback="turn_final"');
     // Without this an agent also files the same answer through the reply Action, which asks the person who just asked.
