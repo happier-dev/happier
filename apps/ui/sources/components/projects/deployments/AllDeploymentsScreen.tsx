@@ -138,16 +138,22 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   const isVisible = servicesView?.isVisible;
   const narrowing = servicesView?.narrowing ?? false;
   const needle = query.trim().toLocaleLowerCase();
-  const matchingItems = React.useMemo(() => view !== 'apps' ? NO_ITEMS : !narrowing && needle === '' ? items : items.filter(item =>
-    (isVisible?.(item.environment.id) ?? true) && (needle === '' || item.title.toLocaleLowerCase().includes(needle)
-      || (item.projectSourceName ?? '').toLocaleLowerCase().includes(needle))),
-  [isVisible, items, narrowing, needle, view]);
+  const searchedItems = React.useMemo(() => view !== 'apps' ? NO_ITEMS : needle === '' ? items : items.filter(item =>
+    item.title.toLocaleLowerCase().includes(needle) || (item.projectSourceName ?? '').toLocaleLowerCase().includes(needle)),
+  [items, needle, view]);
+  const matchingItems = React.useMemo(() => narrowing && isVisible
+    ? searchedItems.filter(item => isVisible(item.environment.id)) : searchedItems,
+  [isVisible, narrowing, searchedItems]);
+  const healthCandidates = servicesView?.healthCandidates;
+  const healthItems = React.useMemo(() => healthCandidates?.size
+    ? searchedItems.filter(item => isVisible?.(item.environment.id) || healthCandidates.has(item.environment.id))
+    : matchingItems, [healthCandidates, matchingItems, isVisible, searchedItems]);
   const toggleNotBackedUp = React.useCallback(() => setNotBackedUpOnly(on => !on), [setNotBackedUpOnly]);
   const pagedRead = read.hasNextPage || read.hasPreviousPage;
   const showBackupFilter = view === 'apps' && !!props.lifetime && props.presented === true
     && (items.length > 0 || notBackedUpOnly && pagedRead);
   const filtering = showBackupFilter && notBackedUpOnly;
-  const readinessItems = filtering ? matchingItems : NO_ITEMS;
+  const readinessItems = filtering ? healthItems : NO_ITEMS;
   const environments = React.useMemo(() => readinessItems.map(item => item.environment), [readinessItems]);
   const backups = useVisibleBackupCoverage(props.lifetime ?? null, environments, filtering);
   const uncovered = React.useMemo(() => new Set(backups.coverage?.rows
@@ -157,8 +163,8 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   const { setHealthEnvironmentIds } = read;
   React.useEffect(() => {
     if (setHealthEnvironmentIds) setHealthEnvironmentIds(view === 'apps' && props.presented !== false
-      ? shownItems.map(item => item.environment.id) : []);
-  }, [setHealthEnvironmentIds, shownItems, view, props.presented]);
+      ? healthItems.map(item => item.environment.id).filter(id => !filtering || uncovered.has(id)) : []);
+  }, [setHealthEnvironmentIds, healthItems, filtering, uncovered, view, props.presented]);
   const hasViewControls = Boolean(props.controller && props.demand && props.onSelectView);
   const localCommands = React.useMemo(() => props.presented === false ? [] : [
     ...(hasViewControls ? SERVICES_VIEWS.map(({ id, labelKey }) => ({

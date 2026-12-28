@@ -212,15 +212,11 @@ export const ServicesColumnView = React.memo(function ServicesColumnView(
   const needle = query.trim().toLocaleLowerCase();
   // A saved Environment puts its Project in this column before its first deployment.
   const isVisible = props.space?.isVisible;
-  const listed = React.useMemo(() => isVisible ? rows.filter((row) => isVisible(row.environmentId)) : rows, [rows, isVisible]);
+  const searched = React.useMemo(() => needle
+    ? rows.filter((row) => `${row.projectName ?? ''} ${row.title}`.toLocaleLowerCase().includes(needle))
+    : rows, [rows, needle]);
   const groups = React.useMemo(() => {
-    const shown = needle
-      ? listed.filter((row) =>
-          `${row.projectName ?? ''} ${row.title}`
-            .toLocaleLowerCase()
-            .includes(needle),
-        )
-      : listed;
+    const shown = isVisible ? searched.filter((row) => isVisible(row.environmentId)) : searched;
     const openProject = missingProject && openProjectName && openProjectName.toLocaleLowerCase().includes(needle)
       ? { key: missingProject, title: openProjectName } : null;
     const { named, unnamed } = groupDeploymentRowsByProject(shown, openProject);
@@ -234,7 +230,7 @@ export const ServicesColumnView = React.memo(function ServicesColumnView(
           },
         ]
       : named;
-  }, [needle, listed, missingProject, openProjectName]);
+  }, [needle, searched, isVisible, missingProject, openProjectName]);
   // Pinned (lab sideSvc): the pinned Environments the tree shows, in pin order; a search narrows them as it does the tree.
   const pinnedSet = React.useMemo(() => new Set(props.pinnedEnvironmentIds), [props.pinnedEnvironmentIds]);
   const pinnedRows = React.useMemo(() => {
@@ -359,11 +355,16 @@ export const ServicesColumnView = React.memo(function ServicesColumnView(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groups, expanded, collapsed, routeProject, needle, serverId, openEnvironments, children, itemById, pinnedRows, props.grouping]);
   const { setHealthEnvironmentIds } = read;
+  const healthCandidates = props.space?.view?.healthCandidates;
   React.useEffect(() => {
     if (!setHealthEnvironmentIds) return;
-    setHealthEnvironmentIds([...pinnedRows.map(row => row.environmentId),
-      ...tree.rows.flatMap(row => row.environmentId ? [row.environmentId] : [])]);
-  }, [setHealthEnvironmentIds, pinnedRows, tree.rows]);
+    const ids = new Set(pinnedRows.map(row => row.environmentId));
+    for (const row of tree.rows) if (row.environmentId) ids.add(row.environmentId);
+    if (healthCandidates?.size) {
+      for (const row of searched) if (healthCandidates.has(row.environmentId)) ids.add(row.environmentId);
+    }
+    setHealthEnvironmentIds([...ids]);
+  }, [setHealthEnvironmentIds, pinnedRows, tree.rows, searched, healthCandidates]);
   const keyboard = useCollectionTreeKeyboard(tree.rows, {
     onToggle: (key) => {
       const row = tree.byKey.get(key);
