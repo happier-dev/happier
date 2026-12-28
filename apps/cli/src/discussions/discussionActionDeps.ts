@@ -303,12 +303,27 @@ export function createDiscussionActionDeps(options: Readonly<{
     }
     if (signal?.aborted) return failure('cancelled');
     const isPost = actionId === 'discussion.post' || actionId === 'discussion.reply';
-    if ((actionId === 'discussion.create' || isPost) && 'attachmentSources' in parsed.data
-      && parsed.data.attachmentSources !== undefined
-      && (context.externalActionCredential || context.externalActionExecutionAuthorization)) {
-      return failure('discussion_attachment_upload_authority_unavailable');
-    }
+    const externalRequester = Boolean(context.externalActionCredential || signedBinding);
     const workflowCanvas = actionId === DISCUSSION_CREATE_ACTION_ID_V1 ? readWorkflowCanvasDiscussionAdmission(context) : undefined;
+    const initiatingCaller = readInitiatingActionCallerV1(context.actionCaller);
+    const accountWorkflowPost = isPost && initiatingCaller?.kind === 'workflowRun'
+      && initiatingCaller.authorization?.principal.kind === 'host' && isOwnWorkflowStartV1(initiatingCaller);
+    // A returned answer is the Agent's, also when an API token started its Run and the saved request names the API.
+    const agentOrigin = !workflowCanvas && ((context.surface === 'agent' && !accountWorkflowPost)
+      || initiatingCaller?.kind === 'session' || context.discussionReplyReturn !== undefined);
+    const workflowReturn = context.discussionReplyReturn && 'kind' in context.discussionReplyReturn
+      ? context.discussionReplyReturn : undefined;
+    const usesAgentPublisher = agentOrigin && !(isPost && options.postWorkflowMessage && workflowReturn);
+    if ((actionId === 'discussion.create' || isPost) && 'attachmentSources' in parsed.data
+      && parsed.data.attachmentSources !== undefined && externalRequester) {
+      // The publisher reads with the installed process's filesystem permissions.
+      // A guest Session's permissions do not authorize those reads.
+      const ownsSessionPublisher = usesAgentPublisher && options.postAgentMessage && !context.externalActionCredential
+        && signedBinding && 'authentication' in signedBinding && signedBinding.accountId === signedBinding.custodianAccountId
+        && signedBinding.sessionActionSource && initiatingCaller?.kind === 'session'
+        && signedBinding.sessionActionOrigin?.caller.sessionId === initiatingCaller.sessionId;
+      if (!ownsSessionPublisher) return failure('discussion_attachment_upload_authority_unavailable');
+    }
     if (workflowCanvas?.acquireRequester) {
       const { acquireRequester, ...retained } = workflowCanvas;
       const requester = await acquireRequester(signal);
@@ -322,14 +337,6 @@ export function createDiscussionActionDeps(options: Readonly<{
         catch { logger.warn('[discussions] Failed to release Workflow approval requester custody'); }
       }
     }
-    const initiatingCaller = readInitiatingActionCallerV1(context.actionCaller);
-    const accountWorkflowPost = isPost && initiatingCaller?.kind === 'workflowRun'
-      && initiatingCaller.authorization?.principal.kind === 'host' && isOwnWorkflowStartV1(initiatingCaller);
-    // A returned answer is the Agent's, also when an API token started its Run and the saved request names the API.
-    const agentOrigin = !workflowCanvas && ((context.surface === 'agent' && !accountWorkflowPost)
-      || initiatingCaller?.kind === 'session' || context.discussionReplyReturn !== undefined);
-    const workflowReturn = context.discussionReplyReturn && 'kind' in context.discussionReplyReturn
-      ? context.discussionReplyReturn : undefined;
     const admittedSessionId = initiatingCaller?.kind === 'session' ? initiatingCaller.sessionId : context.defaultSessionId;
     const source = context.sessionInputSource !== null && typeof context.sessionInputSource === 'object'
       ? context.sessionInputSource as Record<string, unknown> : null;
@@ -341,7 +348,7 @@ export function createDiscussionActionDeps(options: Readonly<{
     const omittedLocalId = (purpose: Parameters<typeof deriveApprovedDiscussionMutationLocalId>[0]['purpose']) =>
       context.approvedActionReplay && context.actionRequestId
         ? deriveApprovedDiscussionMutationLocalId({ requestId: context.actionRequestId, purpose }) : randomUUID();
-    if (agentOrigin && !(isPost && options.postWorkflowMessage && workflowReturn) && (isPost || actionId === 'discussion.create')) {
+    if (usesAgentPublisher && (isPost || actionId === 'discussion.create')) {
       if (!admittedSessionId) return failure('discussion_action_session_missing');
       if (context.defaultSessionId !== undefined && context.defaultSessionId !== admittedSessionId) {
         return failure('discussion_action_session_mismatch');
@@ -383,9 +390,8 @@ export function createDiscussionActionDeps(options: Readonly<{
       sources?: readonly DiscussionAttachmentSourceV1[]): Promise<unknown> {
       const references = readDiscussionAttachmentReferencesV1(content);
       if (references.length === 0) return await request(bound, body);
-      if (context.externalActionExecutionAuthorization || context.externalActionCredential) {
-        throw new DiscussionRequestError('discussion_attachment_upload_authority_unavailable');
-      }
+      // Signed Agent attachments use the installed publisher before reaching this transport.
+      if (externalRequester) throw new DiscussionRequestError('discussion_attachment_upload_authority_unavailable');
       const uploadRequest = operation === 'create' ? body : body && typeof body === 'object' ? { ...body, discussionId } : body;
       const prepared = prepareDiscussionAttachmentUpload({ operation, request: uploadRequest, key, references,
         readAttachmentSource: sources ? createDiscussionAttachmentFileReader({ references, sources }) : options.readAttachmentSource, signal });

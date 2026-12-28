@@ -606,13 +606,15 @@ describe('Home Discussion resource transport', () => {
         sha256: createHash('sha256').update('bytes').digest('hex') },
     } }] };
     const attachmentSources = [{ blobId, path: '/workspace/evidence.txt' }];
-    const published: unknown[] = [];
-    const deps = action({ postAgentMessage: async request => {
-      published.push(request);
+    const publish = vi.fn<NonNullable<Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage']>>(async request => {
       return 'operation' in request ? { v: 1, ok: true, value: { discussion: wireSummary(),
         firstMessage: { ...wireMessage(), content: request.request.firstMessage.content } } }
         : { v: 1, ok: true, value: { message: { ...wireMessage(), content: request.request.content }, messageSeq: 1 } };
-    } });
+    });
+    const target = { kind: 'session' as const, sessionId: 'agent-session' };
+    const caller = { kind: 'session' as const, sessionId: target.sessionId, starterDepth: 0, turnDepth: 0 };
+    const deps = action({ postAgentMessage: publish, serverIdentityId: 'server-1',
+      externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: 'installation-1' });
     const input = actionId === 'discussion.create'
       ? { ...createInput, attachmentSources, firstMessage: { ...createInput.firstMessage, content: attached } }
       : { discussionId, localId: 'message-1', content: attached, attachmentSources,
@@ -621,9 +623,8 @@ describe('Home Discussion resource transport', () => {
       context: { ...context, surface: 'agent', defaultSessionId: 'agent-session',
         actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } } });
     expect(result).toMatchObject(actionId === 'discussion.create' ? { firstMessage: { content: attached } } : { message: { content: attached } });
-    expect(published).toHaveLength(1);
-    expect(published[0]).toMatchObject({ sessionId: 'agent-session', attachmentSources });
-    expect(axiosRequest.mock.calls.some(([request]) => request.method === 'POST' && request.url.endsWith('/upload'))).toBe(false);
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: target.sessionId, attachmentSources }), {});
     const execution = { v: 1, token: 'external-proof', binding: {
       serverIdentityId: 'server-1', accountId: 'account-1', principalId: 'principal-1', credentialId: 'credential-1',
       grant: API_TOKEN_FULL_GRANT_V1, machineId: 'machine-1', actionId, requestId: 'request-1',
@@ -638,7 +639,56 @@ describe('Home Discussion resource transport', () => {
         defaultSessionId: 'agent-session', actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } } }))
         .toMatchObject({ ok: false, errorCode: 'discussion_attachment_upload_authority_unavailable' });
     }
-    expect(published).toHaveLength(1);
+    expect(publish).toHaveBeenCalledTimes(1);
+    const binding = {
+      serverIdentityId: 'server-1', accountId: 'account-1', custodianAccountId: 'account-1', machineId: 'machine-1',
+      installationId: 'installation-1', authentication: { kind: 'account', tokenEpoch: 0 },
+      actionId, requestId: 'request-1', target: { kind: 'machine', machineId: 'machine-1' }, requestEnvelopeDigest: 'd'.repeat(43),
+      sessionActionSource: { machineId: 'machine-1', installationId: 'installation-1' },
+      sessionActionOrigin: { v: 1, caller, sourceTurnId: 'accepted-turn', callerPermissionMode: 'default', requestId: 'request-1' },
+    } satisfies ExternalActionExecutionAuthorizationV1['binding'];
+    const ownedSessionAuthorization = { ...execution, binding };
+    const sessionContext = { ...context, surface: 'agent' as const, actionCaller: caller,
+      defaultSessionId: target.sessionId, actionRequestId: 'request-1',
+      externalActionTarget: ownedSessionAuthorization.binding.target,
+    };
+    const expected = actionId === 'discussion.create' ? { firstMessage: { content: attached } } : { message: { content: attached } };
+    const replayContext = { ...sessionContext, externalActionExecutionAuthorization: ownedSessionAuthorization,
+      approvedActionReplay: { artifactId: 'approved-file', origin: { surface: 'agent' as const, caller,
+        externalActionExecutionAuthorization: ownedSessionAuthorization } },
+    };
+    const replay = await deps({ actionId, input, context: replayContext });
+    expect(replay).toMatchObject(expected);
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: target.sessionId, attachmentSources }),
+      { approvedActionReplay: { artifactId: 'approved-file' } });
+    const fullAccess = { ...ownedSessionAuthorization, binding: { ...binding,
+      sessionActionOrigin: { ...binding.sessionActionOrigin, callerPermissionMode: 'yolo' as const },
+    } };
+    const direct = await deps({ actionId, input, context: { ...sessionContext, externalActionExecutionAuthorization: fullAccess } });
+    expect(direct).toMatchObject(expected);
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: target.sessionId, attachmentSources }), {});
+
+    const refusal = { ok: false, errorCode: 'discussion_attachment_upload_authority_unavailable' };
+    const depsWithoutPublisher = action({ serverIdentityId: 'server-1' });
+    expect(await depsWithoutPublisher({ actionId, input, context: replayContext })).toMatchObject(refusal);
+    const externalAssistant = { ...ownedSessionAuthorization, binding: { ...binding,
+      sessionActionOrigin: undefined, sessionActionSource: undefined,
+    } };
+    expect(await deps({ actionId, input, context: { ...sessionContext,
+      externalActionExecutionAuthorization: externalAssistant,
+    } })).toMatchObject(refusal);
+
+    const otherMachineInput = { ...input, attachmentSources: [{ blobId, path: '/machine-owner/private/evidence.txt' }] };
+    for (const mode of ['default', 'yolo'] as const) {
+      const guestAuthorization = { ...ownedSessionAuthorization, binding: { ...binding, custodianAccountId: 'machine-owner',
+        sessionActionOrigin: { ...binding.sessionActionOrigin, callerPermissionMode: mode },
+      } };
+      expect(await deps({ actionId, input: otherMachineInput, context: { ...sessionContext,
+        externalActionExecutionAuthorization: guestAuthorization,
+      } })).toMatchObject(refusal);
+    }
+    expect(publish).toHaveBeenCalledTimes(3);
+    expect(axiosRequest.mock.calls.some(([request]) => request.method === 'POST' && request.url.endsWith('/upload'))).toBe(false);
   });
   it.each(['material_unavailable', 'session_not_found', 'identity_denied', 'retired_session', 'missing_machine_publisher', 'machine_unavailable', 'machine_ack_lost'] as const)(
     'retains terminal publication custody for unavailable Session material but settles proved refusal (%s)', async scenario => {
