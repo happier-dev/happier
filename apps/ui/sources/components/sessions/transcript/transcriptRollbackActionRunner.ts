@@ -2,7 +2,6 @@ import { Modal } from '@/modal';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
-import { writeExistingSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { t } from '@/text';
@@ -15,7 +14,8 @@ import {
 } from '@happier-dev/protocol/sessions/rollback';
 import { storage } from '@/sync/domains/state/storage';
 import { hydrateComposerDraftReferencesFromMessage } from '@/components/sessions/composer/composerScopeAdapters';
-import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { joinSubmittedComposerDocument } from '@/components/sessions/composer/composerDocumentOwner';
+import { createExistingSessionComposerDocumentOwner } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
 import {
     resolveRewindScopePlan,
     rewindSelectionRestoresConversation,
@@ -119,7 +119,8 @@ async function rewindThroughSession(
 
 /**
  * Runs one rewind in the chosen scope: the Agent's own rewind in a published mode, or the conversation rewind
- * followed by Happier's Git checkpoint. A rewound conversation hands the selected prompt back to the composer.
+ * followed by Happier's Git checkpoint. A rewound conversation hands the selected prompt back to the composer,
+ * before what is written there.
  */
 export async function runTranscriptRewind(
     request: TranscriptRewindRequest & Readonly<{ selection?: RewindScopeSelection }>,
@@ -168,14 +169,13 @@ export async function runTranscriptRewind(
         else if (range) outcome = { kind: 'partial', ...range, filesRestored: true };
     }
     if (draftScope && restoredDraft) {
-        writeExistingSessionDraft({
-            scope: draftScope,
-            sessionId: request.sessionId,
-            patch: { text: restoredDraft.text,
-                mentions: restoredDraft.mentions.map(mention => StrictJsonValueSchema.parse(mention)),
-                attachments: restoredDraft.attachments },
-            materializationIntent: 'seeded',
-        });
+        const owner = createExistingSessionComposerDocumentOwner({
+            scope: draftScope, ref: { kind: 'session', sessionId: request.sessionId } });
+        // Read now: the person may have kept writing while the rewind ran.
+        const { document } = owner.read();
+        const joined = joinSubmittedComposerDocument(restoredDraft, { text: document.text,
+            mentions: document.structuredInputMentions, attachments: document.composerAttachments });
+        owner.replaceDocument({ text: joined.text, structuredInputMentions: joined.mentions, composerAttachments: joined.attachments });
     }
     return outcome;
 }
