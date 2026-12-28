@@ -112,6 +112,44 @@ describe('the Sessions filter menu', () => {
         } finally { storage.setState(previous, true); }
     });
 
+    it('offers populated Projects only with applicable kinds and keeps the held token removable', async () => {
+        const previous = storage.getState();
+        const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'filter-project-applicability' };
+        const project = { serverId: scope.serverId, projectKey: 'release-project' };
+        storage.setState({ profileScope: scope, projectAccountRows: createProjectAccountRowsFixture(scope, { workspaceRefs: [{
+            ...project, id: 'release-workspace', machineId: 'm', rootPath: '/release', label: 'Release project', createdAtMs: 1,
+        }] }) });
+        const defaults = createSessionListViewFilterDefaults({ homeServerIds: [scope.serverId] });
+        const updateFilters = vi.fn();
+        let filter!: CollectionFilter;
+        function Filter({ show, held = false }: { show: typeof defaults.show; held?: boolean }) {
+            filter = useSessionListFilter(editorProps({
+                homes: [{ serverId: scope.serverId, label: 'Home' }],
+                filters: { ...defaults, show, ...(held ? { projects: { include: [project], exclude: [] } } : {}) },
+                updateFilters,
+            }), true).build(LABELS);
+            return null;
+        }
+        const screen = await renderScreen(<Filter show={['runs']} />);
+        const projectField = () => {
+            const menu = buildCollectionConditionMenu(filter, { query: '' });
+            return [...menu.items, ...menu.groups.flatMap(group => group.items)].find(entry => entry.id === fieldId('projects'));
+        };
+        try {
+            expect(projectField()).toBeUndefined();
+            await screen.update(<Filter show={['sessions', 'runs']} />);
+            expect(projectField()?.submenu?.items.some(option => option.label === 'Release project')).toBe(true);
+            await screen.update(<Filter show={['runs']} held />);
+            const token = buildCollectionConditionTokens(filter).find(entry => entry.fieldId === 'projects');
+            expect(token).toMatchObject({ value: 'Release project', removable: true });
+            await act(async () => filter.onChange({ type: 'remove', rowId: token!.rowId }));
+            expect(updateFilters.mock.lastCall?.[0].projects).toBeUndefined();
+        } finally {
+            await screen.unmount();
+            storage.setState(previous, true);
+        }
+    });
+
     it('keeps the fixed Runs filter summary visible at its default and Reset preserves the Runs destination', async () => {
         let owner: ReturnType<typeof useSessionListViewFilters> | null = null;
         function RunsFilterSummaryHarness() {

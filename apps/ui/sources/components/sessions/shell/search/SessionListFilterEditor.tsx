@@ -59,6 +59,7 @@ import {
     buildSessionListConditionModel,
     resolveSessionListBaseConditionFields,
     restoreSessionListConditionToBase,
+    toSessionListConditionFilter,
     type SessionListConditionCopy,
 } from './sessionListConditionFields';
 import { createSessionListViewFilterDefaults } from './sessionListViewFilters';
@@ -518,13 +519,15 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         machines,
         fixedShow: props.fixedShow,
         kinds: props.kinds,
+        filter: toSessionListConditionFilter(props.filters, props.includeInactive),
+        ...(library ? { menuFieldIds: LIBRARY_FIELDS } : {}),
         attentionAvailable: props.queryEnabled,
         inactiveVisibilityAvailable: props.inactiveVisibilityAvailable !== false,
         sourceAvailable: props.sourceAvailable,
         ...(props.evaluator ? { evaluator: props.evaluator } : {}),
     }), [audiences, conditionLabels, library, localOptions, machines, projects, props]);
     const fixedShow = props.fixedShow;
-    const addableFieldIds = library ? LIBRARY_FIELDS : choices.addableFieldIds;
+    const { addableFieldIds } = choices;
     const heldModel = React.useMemo(
         () => buildSessionListConditionModel(props.filters, props.includeInactive, choices.bindings, props.conditionValueCounts),
         [choices.bindings, props.filters, props.includeInactive, props.conditionValueCounts],

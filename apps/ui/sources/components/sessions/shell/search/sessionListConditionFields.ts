@@ -13,6 +13,7 @@ import {
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import {
   normalizeSessionListFilterV1,
+  SESSION_LIST_FACT_KINDS,
   SESSION_LIST_KINDS_V1,
   sessionWorkFilterFields,
   type SessionListFilterV1,
@@ -93,6 +94,8 @@ export type SessionListConditionChoices = Readonly<{
   machines?: readonly SessionListFilterMachineOption[];
   fixedShow?: SessionListViewFilters['show'][number];
   kinds?: SessionListViewFilters['show'];
+  filter?: SessionListFilterV1;
+  menuFieldIds?: ReadonlySet<string>;
   attentionAvailable: boolean;
   inactiveVisibilityAvailable: boolean;
   sourceAvailable: boolean;
@@ -256,11 +259,18 @@ export function buildSessionListConditionBindings(
   for (const [id, icon] of conditionOnly) {
     fields[id] = { label: label(id), ...(icon === undefined ? {} : { icon }) };
   }
-  const addable = new Set<string>([
+  const addable = new Set<string>(input.menuFieldIds ?? [
     ...SESSION_LIST_CONDITION_GROUPS.work,
     ...SESSION_LIST_CONDITION_GROUPS.people,
     ...SESSION_LIST_CONDITION_GROUPS.kind,
   ]);
+  const filter = input.filter;
+  if (filter?.show.length) {
+    const kinds = filter.show.map(kind => ({ serverId: '', kind: SESSION_LIST_FACT_KINDS[kind] }));
+    for (const { id, appliesTo } of sessionWorkFilterFields) {
+      if (appliesTo && !kinds.some(facts => appliesTo(facts, filter))) addable.delete(id);
+    }
+  }
   if (input.fixedShow) addable.delete('show');
   if (!input.attentionAvailable) {
     addable.delete('attention');

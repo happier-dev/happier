@@ -44,7 +44,7 @@ export const SESSION_LIST_KINDS_V1 = Object.freeze(['sessions', 'runs'] as const
 export const MY_WORK_LIST_KINDS_V1 = Object.freeze([...SESSION_LIST_KINDS_V1, 'discussions', 'reviews'] as const);
 export const SessionListKindV1Schema = lazyZodSchema(() => z.enum(MY_WORK_LIST_KINDS_V1));
 export type SessionListKindV1 = z.infer<typeof SessionListKindV1Schema>;
-const SESSION_LIST_FACT_KINDS = {
+export const SESSION_LIST_FACT_KINDS = {
     sessions: 'session', runs: 'run', discussions: 'discussion', reviews: 'review',
 } as const satisfies Record<SessionListKindV1, string>;
 type SessionListFactKind = typeof SESSION_LIST_FACT_KINDS[SessionListKindV1];
