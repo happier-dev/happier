@@ -1,5 +1,5 @@
 /** @moduleRealm daemon */
-import { readJsonlFileBackwardPage, readJsonlFileForwardLines, type JsonlParsedLineV1, type JsonlSourceDiagnosticV1 } from './boundedJsonlScanner.js';
+import { readJsonlFileBackwardPage, readJsonlFileForwardLines, type JsonlForwardLineV1, type JsonlParsedLineV1, type JsonlSourceDiagnosticV1 } from './boundedJsonlScanner.js';
 
 type TranscriptWindow = Readonly<{
   filePath: string;
@@ -16,12 +16,14 @@ type TranscriptWindow = Readonly<{
   startOffsetBytes: number;
   fileSize: number;
   requireCompleteDiagnostics?: boolean;
-  onLine(line: JsonlParsedLineV1): void;
+  onLine(line: JsonlForwardLineV1): void;
 }>);
 
 /** Read bounded native JSONL windows while the adapter still needs eligible rows. */
 export async function scanJsonlTranscriptWindow(params: TranscriptWindow): Promise<Readonly<{
   reachedBoundary: boolean;
+  /** End of the complete prefix at the first backward window boundary. */
+  tailOffsetBytes?: number;
   diagnostics: readonly JsonlSourceDiagnosticV1[];
   truncated: boolean;
 }>> {
@@ -32,6 +34,7 @@ export async function scanJsonlTranscriptWindow(params: TranscriptWindow): Promi
   let offset = params.direction === 'older' ? params.endOffsetBytes : params.startOffsetBytes;
   let reachedBoundary = params.direction === 'older' ? offset <= 0 : offset >= params.fileSize;
   let truncated = false;
+  let tailOffsetBytes: number | null = null;
 
   while (!reachedBoundary && needsMore()) {
     signal.throwIfAborted();
@@ -40,6 +43,7 @@ export async function scanJsonlTranscriptWindow(params: TranscriptWindow): Promi
         filePath, endOffsetBytes: offset, maxBytes: byteBudget, maxItems: recordBudget,
         includeMalformedRecords: true, signal,
       });
+      if (offset === params.endOffsetBytes) tailOffsetBytes = page.tailOffsetBytes;
       if (page.diagnostics?.length) diagnostics.push(...page.diagnostics);
       params.onPage(page.items);
       reachedBoundary = page.reachedStart;
@@ -63,5 +67,5 @@ export async function scanJsonlTranscriptWindow(params: TranscriptWindow): Promi
     }
     byteBudget = Math.min(byteBudget * 2, 1024 * 1024);
   }
-  return { reachedBoundary, diagnostics, truncated };
+  return { reachedBoundary, diagnostics, truncated, ...(tailOffsetBytes === null ? {} : { tailOffsetBytes }) };
 }

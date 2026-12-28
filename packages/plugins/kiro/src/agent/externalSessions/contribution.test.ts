@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rename, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -76,6 +76,34 @@ describe('Kiro native v1 chat-store contribution', () => {
     await writeFile(f.transcriptPath, `${JSON.stringify(row)}\n`);
     expect(value(await f.contribution.readAfterTranscript({ ...invocation(), source: f.source, remoteSessionId: f.sessionId, cursor: initial.tailCursor!, maxItems: 10, maxSerializedBytes: 100_000 }))).toEqual({ outcome: 'source_replaced' });
     expect(value(await f.list('body-only harbor')).candidates).toEqual([]);
+  });
+
+  it('follows a record completed after the initial page exactly once', async () => {
+    const f = await setup();
+    const prefix = await readFile(f.transcriptPath, 'utf8');
+    const text = 'completed harbor';
+    const row = JSON.stringify({ version: 'v1', kind: 'Prompt', data: { content: [{ kind: 'text', data: text }] } });
+    const split = row.indexOf(text) + 'completed'.length;
+    await appendFile(f.transcriptPath, row.slice(0, split));
+    const initial = value(await f.page());
+    expect(initial.truncated).toBe(false);
+    expect(JSON.stringify(initial.items)).not.toContain('completed');
+    const readAfter = async (cursor: string) => value(await f.contribution.readAfterTranscript({
+      ...invocation(), source: f.source, remoteSessionId: f.sessionId, cursor, maxItems: 20, maxSerializedBytes: 100_000,
+    }));
+    expect(await readAfter(initial.tailCursor!)).toEqual({ outcome: 'already_current' });
+    await appendFile(f.transcriptPath, row.slice(split, -2));
+    expect(await readAfter(initial.tailCursor!)).toEqual({ outcome: 'already_current' });
+    await appendFile(f.transcriptPath, row.slice(-2) + '\n');
+    const delta = await readAfter(initial.tailCursor!);
+    expect(delta).toMatchObject({
+      outcome: 'advanced', hasMore: false, items: [{ raw: { role: 'user', content: { type: 'text', text } } }],
+    });
+    if (delta.outcome !== 'advanced') throw new Error('Expected the completed record');
+    expect(await readAfter(delta.nextCursor)).toEqual({ outcome: 'already_current' });
+
+    await writeFile(f.transcriptPath, prefix.replace('body-only harbor', 'body-only marina') + row + '\n');
+    expect(await readAfter(initial.tailCursor!)).toEqual({ outcome: 'source_replaced' });
   });
 
   it('observes paired metadata and body plus topology, honoring discovery-only admission', async () => {
