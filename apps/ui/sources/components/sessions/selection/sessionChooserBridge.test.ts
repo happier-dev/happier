@@ -1,6 +1,6 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { storage } from '@/sync/domains/state/storageStore';
 import { dispatchDesktopCaptureWindowAction } from '@/utils/platform/desktopWindowActionDispatch';
 import { readSessionChooserFromCaptureWindow } from './sessionChooserSource';
@@ -212,6 +212,26 @@ describe('Capture chooser New Session handoff', () => {
         expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toContain('Look here');
         expect(readNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId))).toHaveLength(1);
         expect(host.invoke.mock.calls.some(([command]) => command === 'desktop_capture_settle')).toBe(false);
+    });
+
+    it('reports an attachment save failure with the opened draft receipt', async () => {
+        installCaptureBridge();
+        const put = IDBObjectStore.prototype.put;
+        const write = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, ...args) {
+            if (String(args[1]).includes('composer-attachment-sources-v1')) throw new DOMException('Storage full', 'QuotaExceededError');
+            return put.apply(this, args);
+        });
+        try {
+            const result = await request();
+            expect(host.push).toHaveBeenCalledTimes(1);
+            const draftId: string = host.push.mock.calls[0]?.[0].params.draftId;
+            expect(result).toMatchObject({ ok: false, errorCode: 'attachment_persistence_failed',
+                details: { captureStaged: true, delivered: { kind: 'opened', draftId, captureRef: 'capture-1' } } });
+            expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toContain('Look here');
+            expect(readNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), scope)).toHaveLength(1);
+            expect(host.invoke.mock.calls.some(([command]) => command === 'desktop_show_main_window')).toBe(true);
+            expect(host.invoke.mock.calls.some(([command]) => command === 'desktop_capture_settle')).toBe(false);
+        } finally { write.mockRestore(); }
     });
 
     it('does not navigate or settle into a retired main Account lifetime', async () => {

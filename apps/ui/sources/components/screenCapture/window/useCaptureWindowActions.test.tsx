@@ -100,21 +100,24 @@ describe('thin Capture window controls', () => {
         expect(host.unlisten).toHaveBeenCalledTimes(2);
     });
 
-    it('does not retry an already-sent message when only native settlement failed', async () => {
+    it.each(['send', 'newSession'] as const)('does not retry %s after its result was already delivered', async action => {
         const hook = await renderHook(useCaptureWindowActions);
+        const captureRef = 'capture';
         const session = { sessionId: 'session', serverId: 'home', accountId: 'account' };
+        const delivered = action === 'send' ? { captureRef, messageRef: 'already-sent' }
+            : { captureRef, kind: 'opened', draftId: 'already-opened' };
         let pending: Promise<unknown> | null = null;
-        await act(async () => { pending = hook.getCurrent().send({ captureRef: 'capture', session }); });
         await act(async () => {
-            settle({ ok: false, errorCode: 'native_failure', effectAttempted: true,
-                details: { captureStaged: true, delivered: { captureRef: 'capture', messageRef: 'already-sent' } } });
+            pending = action === 'send' ? hook.getCurrent().send({ captureRef, session }) : hook.getCurrent().newSession({ captureRef });
+        });
+        await act(async () => {
+            settle({ ok: false, errorCode: action === 'send' ? 'native_failure' : 'attachment_persistence_failed',
+                details: { captureStaged: true, delivered } });
             await pending;
         });
         expect(hook.getCurrent().retry()).toBeNull();
         expect(host.calls).toHaveLength(1);
-        expect(hook.getCurrent().state).toMatchObject({ status: 'settled', result: { details: {
-            delivered: { messageRef: 'already-sent' },
-        } } });
+        expect(hook.getCurrent().state).toMatchObject({ status: 'settled', result: { details: { delivered } } });
     });
 
     it.each(['addToDraft', 'newSession'] as const)('retries failed %s at its own operation with the original input', async action => {

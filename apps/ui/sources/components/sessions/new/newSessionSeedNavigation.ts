@@ -1,3 +1,4 @@
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionNewSessionSeedOutcome } from '@happier-dev/protocol/plugins/ui';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { admitProjectAuthoringOrigin } from '@/components/projects/detail/projectRouteState';
@@ -48,6 +49,10 @@ export async function navigateToNewSessionSeedPage(input: NewSessionSeedNavigati
     }
 }
 
+type OpenedSeed = Extract<SessionNewSessionSeedOutcome, { kind: 'opened' }>;
+type OrdinaryNewSessionSeedOutcome = Exclude<SessionNewSessionSeedOutcome, OpenedSeed>
+    | (OpenedSeed & Readonly<{ attachmentSaveFailure?: Readonly<{ errorCode: string }> }>);
+
 /** Page-host navigation adapter shared by semantic Host API and authoring Actions. */
 export async function openOrdinaryNewSessionSeed(params: Readonly<{
     seed: unknown;
@@ -65,7 +70,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
     isCurrent: () => boolean;
     /** The control that asked; a docked New Session seats in the pane that holds it. */
     origin?: unknown;
-}>): Promise<SessionNewSessionSeedOutcome> {
+}>): Promise<OrdinaryNewSessionSeedOutcome> {
     try {
         const [{ seedAndOpenNewSession }, { router }, { interceptNewSessionEntry }] = await Promise.all([
             import('./newSessionSeedComposer'),
@@ -95,12 +100,18 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
             },
         });
         if (outcome.kind === 'opened' && params.media) {
-            const [{ flushAttachmentDraftsForKey }, { newSessionAttachmentDraftKey }, { resolveNewSessionDraftAttachmentFlowId }] = await Promise.all([
-                import('@/components/sessions/attachments/attachmentDraftMemoryStore'),
-                import('./attachments/newSessionAttachmentDraftStore'),
-                import('./attachments/newSessionDraftAttachmentFlowId'),
-            ]);
-            await flushAttachmentDraftsForKey(newSessionAttachmentDraftKey(resolveNewSessionDraftAttachmentFlowId(outcome.draftId), params.scope));
+            try {
+                const [{ flushAttachmentDraftsForKey }, { newSessionAttachmentDraftKey }, { resolveNewSessionDraftAttachmentFlowId }] = await Promise.all([
+                    import('@/components/sessions/attachments/attachmentDraftMemoryStore'),
+                    import('./attachments/newSessionAttachmentDraftStore'),
+                    import('./attachments/newSessionDraftAttachmentFlowId'),
+                ]);
+                await flushAttachmentDraftsForKey(newSessionAttachmentDraftKey(resolveNewSessionDraftAttachmentFlowId(outcome.draftId), params.scope));
+            } catch (error) {
+                return { ...outcome, attachmentSaveFailure: {
+                    errorCode: readActionErrorCodeV1(error) ?? 'operation_unavailable',
+                } };
+            }
         }
         return outcome;
     } catch {
