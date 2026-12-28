@@ -15,11 +15,34 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import type { Metadata } from '@/api/types';
+import { logger } from '@/ui/logger';
 
 import { runSessionLoopLifecycle } from './lifecycle';
 import { createLifecycleParams, createMetadata } from './lifecycle.testkit';
 
 afterEach(() => vi.restoreAllMocks());
+
+it.each([true, false])('keeps the original lifecycle failure when the prompt failed: %s', async promptFailed => {
+  const promptFailure = new Error('Prompt failed');
+  const disposalFailure = new Error('Native runtime disposal failed');
+  const params = createLifecycleParams({
+    runPermissionModePromptLoopFn: async () => { if (promptFailed) throw promptFailure; },
+  });
+  const dispose = vi.fn();
+  const warning = vi.spyOn(logger, 'warn');
+  vi.mocked(params.runtime.resetOrDisposeRuntime).mockRejectedValue(disposalFailure);
+
+  await expect(runSessionLoopLifecycle({
+    ...params,
+    config: { ...params.config, onDispose: dispose },
+    deps: { ...params.deps, cleanupBackendRunResourcesFn: cleanupBackendRunResources },
+  })).rejects.toBe(promptFailed ? promptFailure : disposalFailure);
+
+  expect(dispose).toHaveBeenCalledOnce();
+  if (promptFailed) expect(warning).toHaveBeenCalledWith(
+    expect.stringContaining('Session teardown failed'), expect.objectContaining({ errorClass: 'Error' }),
+  );
+});
 
 it('finishes the Home turn and stops the runner while the daemon start marker is pending', async () => {
   const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();

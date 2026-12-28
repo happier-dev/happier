@@ -1779,18 +1779,18 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       }
     }
   } catch (error) {
-    terminationHandlers.dispose();
-    shouldExit = true;
-    abortController.abort();
     closeFailedSession = true;
-    try {
-      await cleanupOnce();
-    } catch {
-      logger.debug(
-        `${params.config.uiLogPrefix} Shared startup coordinator cleanup failed after startup rejection (non-fatal)`,
-        { error: 'startup_coordinator_cleanup_failed' },
-      );
-    }
+    await runCleanupSteps([
+      () => terminationHandlers.dispose(),
+      () => {
+        shouldExit = true;
+        abortController.abort();
+      },
+      () => cleanupOnce(),
+    ]).catch((cleanupError: unknown) => {
+      logger.warn(`${params.config.uiLogPrefix} Session teardown failed after startup failure`,
+        readUnexpectedActionErrorDiagnosticV1(cleanupError));
+    });
     throw error;
   }
 
@@ -1902,7 +1902,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     }
     return false;
   };
-  let terminalRemoteModeLoopError: unknown = null;
+  let terminalRemoteModeLoopFailure: { error: unknown } | undefined;
   let terminalProcessExited = false;
   let terminalProcessExitedCleanly = false;
   const terminalRemoteModeLoopPromise = !shouldExit && terminalRemoteModeLoop && resolvedStartingMode.kind === 'switching'
@@ -1953,7 +1953,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           if (mode === 'remote') params.session.wakePendingMaterialization?.();
         },
       }).catch((error: unknown) => {
-        terminalRemoteModeLoopError = error;
+        terminalRemoteModeLoopFailure = { error };
         closeFailedSession = true;
       }).finally(() => {
         shouldExit = true;
@@ -1961,7 +1961,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       })
     : null;
 
-  let promptLoopError: unknown = null;
+  let promptLoopFailed = false;
   try {
     await runPermissionModePromptLoopFn({
       providerName: params.config.providerName,
@@ -2219,51 +2219,47 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       unsubscribeRunActivity?.();
     }
   } catch (error) {
-    promptLoopError = error;
+    promptLoopFailed = true;
     closeFailedSession = true;
     throw error;
   } finally {
-    releaseFinishedObservation?.();
-    disposeHandoverSave();
-    terminationHandlers.dispose();
-    shouldExit = true;
-    abortController.abort();
-    await readCapabilityOverrideSync()?.dispose?.();
-    const activeRunnerTerminationWork = runnerTerminationWork;
-    if (activeRunnerTerminationWork) {
-      await activeRunnerTerminationWork;
-    } else {
-      try {
-        if (requesterAccessLost) {
-          // The current turn has settled. Release this runner and transport
-          // without a new semantic Stop write through the refused publisher.
-          await disposeRuntimeOnce('host_shutdown');
-          try {
-            await onBeforeSessionClose?.({ session: params.session, runtime: hookRuntimeForCallbacks });
-          } finally {
-            await params.session.close();
-          }
-        } else if (terminalProcessExited) {
-          // Publish unresolved native input custody while Pending settlement
-          // still has the Session transport. Physical exit does not prove
-          // whether the native process accepted an in-flight input.
-          try {
-            await disposeRuntimeOnce('session_closed');
-          } finally {
-            await onBeforeSessionClose?.({
-              session: params.session,
-              runtime: hookRuntimeForCallbacks,
-            });
-            await endSessionAfterProcessExit(terminalProcessExitedCleanly);
-          }
+    await runCleanupSteps([
+      () => releaseFinishedObservation?.(),
+      disposeHandoverSave,
+      () => terminationHandlers.dispose(),
+      () => {
+        shouldExit = true;
+        abortController.abort();
+      },
+      () => readCapabilityOverrideSync()?.dispose?.(),
+      async () => {
+        if (runnerTerminationWork) {
+          await runnerTerminationWork;
+          return;
         }
-      } finally {
-        await cleanupOnce();
-      }
-    }
-    await terminalRemoteModeLoopPromise;
-    if (!promptLoopError && terminalRemoteModeLoopError) {
-      throw terminalRemoteModeLoopError;
-    }
+        await runCleanupSteps([async () => {
+          if (requesterAccessLost) {
+            // Release the runner and transport without a new Stop write through the refused publisher.
+            await runCleanupSteps([
+              () => disposeRuntimeOnce('host_shutdown'),
+              () => onBeforeSessionClose?.({ session: params.session, runtime: hookRuntimeForCallbacks }),
+              () => params.session.close(),
+            ]);
+          } else if (terminalProcessExited) {
+            // Publish unresolved native input custody while the transport is still open.
+            await runCleanupSteps([
+              () => disposeRuntimeOnce('session_closed'),
+              () => onBeforeSessionClose?.({ session: params.session, runtime: hookRuntimeForCallbacks }),
+              () => endSessionAfterProcessExit(terminalProcessExitedCleanly),
+            ]);
+          }
+        }, () => cleanupOnce()]);
+      },
+      async () => { await terminalRemoteModeLoopPromise; },
+    ]).catch((cleanupError: unknown) => {
+      if (!promptLoopFailed && !terminalRemoteModeLoopFailure) throw cleanupError;
+      logger.warn(`${params.config.uiLogPrefix} Session teardown failed`, readUnexpectedActionErrorDiagnosticV1(cleanupError));
+    });
+    if (!promptLoopFailed && terminalRemoteModeLoopFailure) throw terminalRemoteModeLoopFailure.error;
   }
 }
