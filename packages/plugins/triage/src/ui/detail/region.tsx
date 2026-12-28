@@ -255,6 +255,8 @@ const DETAIL_HEADER_SCROLL_STYLE_V1 = Object.freeze({ flexGrow: 0, flexShrink: 1
 export const TRIAGE_DETAIL_FOOTER_TEST_ID_V1 = 'triage-detail-footer';
 /** The open task (the task editor, or the source's own changes), shown in place of the entry's story. */
 export const TRIAGE_DETAIL_TASK_EDITOR_TEST_ID_V1 = 'triage-detail-task-editor';
+/** A task's story, which scrolls between the facts above it and the pinned actions below. */
+export const TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1 = 'triage-detail-task-scroll';
 /** The story while a task holds its place: still mounted, so its tab, scroll and source state come back on Cancel. */
 const DETAIL_PARKED_STYLE_V1 = Object.freeze({ display: 'none' as const });
 /** The entry's reason leading the inline identity's facts line, when it adds information. */
@@ -1439,7 +1441,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // under the task's edit owner, and handed to the action region's placement as an already-made element.
   const renderDetailBody = (task: TriageEditTaskPlacementV1) => {
     // A task's whole-body source detail becomes the story's Notes chapter; any other source keeps its whole detail.
-    const wrapWholeSurface = (notes: React.ReactElement) => !isTask ? notes : (
+    // The story scrolls in the room the facts and the pinned actions leave, however tall those are: a source that keeps
+    // its whole detail scrolls itself, but a task's chapters are Triage's own.
+    const wrapWholeSurface = (notes: React.ReactElement) => !isTask ? <>{notes}{subjectRuns}</> : (
+      <ScrollArea clipContentOverflow style={DETAIL_FILL_STYLE_V1} testID={TRIAGE_DETAIL_TASK_SCROLL_TEST_ID_V1}>
       <TriageTaskStory
         task={task}
         notes={<Stack gap="small"><TriageTaskOrigin entryRef={row.entryRef} refreshGeneration={props.refreshGeneration} />{notes}</Stack>}
@@ -1465,6 +1470,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           />
         )}
       />
+      {subjectRuns}
+      </ScrollArea>
     );
     const reading = readTriageDetailReadingLineV1(text, header.kindLabel, header.sourceLabel, context.locale);
     return <Stack style={DETAIL_FILL_STYLE_V1}>
@@ -1646,7 +1653,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           </TriageEvidenceDisclosureProvider>
         </TriagePostMutationCompletionProvider>
         )}
-        {subjectRuns}
         </TriageDetailWholeBody>
       )}
       </Stack>;
