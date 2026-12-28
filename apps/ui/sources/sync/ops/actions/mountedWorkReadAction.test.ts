@@ -27,6 +27,8 @@ import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/session
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
+import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
 it('acknowledges an exact Inbox address from voice through the production bulk-read owner', async () => {
     installDisconnectedServerSocketBoundary();
@@ -56,6 +58,62 @@ it('acknowledges an exact Inbox address from voice through the production bulk-r
         expect(AppShellActionOutputSchemas['inbox.mark_all_read'].parse(response.result)).toEqual(response.result);
         expect(writes).toEqual([{ accountId: 'session-account', body: { state: 'read' } }]);
     } finally { await disconnect(); await home.dispose(); }
+});
+
+it('marks only the calling Account’s Home for an Agent and marks both Homes from the Inbox', async () => {
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {} });
+    const readByAccount: string[] = [];
+    const home = await serveSessionActionHome({
+        homes: [
+            { key: 'other', serverUrl: 'https://other-inbox.test', accountId: 'other-account' },
+            { key: 'agent', serverUrl: 'https://agent-inbox.test', accountId: 'agent-account', currentAccount: true },
+        ],
+        route: request => {
+            if (request.path === '/v1/features') return Response.json(features);
+            if (request.method !== 'POST' || request.path !== '/v2/sessions/worker/read-state' || !request.accountId) return undefined;
+            expect(request.body).toEqual({ state: 'read' });
+            const didChange = !readByAccount.includes(request.accountId);
+            readByAccount.push(request.accountId);
+            return Response.json({ success: true, ...SessionReadStateSetResultV1Schema.parse({
+                state: 'read', lastViewedSessionSeq: 12, didChange,
+            }) });
+        },
+    });
+    try {
+        const targets = [
+            { serverId: home.homes.agent!.id, sessionId: 'worker' },
+            { serverId: home.homes.other!.id, sessionId: 'worker' },
+        ];
+        const { createUiClientActionReverseHandler } = await import('./clientActionReverseDispatch');
+        const receive = createUiClientActionReverseHandler({
+            serverId: targets[0]!.serverId, accountId: 'agent-account', machineId: 'machine', sessionScoped: false,
+            isCurrent: () => true,
+        });
+        const agentResult = await receive({
+            v: 1, actionId: 'inbox.mark_all_read', input: { targets },
+            context: { surface: 'agent', authority: 'account_automation',
+                actionCaller: { kind: 'session', sessionId: 'worker', starterDepth: 0, turnDepth: 0 } },
+        }, { signal: new AbortController().signal });
+        const readAfterAgent = readByAccount.slice();
+
+        const { useInboxSessionReadMarking } = await import('@/hooks/inbox/useInboxSessionReadMarking');
+        const inboxTargets = targets.map(target => ({ ...target, key: sessionAddressKey(target), readState: 'unread' as const }));
+        const inbox = await renderHook(() => useInboxSessionReadMarking(inboxTargets, {}));
+        try {
+            await act(async () => {
+                expect(await inbox.getCurrent().markRead(inboxTargets)).toEqual(
+                    new Map(inboxTargets.map(({ key }) => [key, 'succeeded'])),
+                );
+            });
+        } finally { await inbox.unmount(); }
+
+        expect(readByAccount.slice(readAfterAgent.length).sort()).toEqual(['agent-account', 'other-account']);
+        expect(agentResult).toEqual({ v: 1, execution: { ok: true, result: { results: [
+            { ...targets[0], status: 'succeeded' },
+            { ...targets[1], status: 'skipped' },
+        ] } } });
+        expect(readAfterAgent).toEqual(['agent-account']);
+    } finally { await home.dispose(); }
 });
 
 it.each([false, true])('reads canonical Inbox rows with Voice approval delegation=%s without disclosing private content', async canApproveRequests => {

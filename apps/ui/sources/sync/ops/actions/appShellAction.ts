@@ -28,6 +28,7 @@ import { navigateToSavedNewSessionDraft } from '@/components/sessions/drafts/new
 import { resolveRuntimeFeatureDecisionOrThrow } from '@/sync/domains/features/featureDecisionInputs';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionComposerDocumentBinding } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
 import { randomUUID } from '@/platform/randomUUID';
@@ -193,9 +194,17 @@ export function createAppShellAction(accountContext?: LazyActionAccountContext):
         }
         if (actionId === 'inbox.mark_all_read') {
             const { targets } = AppShellActionInputSchemas[actionId].parse(input);
+            // The Inbox button captures the focused Account for admission and can mark across Homes.
+            const fromApp = context.surface === 'ui' && !context.expectedAccountId && isPresentUserHostInvocation(context);
+            const accountScoped = !fromApp && (accountContext?.accountId ?? context.runtimeAccountId ?? context.expectedAccountId);
+            const serverId = accountContext?.serverId ?? context.serverId;
             const result = await executeSessionBulkAction({
                 action: { id: SESSION_BULK_ACTION_IDS.markRead },
-                targets: targets.map((target) => ({ ...target, key: sessionAddressKey(target), readState: 'unread' })),
+                targets: targets.map((target) => ({
+                    ...target,
+                    key: sessionAddressKey(target),
+                    readState: accountScoped && !areServerProfileIdentifiersEquivalent(target.serverId, serverId) ? undefined : 'unread',
+                })),
                 context: {
                     setManualReadState: (target, state) => sessionSetManualReadStateWithServerScope(target.sessionId, state, { serverId: target.serverId }),
                     ...(context.signal ? { cancelSignal: { isCancelled: () => context.signal?.aborted === true } } : {}),
