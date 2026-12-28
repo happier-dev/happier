@@ -20,6 +20,7 @@ import type { RunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/re
 import type { RunnerEndpointDeclineResponseV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
 import type { PluginInstallationReview } from '@happier-dev/protocol/marketplace/internal';
 import type { PluginRegistryProfileRequirement, PluginResourceSelection } from '@/plugins/daemon/changeContract';
+import { logger } from '@/ui/logger';
 import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephemeralRunner/progress';
 
 import packageJson from '../../package.json' with { type: 'json' };
@@ -944,7 +945,12 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
         }
         present('running');
         const terminal = await runningRuntime.terminal;
-        await stop();
+        try {
+          await stop();
+        } catch (error) {
+          if (externalStopRequested || terminal.status !== 'failed') throw error;
+          stopFailure ??= asError(error);
+        }
         if (externalStopRequested) return { status: 'cancelled' };
         if (terminal.status === 'failed') throw terminal.error;
         present('completed');
@@ -965,7 +971,10 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
           }
         }
         if (wasCancelled && stopFailure === null) return { status: 'cancelled' };
-        const failure = stopFailure ?? normalized;
+        const failure = wasCancelled || closeUnconfirmed ? stopFailure ?? normalized : normalized;
+        if (stopFailure && stopFailure !== failure) {
+          logger.warn('Runner cleanup failed');
+        }
         // Retry restarts this process's whole run, which mints a fresh box key
         // and installation identity. Once a claim has been sent, the Home has
         // recorded exactly one winning claim and `stop()` above has already

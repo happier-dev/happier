@@ -40,6 +40,7 @@ import { isSameTeamCredentialBrokerApplication } from '@/providers/broker/teamCr
 import { materializeRunnerMcpMaterial } from '@/mcp/servers/materializeRunnerMcpMaterial';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import type { ServerProfile } from '@/server/serverProfiles';
+import { logger } from '@/ui/logger';
 
 import {
   createEphemeralRunnerHttpControlConnection,
@@ -1027,15 +1028,10 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
             } else {
               await terminalizeBeforeHostOnce();
             }
-            return { status: 'failed' as const, error: runtimeError };
-          } catch (terminalError) {
-            return {
-              status: 'failed' as const,
-              error: terminalError instanceof Error
-                ? terminalError
-                : new Error('Runner Session terminalization failed'),
-            };
+          } catch {
+            logger.warn('Runner Session terminalization failed');
           }
+          return { status: 'failed' as const, error: runtimeError };
         } finally {
           runtimeEnded = true;
           connectedAccountMaterializationAbortController.abort();
@@ -1056,8 +1052,8 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
         signal.removeEventListener('abort', requestStopAfterMaterialization);
         try {
           await terminalizeBeforeHostOnce();
-        } catch (terminalError) {
-          throw terminalError;
+        } catch {
+          logger.warn('Runner Session terminalization failed');
         }
         throw error;
       }

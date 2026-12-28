@@ -1053,16 +1053,21 @@ describe('ephemeral Runner endpoint control plane', () => {
     expect([...f.activationSecretKey].every((byte) => byte === 0)).toBe(true);
   });
 
-  it('surfaces an unacknowledged ordinary runtime stop while still releasing local custody', async () => {
+  it.each(['Stop only', 'terminal and Stop', 'close during Stop'] as const)('releases local custody after %s', async stage => {
+    const terminalError = new Error('runner prompt loop failed');
+    const stopError = new Error('session_stop_unacknowledged');
     const f = fixture();
     const h = harness();
+    let finishStop!: () => void;
+    const stopSettled = new Promise<void>((resolve) => { finishStop = resolve; });
     vi.mocked(h.deps.startSession).mockImplementation(async () => {
       h.events.push('start');
       return {
         terminal: h.terminal,
         stop: vi.fn(async () => {
           h.events.push('runtime.stop');
-          throw new Error('session_stop_unacknowledged');
+          if (stage === 'close during Stop') await stopSettled;
+          else throw stopError;
         }),
       };
     });
@@ -1077,12 +1082,30 @@ describe('ephemeral Runner endpoint control plane', () => {
     const running = controller.run();
     await vi.waitFor(() => expect(h.events).toContain('start'));
 
-    await expect(controller.stop()).rejects.toThrow('session_stop_unacknowledged');
-    h.settleTerminal({ status: 'completed' });
-    await expect(running).resolves.toMatchObject({
-      status: 'failed',
-      error: expect.objectContaining({ message: 'session_stop_unacknowledged' }),
-    });
+    const warn = vi.spyOn((await import('@/ui/logger')).logger, 'warn');
+    try {
+      if (stage === 'Stop only') {
+        await expect(controller.stop()).rejects.toBe(stopError);
+        h.settleTerminal({ status: 'completed' });
+      } else {
+        h.settleTerminal({ status: 'failed', error: terminalError });
+      }
+      if (stage === 'close during Stop') {
+        try {
+          await vi.waitFor(() => expect(h.events).toContain('runtime.stop'));
+          const stopResult = controller.stop();
+          finishStop();
+          await stopResult;
+          await expect(running).resolves.toEqual({ status: 'cancelled' });
+          expect(h.ui.requestFailureRecovery).not.toHaveBeenCalled();
+          expect(h.events).toContain('materialized.release');
+          return;
+        } finally { finishStop(); }
+      }
+      const result = await running;
+      expect(result.status === 'failed' && result.error).toBe(stage === 'Stop only' ? stopError : terminalError);
+      if (stage === 'terminal and Stop') expect(warn).toHaveBeenCalledWith('Runner cleanup failed');
+    } finally { warn.mockRestore(); }
     expect(h.events).toContain('materialized.release');
     expect(h.events.indexOf('runtime.stop')).toBeLessThan(h.events.indexOf('materialized.release'));
     expect(h.snapshots.at(-1)).toMatchObject({ phase: 'failed', canRetry: false });
