@@ -558,14 +558,10 @@ it.each([
             const outcome = await Promise.race([ended.then(() => 'ended'),
                 new Promise(resolve => { setTimeout(resolve, 10_000, 'still waiting for Home'); })]);
             expect(outcome).toBe('ended');
-            expect(bridge.getPublic(runId)?.status).not.toBe('running');
-            if (end === 'daemon end') {
-                expect(bridge.getPublic(runId)).toMatchObject({
-                    status: 'failed', error: { code: 'execution_run_host_lost' },
-                });
-            } else {
-                expect(bridge.getPublic(runId)?.error).toBeUndefined();
-            }
+            // A daemon that ends normally leaves an answered Run available for the next one.
+            if (end === 'daemon end') expect(bridge.getPublic(runId)?.status).toBe('running');
+            else expect(bridge.getPublic(runId)?.status).not.toBe('running');
+            expect(bridge.getPublic(runId)?.error).toBeUndefined();
 
             homeAnswers.resolve();
             if (run === 'kept') {
@@ -618,7 +614,8 @@ it.each([
             const outcome = await Promise.race([ended.then(() => 'ended'),
                 new Promise(resolve => { setTimeout(resolve, 10_000, 'still waiting for Home'); })]);
             expect(outcome).toBe('ended');
-            expect(bridge.getPublic(runId)?.status).not.toBe('running');
+            if (end === 'daemon end') expect(bridge.getPublic(runId)?.status).toBe('running');
+            else expect(bridge.getPublic(runId)?.status).not.toBe('running');
             // Home was asked, also when the Run no longer waits for its answer.
             await vi.waitFor(() => expect(asked).toBe(1));
             if (turn === 'finished') {
