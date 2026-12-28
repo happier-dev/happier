@@ -4044,19 +4044,6 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
-    it('composes runner custody from a direct retained binding instead of an execution grant', () => {
-        const source = readFileSync(
-            new URL('./startDaemonSessionControlRuntime.ts', import.meta.url),
-            'utf8',
-        );
-
-        expect(source).toContain('verifyRunnerAgentBindingAgainstGeneration');
-        expect(source).toContain('retainedAgent');
-        expect(source).not.toContain('RunnerAgentExecutionGrant');
-        expect(source).not.toContain('grantDigest');
-        expect(source).not.toContain('runtimeBindingDigest');
-    });
-
     it('mounts the Account-bound public Action ingress through the control-server boundary', async () => {
         getActiveAccountSettingsSnapshotMock.mockImplementation(
             () => getActiveAccountSettingsSnapshotActual.current?.() ?? null,
@@ -8395,6 +8382,7 @@ describe('startDaemonSessionControlRuntime', () => {
         reportLimitOfUnknownScope: (resetsAtMs: number) => Promise<unknown>;
         /** The reset arrives. */
         reachReset: () => Promise<unknown>;
+        readCloudSessionAccount: () => string | undefined;
         /** The vendor's cloud refuses the account a cloud Session used; its own process says which one. */
         reportCloudRefusal: (kind: 'usage_limit' | 'auth_expired', used?: Readonly<{ accountId: string; generation: number }>) => Promise<unknown>;
     }>) => Promise<void>;
@@ -8603,6 +8591,15 @@ describe('startDaemonSessionControlRuntime', () => {
                     [serviceId]: { source: 'connected', selection: 'group', groupId: 'two-keys', profileId: 'first' } } },
                 ...(ownSignIn ? { connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ kind: 'group',
                     serviceId, groupId: 'two-keys', activeProfileId: 'first', fallbackProfileId: 'first', generation: 1, credentialRevision }]) } } : {}) });
+            if (road === 'fixed-cloud' && tracked.spawnOptions) {
+                const sessionTarget = registry.getBySessionId('pool-session');
+                if (!sessionTarget) throw new Error('Expected the cloud Session to have an opened account');
+                tracked.spawnOptions = {
+                    ...tracked.spawnOptions,
+                    connectedServices: ConnectedServiceBindingsV2Schema.parse(sessionTarget.connectedServicesBindingsRaw),
+                    environmentVariables: { ...sessionTarget.connectedServiceSelectionsEnv },
+                };
+            }
             if (gatewayAgent) {
                 const projectRoot = resolve(import.meta.dirname, '../../../../../packages/plugins/openrouter');
                 const admitted = await createAuthoredAdmittedPluginRuntimeFixture({
@@ -8993,6 +8990,8 @@ describe('startDaemonSessionControlRuntime', () => {
             };
             try {
                 await run({ staged, readActive: () => active, askClaudePool,
+                    readCloudSessionAccount: () => registry.getBySessionId('pool-session')?.activeBindings
+                        .find(binding => binding.serviceId === serviceId)?.profileId,
                     reportCloudRefusal: async (kind, used) => {
                         const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
                             headers: { 'x-happier-daemon-token': 'control' },
@@ -9271,10 +9270,25 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('does not count a cloud Session as moved while its Agent keeps the account it opened with', async () => {
-        await withSessionsOnPool('fixed-cloud', true, async ({ readActive, reportCloudRefusal }) => {
-            await expect(reportCloudRefusal('usage_limit')).resolves.not.toMatchObject({ result: { status: 'account_left' } });
-            expect(readActive()).toBe('first');
-        });
+        const { applyConnectedServiceAuthGenerationToTrackedSession } = await vi.importActual<
+            typeof import('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth')
+        >('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth');
+        const mock = applyConnectedServiceAuthGenerationToTrackedSessionMock;
+        const previousApply = mock.getMockImplementation()!;
+        mock.mockImplementation(applyConnectedServiceAuthGenerationToTrackedSession);
+        try {
+            await withSessionsOnPool('fixed-cloud', true, async ({ readActive, reportCloudRefusal, readCloudSessionAccount, staged }) => {
+                await expect(reportCloudRefusal('usage_limit')).resolves.toMatchObject({
+                    ok: true, result: { status: 'switch_attempted', result: { status: 'generation_apply_failed' } },
+                });
+                expect(readActive()).toBe('second');
+                expect(readCloudSessionAccount()).toBe('first');
+                expect(staged.filter(({ data }) => data.type === 'connected-service-account-switch')).toEqual([]);
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            });
+        } finally {
+            mock.mockImplementation(previousApply);
+        }
     });
 
     describe('two Sessions that share one gateway', () => {
@@ -18076,7 +18090,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 ]) });
             expect(await control.dispatchCommand({ ...browserView, kind: 'navigate', commandId: 'agent', url: 'https://example.test/agent' },
                 { authority: 'account_automation' }))
-                .toMatchObject({ status: 'failed', error: { code: 'permission_denied' } });
+                .toMatchObject({ status: 'failed', error: { code: 'human_interrupted' } });
             expect(await control.dispatchCommand({ ...browserView, kind: 'handBack', commandId: 'back' }, { authority: 'present_user' }))
                 .toMatchObject({ status: 'dispatched' });
             await control.listViews(browserView.browserSessionId);
@@ -21114,7 +21128,7 @@ describe('startDaemonSessionControlRuntime', () => {
                             v: 1, context: { token: 'e'.repeat(43), sessionId }, operation,
                         }), {
                             sessionId, trackedSession: replacement, retainedAgent: pi,
-                            runner: { ...replacementRunner, snapshotIdentity: 'snapshot:pi-replacement' },
+                            runner: { ...replacementRunner, snapshotIdentity: `path:${resolve(import.meta.dirname, '../../..')}` },
                             invocationContext: replacement.runnerAgentInvocationContext,
                             isCurrent: async () => true, signal: call?.signal,
                         });
@@ -22551,7 +22565,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
-    it('keeps a refresh-disabled direct-profile run fenced while credential deletion stops its parent lifecycle', async () => {
+    it('fences a refresh-disabled direct-profile Run after credential deletion and keeps its parent alive', async () => {
         const sessionId = 'sess-direct-run-deletion';
         const runId = 'run-direct-deletion';
         const pid = 7801;
@@ -22607,16 +22621,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 spawnOptions: {
                     directory: '/tmp/workspace-direct-run-deletion',
                     backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-                    connectedServices: {
-                        v: 1,
-                        bindingsByServiceId: {
-                            'openai-codex': {
-                                source: 'connected',
-                                selection: 'profile',
-                                profileId: 'direct-run-primary',
-                            },
-                        },
-                    },
                 },
             },
         ]]);
@@ -22796,12 +22800,11 @@ describe('startDaemonSessionControlRuntime', () => {
 
             refreshCoordinator = null;
             signInSaved = false;
-            await expect(runtime.reconcileConnectedServicesProjection(absentProjection)).rejects.toThrow(
-                'connected_service_credential_deletion_not_settled:incomplete',
-            );
-            const stopSignals = () => processKill.mock.calls.filter(([target, signal]) => target === pid && signal === 'SIGTERM');
-            const sentBeforeExit = stopSignals().length;
-            expect(sentBeforeExit).toBeGreaterThan(0);
+            await expect(runtime.reconcileConnectedServicesProjection(absentProjection)).resolves.toBeUndefined();
+            const stopSignals = () => processKill.mock.calls.filter(([target, signal]) => Math.abs(target) === pid && signal !== 0);
+            expect(stopSignals()).toEqual([]);
+            expect(childProcess.kill).not.toHaveBeenCalled();
+            expect(trackedSessionsByKey.has(legacyPidSessionTrackingKey(pid))).toBe(true);
             await expect(controlServerInput?.checkConnectedServicesGenerationForExecutionRun?.({
                 runId,
                 runnerPid: pid,
@@ -22826,8 +22829,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 runnerPid: pid,
             })).resolves.toEqual({ ok: true, current: false });
             await expect(retriedDeletion).resolves.toBeUndefined();
-            // The exited runner isn't signalled again.
-            expect(stopSignals()).toHaveLength(sentBeforeExit);
+            expect(stopSignals()).toEqual([]);
+            expect(childProcess.kill).not.toHaveBeenCalled();
 
             await controlServerInput?.releaseConnectedServicesForExecutionRun?.({
                 runId,
@@ -22981,12 +22984,13 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         if (childActivity === 'credential retirement') {
             try {
-                // The target is already admitted: exercise real retirement, not launch materialization.
+                // The Session holds the deleted credential and has an active child.
                 const serviceId = 'happier.agent.claude/anthropic';
                 const profileId = 'retirement-primary';
                 const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
-                runtimeRegistry.registerRunTarget({ runKey: child.runId, materializationKey: child.runId,
+                runtimeRegistry.registerTarget({
                     pid: tracked.pid, sessionId: tracked.happySessionId, agentId: 'claude',
+                    materializationKey: tracked.trackingKey,
                     connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
                         [serviceId]: { source: 'connected', selection: 'profile', profileId },
                     } },
