@@ -433,7 +433,7 @@ export function FloatingFrame(props: FloatingFrameProps) {
   });
 
   const onKeyDown = useCallback(
-    (event: unknown) => {
+    (event: { target: unknown; currentTarget: unknown }) => {
       const current = latest.current;
       const key = readKey(event);
       if (current.mode === 'expanded' && key === 'Escape') {
@@ -441,7 +441,7 @@ export function FloatingFrame(props: FloatingFrameProps) {
         current.onModeChange('floating');
         return;
       }
-      if (current.mode !== 'floating') return;
+      if (current.mode !== 'floating' || event.target !== event.currentTarget) return;
       const rect = current.rect;
       const corner = resolveFloatingFrameCorner(
         { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 },
