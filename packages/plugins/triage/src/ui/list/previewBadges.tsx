@@ -121,7 +121,6 @@ function PreviewRepositoryDemand({ query }: Readonly<{ query: Query }>) {
 
 export function TriageListPreviewBadges({ demand, serverId, children }: React.PropsWithChildren<Readonly<{
   demand: readonly PreviewKey[];
-  visibleItems?: readonly Readonly<{ row: { preview?: PreviewKey } }>[];
   serverId: string | null;
 }>>) {
   const previousRef = React.useRef<Readonly<{
