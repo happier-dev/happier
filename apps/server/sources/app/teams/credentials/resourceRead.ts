@@ -1513,7 +1513,7 @@ export async function readTeamCredentialResourceAdministrationInTx(tx: Tx, input
     }, { brokerPresentation });
     if (!projected.ok) return { ok: false as const, error: "resource_corrupt" as const };
     const source = readTeamCredentialSourceBinding(row.sourceBindingJson);
-    const resource = projected.resource;
+    let resource: TeamCredentialResourceSummaryV1 = projected.resource;
     if (input.includeAutomationScopes) {
         const automationScopes: TeamCredentialAutomationScopeV1[] = [];
         const allMembers = row.allMembersDeliveryMode === null ? null : readTeamCredentialAllowedRoutes(row.allMembersDeliveryMode);
@@ -1532,10 +1532,9 @@ export async function readTeamCredentialResourceAdministrationInTx(tx: Tx, input
                 grant: { kind: 'team_member', teamMembershipId: grant.teamMembershipId }, allowed: grant.allowTeamAutomations === true,
             });
         }
-        return { ...projected, resource: { ...resource, automationScopes },
-            readinessResource: projectPrivateBrokerReadinessResource(row, resource, source.success ? source.data : null, brokerPresentation) };
+        resource = { ...resource, automationScopes };
     }
-    return { ...projected, readinessResource: projectPrivateBrokerReadinessResource(row, resource,
+    return { ...projected, resource, readinessResource: projectPrivateBrokerReadinessResource(row, resource,
         source.success ? source.data : null, brokerPresentation) };
 }
 
