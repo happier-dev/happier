@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildComposerExpressionAttachmentV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 
+import { applyExecutionRunChildSelection } from './executionRunChildChoice';
 import { resolveRowlessExecutionRunStartOptions } from './resolveRowlessExecutionRunStartOptions';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 
@@ -16,6 +17,21 @@ const choice = {
 const conversation = { sessionId: 'session_1', text: 'Inspect this', localInputId: 'input_1' };
 
 describe('resolveRowlessExecutionRunStartOptions', () => {
+    it.each(['session_1', null])('starts with the picked connected-account model for parent %s', (sessionId) => {
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const modelSelection = {
+            source: 'connected_account' as const, agentTargetKey: choice.targetKey, modelId: 'gpt-5',
+            endpointTemplateId: 'codex-responses', purpose: { consumer: choice.backendTarget.identity, purpose: 'model-inference' },
+        };
+        const input = applyExecutionRunChildSelection({ permissionMode: 'read_only' }, modelSelection, {
+            purpose: modelSelection.purpose, target: { kind: 'account', account: { service, accountId: 'work-account' } },
+        });
+        expect(resolveRowlessExecutionRunStartOptions({ choice, input, conversation: { ...conversation, sessionId } }))
+            .toMatchObject({ ok: true, options: { modelSelection, connectedServices: { v: 2, bindingsByServiceId: {
+                'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work-account' },
+            } } } });
+    });
+
     it.each(['session_1', null])('keeps the selected Team account on first Send for parent %s', (sessionId) => {
         const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
         const connectedServices = { v: 2, bindingsByServiceId: {

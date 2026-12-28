@@ -1,7 +1,5 @@
-import { z } from 'zod/mini';
-
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
-import { ExecutionRunTeamCredentialSessionBindingConsentV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ExecutionRunStartRequestBaseSchema, ExecutionRunTeamCredentialSessionBindingConsentV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -9,7 +7,6 @@ import { PluginSourceCustodyV1Schema, type PluginSourceCustodyV1 } from '@happie
 import { findSpawnConfigOptionAliasConflicts, mergeSpawnConfigOptionAliases, type SpawnConfigOptionValue } from '@happier-dev/protocol/actions/sessionSpawnConfigOptions';
 import { normalizeConnectedServiceSelectionInput } from '@happier-dev/protocol/connect/normalizeConnectedServiceSelectionInput';
 import type { ExecutionRunStartRequest } from '@happier-dev/protocol/execution/runs/index';
-import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
 
 import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKeyV2';
 
@@ -75,9 +72,9 @@ export function resolveRowlessExecutionRunStartOptions(params: Readonly<{
     const modelId = typeof params.input.modelId === 'string' && params.input.modelId.trim() ? params.input.modelId.trim() : null;
     const modelSelection = params.input.modelSelection === undefined
         ? null
-        : z.nullable(ProviderBoundModelRefSchema).safeParse(params.input.modelSelection);
+        : ExecutionRunStartRequestBaseSchema.shape.modelSelection.safeParse(params.input.modelSelection);
     if (modelSelection && !modelSelection.success) return { ok: false };
-    if (modelSelection?.success && modelSelection.data !== null && (
+    if (modelSelection?.success && modelSelection.data != null && (
         !backendTargetKeysMatch(modelSelection.data.agentTargetKey, params.choice.backendTarget)
         || (modelId !== null && modelId !== modelSelection.data.modelId)
     )) return { ok: false };
