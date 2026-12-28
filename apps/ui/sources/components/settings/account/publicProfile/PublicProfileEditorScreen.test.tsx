@@ -248,8 +248,8 @@ async function openEditor(published: boolean, usage?: Readonly<{ eventCount: num
     editBioOnB: async (bio: string) => {
       if (!record) throw new Error('Expected published profile');
       record = { ...record, metadata: { ...record.metadata, bio } };
-      await act(async () => publishHomeAccountChangeWake(serverId,
-        { t: 'account-change', changeKinds: ['account'], entityIds: ['public-profile'], sessionSystemRecords: [] }, 'socket'));
+      await act(async () => { publishHomeAccountChangeWake(serverId,
+        { t: 'account-change', changeKinds: ['account'], entityIds: ['public-profile'], sessionSystemRecords: [] }, 'socket'); });
     },
     unpublish: async () => {
       if (!actionExecution) throw new Error('Expected mounted Action Session');

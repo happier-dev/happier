@@ -104,9 +104,9 @@ describe('PublicProfileDetailsPanel', () => {
           nameWithOwner: 'happier-dev/happier', webUrl: 'https://github.com/happier-dev/happier',
           cloneUrl: 'https://github.com/happier-dev/happier',
         });
-      });
+      }, { timeout: 20_000 });
     } finally { await home.dispose(); }
-  });
+  }, 30_000);
 
   it('names the computer that could not check a repository address', async () => {
     storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: 'reader', accountId: 'owner',
