@@ -515,6 +515,12 @@ export const CHANNEL_COLLECTION_MIGRATIONS = {
       const { [CHANNEL_STATE_FIELD.attention]: _attention, [CHANNEL_STATE_FIELD.dueAt]: _dueAt, ...relation } = value;
       return relation;
     },
+  }, {
+    id: 'channel-state-v37-to-v38',
+    fromSchemaVersion: 37,
+    toSchemaVersion: 38,
+    // Existing receipts remain valid when the optional Session start failure is admitted.
+    migrate: (value) => value,
   }],
   [CHANNEL_DELIVERIES_COLLECTION_ID]: [{
     id: 'channel-deliveries-v1-to-v2',

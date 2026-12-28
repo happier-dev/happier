@@ -3,7 +3,7 @@ import { embedProtocolJsonSchema, ProtocolValidationError, type PluginJsonSchema
     type ProtocolSchemaInput, type ProtocolSchemaOutput,
     type ProtocolSchemaSafeParseResult } from '@happier-dev/plugin-sdk/protocol';
 import { ActionFailureCauseV1ProtocolSchema, projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
-import { SessionIdSchema, type SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
+import { SessionIdSchema, SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
 import { SessionPullRequestConfiguredFixInputV1Schema } from '@happier-dev/channels-protocol/v1';
 
 type LiveResult = ProtocolSchemaInput<typeof SessionMessageSendResultV1ProtocolSchema>;
@@ -21,9 +21,13 @@ export type PersistedConfiguredFixResult = PersistedResultDto & ProtocolJsonValu
 
 // The Send schema projects the same cause for held single results and fanout leaves.
 const { $schema: _causeDialect, ...heldFailureCauseSchema } = ActionFailureCauseV1ProtocolSchema.jsonSchema;
+const startFailureSchema = SessionMessageSendResultV1ProtocolSchema.jsonSchema.anyOf
+    ?.flatMap(arm => arm.anyOf ?? [])
+    .find(arm => arm.properties?.startFailure)?.properties?.startFailure;
+if (!startFailureSchema) throw new Error('Session Send schema is missing the queued input start failure.');
 
 /** Retained v19/fqhCh result document with the optional held Send cause.
- * Keep the stored result independent of the Action catalog and preserve retained phases. */
+ * Project only the live receipt fields stored here, and preserve retained phases. */
 const RESULT_SCHEMA: PluginJsonSchema = {
   "anyOf": [
     {
@@ -45,7 +49,8 @@ const RESULT_SCHEMA: PluginJsonSchema = {
                     },
                     "localId": {
                       "type": "string"
-                    }
+                    },
+                    "startFailure": startFailureSchema
                   },
                   "additionalProperties": false
                 },
@@ -62,7 +67,8 @@ const RESULT_SCHEMA: PluginJsonSchema = {
                     },
                     "localId": {
                       "type": "string"
-                    }
+                    },
+                    "startFailure": startFailureSchema
                   },
                   "additionalProperties": false
                 },
@@ -542,7 +548,8 @@ const RESULT_SCHEMA: PluginJsonSchema = {
                                       },
                                       "localId": {
                                         "type": "string"
-                                      }
+                                      },
+                                      "startFailure": startFailureSchema
                                     },
                                     "additionalProperties": false
                                   },
@@ -559,7 +566,8 @@ const RESULT_SCHEMA: PluginJsonSchema = {
                                       },
                                       "localId": {
                                         "type": "string"
-                                      }
+                                      },
+                                      "startFailure": startFailureSchema
                                     },
                                     "additionalProperties": false
                                   },

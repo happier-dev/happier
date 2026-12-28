@@ -213,6 +213,34 @@ describe('portable Account PR Watch Action', () => {
             expect(isValidPluginJsonSchemaValue(validateRow, { ...obligation?.value, payload: legacyPayload })).toBe(true);
         } finally { await f.kit.dispose(); }
     });
+    it.each(['accepted', 'alreadyAccepted'] as const)('retains a queued %s Fix after Session startup fails', async status => {
+        const f = await configuredFixFixture();
+        try {
+            const receipt = { status, localId: 'configured-input',
+                startFailure: { kind: 'launch_error', code: 'resume_failed', message: 'Machine disconnected' } } as const;
+            const execute = f.execute.getMockImplementation()!;
+            f.execute.mockImplementation((id, input) => id === 'session.message.send'
+                ? Promise.resolve(receipt) : execute(id, input));
+
+            // Run the same closed JSON schema that guards the loaded Collection write.
+            const validate = compilePluginJsonSchema(CHANNEL_STATE_COLLECTION.schema);
+            const put = f.state.put.bind(f.state);
+            vi.spyOn(f.state, 'put').mockImplementation(async (value, options) => {
+                if (!isValidPluginJsonSchemaValue(validate, value)) {
+                    throw new PluginError({ code: 'plugin_collection_invalid_value', message: 'Invalid Collection value' });
+                }
+                return put(value, options);
+            });
+
+            const expected = { kind: 'configuredFixResult', result: receipt };
+            await expect(f.invoke()).resolves.toEqual(expected);
+            expect(await f.progress()).toMatchObject({ roundsStarted: 0, activeRound: { localId: receipt.localId, started: false } });
+            f.start();
+            await expect(f.invoke()).resolves.toEqual(expected);
+            expect(await f.progress()).toMatchObject({ roundsStarted: 1, activeRound: { started: true } });
+            expect(f.execute.mock.calls.filter(([id]) => id === 'session.message.send')).toHaveLength(1);
+        } finally { await f.kit.dispose(); }
+    });
     it('delivers configured Fix through the registered Account Action and charges only its exact host start witness once', async () => {
         const f = await configuredFixFixture();
         const query = vi.spyOn(f.state, 'query');
