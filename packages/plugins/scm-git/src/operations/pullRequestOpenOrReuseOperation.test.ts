@@ -18,6 +18,7 @@ import {
   type ScmHostingProviderRef } from '@happier-dev/plugin-sdk/scm/hosting';
 
 import type { ScmBackendContext } from '../types.js';
+import { createGitBackend } from '../backend.js';
 import { createPrStatusCache } from '../hostingProviders/prStatusCache.js';
 import { createGitPullRequestOpenOrReuseOperation as createOperation } from './pullRequestOpenOrReuseOperation.js';
 import { createGitPullRequestReadOperations } from './pullRequestReadOperations.js';
@@ -943,43 +944,93 @@ describe('git pull request open-or-reuse operation', () => {
         expect(publishActiveBranch).not.toHaveBeenCalled();
     });
 
-    it('publishes the active feature branch instead of pushing to an upstream base branch', async () => {
-        const publishActiveBranch = vi.fn(async () => ({ success: true as const }));
-        const pullRequest = createPullRequest();
-        const operation = createGitPullRequestOpenOrReuseOperation({
-            cache: createPrStatusCache({ now: () => 1000 }),
-            registry: createRegistry({
-                listPullRequests: async () => [],
-                createPullRequest: async () => pullRequest,
-            }),
-            readSnapshot: async () => createSnapshot({
-                branch: {
-                    head: 'feature/scm-pr-6',
-                    upstream: 'origin/main',
-                    ahead: 1,
-                    behind: 0,
-                    detached: false,
-                },
-            }),
-            publishActiveBranch,
-            now: () => 1000,
-        });
+    it.each([
+        { flow: 'direct', pushAddress: 'pushurl' },
+        { flow: 'stacked', pushAddress: 'pushInsteadOf' },
+        { flow: 'stacked with explicit head', pushAddress: 'pushurl' },
+    ])('publishes and opens on the upstream remote via $flow and $pushAddress', async ({ flow, pushAddress }) => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-pr-publish-'));
+        const cwd = join(root, 'checkout');
+        const origin = join(root, 'origin.git');
+        const team = join(root, 'team.git');
+        const teamUrl = 'https://github.com/team/project.git';
+        const gitAt = (directory: string, ...args: string[]) =>
+            execFileSync('git', args, { cwd: directory, encoding: 'utf8' }).trim();
+        const git = (...args: string[]) => gitAt(cwd, ...args);
+        try {
+            gitAt(root, 'init', '--bare', origin);
+            gitAt(root, 'init', '--bare', team);
+            gitAt(root, 'init', '-b', 'main', cwd);
+            git('config', 'protocol.allow', 'never');
+            git('config', 'protocol.file.allow', 'always');
+            git('-c', 'user.name=PR test', '-c', 'user.email=pr@example.com', 'commit', '--allow-empty', '-m', 'base');
+            const base = git('rev-parse', 'HEAD');
+            git('remote', 'add', 'origin', origin);
+            git('remote', 'add', 'team', teamUrl);
+            if (pushAddress === 'pushurl') {
+                git('config', 'remote.team.pushurl', team);
+            } else {
+                git('config', `url.${team}.pushInsteadOf`, teamUrl);
+            }
+            git('push', 'team', 'main');
+            git('checkout', '-b', 'topic', '--track', 'team/main');
+            git('-c', 'user.name=PR test', '-c', 'user.email=pr@example.com', 'commit', '--allow-empty', '-m', 'topic edit');
+            const head = git('rev-parse', 'HEAD');
 
-        await expect(operation.openOrReuse({
-            context,
-            request: {
-                cwd: '/repo',
+            const teamProvider = {
+                ...provider,
+                remoteName: 'team',
+                nameWithOwner: 'team/project',
+                repositoryWebUrl: 'https://github.com/team/project',
+            };
+            const createPullRequestOnForge = vi.fn<HostingProviderPullRequestsCapability['createPullRequest']>(
+                async () => createPullRequest({
+                    provider: teamProvider,
+                    url: 'https://github.com/team/project/pull/42',
+                    headBranch: 'topic',
+                    headRepositoryNameWithOwner: 'team/project',
+                }),
+            );
+            const fixtureServices = templateHostingServices({ createPullRequest: createPullRequestOnForge });
+            const hostingProviderRuntimeServices = {
+                resolveScmHostingProviderRegistry: async () => ({
+                    ...await fixtureServices.resolveScmHostingProviderRegistry(),
+                    detectRemote: (input: { remoteName: string | null }) => ({
+                        kind: 'resolved' as const,
+                        providerId: provider.id,
+                        provider: input.remoteName === 'team' ? teamProvider : provider,
+                    }),
+                }),
+            };
+            const backend = createGitBackend();
+            const input = {
+                context: { ...context, cwd, detection: { ...context.detection, rootPath: cwd } },
+                request: { base: 'main', body: '' },
+            };
+            const result = await runWithRealGitScmRuntime(() => flow === 'direct'
+                ? backend.pullRequestOpenOrReuse!(input)
+                : backend.pullRequestRunStacked!({
+                    ...input,
+                    request: {
+                        ...input.request,
+                        action: 'pushAndOpenOrReuse',
+                        ...(flow === 'stacked with explicit head' ? { head: 'topic' } : {}),
+                    },
+                }), { hostingProviderRuntimeServices });
+
+            expect(gitAt(origin, 'for-each-ref', '--format=%(refname)', 'refs/heads')).toBe('');
+            expect(gitAt(team, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads')).toBe(
+                `refs/heads/main ${base}\nrefs/heads/topic ${head}`,
+            );
+            expect(git('rev-parse', '--abbrev-ref', '@{upstream}')).toBe('team/topic');
+            expect(createPullRequestOnForge).toHaveBeenCalledWith(expect.objectContaining({
+                provider: expect.objectContaining({ remoteName: 'team', nameWithOwner: 'team/project' }),
+                head: 'topic',
                 base: 'main',
-                title: 'Open PR',
-            },
-        })).resolves.toMatchObject({ success: true, pullRequest });
-        expect(publishActiveBranch).toHaveBeenCalledWith({
-            context,
-            request: {
-                cwd: '/repo',
-            },
-            headBranch: 'feature/scm-pr-6',
-            reason: 'upstream_points_at_base',
-        });
+            }));
+            expect(result).toMatchObject({ success: true, pullRequest: { headBranch: 'topic' } });
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
     });
 });

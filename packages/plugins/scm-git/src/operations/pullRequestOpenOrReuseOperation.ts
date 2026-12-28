@@ -5,6 +5,7 @@ import {
   type ScmPullRequestOpenOrReuseRequest,
   type ScmPullRequestOpenOrReuseResponse,
   type ScmPullRequestSummary,
+  type ScmRemotePublishRequest,
   type ScmWorkingSnapshot,
 } from '@happier-dev/plugin-sdk/scm';
 import {
@@ -50,7 +51,7 @@ type GitPullRequestOpenOrReuseOperationDeps = Readonly<{
     readSnapshot?: (input: Readonly<{ context: ScmBackendContext }>) => Promise<ScmWorkingSnapshot | null>;
     publishActiveBranch?: (input: Readonly<{
         context: ScmBackendContext;
-        request: { cwd?: string };
+        request: ScmRemotePublishRequest;
         headBranch: string;
         reason: 'missing_upstream' | 'upstream_points_at_base';
     }>) => Promise<Readonly<{ success: boolean; error?: string; errorCode?: ScmOperationErrorCode }>>;
@@ -172,7 +173,7 @@ export function createGitPullRequestOpenOrReuseOperation(
 
     async function publishActiveBranch(input: Readonly<{
         context: ScmBackendContext;
-        request: { cwd?: string };
+        request: ScmRemotePublishRequest;
         headBranch: string;
         reason: 'missing_upstream' | 'upstream_points_at_base';
     }>): Promise<Readonly<{ success: boolean; error?: string; errorCode?: ScmOperationErrorCode }>> {
@@ -419,6 +420,7 @@ export function createGitPullRequestOpenOrReuseOperation(
                         context,
                         request: {
                             ...(request.cwd ? { cwd: request.cwd } : {}),
+                            remote: resolvedProvider.remoteName,
                         },
                         headBranch: resolvedHeadBranch,
                         reason: plan.reason,

@@ -383,7 +383,7 @@ describe('run stacked pull request action', () => {
             pullRequestOpenOrReuse: openOrReuse,
             readSnapshot: async () => createSnapshot({
                 head: 'feature/generated',
-                upstream: null,
+                upstream: 'origin/feature/generated',
                 ahead: 1,
             }),
             now: () => 1234,

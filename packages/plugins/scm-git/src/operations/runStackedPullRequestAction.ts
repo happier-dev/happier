@@ -12,6 +12,7 @@ import type {
   ScmPullRequestRunStackedProgressEvent,
   ScmPullRequestRunStackedResponse,
   ScmRemoteRequest,
+  ScmRemotePublishRequest,
   ScmRemotePublishResponse,
   ScmRemoteResponse,
   ScmWorkingSnapshot,
@@ -56,7 +57,7 @@ type GitRunStackedPullRequestActionDeps = Readonly<{
     readSnapshot?: (input: Readonly<{ context: ScmBackendContext }>) => Promise<ScmWorkingSnapshot | null>;
     publishActiveBranch?: (input: Readonly<{
         context: ScmBackendContext;
-        request: { cwd?: string };
+        request: ScmRemotePublishRequest;
         headBranch: string;
         reason: 'missing_upstream' | 'upstream_points_at_base';
     }>) => Promise<Readonly<{
@@ -127,7 +128,7 @@ export function createGitRunStackedPullRequestAction(
     const publishActiveBranch = deps?.publishActiveBranch ?? (async (
         input: Readonly<{
             context: ScmBackendContext;
-            request: { cwd?: string };
+            request: ScmRemotePublishRequest;
         }>,
     ): Promise<ScmRemotePublishResponse> => gitRemotePublish(input));
     const now = deps?.now ?? Date.now;
@@ -310,7 +311,8 @@ export function createGitRunStackedPullRequestAction(
                             branch: requestedFeatureBranch,
                             reason: 'missing_upstream' as const,
                         }
-                        : !headBranch && snapshot?.branch.head && !snapshot.branch.detached && baseBranch
+                        : snapshot?.branch.head && (!headBranch || headBranch === snapshot.branch.head)
+                            && !snapshot.branch.detached && baseBranch
                         ? resolvePullRequestBranchPublishPlan({
                             activeBranch: snapshot.branch.head,
                             baseBranch,
@@ -322,6 +324,7 @@ export function createGitRunStackedPullRequestAction(
                             context,
                             request: {
                                 ...(request.cwd ? { cwd: request.cwd } : {}),
+                                ...(snapshot?.hostingProvider?.remoteName ? { remote: snapshot.hostingProvider.remoteName } : {}),
                             },
                             headBranch: publishPlan.branch,
                             reason: publishPlan.reason,
