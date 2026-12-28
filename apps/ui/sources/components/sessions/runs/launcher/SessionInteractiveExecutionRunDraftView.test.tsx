@@ -897,7 +897,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         saveAccountSettings({ serverId, accountId: 'account_1' }, launcherSettings, 1);
         getStorage().setState({ sessions: { session_1: session },
             settings: launcherSettings,
-            settingsScope: { serverId, accountId: 'account_1' }, profileScope: { serverId, accountId: 'account_1' } });
+            settingsVersion: 1, settingsScope: { serverId, accountId: 'account_1' }, profileScope: { serverId, accountId: 'account_1' } });
         await publishMachineInventoryForTest({ serverId, accountId: 'account_1' }, [machine]);
         await ensureSessionDraftRepositoryHydrated({ serverId, accountId: 'account_1' });
     });
