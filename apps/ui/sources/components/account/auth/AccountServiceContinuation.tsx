@@ -31,7 +31,7 @@ import { describeAccountPostAuthResultReason, describeAccountServiceFailure } fr
 import { resolveDirectoryHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { useOptionalCurrentUiContextReader, usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
+import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextAccountHomeContinuationCommand, CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { AccountHomeContinuationInputV1 } from '@happier-dev/protocol/actions';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -78,7 +78,6 @@ export function AccountServiceContinuation(props: Readonly<{
     };
     const hasAuthenticatedHomeAccount = auth.isAuthenticated && auth.credentialAuthorityKind === 'account';
     const mountedAction = useMountedActionExecution(hasAuthenticatedHomeAccount ? activeHome.serverId : null);
-    const currentContext = useOptionalCurrentUiContextReader();
     const [openUnavailable, setOpenUnavailable] = React.useState(false);
     const [pairingLink, setPairingLink] = React.useState<string | null>(null);
     const [approvalStopped, setApprovalStopped] = React.useState(false);
@@ -263,25 +262,8 @@ export function AccountServiceContinuation(props: Readonly<{
     }, [hasAuthenticatedHomeAccount, mountedAction.binding, mountedAction.ready, recoveryView, props.input, props.result, props.onResult, props.onHomeOpened,
         auth.refreshFromActiveServer, restartable, noHomes, canRetry, approvalStopped,
         failure?.recovery, canOpenEnrolledHome, homeName, serviceDisplayName]);
-    const currentPublication = usePublishCurrentUiContext(enrichment);
-    const requestStep = async (step: HomeContinuationStep) => {
-        if (!hasAuthenticatedHomeAccount) {
-            await run('account-home-bootstrap', () => performStep(step));
-            return;
-        }
-        if (!mountedAction.ready) return;
-        const ownedCommand = enrichment?.commands?.find(({ command }) => command.kind === 'accountHomeContinuation'
-            && command.operation === step.operation
-            && (step.operation !== 'choose' || (command.operation === 'choose' && command.homeServerIdentityId === step.homeServerIdentityId)))?.command;
-        if (!ownedCommand) return;
-        if (!await currentPublication.activateCurrent(props.input.signal)) return;
-        const descriptor = currentContext?.readCurrentUiContext()?.commands.find(({ id }) => {
-            const command = currentContext.resolveCurrentUiCommand(id)?.command;
-            return command === ownedCommand;
-        });
-        if (!descriptor) return;
-        await mountedAction.execute('account.home_continuation.invoke', { ...step, commandId: descriptor.id }, { signal: props.input.signal });
-    };
+    usePublishCurrentUiContext(enrichment);
+    const requestStep = (step: HomeContinuationStep) => run('account-home-bootstrap', () => performStep(step));
     const refresh: SurfaceStateAction = { label: t('common.refresh'), onPress: () => requestStep({ operation: 'refresh' }) };
     const backAction: SurfaceStateAction = { label: t('common.back'), onPress: back };
 
@@ -340,7 +322,6 @@ export function AccountServiceContinuation(props: Readonly<{
                         title={home.label}
                         subtitle={home.preferred ? `${address} · ${t('settingsAccount.accountServicePreferredHome')}` : address}
                         iconName="house"
-                        disabled={hasAuthenticatedHomeAccount && !mountedAction.ready}
                         onPress={() => requestStep({ operation: 'choose', homeServerIdentityId: home.homeServerIdentityId })} />;
                 })}
                 {shellBack ? null : <WelcomeActionCard testID="account-service-choose-home-back" title={t('common.back')}

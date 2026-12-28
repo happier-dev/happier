@@ -51,6 +51,9 @@ vi.mock('expo-router', async () => {
     return router.module;
 });
 
+vi.mock('@/utils/web/reactDomCjs', () => ({
+    requireReactDOM: () => ({ createPortal: (children: React.ReactNode) => children }),
+}));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/modal', async (importOriginal) => ({
@@ -77,6 +80,8 @@ const { AccountServiceContinuation } = await import('./AccountServiceContinuatio
 const { HomesJourneysSpecimen } = await import('@/components/dev/homesJourneys/HomesJourneysSpecimen');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { AppPaneModalProvider } = await import('@/components/appShell/providers/AppPaneModalProvider');
+const { Modal: HostedModal } = await import('@/modal/ModalManager');
 const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
 const { CurrentUiContextProvider, useOptionalCurrentUiContextReader, usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
 const { CurrentUiContextActionHost } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
@@ -587,7 +592,7 @@ describe('exact invoking-surface continuation', () => {
         expect(onBack).toHaveBeenCalledOnce();
     });
 
-    it('keeps the enrolled-Home card when the user declines to retry a failed open', async () => {
+    it('runs Open Home and Retry from the signed-in root modal host', async () => {
         const target = await adoptHomeProfile({
             descriptor: fixture.home.connectionDescriptor,
             source: 'account-directory',
@@ -621,18 +626,19 @@ describe('exact invoking-surface continuation', () => {
         boundary.request.mockImplementation((endpoint, path) => requestHome(`${endpoint}${path}`));
         try {
             screen = await renderFixtureScreen(<AuthProvider initialCredentials={connection.credentials}>
-                <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider><CurrentUiContextActionHost />
-                    <CurrentReaderProbe /><PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
-                        <AccountServiceContinuation input={input}
-                            result={{ kind: 'home_enrolled', homeServerIdentityId: fixture.home.homeServerIdentityId }}
-                            onResult={() => {}} onBack={onBack} />
-                    </PluginSurfaceFocusEligibilityProvider>
-                </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+                <AppPaneModalProvider>
+                    <MainAppTabStateProvider><CurrentUiContextProvider><CurrentReaderProbe /></CurrentUiContextProvider></MainAppTabStateProvider>
+                </AppPaneModalProvider>
             </AuthProvider>);
-            await vi.waitFor(() => expect(currentReader?.readCurrentUiContext()?.commands.some(({ id }) => {
-                const command = currentReader?.resolveCurrentUiCommand(id)?.command;
-                return command?.kind === 'accountHomeContinuation' && command.operation === 'open';
-            })).toBe(true));
+            await vi.waitFor(() => expect(mountedAuthority).toMatchObject({ authenticated: true, ready: true }));
+            let modalId!: string;
+            await act(async () => {
+                modalId = HostedModal.show({
+                    component: AccountServiceContinuation,
+                    props: { input, result: { kind: 'home_enrolled' as const, homeServerIdentityId: fixture.home.homeServerIdentityId },
+                        onResult: () => {}, onBack },
+                });
+            });
             // Fail only the browser's addressed tab-focus write. Credential reads
             // and current-card admission remain available on the invoking Home.
             vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
@@ -656,6 +662,29 @@ describe('exact invoking-surface continuation', () => {
             expect(onBack).not.toHaveBeenCalled();
             expect(routerHarness.replace).not.toHaveBeenCalled();
             expect(actionTitle('account-service-continuation-home_enrolled-action')).toBe('Open Home B');
+
+            const onRetryResult = vi.fn();
+            const credentialScope = { endpoint: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId };
+            await TokenStorage.accountDirectoryAuthCredentials.set(credentialScope, { token: fixture.directoryToken });
+            onTestFinished(async () => { await TokenStorage.accountDirectoryAuthCredentials.remove(credentialScope); });
+            boundary.request.mockImplementation(fixture.request);
+            setRuntimeFetch((url, init) => {
+                const requestUrl = new URL(String(url));
+                return boundary.request(requestUrl.origin, requestUrl.pathname, init);
+            });
+            await act(async () => {
+                HostedModal.update<React.ComponentProps<typeof AccountServiceContinuation>>(modalId, {
+                    input: { ...input, intent: { kind: 'refresh' },
+                        session: new AccountDirectorySession(credentialScope, { capability: fixture.service.capability }) },
+                    result: { kind: 'failure', stage: 'refresh', code: { source: 'local', code: 'refresh_failed' },
+                        recovery: 'retry_stage', accountCredentialCommitted: true, homeCredentialCommitted: false },
+                    onResult: onRetryResult, onBack,
+                });
+            });
+            await screen.pressByTestIdAsync('account-service-continuation-failure-action');
+            await vi.waitFor(() => expect(onRetryResult).toHaveBeenCalledWith(
+                { kind: 'account_connected' }));
+            expect(fixture.state.calls).toContainEqual(expect.objectContaining({ path: '/v1/account-directory/homes' }));
         } finally {
             await screen?.unmount();
             screen = undefined;
