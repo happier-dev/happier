@@ -1,3 +1,6 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
 import { formatNotImplementedError } from '../../shared/bridge';
 import type { DesktopEventBus } from '../ipc/eventBus';
 import type { DesktopQuitLifecycle } from '../quitLifecycle';
@@ -39,6 +42,9 @@ function readString(args: CommandArgs, key: string): string | null {
 function readStorageKey(args: CommandArgs): string | null {
     return typeof args.key === 'string' ? args.key : null;
 }
+
+/** `BaseDirectory.Home` of `@tauri-apps/api/path`, the one base directory the shared renderer asks for. */
+const TAURI_HOME_DIRECTORY = 21;
 
 export type RegistryDependencies = Readonly<{
     eventBus: DesktopEventBus;
@@ -90,6 +96,21 @@ export function createCommandRegistry(dependencies: RegistryDependencies): Comma
     const registry = new Map<string, CommandHandler>();
 
     registry.set('plugin:app|version', () => dependencies.getAppVersion());
+
+    // `@tauri-apps/api/path` asks the host as regular commands too.
+    registry.set('plugin:path|resolve_directory', (args) => {
+        if (args.directory !== TAURI_HOME_DIRECTORY) {
+            throw new Error('plugin:path|resolve_directory resolves only the home directory');
+        }
+        return homedir();
+    });
+    registry.set('plugin:path|join', (args) => {
+        const paths = args.paths;
+        if (!Array.isArray(paths) || !paths.every((path): path is string => typeof path === 'string')) {
+            throw new Error('plugin:path|join requires paths');
+        }
+        return join(...paths);
+    });
 
     // Every http(s) request the app makes on desktop goes through this transport, so it is part of
     // the boot path rather than an optional capability.

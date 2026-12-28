@@ -153,10 +153,17 @@ function resolvePromptAction(snapshot: SystemTaskRunState): PromptAction | null 
 class NativeSystemTaskLogsOpenError extends Error {}
 
 async function openDesktopSystemTaskLogs(openPath: (path: string) => Promise<void>): Promise<void> {
-    const { homeDir, join } = await import('@tauri-apps/api/path');
-    const home = await homeDir();
-    const logsPath = await join(home, '.happier', 'logs');
-    const rootPath = await join(home, '.happier');
+    let logsPath: string;
+    let rootPath: string;
+    try {
+        const { homeDir, join } = await import('@tauri-apps/api/path');
+        const home = await homeDir();
+        logsPath = await join(home, '.happier', 'logs');
+        rootPath = await join(home, '.happier');
+    } catch {
+        Modal.alert(t('common.error'), t('settings.systemTaskOpenLogsFailed'));
+        return;
+    }
 
     try {
         await openPath(logsPath);
