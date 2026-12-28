@@ -956,8 +956,10 @@ describe('the site surface', () => {
       (action as { localId?: string }).localId === SEO_ACTION_IDS.crawlDiff);
     await vi.waitFor(() => expect(diffRequests()).toHaveLength(1));
     expect(mounted.text()).not.toContain('/later-regression');
+    expect(mounted.text()).toContain('0 critical, 0 warnings, 0 info in the pages loaded so far.');
     await mounted.pressByName('Load more changes');
     await settle(mounted, '/later-regression');
+    expect(mounted.text()).toContain('1 critical, 0 warnings, 0 info.');
     expect(mounted.text()).toContain('/later-regression');
     expect(diffRequests()).toHaveLength(2);
   });

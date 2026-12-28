@@ -410,6 +410,7 @@
   "plugins.seo.ui.latestCrawl": "Latest crawl",
   "plugins.seo.ui.theCrawlBefore": "the crawl before",
   "plugins.seo.ui.criticalWarningsInfo": "{critical} critical, {warning} warnings, {info} info.",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "{critical} critical, {warning} warnings, {info} info in the pages loaded so far. There are more to load.",
   "plugins.seo.ui.crawl2": "Crawl {id}",
   "plugins.seo.ui.criticalWarnings": "{critical} critical, {warning} warnings",
   "plugins.seo.ui.loadMoreChanges": "Load more changes",

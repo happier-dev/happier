@@ -410,6 +410,7 @@
   "plugins.seo.ui.latestCrawl": "Dernière exploration",
   "plugins.seo.ui.theCrawlBefore": "l’exploration précédente",
   "plugins.seo.ui.criticalWarningsInfo": "{critical} critiques, {warning} avertissements, {info} infos.",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "{critical} critiques, {warning} avertissements, {info} infos dans les pages chargées jusqu’ici. Il en reste à charger.",
   "plugins.seo.ui.crawl2": "Exploration {id}",
   "plugins.seo.ui.criticalWarnings": "{critical} critiques, {warning} avertissements",
   "plugins.seo.ui.loadMoreChanges": "Charger d’autres changements",

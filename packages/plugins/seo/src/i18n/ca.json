@@ -410,6 +410,7 @@
   "plugins.seo.ui.latestCrawl": "Últim rastreig",
   "plugins.seo.ui.theCrawlBefore": "el rastreig anterior",
   "plugins.seo.ui.criticalWarningsInfo": "{critical} crítics, {warning} avisos, {info} informacions.",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "{critical} crítics, {warning} avisos, {info} informacions a les pàgines carregades fins ara. En queden més per carregar.",
   "plugins.seo.ui.crawl2": "Rastreig {id}",
   "plugins.seo.ui.criticalWarnings": "{critical} crítics, {warning} avisos",
   "plugins.seo.ui.loadMoreChanges": "Carrega més canvis",

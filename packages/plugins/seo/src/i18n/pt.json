@@ -410,6 +410,7 @@
   "plugins.seo.ui.latestCrawl": "Último rastreamento",
   "plugins.seo.ui.theCrawlBefore": "o rastreamento anterior",
   "plugins.seo.ui.criticalWarningsInfo": "{critical} críticos, {warning} avisos, {info} informações.",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "{critical} críticos, {warning} avisos, {info} informações nas páginas carregadas até agora. Há mais para carregar.",
   "plugins.seo.ui.crawl2": "Rastreamento {id}",
   "plugins.seo.ui.criticalWarnings": "{critical} críticos, {warning} avisos",
   "plugins.seo.ui.loadMoreChanges": "Carregar mais alterações",

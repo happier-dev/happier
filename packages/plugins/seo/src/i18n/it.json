@@ -410,6 +410,7 @@
   "plugins.seo.ui.latestCrawl": "Ultima scansione",
   "plugins.seo.ui.theCrawlBefore": "la scansione precedente",
   "plugins.seo.ui.criticalWarningsInfo": "{critical} critici, {warning} avvisi, {info} informazioni.",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "{critical} critici, {warning} avvisi, {info} informazioni nelle pagine caricate finora. Ce ne sono altre da caricare.",
   "plugins.seo.ui.crawl2": "Scansione {id}",
   "plugins.seo.ui.criticalWarnings": "{critical} critici, {warning} avvisi",
   "plugins.seo.ui.loadMoreChanges": "Carica altre modifiche",

@@ -410,6 +410,7 @@
   "plugins.seo.ui.latestCrawl": "Последний обход",
   "plugins.seo.ui.theCrawlBefore": "предыдущий обход",
   "plugins.seo.ui.criticalWarningsInfo": "Критических: {critical}, предупреждений: {warning}, сведений: {info}.",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "На загруженных страницах критических: {critical}, предупреждений: {warning}, сведений: {info}. Загружены не все страницы.",
   "plugins.seo.ui.crawl2": "Обход {id}",
   "plugins.seo.ui.criticalWarnings": "Критических: {critical}, предупреждений: {warning}",
   "plugins.seo.ui.loadMoreChanges": "Загрузить ещё изменения",

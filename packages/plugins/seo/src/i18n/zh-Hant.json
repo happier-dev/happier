@@ -410,6 +410,7 @@
   "plugins.seo.ui.latestCrawl": "最近一次爬取",
   "plugins.seo.ui.theCrawlBefore": "上一次爬取",
   "plugins.seo.ui.criticalWarningsInfo": "{critical} 個嚴重、{warning} 個警告、{info} 個資訊。",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "已載入的頁面中：{critical} 個嚴重、{warning} 個警告、{info} 個資訊。還有頁面未載入。",
   "plugins.seo.ui.crawl2": "爬取 {id}",
   "plugins.seo.ui.criticalWarnings": "{critical} 個嚴重、{warning} 個警告",
   "plugins.seo.ui.loadMoreChanges": "載入更多變更",

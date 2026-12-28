@@ -410,6 +410,7 @@
   "plugins.seo.ui.latestCrawl": "最近一次抓取",
   "plugins.seo.ui.theCrawlBefore": "上一次抓取",
   "plugins.seo.ui.criticalWarningsInfo": "{critical} 个严重、{warning} 个警告、{info} 个信息。",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "已加载的页面中：{critical} 个严重、{warning} 个警告、{info} 个信息。还有页面未加载。",
   "plugins.seo.ui.crawl2": "抓取 {id}",
   "plugins.seo.ui.criticalWarnings": "{critical} 个严重、{warning} 个警告",
   "plugins.seo.ui.loadMoreChanges": "加载更多更改",

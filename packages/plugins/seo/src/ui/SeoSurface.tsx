@@ -804,7 +804,9 @@ export function SeoSiteSurface(
               diff &&
               !diff.banners.includes('detail_pruned') &&
               !diff.banners.includes('first_crawl')
-                ? text('plugins.seo.ui.criticalWarningsInfo', '{critical} critical, {warning} warnings, {info} info.', { critical: diff.counts.critical, warning: diff.counts.warning, info: diff.counts.info })
+                ? diffPaging.hasMore
+                  ? text('plugins.seo.ui.criticalWarningsInfoSoFar', '{critical} critical, {warning} warnings, {info} info in the pages loaded so far. There are more to load.', { critical: diff.counts.critical, warning: diff.counts.warning, info: diff.counts.info })
+                  : text('plugins.seo.ui.criticalWarningsInfo', '{critical} critical, {warning} warnings, {info} info.', { critical: diff.counts.critical, warning: diff.counts.warning, info: diff.counts.info })
                 : null,
             provenance: diff
               ? text('plugins.seo.ui.crawl2', 'Crawl {id}', { id: diff.crawlId })

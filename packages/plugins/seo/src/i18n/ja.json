@@ -410,6 +410,7 @@
   "plugins.seo.ui.latestCrawl": "最新のクロール",
   "plugins.seo.ui.theCrawlBefore": "前回のクロール",
   "plugins.seo.ui.criticalWarningsInfo": "重大 {critical} 件、警告 {warning} 件、情報 {info} 件。",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "これまでに読み込んだページ：重大 {critical} 件、警告 {warning} 件、情報 {info} 件。まだ読み込んでいないページがあります。",
   "plugins.seo.ui.crawl2": "クロール {id}",
   "plugins.seo.ui.criticalWarnings": "重大 {critical} 件、警告 {warning} 件",
   "plugins.seo.ui.loadMoreChanges": "変更をさらに読み込む",

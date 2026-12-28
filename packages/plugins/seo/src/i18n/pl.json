@@ -410,6 +410,7 @@
   "plugins.seo.ui.latestCrawl": "Ostatni crawl",
   "plugins.seo.ui.theCrawlBefore": "poprzedni crawl",
   "plugins.seo.ui.criticalWarningsInfo": "Krytyczne: {critical}, ostrzeżenia: {warning}, informacje: {info}.",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "Na wczytanych dotąd stronach – krytyczne: {critical}, ostrzeżenia: {warning}, informacje: {info}. Pozostały strony do wczytania.",
   "plugins.seo.ui.crawl2": "Crawl {id}",
   "plugins.seo.ui.criticalWarnings": "Krytyczne: {critical}, ostrzeżenia: {warning}",
   "plugins.seo.ui.loadMoreChanges": "Wczytaj więcej zmian",
