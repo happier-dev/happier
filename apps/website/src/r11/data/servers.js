@@ -680,8 +680,8 @@ export default {
       type: 'ecosystem',
       style: 'wall',
       id: 'servers-wall',
-      title: 'Bring the servers you have.',
-      lede: 'Rented or your own. It works with your clouds, tunnels, apps and databases.',
+      title: 'Happier sets up your server.<br>Or bring the ones you have.',
+      lede: 'Ask for a server at Hetzner or DigitalOcean, and Happier creates it, secures it and installs what you need. Or connect the servers you have, rented or your own. It works with your clouds, tunnels, apps and databases.',
       items: [
         { mark: 'hetzner', label: 'Hetzner' },
         { mark: 'digitalocean', label: 'DigitalOcean' },

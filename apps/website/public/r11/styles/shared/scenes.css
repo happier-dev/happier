@@ -6,7 +6,10 @@
 /* Heads: one idea, in the middle, with one line under it */
 .ed--scenes .ed-sec { padding-top: clamp(104px, 12.5vw, 184px); }
 .ed--scenes .ed-head { display: block; text-align: center; margin-bottom: clamp(36px, 3.6vw, 52px); }
-.ed--scenes .ed-head h2 { max-width: 21ch !important; margin-inline: auto; font-size: clamp(32px, min(3.75vw, 7svh), 58px); line-height: 1.08; letter-spacing: -.042em; text-wrap: balance; }
+/* Three sizes of title, and nothing between them: a chapter (--t1), a block beside its picture (--t2), a small heading (--t3).
+   Words inside a scene are never larger than --t1; one big number a page may be, up to twice that. */
+.ed--scenes { --t1: clamp(32px, min(3.6vw, 7svh), 54px); --t2: clamp(28px, 2.7vw, 40px); --t3: clamp(19px, 1.5vw, 22px); }
+.ed--scenes .ed-head h2 { max-width: 21ch !important; margin-inline: auto; font-size: var(--t1); line-height: 1.08; letter-spacing: -.042em; text-wrap: balance; }
 .ed--scenes .ed-head .ed-lede { max-width: 58ch; margin: 18px auto 0; font-size: clamp(16px, 1.25vw, 19px); line-height: 1.45; text-wrap: balance; }
 /* The thing itself stands on the page, in its own soft light; no dotted art behind it */
 .ed--scenes .ed-plate, .ed--scenes .ed-walk__screen { background: none; border: 0; border-radius: 0; overflow: visible; contain: none; padding: 0; }
@@ -15,12 +18,12 @@
 .ed--scenes .ed-plate .ed-shot:not(.cap--phone), .ed--scenes .ed-fit--html > .aui, .ed--scenes .ed-walk__screen .ed-shot { box-shadow: var(--rise) !important; border-radius: 18px; }
 /* Steps */
 .ed--scenes .ed-spots { gap: clamp(96px, 11vw, 168px); }
-.ed--scenes .ed-spot { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); column-gap: clamp(40px, 6vw, 88px); }
-.ed--scenes .ed-spot--flip { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
-.ed--scenes .ed-spot__text h3 { font-size: clamp(28px, 2.8vw, 42px); line-height: 1.1; letter-spacing: -.04em; max-width: 16ch; }
-.ed--scenes .ed-spot__text > p { font-size: 17.5px; line-height: 1.5; }
+.ed--scenes .ed-spot { grid-template-columns: minmax(0, 4.4fr) minmax(0, 7.6fr); column-gap: clamp(36px, 4.6vw, 72px); align-items: center; }
+.ed--scenes .ed-spot--flip { grid-template-columns: minmax(0, 7.6fr) minmax(0, 4.4fr); }
+.ed--scenes .ed-spot__text h3 { font-size: var(--t2); line-height: 1.1; letter-spacing: -.04em; max-width: 16ch; }
+.ed--scenes :is(.ed-spot__text, .ed-tabs__info) > p { font-size: 18px; line-height: 1.5; }
 .ed--scenes .ed-spot__pts { gap: 12px; margin-top: 24px; }
-.ed--scenes .ed-spot__pts li { font-size: 15.5px; padding-left: 26px; }
+.ed--scenes .ed-spot__pts li { font-size: 16.5px; padding-left: 26px; }
 .ed--scenes .ed-spot__pts li::before { width: 10px; height: 5px; top: .55em; border-radius: 0; background: none; border: solid var(--live); border-width: 0 0 2px 2px; transform: rotate(-45deg); }
 .ed--scenes .ed-spot .ed-cap { display: none; }
 /* Tabs: words, not boxes */
@@ -28,8 +31,8 @@
 .ed--scenes .ed-tabs__tab { border: 0; border-radius: 13px; min-height: 44px; padding: 0 18px; font-size: 16px; font-weight: 500; background: none; box-shadow: none; }
 .ed--scenes .ed-tabs__tab[aria-selected="true"] { background: var(--fill-2); }
 .ed--scenes .ed-tabs__tab::after { display: none; }
-.ed--scenes .ed-tabs__info h3 { font-size: clamp(24px, 2.1vw, 31px); letter-spacing: -.035em; }
-.ed--scenes .ed-tabs__panel { align-items: center; column-gap: clamp(40px, 5vw, 80px); }
+.ed--scenes .ed-tabs__info h3 { font-size: var(--t2); line-height: 1.1; letter-spacing: -.04em; max-width: 16ch; }
+.ed--scenes .ed-tabs__panel { grid-template-columns: minmax(0, 4.4fr) minmax(0, 7.6fr); align-items: center; column-gap: clamp(36px, 4.6vw, 72px); }
 /* Everything around it: calm columns without a grid of lines */
 .ed--scenes .ed-ex { border: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 38px 48px; }
 .ed--scenes .ed-ex__item::before, .ed--scenes .ed-ex__item::after { display: none; }
@@ -54,7 +57,7 @@
   .ed--scenes .ed-walk--wide .ed-walk__stage { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); column-gap: clamp(40px, 5vw, 80px); margin-top: 44px; align-items: center; }
   .ed--scenes .ed-walk--wide .ed-walk__cap { grid-template-columns: minmax(0, 1fr); }
   .ed--scenes .ed-walk--wide :is(.ed-walk__n, .ed-walk__p) { grid-column: 1; padding: 0; }
-  .ed--scenes .ed-walk--wide .ed-walk__cap h3 { grid-column: 1; font-size: clamp(26px, 2.5vw, 38px); letter-spacing: -.04em; line-height: 1.1; }
+  .ed--scenes .ed-walk--wide .ed-walk__cap h3 { grid-column: 1; font-size: var(--t2); letter-spacing: -.04em; line-height: 1.1; }
   .ed--scenes .ed-walk--wide .ed-walk__nav { position: static; margin-top: 26px; }
   .ed--scenes .ed-walk__screen { aspect-ratio: 1.42; }
   .ed--scenes .ed-walk__screen .ed-layer { --pad: 0px; padding: 0; }
@@ -89,21 +92,16 @@
 .ed--scenes { --out: max(var(--gutter), (100vw - 1200px) / 2); }
 .ed--scenes .ed-edge { position: relative; }
 @media (min-width: 820px) {
-  /* A screenshot beside its words is large and runs off its side of the screen. */
-  .ed--scenes :is(.ed-spot:not(.ed-spot--flip, .ed-spot--wide) .ed-spot__fig, .ed-tabs__visual):has(.ed-shot:not(.cap--phone)) { margin-right: calc(-1 * var(--out)); }
-  .ed--scenes .ed-spot--flip .ed-spot__fig:has(.ed-shot:not(.cap--phone)) { margin-left: calc(-1 * var(--out)); }
-  .ed--scenes :is(.ed-spot:not(.ed-spot--wide) .ed-spot__pic, .ed-tabs__pic) > .ed-fit:has(.ed-shot:not(.cap--phone)) { width: min(100%, var(--nat-w) * 1.35px); margin-inline: auto 0; }
-  .ed--scenes .ed-spot--flip .ed-spot__pic > .ed-fit:has(.ed-shot:not(.cap--phone)) { margin-inline: 0 auto; }
-  .ed--scenes :is(.ed-spot:not(.ed-spot--flip, .ed-spot--wide), .ed-tabs__panel) .ed-shot:not(.cap--phone) { --cap-r: 18px 0 0 18px; border-radius: 18px 0 0 18px; }
-  .ed--scenes .ed-spot--flip .ed-shot:not(.cap--phone) { --cap-r: 0 18px 18px 0; border-radius: 0 18px 18px 0; }
+  /* A screenshot beside its words is whole, close to them, and at the size the app has: its text is never larger than ours. */
+  .ed--scenes :is(.ed-spot:not(.ed-spot--wide) .ed-spot__pic, .ed-tabs__pic) > .ed-fit:has(.ed-shot:not(.cap--phone)) { width: min(100%, var(--nat-w) * 1.1px, 620px * var(--ar, 1.5)); margin-inline: auto; }
 }
 /* A picture across the page: words above it, points in columns below */
 .ed--scenes .ed-spot--wide { grid-template-columns: minmax(0, 1fr); row-gap: clamp(32px, 3.6vw, 52px); }
 .ed--scenes .ed-spot--wide .ed-spot__text { text-align: center; }
-.ed--scenes .ed-spot--wide .ed-spot__text h3 { max-width: 21ch; margin-inline: auto; font-size: clamp(32px, min(3.75vw, 7svh), 58px); line-height: 1.08; letter-spacing: -.042em; }
+.ed--scenes .ed-spot--wide .ed-spot__text h3 { max-width: 21ch; margin-inline: auto; font-size: var(--t1); line-height: 1.08; letter-spacing: -.042em; }
 .ed--scenes .ed-spot--wide .ed-spot__text > p { max-width: 68ch; margin-inline: auto; }
-.ed--scenes .ed-spot--wide .ed-spot__fig { margin-inline: calc(var(--gutter) - var(--out)); }
-.ed--scenes .ed-spot--wide .ed-spot__pic > .ed-fit { width: min(100%, var(--nat-w) * 1.3px); }
+.ed--scenes .ed-spot--wide .ed-spot__fig { margin-inline: calc(-1 * min(var(--out) - var(--gutter), 60px)); }
+.ed--scenes .ed-spot--wide .ed-spot__pic > .ed-fit { width: min(100%, var(--nat-w) * 1.1px); margin-inline: auto; }
 .ed--scenes .ed-spot--wide > .ed-spot__pts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 18px 48px; margin: 0; }
 /* What scenes are made of */
 .ed--scenes .mk svg { fill: currentColor; }
