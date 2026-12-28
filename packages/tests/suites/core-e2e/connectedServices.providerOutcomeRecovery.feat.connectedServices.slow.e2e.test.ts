@@ -1281,6 +1281,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       fixture,
       sessionId,
       serviceId: SERVICE_ID,
+      measuredLogin: { groupId, providerAccountId: `acct-${staleUsableProfileId}`, accessToken: `access-${staleUsableProfileId}` },
       snapshot: buildQuotaSnapshot({
         profileId: staleUsableProfileId,
         remainingPct: 70,
@@ -1293,6 +1294,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       fixture,
       sessionId,
       serviceId: SERVICE_ID,
+      measuredLogin: { groupId, providerAccountId: `acct-${stillExhaustedProfileId}`, accessToken: `access-${stillExhaustedProfileId}` },
       snapshot: buildQuotaSnapshot({
         profileId: stillExhaustedProfileId,
         remainingPct: 0,
@@ -1420,6 +1422,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       fixture,
       sessionId,
       serviceId: SERVICE_ID,
+      measuredLogin: { groupId, providerAccountId: `acct-${staleUsableProfileId}`, accessToken: `access-${staleUsableProfileId}` },
       snapshot: buildQuotaSnapshot({
         profileId: staleUsableProfileId,
         remainingPct: 72,
@@ -1432,6 +1435,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       fixture,
       sessionId,
       serviceId: SERVICE_ID,
+      measuredLogin: { groupId, providerAccountId: `acct-${stillExhaustedProfileId}`, accessToken: `access-${stillExhaustedProfileId}` },
       snapshot: buildQuotaSnapshot({
         profileId: stillExhaustedProfileId,
         remainingPct: 0,
