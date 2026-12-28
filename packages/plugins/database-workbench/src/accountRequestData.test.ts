@@ -120,6 +120,42 @@ describe('an encrypted person on somebody else’s computer', () => {
         expect(await connections.get(target.connectionId)).toBeNull();
     }, 60_000);
 
+    it('honors approved owner administration while Agent SQL access is None', async () => {
+        const { connections, shared, logins, name, onComputer } = accounts();
+        const file = join(directory, 'admin.db');
+        const seeded = new DatabaseSync(file);
+        seeded.exec('CREATE TABLE orders(id INTEGER PRIMARY KEY)');
+        seeded.close();
+        logins.set('admin-login', `sqlite:${file}`);
+        const { target } = DatabaseDescriptorV1Schema.parse(await onComputer('targets/connect', {
+            scope, savedSecretRef: 'admin-login', label: 'Shop',
+        }));
+        if (target.kind !== 'connection') throw new Error('Expected a saved connection');
+        await onComputer('access/set', { target, agentAccess: 'none' });
+        const record = (await connections.get(target.connectionId))!.value;
+        const hers = { kind: 'connection', ownerAccountId: 'olivia', connectionId: 'hers' };
+        shared.push({ ownerAccountId: 'olivia', rowId: 'hers', access: 'view',
+            value: { ...record, connectionId: 'hers', ownerAccountId: 'olivia', teamReadSecretRef: 'her-read-login' } });
+        const approval = { agentCaller: true, authority: 'account_automation' } as const;
+        const query = { operation: 'statement.run', target, mode: 'read', statement: { sql: 'select 1', parameters: [] } };
+        expect(record.agentAccess).toBe('none');
+        await expect(onComputer('statement/run', query, approval)).rejects.toMatchObject({ code: 'database_agent_access_none' });
+        await expect(onComputer('access/set', { target, agentAccess: 'read' }, approval)).resolves.toEqual({ ok: true, agentAccess: 'read' });
+        await expect(onComputer('statement/run', query, approval)).resolves.toMatchObject({ ok: true });
+        await expect(onComputer('access/set', { target, agentAccess: 'none' }, approval)).resolves.toEqual({ ok: true, agentAccess: 'none' });
+        await expect(onComputer('access/set', { target: hers, agentAccess: 'read' }, approval)).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        await expect(onComputer('targets/forget', { target: hers }, approval)).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        await expect(onComputer('targets/forget', { target }, approval)).resolves.toEqual({ ok: true });
+        expect(await connections.get(target.connectionId)).toBeNull();
+
+        await connections.put({ ...record, teamReadSecretRef: 'team-login' }, { expectedRevision: 'absent' });
+        const row = { collectionId: databaseConnections.id, rowId: target.connectionId };
+        await expect(name({ actionId: 'access/set', input: { target, agentAccess: 'read' }, ...approval })).resolves.toEqual({ rows: [row] });
+        await expect(name({ actionId: 'targets/forget', input: { target }, ...approval })).resolves.toEqual({
+            rows: [row], secrets: ['admin-login', 'team-login'],
+        });
+    });
+
     it('names a login only for a request that opens the database, and never for a refused Agent', async () => {
         const { connections, shared, name } = accounts();
         const record = { engine: 'postgresql', label: 'Shop', placement: 'machine', agentAccess: 'none', originMachine: computer, originScope: scope } as const;

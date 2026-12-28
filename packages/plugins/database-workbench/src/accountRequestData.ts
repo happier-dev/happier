@@ -4,7 +4,7 @@ import {
     DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
     DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1, DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1,
     DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1,
-    DatabaseTargetsConnectInputV1Schema, type DatabaseActionIdV1,
+    DatabaseAccessSetInputV1ProtocolSchema, DatabaseTargetsConnectInputV1Schema, DatabaseTargetsForgetInputV1ProtocolSchema, type DatabaseActionIdV1,
 } from '@happier-dev/database-protocol';
 import { DatabaseStatementReadSavedQueryInputV1Schema } from '@happier-dev/database-protocol/v1';
 import {
@@ -23,7 +23,7 @@ import {
 import { DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1 } from './actionIdsDatabaseConnections.js';
 import {
     admitConnection, connectionActionContext, connectionOriginMachine, connectionPlacement, databaseConnectionId, databaseConnections,
-    originPlacement, readConnectionSavedSecretAction,
+    originPlacement, ownedConnection, readConnectionSavedSecretAction,
 } from './connectionRecords.js';
 import { projectDatabaseTargetsList } from './descriptor.js';
 import { databaseOperationActions } from './operationActions.js';
@@ -49,7 +49,8 @@ const answeredInApp = {
 const targetsList = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
 const targetsConnect = databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1);
 const targetsForget = databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1);
-const rowOnly: readonly string[] = [DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1,
+const accessSet = databaseActionLocalIdV1(DATABASE_ACCESS_SET_ACTION_ID_V1);
+const rowOnly: readonly string[] = [DATABASE_ACCESS_READ_ACTION_ID_V1,
     DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1].map(databaseActionLocalIdV1);
 const operations = new Map<string, DatabaseActionIdV1>(Object.values(databaseOperationActions).map(({ id }) => [databaseActionLocalIdV1(id), id]));
 const insightActions = [DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1,
@@ -128,6 +129,17 @@ async function nameRequestData({ actionId, resourceId, input, computer, agentCal
         return { rows: [{ collectionId: databaseConnections.id, rowId }],
             ...(runsOn(originPlacement(scope, originMachine), computer) ? { secrets: [savedSecretRef] } : {}) };
     }
+    if (actionId === accessSet || actionId === targetsForget) {
+        const administration = (actionId === accessSet ? DatabaseAccessSetInputV1ProtocolSchema : DatabaseTargetsForgetInputV1ProtocolSchema).safeParse(input);
+        if (!administration.success) return nothing;
+        const { target } = administration.data;
+        if (target.kind !== 'connection') return nothing;
+        const { row: { value } } = await ownedConnection(target, context);
+        const rows = [{ collectionId: databaseConnections.id, rowId: target.connectionId }];
+        // Forget needs both logins only if it can retire a Team login here.
+        return actionId === targetsForget && value.teamReadSecretRef && runsOn(connectionPlacement(value, context), computer)
+            ? { rows, secrets: [value.savedSecretRef, value.teamReadSecretRef] } : { rows };
+    }
     const saved = DatabaseStatementReadSavedQueryInputV1Schema.safeParse(input);
     if (saved.success) {
         const { savedQuery } = saved.data;
@@ -145,14 +157,7 @@ async function nameRequestData({ actionId, resourceId, input, computer, agentCal
     if (operation && fields.subscriptionId !== undefined && access === 'read') {
         return target.data.ownerAccountId === accountId ? nothing : await nameConnection(target.data, accountId, context, undefined) ?? nothing;
     }
-    if (actionId !== targetsForget) {
-        return await nameConnection(target.data, accountId, context, resourceId === undefined && rowOnly.includes(actionId!) ? undefined : access) ?? nothing;
-    }
-    // Forgetting deletes the row. Only turning off a Team's own login opens the database, with both logins.
-    const named = await nameConnection(target.data, accountId, context, 'read');
-    const row = named && await storage.account.collection(databaseConnections).get(target.data.connectionId, { signal });
-    return !row ? nothing : row.value.teamReadSecretRef && named.secrets
-        ? { ...named, secrets: [...named.secrets, row.value.teamReadSecretRef] } : { rows: named.rows };
+    return await nameConnection(target.data, accountId, context, resourceId === undefined && rowOnly.includes(actionId!) ? undefined : access) ?? nothing;
 }
 
 /** For a computer that can't open the person's Account: what a request needs of their connections and saved queries. */
@@ -165,7 +170,7 @@ export const databaseRequestDataActions = {
         dangerLevel: 'safe',
         hostAccess: [DATABASE_ACCOUNT_STORAGE_ACCESS_ID],
         execution: { target: 'account', account: { artifactId: 'database-account-runtime', exportName: 'activate' }, invokingUi: true, requestDataFor: {
-            actions: [...Object.keys(answeredInApp), targetsList, targetsConnect, targetsForget, ...rowOnly, ...operations.keys(), ...insightActions],
+            actions: [...Object.keys(answeredInApp), targetsList, targetsConnect, targetsForget, accessSet, ...rowOnly, ...operations.keys(), ...insightActions],
             resources: [DATABASE_CONNECTION_RESOURCE_ID_V1],
         } },
         inputSchema,
