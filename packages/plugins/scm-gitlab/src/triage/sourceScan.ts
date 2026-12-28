@@ -162,9 +162,7 @@ async function scanGitlabScope(
         },
       };
     }
-    if (continuationViewerUserId !== null) {
-      viewerUserId = continuationViewerUserId;
-    }
+    viewerUserId = continuationViewerUserId;
   }
   if (viewerUserId === undefined) {
     const viewer = await readGitlabViewerIdentity({

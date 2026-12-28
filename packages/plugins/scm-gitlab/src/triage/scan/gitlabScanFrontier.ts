@@ -343,7 +343,16 @@ export async function runGitlabScan(input: GitlabScanInput): Promise<GitlabScanR
             };
           }
           if (Array.isArray(result.response.body)) {
-            candidate.pending.push(...result.response.body);
+            for (const row of result.response.body) {
+              // This list never reads descriptions. Keep the provider row shape for
+              // the existing decode and omission rules, without retaining its body text.
+              if (typeof row === 'object' && row !== null && !Array.isArray(row) && 'description' in row) {
+                const { description: _description, ...listRow } = row;
+                candidate.pending.push(listRow);
+              } else {
+                candidate.pending.push(row);
+              }
+            }
           }
           const selection = selectGitlabNextPageUrl(
             result.response.headers,

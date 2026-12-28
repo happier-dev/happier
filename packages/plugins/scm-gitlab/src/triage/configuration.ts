@@ -39,7 +39,10 @@ export const GITLAB_CONFIGURATION_RECORD_V1: GitlabConfigurationRecord = Object.
 export function encodeGitlabConfiguration(
   record: GitlabConfigurationRecord | Readonly<{ v: 1 }>,
 ): TriageSourceInstanceConfigurationV1 | null {
-  const configuration = { v: 1 as const, token: JSON.stringify(record) };
+  const draft = 'selection' in record && record.selection.kind === 'all'
+    ? { v: record.v, selection: record.selection }
+    : record;
+  const configuration = { v: 1 as const, token: JSON.stringify(draft) };
   const normalized = decodeGitlabConfiguration(configuration);
   if (normalized === null) return null;
   return { v: 1, token: JSON.stringify(normalized) };

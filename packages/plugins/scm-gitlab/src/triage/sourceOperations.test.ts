@@ -223,6 +223,59 @@ it('merges all selected project heads in the same sorted GitLab source frontier'
   expect(seam.requested.filter(url => !url.endsWith('/user'))).toHaveLength(14);
 });
 
+it.each(['updated', 'created'] as const)('continues a %s-sorted scan across projects with long item descriptions', async field => {
+  async function walk(description: string) {
+    const seam = harness({});
+    seam.fetcher.mockImplementation(async (rawUrl: string) => {
+      const url = new URL(rawUrl);
+      const projectId = url.pathname.includes('/projects/3/') ? 3 : 4;
+      const isMergeRequest = url.pathname.endsWith('/merge_requests');
+      const page = Number(url.searchParams.get('page') ?? '1');
+      const authored = url.searchParams.get('scope') === 'created_by_me';
+      const newest = projectId === 3 && isMergeRequest;
+      const next = new URL(url);
+      next.searchParams.set('page', '2');
+      const rows = authored ? Array.from({ length: 4 }, (_, index) => {
+        const iid = (isMergeRequest ? 100 : 200) + projectId * 10 + (page - 1) * 4 + index;
+        const timestamp = new Date(((newest ? 1000 : 500) - iid) * 1000).toISOString();
+        return { ...(isMergeRequest ? mergeRequestList[0] : issueList[0]),
+          web_url: `https://gitlab.com/group/project-${projectId}/-/${isMergeRequest ? 'merge_requests' : 'issues'}/${iid}`,
+          references: { full: `group/project-${projectId}${isMergeRequest ? '!' : '#'}${iid}` },
+          project_id: projectId, iid, updated_at: timestamp, created_at: timestamp, description };
+      }) : [];
+      return { status: 200, statusText: '', headers: createGitlabResponseHeaders(
+        authored && newest && page === 1 ? { Link: `<${next}>; rel="next"` } : {}),
+        text: async () => JSON.stringify(url.pathname.endsWith('/user') ? VIEWER : rows) };
+    });
+    const scan = { v: 1 as const, instance: configuredInstance({ configuration: encodeGitlabConfiguration({
+      v: 1, selection: { kind: 'selected', unitIds: ['3', '4'] },
+    })! }), sort: { field, direction: 'desc' as const } };
+    const input = { connectedAccounts: seam.connectedAccounts, fetcher: seam.fetcher,
+      signal: new AbortController().signal, nowMs: NOW_MS };
+    let result = await scanGitlabTriageSource({ ...input, scan: { ...scan, page: { kind: 'initial', limit: 48 } } });
+    expect(result.kind, result.kind === 'complete' && result.evidence?.kind === 'partial' ? result.evidence.reason : undefined).toBe('page');
+    if (result.kind !== 'page') throw new Error('expected scan continuation');
+    const seen = [...result.observations];
+    while (result.kind === 'page') {
+      result = await scanGitlabTriageSource({ ...input, scan: { ...scan,
+        page: { kind: 'continuation', continuation: result.continuation } } });
+      if (result.kind === 'failed') throw new Error(result.failure.code);
+      seen.push(...result.observations);
+    }
+    expect(result.kind).toBe('complete');
+    return seen.flatMap(row => row.kind === 'present'
+      ? [{ id: row.localRef.entryId, involvement: row.viewer.involvement }] : []);
+  }
+
+  const short = await walk('');
+  expect(short.map(row => row.id)).toEqual([
+    '130', '131', '132', '133', '134', '135', '136', '137', '140', '141', '142', '143',
+    '230', '231', '232', '233', '240', '241', '242', '243',
+  ]);
+  expect(short.every(row => row.involvement.includes('author'))).toBe(true);
+  expect(await walk('A long description. '.repeat(1250))).toEqual(short);
+});
+
 it('resolves the self-managed Review receipt to the same merge request as exact get', async () => {
   const base = 'https://100.64.35.88:36331';
   const url = `${base}/qa/fixture/-/merge_requests/7`;
@@ -771,13 +824,14 @@ describe('GitLab scan', () => {
     expect(secondResult.kind === 'page' || secondResult.kind === 'complete').toBe(true);
   });
 
-  it('keeps a valid continuation usable when the viewer lookup transiently fails', async () => {
+  it.each([true, false])('keeps the original approval lane decision on resume (viewer known: %s)', async viewerKnown => {
     const routes = {
       '/api/v4/user': { body: VIEWER },
       '/api/v4/merge_requests': { body: mergeRequestList },
       '/api/v4/issues': { body: issueList },
     } as const;
-    const first = harness(routes);
+    const failedViewer = { status: 500, body: { message: 'temporary failure' } };
+    const first = harness({ ...routes, '/api/v4/user': viewerKnown ? routes['/api/v4/user'] : failedViewer });
     const firstResult = await scanGitlabTriageSource({
       scan: { v: 1, instance: configuredInstance(), page: { kind: 'initial', limit: 2 } },
       connectedAccounts: first.connectedAccounts,
@@ -789,7 +843,7 @@ describe('GitLab scan', () => {
 
     const resumed = harness({
       ...routes,
-      '/api/v4/user': { status: 500, body: { message: 'temporary failure' } },
+      '/api/v4/user': viewerKnown ? failedViewer : routes['/api/v4/user'],
     });
     const resumedResult = await scanGitlabTriageSource({
       scan: {
@@ -808,8 +862,13 @@ describe('GitLab scan', () => {
       failure: { code: 'unknown-continuation' },
     });
     expect(resumed.requested.some((url) => !url.endsWith('/api/v4/user'))).toBe(true);
-    // Continuation already carries the verified viewerUserId, so /api/v4/user is skipped.
     expect(resumed.requested.some((url) => url.endsWith('/api/v4/user'))).toBe(false);
+    if (!viewerKnown) {
+      const fresh = harness(routes);
+      const pages = await walkScan(fresh, 32);
+      expect(pages.at(-1)?.kind).toBe('complete');
+      expect(fresh.requested.some(url => new URL(url).searchParams.has('approved_by_ids[]'))).toBe(true);
+    }
   });
 
   it('refuses a continuation replayed through another configured source instance', async () => {
