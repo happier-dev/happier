@@ -252,6 +252,28 @@ describe('HomeAdministrationActivityScreen', () => {
         expect(first).not.toContain('homeGovernance.activity.areaPolicies');
     });
 
+    it('shows only Community Index decisions and lets the viewer reach them on older pages', async () => {
+        const home = await addHome();
+        const first = homeAdministrationEventFixture({ id: 'evt-home', action: 'home.owner.claim', summary: {} });
+        const older = homeAdministrationEventFixture({
+            id: 'evt-index', action: 'community_index.listing.restricted',
+            target: { kind: 'community_index_listing', id: 'listing', profile: null }, summary: { slug: 'listing', reason: 'Reason' },
+        });
+        harness.answer(home, AUDIT_PATH, {
+            select: (input) => ((input as { cursor?: string }).cursor === 'cur-2'
+                ? { body: { items: [older], nextCursor: null } }
+                : { body: { items: [first], nextCursor: 'cur-2' } }),
+        });
+        const screen = await renderActivity(home);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-activity-row:evt-home')).not.toBeNull());
+        await screen.pressByTestIdAsync('home-activity-filter-community-index');
+        expect(screen.findByTestId('home-activity-row:evt-home')).toBeNull();
+        await screen.pressByTestIdAsync('home-activity-show-older');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('home-activity-row:evt-index')).not.toBeNull());
+        await screen.pressByTestIdAsync('home-activity-filter-community-index');
+        expect(screen.findByTestId('home-activity-row:evt-home')).not.toBeNull();
+    });
+
     it('pages older events with the Home cursor and keeps the ones already read', async () => {
         const home = await addHome();
         const first = homeAdministrationEventFixture({ id: 'evt-new', action: 'home.owner.claim', summary: {} });
