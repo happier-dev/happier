@@ -835,7 +835,10 @@ describe('Home Account encryption material lifetime', () => {
                     expect(currentDispatches.filter(dispatch => dispatch.other)).toEqual([
                         { other: true, rows: ['shared', 'historical-other', 'second-shared'] },
                     ]);
-                    expect(dispatches.slice(firstHistoricalDispatch)).toEqual([{ other: true, rows: ['historical-other'] }]);
+                    expect(dispatches.slice(firstHistoricalDispatch)).toEqual([
+                        { other: false, rows: ['legacy'] },
+                        { other: true, rows: ['historical-other'] },
+                    ]);
                     const currentAttempts = currentDispatches.flatMap(dispatch => dispatch.rows);
                     expect(currentAttempts).toHaveLength(new Set(currentAttempts).size);
                     expect(open.mock.calls.slice(firstHistoricalOpen).map(([input]) => envelopeCodec.readEncryptedDataKeyEnvelopeV1Tag(input.envelope)))
