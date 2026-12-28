@@ -26523,7 +26523,7 @@ const pt = completeWorkspaceSyncTranslation({
     } },
     engine: { checking: 'A verificar a sincronização neste computador…' },
     actions: { refresh: 'Atualizar estado', syncNow: 'Sincronizar agora', review: 'Rever', more: 'Ações de sincronização', pause: 'Pausar', resume: 'Retomar', terminate: 'Parar sincronização', openOnMachine: ({ machine }) => `Abrir em ${machine}`, openFolder: ({ label }) => `Abrir a pasta ${label}`, keepLocal: 'Manter a versão local', keepRemote: 'Manter a versão remota', keepNamed: ({ side }) => `Manter a versão de ${side}` },
-    terminate: { title: 'Remover a sincronização do espaço de trabalho?', body: 'A sincronização será interrompida e a ligação entre as pastas removida. Os ficheiros permanecem nos dois espaços de trabalho.' },
+    terminate: { title: 'Remover a sincronização do espaço de trabalho?', stoppedWithUncheckedMachine: 'A sincronização foi interrompida aqui, mas não foi possível confirmar a limpeza na outra máquina.', body: 'A sincronização será interrompida e a ligação entre as pastas removida. Os ficheiros permanecem nos dois espaços de trabalho.' },
     resolve: {
         changedTitle: 'O conflito mudou',
         changedBody: 'Este conflito mudou desde que foi aberto. A lista foi atualizada. Revê as versões mais recentes antes de escolher novamente.',

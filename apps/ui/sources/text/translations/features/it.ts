@@ -26538,7 +26538,7 @@ const it = completeWorkspaceSyncTranslation({
     } },
     engine: { checking: 'Controllo della sincronizzazione su questo computer…' },
     actions: { refresh: 'Aggiorna stato', syncNow: 'Sincronizza ora', review: 'Rivedi', more: 'Azioni di sincronizzazione', pause: 'Metti in pausa', resume: 'Riprendi', terminate: 'Interrompi sincronizzazione', openOnMachine: ({ machine }) => `Apri su ${machine}`, openFolder: ({ label }) => `Apri la cartella ${label}`, keepLocal: 'Mantieni la versione locale', keepRemote: 'Mantieni la versione remota', keepNamed: ({ side }) => `Mantieni la versione di ${side}` },
-    terminate: { title: 'Rimuovere la sincronizzazione dell’area di lavoro?', body: 'La sincronizzazione verrà interrotta e il collegamento tra le cartelle rimosso. I file resteranno in entrambe le aree di lavoro.' },
+    terminate: { title: 'Rimuovere la sincronizzazione dell’area di lavoro?', stoppedWithUncheckedMachine: 'La sincronizzazione è stata interrotta qui, ma non è stato possibile confermare la pulizia sull’altra macchina.', body: 'La sincronizzazione verrà interrotta e il collegamento tra le cartelle rimosso. I file resteranno in entrambe le aree di lavoro.' },
     resolve: {
         changedTitle: 'Il conflitto è cambiato',
         changedBody: 'Questo conflitto è cambiato da quando è stato aperto. L’elenco è stato aggiornato. Controlla le versioni più recenti prima di scegliere di nuovo.',

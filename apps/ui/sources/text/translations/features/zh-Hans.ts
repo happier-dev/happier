@@ -26368,7 +26368,7 @@ const zhHans = completeWorkspaceSyncTranslation({
     start: { blocked: { targetMachine: '请选择目标机器以继续。', targetMachineOffline: '该机器目前不可用。请重新连接后重试。', relationshipUnavailable: '此同步关系已不再涵盖这两个文件夹。请选择其他工作区选项。', sourceFolder: '无法安全同步此会话的文件夹。请选择“不移动文件”以仅移交会话。', destinationFolder: '请选择有效的目标文件夹。', workspaceOptions: '开始前请检查工作区选项。' } },
     engine: { checking: '正在检查此计算机上的工作区同步…' },
     actions: { refresh: '刷新状态', syncNow: '立即同步', review: '查看', more: '工作区同步操作', pause: '暂停', resume: '继续', terminate: '停止同步', openOnMachine: ({ machine }) => `在 ${machine} 上打开`, openFolder: ({ label }) => `打开 ${label} 文件夹`, keepLocal: '保留本地版本', keepRemote: '保留远程版本', keepNamed: ({ side }) => `保留 ${side} 的版本` },
-    terminate: { title: '移除工作区同步？', body: '同步将停止，这些文件夹之间的链接也会被移除。两个工作区中的文件都会保留。' },
+    terminate: { title: '移除工作区同步？', stoppedWithUncheckedMachine: '此处的同步已停止，但无法确认另一台机器上的清理是否完成。', body: '同步将停止，这些文件夹之间的链接也会被移除。两个工作区中的文件都会保留。' },
     resolve: { changedTitle: '冲突已更改', changedBody: '此冲突自打开后已发生更改。列表已刷新。请先检查最新版本，再次选择。', consequence: '只有 Happier 确认文件未更改后，才会移除另一个版本。', unsupported: '此冲突包含不受支持的文件系统条目，无法在 Happier 中解决。请在受影响的计算机上移除或替换它，然后刷新。', keepHint: ({ side }) => `保留 ${side} 的版本，并移除另一个已验证的版本。` },
     fileState: { text: '文本预览', binary: '二进制文件 — 无法预览', tooLarge: '文件太大，无法预览', missing: '文件缺失', changed: '列出此冲突后文件已更改' },
 });

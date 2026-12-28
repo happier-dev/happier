@@ -26615,7 +26615,7 @@ const fr = completeWorkspaceSyncTranslation({
     } },
     engine: { checking: 'Vérification de la synchronisation sur cette machine…' },
     actions: { refresh: 'Actualiser l’état', syncNow: 'Synchroniser maintenant', review: 'Examiner', more: 'Actions de synchronisation', pause: 'Mettre en pause', resume: 'Reprendre', terminate: 'Arrêter la synchronisation', openOnMachine: ({ machine }) => `Ouvrir sur ${machine}`, openFolder: ({ label }) => `Ouvrir le dossier ${label}`, keepLocal: 'Conserver la version locale', keepRemote: 'Conserver la version distante', keepNamed: ({ side }) => `Conserver la version de ${side}` },
-    terminate: { title: 'Supprimer la synchronisation de l’espace de travail ?', body: 'La synchronisation s’arrêtera et le lien entre les dossiers sera supprimé. Les fichiers resteront dans les deux espaces de travail.' },
+    terminate: { title: 'Supprimer la synchronisation de l’espace de travail ?', stoppedWithUncheckedMachine: 'La synchronisation est arrêtée ici, mais le nettoyage sur l’autre machine n’a pas pu être confirmé.', body: 'La synchronisation s’arrêtera et le lien entre les dossiers sera supprimé. Les fichiers resteront dans les deux espaces de travail.' },
     resolve: {
         changedTitle: 'Le conflit a changé',
         changedBody: 'Ce conflit a changé depuis son ouverture. La liste a été actualisée. Vérifie les dernières versions avant de choisir à nouveau.',

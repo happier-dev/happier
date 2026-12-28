@@ -26053,7 +26053,7 @@ const de = completeWorkspaceSyncTranslation({
     } },
     engine: { checking: 'Arbeitsbereichssynchronisierung wird auf diesem Computer geprüft…' },
     actions: { refresh: 'Status aktualisieren', syncNow: 'Jetzt synchronisieren', review: 'Prüfen', more: 'Synchronisierungsaktionen', pause: 'Pausieren', resume: 'Fortsetzen', terminate: 'Synchronisierung beenden', openOnMachine: ({ machine }) => `Auf ${machine} öffnen`, openFolder: ({ label }) => `${label}-Ordner öffnen`, keepLocal: 'Lokale Version behalten', keepRemote: 'Entfernte Version behalten', keepNamed: ({ side }) => `Version von ${side} behalten` },
-    terminate: { title: 'Arbeitsbereichssynchronisierung entfernen?', body: 'Die Synchronisierung wird beendet und die Verbindung entfernt. Die Dateien bleiben in beiden Arbeitsbereichen erhalten.' },
+    terminate: { title: 'Arbeitsbereichssynchronisierung entfernen?', stoppedWithUncheckedMachine: 'Die Synchronisierung wurde hier beendet, aber die Bereinigung auf dem anderen Computer konnte nicht bestätigt werden.', body: 'Die Synchronisierung wird beendet und die Verbindung entfernt. Die Dateien bleiben in beiden Arbeitsbereichen erhalten.' },
     resolve: {
         changedTitle: 'Konflikt geändert',
         changedBody: 'Dieser Konflikt hat sich seit dem Öffnen geändert. Die Liste wurde aktualisiert. Prüfe die neuesten Versionen, bevor du erneut auswählst.',

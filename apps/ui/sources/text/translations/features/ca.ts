@@ -26555,7 +26555,7 @@ const ca = completeWorkspaceSyncTranslation({
     } },
     engine: { checking: 'S’està comprovant la sincronització en aquest ordinador…' },
     actions: { refresh: 'Actualitza l’estat', syncNow: 'Sincronitza ara', review: 'Revisa', more: 'Accions de sincronització', pause: 'Posa en pausa', resume: 'Reprèn', terminate: 'Atura la sincronització', openOnMachine: ({ machine }) => `Obre a ${machine}`, openFolder: ({ label }) => `Obre la carpeta ${label}`, keepLocal: 'Conserva la versió local', keepRemote: 'Conserva la versió remota', keepNamed: ({ side }) => `Conserva la versió de ${side}` },
-    terminate: { title: 'Vols eliminar la sincronització de l’espai de treball?', body: 'La sincronització s’aturarà i se n’eliminarà l’enllaç entre les carpetes. Els fitxers es mantindran als dos espais de treball.' },
+    terminate: { title: 'Vols eliminar la sincronització de l’espai de treball?', stoppedWithUncheckedMachine: 'La sincronització s’ha aturat aquí, però no s’ha pogut confirmar la neteja a l’altra màquina.', body: 'La sincronització s’aturarà i se n’eliminarà l’enllaç entre les carpetes. Els fitxers es mantindran als dos espais de treball.' },
     resolve: {
         changedTitle: 'El conflicte ha canviat',
         changedBody: 'Aquest conflicte ha canviat des que es va obrir. La llista s’ha actualitzat. Revisa les versions més recents abans de tornar a triar.',

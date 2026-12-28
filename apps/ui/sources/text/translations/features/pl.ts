@@ -26566,7 +26566,7 @@ const pl = completeWorkspaceSyncTranslation({
     } },
     engine: { checking: 'Sprawdzanie synchronizacji na tym komputerze…' },
     actions: { refresh: 'Odśwież stan', syncNow: 'Synchronizuj teraz', review: 'Przejrzyj', more: 'Działania synchronizacji', pause: 'Wstrzymaj', resume: 'Wznów', terminate: 'Zatrzymaj synchronizację', openOnMachine: ({ machine }) => `Otwórz na ${machine}`, openFolder: ({ label }) => `Otwórz folder ${label}`, keepLocal: 'Zachowaj wersję lokalną', keepRemote: 'Zachowaj wersję zdalną', keepNamed: ({ side }) => `Zachowaj wersję od ${side}` },
-    terminate: { title: 'Usunąć synchronizację obszaru roboczego?', body: 'Synchronizacja zostanie zatrzymana, a łącze między folderami usunięte. Pliki pozostaną w obu obszarach roboczych.' },
+    terminate: { title: 'Usunąć synchronizację obszaru roboczego?', stoppedWithUncheckedMachine: 'Synchronizacja została tu zatrzymana, ale nie udało się potwierdzić porządkowania na drugiej maszynie.', body: 'Synchronizacja zostanie zatrzymana, a łącze między folderami usunięte. Pliki pozostaną w obu obszarach roboczych.' },
     resolve: {
         changedTitle: 'Konflikt uległ zmianie',
         changedBody: 'Ten konflikt zmienił się od czasu otwarcia. Lista została odświeżona. Sprawdź najnowsze wersje przed ponownym wyborem.',

@@ -26389,7 +26389,7 @@ const zhHant = completeWorkspaceSyncTranslation({
     start: { blocked: { targetMachine: '請選擇目標機器以繼續。', targetMachineOffline: '該機器目前無法使用。請重新連線後重試。', relationshipUnavailable: '此同步關係已不再涵蓋這兩個資料夾。請選擇其他工作區選項。', sourceFolder: '無法安全同步此工作階段的資料夾。請選擇「不要移動檔案」以僅移交工作階段。', destinationFolder: '請選擇有效的目標資料夾。', workspaceOptions: '開始前請檢查工作區選項。' } },
     engine: { checking: '正在檢查此電腦上的工作區同步…' },
     actions: { refresh: '重新整理狀態', syncNow: '立即同步', review: '檢視', more: '工作區同步操作', pause: '暫停', resume: '繼續', terminate: '停止同步', openOnMachine: ({ machine }) => `在 ${machine} 上開啟`, openFolder: ({ label }) => `開啟 ${label} 資料夾`, keepLocal: '保留本機版本', keepRemote: '保留遠端版本', keepNamed: ({ side }) => `保留 ${side} 的版本` },
-    terminate: { title: '移除工作區同步？', body: '同步將停止，這些資料夾之間的連結也會被移除。兩個工作區中的檔案都會保留。' },
+    terminate: { title: '移除工作區同步？', stoppedWithUncheckedMachine: '此處的同步已停止，但無法確認另一台機器上的清理是否完成。', body: '同步將停止，這些資料夾之間的連結也會被移除。兩個工作區中的檔案都會保留。' },
     resolve: { changedTitle: '衝突已變更', changedBody: '此衝突自開啟後已發生變更。清單已重新整理。請先檢查最新版本，再次選擇。', consequence: '只有 Happier 確認檔案未變更後，才會移除另一個版本。', unsupported: '此衝突包含不支援的檔案系統項目，無法在 Happier 中解決。請在受影響的電腦上移除或替換它，然後重新整理。', keepHint: ({ side }) => `保留 ${side} 的版本，並移除另一個已驗證的版本。` },
     fileState: { text: '文字預覽', binary: '二進位檔案 — 無法預覽', tooLarge: '檔案太大，無法預覽', missing: '缺少檔案', changed: '列出此衝突後檔案已變更' },
 });

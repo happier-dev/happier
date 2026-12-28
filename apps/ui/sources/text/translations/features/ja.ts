@@ -26461,7 +26461,7 @@ const ja = completeWorkspaceSyncTranslation({
     start: { blocked: { targetMachine: '続行するには宛先マシンを選択してください。', targetMachineOffline: 'そのマシンは現在利用できません。再接続して、もう一度お試しください。', relationshipUnavailable: 'この同期関係は、この 2 つのフォルダーを対象としていません。別のワークスペースオプションを選択してください。', sourceFolder: 'このセッションのフォルダーは安全に同期できません。セッションだけを引き継ぐには「ファイルを移動しない」を選択してください。', destinationFolder: '有効な宛先フォルダーを選択してください。', workspaceOptions: '開始する前にワークスペースのオプションを確認してください。' } },
     engine: { checking: 'このコンピューターのワークスペース同期を確認しています…' },
     actions: { refresh: '状態を更新', syncNow: '今すぐ同期', review: '確認', more: '同期の操作', pause: '一時停止', resume: '再開', terminate: '同期を停止', openOnMachine: ({ machine }) => `${machine} で開く`, openFolder: ({ label }) => `${label} フォルダーを開く`, keepLocal: 'ローカル版を保持', keepRemote: 'リモート版を保持', keepNamed: ({ side }) => `${side} のバージョンを保持` },
-    terminate: { title: 'ワークスペース同期を削除しますか？', body: '同期を停止し、これらのフォルダー間のリンクを削除します。両方のワークスペースのファイルはそのまま残ります。' },
+    terminate: { title: 'ワークスペース同期を削除しますか？', stoppedWithUncheckedMachine: 'ここでの同期は停止しましたが、もう一方のマシンでの後片付けは確認できませんでした。', body: '同期を停止し、これらのフォルダー間のリンクを削除します。両方のワークスペースのファイルはそのまま残ります。' },
     resolve: { changedTitle: '競合が変更されました', changedBody: 'この競合は開いてから変更されました。一覧を更新しました。もう一度選ぶ前に最新のバージョンを確認してください。', consequence: 'Happier がファイルに変更がないことを確認した後にのみ、もう一方のバージョンが削除されます。', unsupported: 'この競合には未対応のファイルシステム項目が含まれているため、Happier では解決できません。対象のコンピューターで削除または置換してから更新してください。', keepHint: ({ side }) => `${side} のバージョンを保持し、確認済みのもう一方を削除します。` },
     fileState: { text: 'テキストのプレビュー', binary: 'バイナリファイル — プレビューできません', tooLarge: 'ファイルが大きすぎてプレビューできません', missing: 'ファイルがありません', changed: 'この競合が表示されてからファイルが変更されました' },
 });
