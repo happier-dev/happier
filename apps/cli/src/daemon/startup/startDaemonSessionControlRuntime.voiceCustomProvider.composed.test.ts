@@ -6,8 +6,13 @@ import { createAccountConnectionModelProjectionRequest } from '@/providers/broke
 import { readLeasedAgentProviderBindingAdapter } from '@/plugins/runtime/providerBindings/adapter';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import * as pinnedHttp from '@/network/pinnedHttp';
+import { bindBackgroundTaskBrokerRequest } from '@/providers/broker/backgroundTaskRequest';
+import { readTrustedProviderBrokerApplicationResponseFailure } from '@/providers/broker/providerBrokerApplicationFailure';
+import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { readAccountSettingsSecretReadCustody } from '@/settings/secrets/settingsSecretsKey';
 import { createRunnerExecutionRunSnapshotResolver } from '@/agent/runtime/session/process/runnerExecutionRunSnapshot';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
+import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { createAttachedManagedRunFixture } from './startDaemonSessionControlRuntime.accountManagedRun.testkit';
 
 it.each([
@@ -15,14 +20,17 @@ it.each([
   { task: 'voice', issuedRequester: true, custodianSelection: false },
   { task: 'voice', issuedRequester: true, custodianSelection: true },
   { task: 'commit message', issuedRequester: false, custodianSelection: false },
-])('uses the admitted $task Provider (separate requester: $issuedRequester, custodian selection: $custodianSelection)', { timeout: 60_000 }, async ({ task, issuedRequester, custodianSelection }) => {
+  { task: 'voice', issuedRequester: false, custodianSelection: false, turnRefusal: 'shutdown' },
+  { task: 'voice', issuedRequester: false, custodianSelection: false, turnRefusal: 'account_key_changed' },
+])('uses the admitted $task Provider (separate requester: $issuedRequester, custodian selection: $custodianSelection, turn refusal: $turnRefusal)', { timeout: 60_000 }, async ({ task, issuedRequester, custodianSelection, turnRefusal }) => {
   const connectionId = ProviderConnectionIdSchema.parse('custom-voice');
   const modelId = 'models/example';
   const endpointUrl = 'https://1.1.1.1/v1beta/openai';
+  const admissionDrain = createDaemonAdmissionDrain();
   let connectionSecurityFingerprint: string | undefined;
   const fixture = await createAttachedManagedRunFixture({ issuedRequester,
     ...(issuedRequester ? { requesterAccountId: 'voice-requester' } : {}),
-    browserStartup: { resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+    browserStartup: { admissionDrain, resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
       features: { providers: { enabled: true } },
     }) }) },
     providerConnectionsCatalog: ({ agentId, agentTargetKey, machineId, contributes, lease }) => {
@@ -63,7 +71,7 @@ it.each([
         machineId: fixture.fixture.machineId, agentTargetKey: fixture.fixture.agentTargetKey, connectionId,
         expectedConnectionSecurityFingerprint: connectionSecurityFingerprint, refreshPolicy: 'current_only',
       }), sourceCatalog: true });
-      expect(sourceProjection).toMatchObject({ status: 'success', groups: [] });
+      expect(sourceProjection).toMatchObject({ status: 'error', error: { code: 'provider_incompatible_with_agent' } });
     }
     const backendTarget = { kind: 'backend' as const, backendId: fixture.fixture.agentId };
     const launch = {
@@ -123,6 +131,41 @@ it.each([
         : { kind: 'execution_run.provider.prepared', ok: true,
           voiceStreamingEndpoint: { modelId, route: { kind: 'openai_responses' } }, environmentOverlay: [] } });
       expect(remote).not.toHaveBeenCalled();
+      if (turnRefusal) {
+        if (!prepared.ok || prepared.result.kind !== 'execution_run.provider.prepared' || !prepared.result.ok || !prepared.result.voiceStreamingEndpoint) {
+          throw new Error('Expected the direct Voice application endpoint');
+        }
+        const request = bindBackgroundTaskBrokerRequest(prepared.result.voiceStreamingEndpoint);
+        const sendTurn = (words: string) => request('/v1/responses', { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ model: modelId, input: words, stream: true }) });
+        const upstream = vi.spyOn(pinnedHttp, 'openPinnedHttpStream').mockImplementation(async upstreamRequest => {
+          expect(upstreamRequest.url).toBe(`${endpointUrl}/responses`);
+          expect(JSON.parse(Buffer.from(upstreamRequest.body!).toString())).toMatchObject({ input: 'Before the refusal', stream: true });
+          return { status: 200, headers: { 'content-type': 'text/event-stream' },
+            read: vi.fn<() => Promise<Uint8Array | null>>().mockResolvedValue(null), cancel: () => {} };
+        });
+        try {
+          const working = await sendTurn('Before the refusal');
+          expect(working.status).toBe(200);
+          await working.text();
+          if (turnRefusal === 'shutdown') {
+            admissionDrain.beginShutdown();
+          } else {
+            const snapshot = getActiveAccountSettingsSnapshot();
+            if (!snapshot) throw new Error('Expected installed Account Settings');
+            const keyCustody = readAccountSettingsSecretReadCustody({ token: fixture.credentials.token,
+              encryption: { type: 'legacy', secret: new Uint8Array(32).fill(42) } });
+            setActiveAccountSettingsSnapshot({ ...snapshot, ...keyCustody, settingsVersion: snapshot.settingsVersion + 1 });
+          }
+          const refused = await sendTurn('Words that must never go upstream');
+          const failure = await readTrustedProviderBrokerApplicationResponseFailure(refused.status,
+            Object.fromEntries(refused.headers), () => refused.json());
+          expect(upstream).toHaveBeenCalledTimes(1);
+          expect(failure).toMatchObject(turnRefusal === 'shutdown'
+            ? { ok: false, reasonCode: 'provider_endpoint_unavailable', failureCause: { errorCode: 'execution_run_authority_unavailable' } }
+            : { ok: false, reasonCode: 'provider_authorization_changed' });
+        } finally { upstream.mockRestore(); }
+      }
     } finally { await fixture.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId }); }
   } finally { remote.mockRestore(); await fixture.cleanup(); }
 });

@@ -1,4 +1,4 @@
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { formatProviderRequestRoutingV1 } from '@happier-dev/protocol/providers/requestRoutingV1';
 import { resolveProviderDispatchEndpoint } from '@/providers/registry/dnsEvidence';
 import type { ProviderSpawnAuthorization } from '@/providers/spawn/resolve';
@@ -13,6 +13,7 @@ export function bindExternalBackgroundTaskBrokerRequest(input: Readonly<{
   authorization: Extract<ProviderSpawnAuthorization, { deployment: { kind: 'external' } }>;
   signal?: AbortSignal;
   isCurrent(): boolean;
+  readUnavailable?(): ProviderErrorV1 | null;
   acquireRequestCredential(signal: AbortSignal): Promise<RequestCredentialLease>;
 }>): BackgroundTaskBrokerRequest {
   const { authorization } = input;
@@ -22,7 +23,14 @@ export function bindExternalBackgroundTaskBrokerRequest(input: Readonly<{
     const signal = AbortSignal.any([...(input.signal ? [input.signal] : []), ...(init.signal ? [init.signal] : [])]);
     signal.throwIfAborted();
     const context = { connectionId: authorization.ticket.connectionId, machineId: authorization.ticket.machineId };
-    if (!input.isCurrent() || !authorization.authorizeDestination) throw createProviderErrorV1('provider_authorization_changed', context);
+    const requireCurrent = () => {
+      if (!input.isCurrent()) {
+        throw input.readUnavailable?.() ?? createProviderErrorV1('provider_authorization_changed', context);
+      }
+      return true;
+    };
+    requireCurrent();
+    if (!authorization.authorizeDestination) throw createProviderErrorV1('provider_authorization_changed', context);
     const { endpoint } = authorization.binding;
     const url = new URL(endpoint.normalizedUrl);
     const destination = await resolveProviderDispatchEndpoint(endpoint.normalizedUrl, {
@@ -45,7 +53,7 @@ export function bindExternalBackgroundTaskBrokerRequest(input: Readonly<{
       // configuration also accepts a bare origin in front of `/v1/messages`.
       applicationBaseUrl: new URL(endpoint.protocol === 'anthropic' && !url.pathname.replace(/\/$/u, '').endsWith('/v1') ? '/' : '/v1', url).href,
       endpoint: { ...endpoint, resolvedAddresses: destination.resolvedAddresses },
-      signal, isCurrent: async () => input.isCurrent(),
+      signal, isCurrent: async () => requireCurrent(),
       acquireRequestCredential: (requestSignal = signal) => input.acquireRequestCredential(requestSignal),
     });
     if (!transport) throw createProviderErrorV1('provider_authorization_changed', context);

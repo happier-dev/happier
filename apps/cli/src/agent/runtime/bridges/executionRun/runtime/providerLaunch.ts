@@ -52,6 +52,7 @@ export type ExecutionRunProviderSelectionInput = Readonly<{
     happyHomeDir: string;
     accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
     readAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
+    readBackgroundTaskUnavailable?: () => ProviderErrorV1 | null;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
     resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
@@ -159,6 +160,7 @@ function createExecutionRunProviderPreparation(
                 signal: input.signal,
                 selection, machineId, agentTargetKey, agentId, lease,
                 backgroundTaskDirect: input.backgroundTaskDirect ? true : undefined,
+                readBackgroundTaskUnavailable: input.readBackgroundTaskUnavailable,
                 sessionConfigOptionOverrides: input.sessionConfigOptionOverrides,
                 // Each child is authorized against its owning Account, never
                 // the process-global Account of another active Session.

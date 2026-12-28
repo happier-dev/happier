@@ -14286,6 +14286,10 @@ export async function startDaemonSessionControlRuntime(
         featureEnabled: resolveCliFeatureDecision({ featureId: 'providers', env: params.processEnv,
           ...(serverSnapshot ? { serverSnapshot } : {}) }).state === 'enabled',
         readCurrentnessRefusal,
+        readBackgroundTaskUnavailable: () => {
+          const reason = readDaemonProviderUnavailable();
+          return reason ? account.refuse(reason) : null;
+        },
         ...(account.resolveManagedPurposeBindingIntent ? { resolveManagedPurposeBindingIntent: account.resolveManagedPurposeBindingIntent } : {}),
         ...(account.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: account.resolveManagedPurposeBindingIntentSelection } : {}),
         managedProviderAccountAuthority: account.managedProviderAccountAuthority,
