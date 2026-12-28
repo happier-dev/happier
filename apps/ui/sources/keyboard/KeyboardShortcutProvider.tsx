@@ -340,6 +340,11 @@ function getWebKeyboardDispatchOptions(
         ...selectEmbeddedKeyboardHandlers(currentOptions.handlers, 'editor'),
         ...selectEmbeddedKeyboardHandlers(currentOptions.handlers, 'browser'),
     };
+    // A selected list's open commands run before the focused Pressable or staged-move pickup can consume Enter.
+    if ((event.target as Element | null)?.matches?.('[data-session-list-selection-row="true"]')) {
+        const { 'sessions.triage.open': open, 'sessions.triage.openInSideChat': sideChat } = currentOptions.handlers;
+        Object.assign(capturedHandlers, { 'sessions.triage.open': open, 'sessions.triage.openInSideChat': sideChat });
+    }
     const hiddenReviewTarget = captureEmbedded && isKeyboardTargetHidden(event.target);
     if (hiddenReviewTarget) {
         for (const id of Object.keys(currentOptions.handlers) as KeyboardCommandId[]) {

@@ -1909,7 +1909,11 @@ const SessionItemContent = React.memo(
                     })}>
                     <Pressable
                         ref={followTriggerRef}
-                        {...{ dataSet: themeSurfaceDataSet('session-row', 'root', rowSurfaceState) }}
+                        {...{ dataSet: {
+                            ...themeSurfaceDataSet('session-row', 'root', rowSurfaceState),
+                            sessionListSelectionRow: isWeb && rowSelection.isSelectionMode && isBeingDragged !== true
+                                ? 'true' : undefined,
+                        } }}
                         testID={`session-list-item-${occurrenceTestId}`}
                         accessibilityRole="button"
                         accessibilityLabel={rowAccessibilityLabel}

@@ -755,6 +755,47 @@ describe('KeyboardShortcutProvider', () => {
         expect(ask).toHaveBeenCalledOnce();
         expect(event.stopImmediatePropagation).toHaveBeenCalledOnce();
     });
+    it('delivers both open commands from a focused selected Session before the web row handles Enter', async () => {
+        const dom = new JSDOM(`
+            <button id="a" aria-pressed="true" data-session-list-selection-row="true">A</button>
+            <button id="b" aria-pressed="true" data-session-list-selection-row="true">B</button>
+            <button id="c">C</button>
+        `, { url: 'https://happier.test/' });
+        vi.stubGlobal('window', dom.window);
+        vi.stubGlobal('document', dom.window.document);
+        const first = dom.window.document.querySelector<HTMLButtonElement>('#a')!;
+        const focused = dom.window.document.querySelector<HTMLButtonElement>('#b')!;
+        const ordinary = dom.window.document.querySelector<HTMLButtonElement>('#c')!;
+        const opened: string[] = [];
+        for (const row of [first, focused, ordinary]) {
+            // Model the Pressable/staged-move boundary that stops Enter before it bubbles to window.
+            row.addEventListener('keydown', event => {
+                if (event.key !== 'Enter') return;
+                event.stopPropagation();
+                opened.push(`row:${row.id}`);
+            });
+        }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{
+            'sessions.triage.open': () => { opened.push('main:b'); },
+            'sessions.triage.openInSideChat': () => { opened.push('side:b'); },
+        }}><Child /></KeyboardShortcutProvider>);
+        const press = async (target: HTMLButtonElement, altKey = false) => {
+            target.focus();
+            await act(async () => { target.dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+                key: 'Enter', code: 'Enter', altKey, bubbles: true, cancelable: true,
+            })); });
+        };
+        try {
+            await press(focused);
+            await press(focused, true);
+            await press(ordinary);
+            expect(opened).toEqual(['main:b', 'side:b', 'row:c']);
+        } finally {
+            await screen.unmount();
+            dom.window.close();
+        }
+    });
+
     it('focuses the browser address before a pointed streamed page consumes its keys, preserving rebinding and guest typing', async () => {
         const dom = new JSDOM('<input id="address"><div id="page" tabindex="0"></div>', { url: 'https://happier.test/' });
         vi.stubGlobal('window', dom.window);
