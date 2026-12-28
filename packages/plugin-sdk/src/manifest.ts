@@ -808,6 +808,7 @@ export type PluginContributes = Readonly<{
   subjectKinds: NonNullable<NonNullable<PluginManifest['contributes']>['subjectKinds']>;
   inputTypes: NonNullable<NonNullable<PluginManifest['contributes']>['inputTypes']>;
   atmospherePictures: NonNullable<NonNullable<PluginManifest['contributes']>['atmospherePictures']>;
+  sounds: NonNullable<NonNullable<PluginManifest['contributes']>['sounds']>;
   themes: NonNullable<NonNullable<PluginManifest['contributes']>['themes']>;
   registrySources: NonNullable<NonNullable<PluginManifest['contributes']>['registrySources']>;
   mediaSource: NonNullable<NonNullable<PluginManifest['contributes']>['mediaSource']>;

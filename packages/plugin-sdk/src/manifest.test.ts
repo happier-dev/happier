@@ -44,6 +44,18 @@ type ProviderContributionV1 = never; /* @sdk-negative-type-case-end */
 type VoiceModelPackContributionV1 = never; /* @sdk-negative-type-case-end */
 
 describe('manifest authoring contract', () => {
+    it('exposes authored sounds and the default empty list on the public parsed manifest', () => {
+        const sound = { label: 'Bell', src: 'https://example.com/bell.mp3' };
+        const plugin = sdk.definePlugin({ id: 'acme.sounds', version: '1.0.0', sounds: { bell: sound } });
+        const populated = publicManifestSdk.parsePluginManifest(plugin.manifest);
+        const empty = publicManifestSdk.parsePluginManifest(
+            sdk.definePlugin({ id: 'acme.no-sounds', version: '1.0.0' }).manifest,
+        );
+        if (!populated.ok || !empty.ok) throw new Error('Expected both manifests to parse');
+        expect(populated.manifest.contributes.sounds).toEqual([{ id: 'bell', ...sound }]);
+        expect(empty.manifest.contributes.sounds).toEqual([]);
+    });
+
     it('authors status-strip regions using the public Composer family', () => {
         const plugin = sdk.definePlugin({
             id: 'acme.composer-status', version: '1.0.0',

@@ -115,6 +115,7 @@ type SingleProvisionerCheckResult = Extract<PluginActionResultById['machines.pro
 export type MachineProvisionerCheckResultV1 = Readonly<{ available: boolean; code?: string; nativeCause?: MachineProvisionerNativeCauseV1; status?: PluginLocalizedStringV2; nativeCredentialDelivery?: Readonly<{ status: 'supported' | 'unsupported' | 'unknown'; code?: string }>; prerequisites?: readonly Readonly<{ requirement: MachineProvisionerContributionV1['prerequisites'][number]; status: 'available' | 'unavailable' | 'unknown'; reason?: string; setupSources?: NonNullable<NonNullable<SingleProvisionerCheckResult['prerequisites']>[number]['setupSources']> & ProtocolJsonValue; repairAction?: Readonly<{ action: PluginContributionRef; input: ProtocolJsonValue }> }>[]; localResources?: ManagedLocalResourceFactsV1 }>;
 export type MachineProvisionerNativeOptionFactsV1 = Readonly<{
   preparationGuest?: NonNullable<canonical.MachineProvisionerDimensionOptionV1['nativeFacts']>['preparationGuest'];
+  workspaceStatus?: NonNullable<canonical.MachineProvisionerDimensionOptionV1['nativeFacts']>['workspaceStatus'];
   size?: Readonly<{ id: string; title: PluginLocalizedStringV2; cpuCores?: number; memoryBytes?: number; diskBytes?: number }>;
   image?: Readonly<{ id: string; title: PluginLocalizedStringV2; description?: PluginLocalizedStringV2;
     preview?: Readonly<{ resource: PluginContributionRef; accessibilityLabel?: PluginLocalizedStringV2 }> }>;
