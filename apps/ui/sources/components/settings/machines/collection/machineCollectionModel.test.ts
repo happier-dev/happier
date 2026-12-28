@@ -259,7 +259,7 @@ describe('machine collection rail partition', () => {
         expect(sections(absent).find(section => section.archived)?.rows)
             .toEqual([expect.objectContaining({ managedId: record.id, presence: t('managedPower.ended') })]);
         expect(describeManagedCreation(absent)).toMatchObject({
-            line: t('managedPower.resourceAbsent'), actions: expect.arrayContaining(['remove']),
+            line: t('managedPower.resourceAbsent'), actions: expect.arrayContaining(['deleteNow']),
         });
     });
     it('keeps a shared managed guest with its custodian alongside shared ordinary Machines', () => {
