@@ -551,6 +551,11 @@ const EMPTY_BULK_COMPUTED: BulkComputed = {
   failedByIndex: new Map(),
 };
 
+function bulkCellText(value: DesignBulkRecord[string]) {
+  if (value == null) return '';
+  return typeof value === 'string' ? value : JSON.stringify(value);
+}
+
 function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, draft: DesignFillDraft, bulk: FillDraft['bulk'], frameId: string) {
   const parameters = useMemo(() => work.parameters ?? [], [work]);
   const [overrides, setOverrides] = useState<BulkOverrides | null>(null);
@@ -605,7 +610,7 @@ function useBulk(work: DesignWorkV1, media: DesignParameterMedia | undefined, dr
   const edit = (index: number, column: string, value: string) => {
     if (!bulk || draft.getSnapshot().creating) return;
     const previous = bulk.editedRecords.get(index) ?? bulk.baseRecords[index];
-    if (!previous) return;
+    if (!previous || bulkCellText(previous[column]) === value) return;
     const nextRecord: DesignBulkRecord = { ...previous, [column]: value };
     const nextEditedRecords = new Map(bulk.editedRecords);
     nextEditedRecords.set(index, nextRecord);
@@ -1033,9 +1038,7 @@ function BulkTable(props: {
     if (!current) return;
     open.current = null;
     setEditing(null);
-    const record = props.recordAt(current.index);
-    if (record && (record[current.column] ?? '') !== current.draft)
-      props.onEdit(current.index, current.column, current.draft);
+    props.onEdit(current.index, current.column, current.draft);
   };
   const end = Math.min(props.length, range.start + range.count);
   const visibleRows: ReactNode[] = [];
@@ -1062,13 +1065,7 @@ function BulkTable(props: {
         </span>
         {columns.map(({ column, parameter }) => {
           const name = say('plugins.design.ui.row3', 'Row {value} {column}', { value: index + 1, column });
-          const raw = record[column];
-          const text =
-            raw === undefined || raw === null
-              ? ''
-              : typeof raw === 'string'
-                ? raw
-                : JSON.stringify(raw);
+          const text = bulkCellText(record[column]);
           if (editing?.index === index && editing.column === column) {
             return (
               <span key={column} role="cell">
@@ -1167,11 +1164,8 @@ function BulkPhoneCells({ index, mapping, record, onEdit }: {
   return <section aria-label={say('plugins.design.ui.editRow', 'Edit row {value}', { value: index + 1 })}>
     {Object.entries(mapping).flatMap(([column, parameter]) => {
       if (parameter === null) return [];
-      const value = record[column];
-      const text = value == null ? '' : typeof value === 'string' ? value : JSON.stringify(value);
-      const commit = (next: string) => {
-        if (next !== text) onEdit(index, column, next);
-      };
+      const text = bulkCellText(record[column]);
+      const commit = (next: string) => onEdit(index, column, next);
       return <label key={column} className="dcf-fld">
         <span className="l">{column}</span>
         <input className="dcf-in" aria-label={say('plugins.design.ui.row3', 'Row {value} {column}', { value: index + 1, column })} defaultValue={text}

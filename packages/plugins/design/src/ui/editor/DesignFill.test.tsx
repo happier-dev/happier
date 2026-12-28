@@ -332,6 +332,35 @@ describe('Design Fill', () => {
     expect(text(blank!)).not.toContain('Acme v0.3 is here');
   });
 
+  it('Bulk: leaving an unchanged image cell preserves its typed value for Create', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    const templateAssetId = FILL_TEMPLATE_MEDIA.assets.keys().next().value!;
+    const hero = { kind: 'base64', mime: 'image/png',
+      data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=' };
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!,
+      JSON.stringify([{ headline: 'Original row', hero }, { headline: 'Second row', hero }]));
+    await kit.press('Use rows');
+    await kit.press('Row 1 hero');
+    const imageCell = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 1 hero"]')!;
+    await act(async () => {
+      imageCell.focus();
+      imageCell.blur();
+    });
+    await kit.press('Row 2 hero');
+    const editedCell = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 2 hero"]')!;
+    await kit.type(editedCell, templateAssetId);
+    await act(async () => editedCell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    const create = kit.host.querySelector<HTMLButtonElement>('.dcf-pane .dcf-foot button.primary')!;
+    await act(async () => create.click());
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: [
+      expect.objectContaining({ values: { headline: 'Original row', hero } }),
+      expect.objectContaining({ values: { headline: 'Second row', hero: { kind: 'asset', assetId: templateAssetId } } }),
+    ] })]);
+  });
+
   it('hides conditional and fully locked fields without blocking creation on their required values', async () => {
     const kit = await mountKit('studio', work => {
       const badge = work.parameters!.find(parameter => parameter.key === 'badge')!;
