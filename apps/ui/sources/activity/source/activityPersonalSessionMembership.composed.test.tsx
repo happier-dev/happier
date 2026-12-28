@@ -69,7 +69,7 @@ async function prepare(enabled: boolean) {
     return { serverId, hook, scopes, reads, signals };
 }
 
-it('writes the combined badge from the first page of every Home, without reading the rest', async () => {
+it('updates the combined first-page badge while another Home retains its answer offline', async () => {
     const { Platform } = await import('react-native');
     const platform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
@@ -93,6 +93,7 @@ it('writes the combined badge from the first page of every Home, without reading
                 } : {}) });
             return { ...createPlainSessionByIdResponseFixture(session).session, ownerAccountId, viewer: session.viewer };
         };
+        let activeHasNewWork = false;
         for (const [serverId, accountId] of [[activeId, 'alice'], [secondaryId, 'bob']] as const) {
             homes.answer(serverId, '/v1/features', { body: features });
             homes.answer(serverId, '/v1/features/authenticated', { body: features });
@@ -107,7 +108,7 @@ it('writes the combined badge from the first page of every Home, without reading
                 const query = SessionListQueryV1Schema.parse(input);
                 const isPartial = !query.cursor && !query.attentionCursor;
                 return { body: createSessionListSourceFixture({
-                    sessions: serverId === secondaryId ? [head, attention] : [head],
+                    sessions: serverId === secondaryId || activeHasNewWork ? [head, attention] : [head],
                     hasNext: isPartial, nextCursor: isPartial ? encodeV2SessionListCursorV1(head.id) : null,
                     attentionHasNext: false, attentionNextCursor: null,
                 }) };
@@ -155,6 +156,21 @@ it('writes the combined badge from the first page of every Home, without reading
         await act(async () => { setBadgeEnabled(true); });
         await vi.waitFor(() => expect(setBadgeCountAsync).toHaveBeenLastCalledWith(2));
         expect(hook.getCurrent().coverageComplete).toBe(false);
+        expect(continuations()).toHaveLength(0);
+
+        const { invalidateSessionListQueryHome } = await import('@/sync/domains/session/listing/sessionListQueryInvalidation');
+        homes.answer(secondaryId, '/v2/sessions/query', { dispatchThenFail: true });
+        await act(async () => { await invalidateSessionListQueryHome(secondaryId); });
+        await vi.waitFor(() => {
+            expect(hook.getCurrent().statesByServerId[secondaryId]?.phase).toMatch(/^(offline|error)$/);
+            expect(hook.getCurrent().membershipByServerId[secondaryId]).toEqual(['bob-head', 'waiting']);
+        });
+        expect(setBadgeCountAsync).toHaveBeenLastCalledWith(2);
+
+        activeHasNewWork = true;
+        await act(async () => { await invalidateSessionListQueryHome(activeId); });
+        await vi.waitFor(() => expect(hook.getCurrent().membershipByServerId[activeId]).toEqual(['alice-head', 'waiting']));
+        await vi.waitFor(() => expect(setBadgeCountAsync).toHaveBeenLastCalledWith(3));
         expect(continuations()).toHaveLength(0);
     } finally {
         stopConcurrentSessionCacheSync();

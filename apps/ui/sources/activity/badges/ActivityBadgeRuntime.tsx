@@ -270,7 +270,7 @@ function SupportedActivityBadgeRuntime({ changelogHasUnread }: Readonly<{ change
     const everyHomeAnswered = badgeHomeServerIds.every((serverId) => {
         const state = statesByServerId[serverId];
         return state !== undefined && isSessionListQueryHomeCoverageComplete({
-            state, requestedQueryKey: state.requestedQueryKey, acceptFirstPage: true,
+            state, requestedQueryKey: state.requestedQueryKey, acceptFirstPage: true, acceptRetained: true,
         });
     });
 
