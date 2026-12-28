@@ -8,10 +8,11 @@ import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/
 import * as providerOps from './contribution.js';
 import { CLAUDE_SESSION_RETENTION_SETTING_ID } from '../../../../protocol/sessionRetention.js';
 import { classifyClaudeNativeTranscriptRow } from '../../../transcripts/nativeSemanticProjection.js';
+import { createClaudeUnifiedCompactionProjection } from '../../../runtime/terminal/unified/compaction.js';
 import { projectClaudeTranscriptRowToProviderPayload } from '../../../runtime/terminal/unified/providerTranscript.js';
 
 const roots: string[] = [];
-const fsBoundary = vi.hoisted(() => ({ failNextOpen: false, opens: 0, transcriptStats: 0, directoryReads: 0, replaceAfterRealpath: undefined as { path: string; replacement: string } | undefined }));
+const fsBoundary = vi.hoisted(() => ({ failNextOpen: false, unreadableDirectory: undefined as string | undefined, opens: 0, transcriptStats: 0, directoryReads: 0, replaceAfterRealpath: undefined as { path: string; replacement: string } | undefined }));
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
     return { ...actual, lstat: (...args: Parameters<typeof actual.lstat>) => {
@@ -28,6 +29,9 @@ vi.mock('node:fs/promises', async importOriginal => {
         return path;
     }, readdir: (...args: Parameters<typeof actual.readdir>) => {
         fsBoundary.directoryReads++;
+        if (String(args[0]) === fsBoundary.unreadableDirectory) {
+            return Promise.reject(Object.assign(new Error('Permission denied'), { code: 'EACCES' }));
+        }
         return actual.readdir(...args);
     }, open: (...args: Parameters<typeof actual.open>) => {
         fsBoundary.opens++;
@@ -321,6 +325,7 @@ describe('Claude native External Sessions contribution', () => {
             });
     });
     afterEach(async () => {
+        fsBoundary.unreadableDirectory = undefined;
         await Promise.all(roots.splice(0).map(async (root) => {
             await rm(root, { recursive: true, force: true });
         }));
@@ -1182,6 +1187,21 @@ describe('Claude native External Sessions contribution', () => {
         });
     });
 
+    it.each([undefined, 'example-session'])('reports inaccessible projects in Browse (search: %s)', async (searchTerm) => {
+        const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-browse-projects-'));
+        roots.push(configDir);
+        const projectsDir = join(configDir, 'projects');
+        const contribution = createClaudeExternalSessionsContribution({ env: { HAPPIER_CLAUDE_CONFIG_DIR: configDir } });
+        const request = { ...invocation(), source: { kind: 'claudeConfig' }, maxItems: 5, searchTerm };
+
+        await expect(contribution.listCandidates(request)).resolves.toMatchObject({ ok: true, value: { candidates: [] } });
+        await mkdir(projectsDir);
+        await expect(contribution.listCandidates(request)).resolves.toMatchObject({ ok: true, value: { candidates: [] } });
+
+        fsBoundary.unreadableDirectory = await realpath(projectsDir);
+        await expect(contribution.listCandidates(request)).resolves.toMatchObject({ ok: false, code: 'not_authorized' });
+    });
+
     it('preserves project and title search while canonicalizing persisted linked identity', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-claude-native-search-'));
         roots.push(root);
@@ -1521,6 +1541,42 @@ describe('Claude native External Sessions contribution', () => {
         expect(await contribution.readAfterTranscript({ ...invocation(), source, remoteSessionId,
             cursor: live.value.nextCursor, projection: 'terminal', maxItems: 50 })).toEqual({ ok: true, value: { outcome: 'already_current' } });
     });
+
+    it.each(['notice only', 'boundary first', 'notice first'] as const)(
+        'publishes a single ordered idle compaction without visible notice text (%s)', async (order) => {
+            const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-terminal-idle-'));
+            roots.push(configDir);
+            const remoteSessionId = 'idle-session';
+            const source = { kind: 'claudeConfig', projectId: 'idle-project' };
+            const contribution = createClaudeExternalSessionsContribution({ env: { HAPPIER_CLAUDE_CONFIG_DIR: configDir } });
+            const transcriptPath = await createTranscript({ configDir, projectId: source.projectId, remoteSessionId, title: 'existing' });
+            const request = { ...invocation(), source, remoteSessionId, maxItems: 20 };
+            const initial = await contribution.pageTranscript({ ...request, direction: 'older' });
+            if (!initial.ok || !initial.value.tailCursor) throw new Error('expected tail cursor');
+            const notice = { type: 'system', subtype: 'informational', level: 'notice', uuid: 'idle-notice',
+                content: 'Compacted while idle, before the prompt cache expired', timestamp: '2026-06-08T00:02:00Z' };
+            const boundary = { type: 'system', subtype: 'compact_boundary', uuid: 'boundary',
+                compactMetadata: { trigger: 'auto', preTokens: 200, postTokens: 30 }, timestamp: notice.timestamp };
+            const rows = order === 'notice only' ? [notice] : order === 'boundary first' ? [boundary, notice] : [notice, boundary];
+            await appendFile(transcriptPath, rows.map(row => JSON.stringify(row) + '\n').join(''));
+
+            const ordinary = await contribution.pageTranscript({ ...request, direction: 'older' });
+            expect(ordinary).toMatchObject({ ok: true, value: { items: initial.value.items } });
+            const live = await contribution.readAfterTranscript({ ...request, cursor: initial.value.tailCursor, projection: 'terminal' });
+            const replay = await contribution.pageTranscript({ ...request, direction: 'older', projection: 'terminal' });
+            if (!live.ok || live.value.outcome !== 'advanced' || !replay.ok) throw new Error('expected ordered idle observations');
+            expect(live.value.items).toMatchObject(rows.map(content => ({ raw: { role: 'source_observation', content } })));
+            expect(replay.value.items.slice(-rows.length)).toEqual(live.value.items);
+
+            const projection = createClaudeUnifiedCompactionProjection();
+            const eventsById = new Map(live.value.items.flatMap(item =>
+                projection.observe(item.raw.content, remoteSessionId, item.createdAtMs)).map(event => [event.compactionId, event]));
+            expect([...eventsById.values()]).toMatchObject([{
+                trigger: 'idle',
+                ...(order === 'notice only' ? {} : { tokenCountBefore: 200, tokenCountAfter: 30 }),
+            }]);
+        },
+    );
 
     it.each([false, true])('preserves ordered native observations only for terminal reads (bounded: %s)', async (bounded) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-claude-terminal-observations-'));

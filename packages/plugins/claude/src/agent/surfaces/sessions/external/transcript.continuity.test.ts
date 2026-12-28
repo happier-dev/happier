@@ -181,6 +181,38 @@ describe('Claude external transcript continuity evidence', () => {
         })]);
     });
 
+    it.each([undefined, 'terminal'] as const)('correlates Code Mode in a budgeted older page (%s)', async (projection) => {
+        const fixture = await createTranscript(0, 0);
+        const row = (type: 'assistant' | 'user', uuid: string, parentUuid: string | null, block: Record<string, unknown>) =>
+            ({ type, uuid, parentUuid, message: { role: type, content: [block] } });
+        const rows = [
+            row('assistant', 'script', null, { type: 'tool_use', id: 'repl_outer', name: 'REPL', input: { code: 'await tools.Read({});' } }),
+            row('assistant', 'discarded', 'script', { type: 'tool_use', id: 'repl_wrong', name: 'REPL', input: { code: 'return 0;' } }),
+            row('assistant', 'child', 'script', { type: 'tool_use', id: 'toolu_cc_inner', name: 'Read', input: {} }),
+            row('assistant', 'explicit', 'child', { type: 'tool_use', id: 'repl_explicit', parent_tool_use_id: 'explicit-parent', name: 'Read', input: {} }),
+            row('user', 'result', 'explicit', { type: 'tool_result', tool_use_id: 'repl_outer', content: 'done' }),
+            row('assistant', 'later', 'result', { type: 'tool_use', id: 'repl_later', name: 'Read', input: {} }),
+        ];
+        await writeFile(fixture.transcriptPath, rows.map(value => JSON.stringify(value) + '\n').join(''));
+
+        const page = await pageClaudeExternalSessionTranscript({
+            source: fixture.source, env: fixture.env, providerSessionId: fixture.remoteSessionId,
+            direction: 'older', projection, maxBytes: 64 * 1024, maxItems: 20,
+            resultBudget: { fits: candidate => Buffer.byteLength(JSON.stringify(candidate)) <= 64 * 1024 },
+        });
+
+        expect(page.items.map(item => item.raw.content)).toMatchObject([
+            { data: { name: 'Script', callId: 'repl_outer' } },
+            { data: { callId: 'toolu_cc_inner', sidechainId: 'repl_outer' } },
+            { data: { callId: 'repl_explicit', sidechainId: 'explicit-parent' } },
+            { data: { callId: 'repl_outer', output: { output: 'done' } } },
+            { data: { callId: 'repl_later' } },
+        ]);
+        expect(page.items.at(-1)?.raw.content).toEqual(expect.objectContaining({
+            data: expect.not.objectContaining({ sidechainId: expect.anything() }),
+        }));
+    });
+
     it('keeps current-tail and small append work bounded independently of native history size', async () => {
         const fixture = await createTranscript(16_000, 1024);
         const cursor = await mintTailCursor(fixture);
