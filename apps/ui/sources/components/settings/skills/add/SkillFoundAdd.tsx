@@ -18,7 +18,6 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { Text } from '@/components/ui/text/Text';
-import { describeRegistrySourceStatus } from '@/registries/describeRegistrySourceStatus';
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
 import { t } from '@/text';
 
@@ -102,7 +101,7 @@ export async function commitSkillFoundDraft(
           ...(items.length > 1 ? { selectPaths: items.filter(item => ticked.has(keyOf(item))).map(item => item.path) } : {}),
           ...(where ? { where } : {}) });
     if (!outcome.ok && outcome.skillIds.length === 0) {
-      draft.setState({ addError: outcome.status ? describeRegistrySourceStatus(outcome.status) : t('capabilities.add.addFailed') });
+      draft.setState({ addError: describeSkillInstallIncomplete(outcome) });
       return null;
     }
     draft.setState({ acknowledged: outcome,
@@ -420,11 +419,7 @@ export function SkillFoundAdd(
                 next.delete(keyOf(item));
                 return next;
               });
-              throw new Error(
-                outcome.status
-                  ? describeRegistrySourceStatus(outcome.status)
-                  : t('capabilities.add.addFailed'),
-              );
+              throw new Error(describeSkillInstallIncomplete(outcome));
             }
             setState({ status: 'added', outcome, ...(where ? { where } : {}) });
             if (!outcome.ok && outcome.previews) setRecoveryItems(outcome.previews);

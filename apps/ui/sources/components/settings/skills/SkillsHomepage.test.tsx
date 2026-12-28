@@ -221,6 +221,61 @@ it('clears Compare when a rescan finds the adopted bytes in the library', async 
     } finally { await standardCleanup(); await home.dispose(); }
 });
 
+it.each(['refused', 'scan failed'] as const)('settles Found Add when %s', async scenario => {
+    const home = await createSkillsSurfaceHarness(`https://skills-home-add-${scenario.replace(' ', '-')}.test`);
+    const { createFoundSkillTransferFixture } = await import('@/dev/testkit/harness/promptMachineTransferBoundary');
+    const { createSkillInstallActionHarness } = await import('@/dev/testkit/harness/skillInstallActionHarness');
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const { Modal } = await import('@/modal');
+    const fixture = createFoundSkillTransferFixture({ name: 'review', path: '/skills/review', scope: 'user', agents: ['codex'], files: [{
+        path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from('---\nname: review\n---\nReview changes.').toString('base64'),
+    }] });
+    const owner = createSkillInstallActionHarness({ readFoundSkillBundle: async () => fixture.bundle });
+    const actionFrontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+    const create = actionFrontDoor.createFrontDoorActionExecute;
+    const refusal = 'The Machine refused the skill read';
+    let refuse = scenario === 'refused';
+    const scan = vi.fn(async () => { throw new Error('Machine disconnected'); });
+    const spy = vi.spyOn(actionFrontDoor, 'createFrontDoorActionExecute').mockImplementation((...args) => {
+        const execute = create(...args);
+        return Object.assign((...invocation: Parameters<typeof execute>) => {
+            const [action, input] = invocation;
+            if (action === 'skills.found.list') return scan();
+            if (action !== 'skills.found.adopt' && action !== 'skills.rules.set') return execute(...invocation);
+            if (refuse) {
+                refuse = false;
+                return Promise.resolve({ ok: false as const, errorCode: 'forbidden', error: refusal });
+            }
+            return owner.execute(action, input);
+        }, { prepare: execute.prepare, confirmed: execute.confirmed });
+    });
+    try {
+        await prepareWarmCacheEncryptionKey();
+        saveFoundWarmCacheEntry(home.scope.serverId, home.scope.accountId, {
+            kind: 'skill', machineId: 'nl2', observedAt: fixture.list.scannedAt, result: fixture.list,
+        });
+        const screen = await renderScreen(<SkillsHomepage library={library([skill('on')])} />);
+        const testId = 'skills.home.found.add.review';
+        const addButton = () => screen.findAllByType(RoundButton).find(button => button.props.testID === testId)!;
+        await vi.waitFor(() => expect(addButton()?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(testId);
+        if (scenario === 'refused') {
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(expect.any(String), `forbidden: ${refusal}`));
+            expect(addButton().props.disabled).toBe(false);
+            expect(owner.artifacts.size).toBe(0);
+            expect(scan).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync(testId);
+            await vi.waitFor(() => expect(owner.artifacts.size).toBe(1));
+            return;
+        }
+        await vi.waitFor(() => expect(scan).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(addButton().props.loading).toBe(false));
+        expect(screen.getTextContent()).toContain('In your library');
+        expect(addButton().props.disabled).toBe(true);
+        expect(owner.artifacts.size).toBe(1);
+    } finally { spy.mockRestore(); await standardCleanup(); await home.dispose(); }
+});
+
 it('shows a few addable skills found on the machines from the last known scan, without reading a machine, and anticipates them when the library is empty', async () => {
     const home = await createSkillsSurfaceHarness('https://skills-home-found.test');
     try {

@@ -43,6 +43,62 @@ const { CapabilityAddModalBody } = await import('@/components/capabilities/add/C
 const { StoreSkillListing } = await import('@/components/store/StoreSkillListing');
 
 describe('Skills Add modal through the real Account and registry owners', () => {
+    it.each(['link', 'upload', 'browse', 'store'] as const)('settles a thrown %s install and lets the same button retry', async mode => {
+        const { sourceId, home, skill } = await createRegistrySourcesUiHome(`throw-install-${mode}`);
+        const actionFrontDoor = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const create = actionFrontDoor.createFrontDoorActionExecute;
+        let refuse = true;
+        const cause = 'Account settings are unavailable';
+        const spy = vi.spyOn(actionFrontDoor, 'createFrontDoorActionExecute').mockImplementation((...args) => {
+            const execute = create(...args);
+            return Object.assign((...invocation: Parameters<typeof execute>) => {
+                const [action, input] = invocation;
+                if (action === 'skills.install' && refuse && !(input && typeof input === 'object' && 'dryRun' in input && input.dryRun)) {
+                    refuse = false;
+                    return Promise.reject(Object.assign(new Error(cause), { code: 'settings_unavailable' }));
+                }
+                return execute(...invocation);
+            }, { prepare: execute.prepare, confirmed: execute.confirmed });
+        });
+        try {
+            const screen = await renderScreen(mode === 'store'
+                ? <StoreSkillListing selection={{ sourceId, itemId: 'review', version: skill.item.summary.version }}
+                    onClose={() => {}}>{state => state.config
+                        ? <CapabilityAddModalBody config={state.config} onClose={state.requestClose} /> : null}
+                </StoreSkillListing>
+                : <SkillAddModal onClose={() => {}} params={{ sourceId, modeKey: mode }} />);
+            if (mode === 'link') {
+                await React.act(async () => screen.changeTextByTestId('skills.add.link.url', 'https://github.com/fixture/skills/tree/main/review'));
+                await screen.pressByTestIdAsync('skills.add.link.find');
+            } else if (mode === 'upload') {
+                await React.act(async () => uploadDrop.accept!({ dataTransfer: { entries: [{
+                    file: new File(['---\nname: release-notes\ndescription: Explain changes.\n---\nRead the diff.'], 'SKILL.md'),
+                    relativePath: 'release-notes/SKILL.md',
+                }] } }));
+            } else {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('skills.add:collection:stage')).not.toBeNull());
+                const stage = screen.find(node => node.props.testID === 'skills.add:collection:stage' && typeof node.props.onLayout === 'function');
+                await React.act(async () => stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1080, height: 700 } } }));
+            }
+            const primary = () => screen.findAllByTestId('skills.add:primary').find(node => typeof node.props.loading === 'boolean');
+            await waitForHomeGovernance(() => expect(primary()?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('skills.add:primary');
+
+            await waitForHomeGovernance(() => expect(screen.findByTestId('skills.add:primary-error')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(cause);
+            expect(primary()?.props.loading).toBe(false);
+            expect(primary()?.props.disabled).toBe(false);
+            expect(home.boundary.list()).toHaveLength(0);
+
+            await screen.pressByTestIdAsync('skills.add:primary');
+            await waitForHomeGovernance(() => expect(home.boundary.list()).toHaveLength(1));
+            await waitForHomeGovernance(() => {
+                expect(primary()?.props.loading).toBe(false);
+                expect(screen.findByTestId('skills.add:primary-error')).toBeNull();
+            });
+        } finally { spy.mockRestore(); }
+    });
+
     it('reopens an added Store Skill with its saved Off reach through the native controller', async () => {
         const { sourceId, home, skill } = await createRegistrySourcesUiHome('store-listing-controller');
         const listing = (key: string) => <StoreSkillListing key={key} selection={{ sourceId, itemId: 'review', version: skill.item.summary.version }}

@@ -327,7 +327,7 @@ function SkillAddModalContent(props: SkillAddControllerProps & Readonly<{
       });
       if (!outcome.ok && outcome.skillIds.length === 0) {
         setAdd(key, { status: 'failed', error: outcome.error });
-        throw new Error(outcome.status ? describeRegistrySourceStatus(outcome.status) : t('capabilities.add.addFailed'));
+        throw new Error(describeSkillInstallIncomplete(outcome));
       }
       setAdd(key, {
         status: 'added',
