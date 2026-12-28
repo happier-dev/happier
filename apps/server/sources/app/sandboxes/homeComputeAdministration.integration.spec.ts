@@ -1058,6 +1058,62 @@ it.each([false, true])('counts member holds across Team providers and offers the
     }
 });
 
+it('offers a new Team provider computer while the stopped Home computer still needs Team hours', async () => {
+    process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    const home = await openHome();
+    expect(await home.connect()).toMatchObject({ status: 200 });
+    const [homeProvider] = (await home.read()).providers;
+    const admin = await home.signIn('member');
+    const member = await home.signIn('member');
+    const { id: teamId } = await db.team.create({ data: { name: 'Team with a Home fallback', paidSeats: 2,
+        memberships: { create: [{ accountId: admin.id, role: 'owner' }, { accountId: member.id, role: 'member' }] } } });
+    const { entry, revision } = await connectTeamProvider(admin, teamId);
+    const setCapacity = (expectedRevision: number, machinesAtOnce: number) => admin.post('/v1/teams/compute/providers/set', {
+        teamId, expectedRevision, providers: [{ ...entry, machinesAtOnce }],
+    });
+    const full = await setCapacity(revision, 1);
+    expect(full.status, full.text).toBe(200);
+    const first = await requestComputer({ owner: admin }, teamId);
+    expect(await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: first } })).toMatchObject({ provider: entry.id });
+
+    const { managedId, isAt } = await orderComputer({ ...home, owner: member }, home.web.request, teamId);
+    await isAt('running');
+    const readLease = () => db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managedId } });
+    expect(await readLease()).toMatchObject({ teamId, provider: homeProvider!.entry.id });
+    const power = async (intent: 'start' | 'stop') => member.post('/v1/machines/managed/controller/admit-control', {
+        action: 'machines.managed.power.set', requestId: randomUUID(),
+        input: { homeId, managedId, intent, when: 'now', expectedRevision: (await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).intentRevision },
+    });
+    expect(await power('stop')).toMatchObject({ status: 200 });
+    await isAt('hibernated');
+
+    const path = `${DIRECT_CLOUD_COMPUTER_OFFER_PATH_V1}&existingManagedId=${encodeURIComponent(managedId)}`;
+    const readOffer = async () => {
+        const response = await member.get(path);
+        expect(response.status, response.text).toBe(200);
+        return CloudComputerOfferV1Schema.parse(response.body);
+    };
+    const source = (offer: Awaited<ReturnType<typeof readOffer>>) => offer.sources.find(source => source.team?.id === teamId);
+    const remaining = source(await readOffer())?.availableMillicredits;
+    expect(remaining).toBeGreaterThan(0);
+    const adjust = (credits: number) => db.sandboxCreditEntry.create({ data: {
+        key: randomUUID(), accountId: member.id, teamId, kind: 'adjustment', bucket: 'included', credits,
+    } });
+    await adjust(-remaining!);
+    expect(await setCapacity(full.body.revision, 2)).toMatchObject({ status: 200 });
+    const offer = await readOffer();
+    expect(source(offer)).toMatchObject({ availableMillicredits: 0, directTeamProviderSizes: expect.arrayContaining(['small']) });
+    expect.soft(offer.existingTeamFunding).toBe('usedUp');
+    await expect(inTx(tx => reopenHomeComputerInTx(tx, { accountId: member.id, managedMachineId: managedId, now: new Date() })))
+        .rejects.toMatchObject({ code: 'insufficient_credits' });
+
+    await adjust(remaining!);
+    expect((await readOffer()).existingTeamFunding).toBeUndefined();
+    expect(await power('start')).toMatchObject({ status: 200 });
+    await isAt('running');
+    expect(await readLease()).toMatchObject({ provider: homeProvider!.entry.id });
+}, 90_000);
+
 it('refuses renewal with exhausted Team provider hours and wakes only below the member limit', async () => {
     const home = await openHome();
     const admin = await home.signIn('member');

@@ -23,6 +23,7 @@ async function readExistingTeamFundingInTx(tx: Tx, input: Readonly<{
     managedMachineId: string; accountId: string; now: Date; env: NodeJS.ProcessEnv;
     seated: Awaited<ReturnType<typeof readSeatedComputeTeamsInTx>>;
     memberHours: Awaited<ReturnType<typeof readTeamProviderOfferUsageInTx>>['memberHours'];
+    homeSources?: CloudComputerOfferV1['sources'];
 }>): Promise<CloudComputerOfferV1['existingTeamFunding']> {
     const { managedMachineId, accountId, now, env, seated } = input;
     const lease = await tx.hostedSandboxLease.findUnique({
@@ -33,10 +34,16 @@ async function readExistingTeamFundingInTx(tx: Tx, input: Readonly<{
     if (!seated.some(({ team }) => team.id === lease.teamId)) return 'gone';
     const holder = await readComputeLeaseEntryInTx(tx, lease, env);
     if (!holder.entry || (holder.kind === 'team' && holder.entry.state === 'paused')) return 'gone';
-    if (holder.kind !== 'team') return undefined;
-    const plan = await planHostedSandboxStartInTx(tx, { accountId, teamId: lease.teamId, now, env,
-        resourceTier: resolveSandboxResourceTier(lease.resourceTier), suppliedByTeam: true, teamProviderMemberHours: input.memberHours.get(lease.teamId) });
-    return plan.kind === 'ready' ? 'provider' : 'usedUp';
+    const suppliedByTeam = holder.kind === 'team';
+    if (!suppliedByTeam && input.homeSources) {
+        const source = input.homeSources.find(({ team }) => team?.id === lease.teamId);
+        return source?.availableMillicredits === 0 ? 'usedUp' : undefined;
+    }
+    // A draining Home provider can wake its computers without advertising new sizes.
+    const plan = await planHostedSandboxStartInTx(tx, { accountId, teamId: lease.teamId, now, env, seatedTeams: seated,
+        resourceTier: resolveSandboxResourceTier(lease.resourceTier), suppliedByTeam, alreadyReserved: !suppliedByTeam,
+        teamProviderMemberHours: input.memberHours.get(lease.teamId) });
+    return plan.kind !== 'ready' ? 'usedUp' : suppliedByTeam ? 'provider' : undefined;
 }
 
 /** The offer is advisory. Direct and private Broker starts each choose in their own admitted transaction. */
@@ -91,7 +98,8 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
             directTeamProviderSizes: teamSizes });
     }
     const existingTeamFunding = existingManagedId && seated
-        ? await readExistingTeamFundingInTx(tx, { managedMachineId: existingManagedId, accountId, now, env, seated, memberHours }) : undefined;
+        ? await readExistingTeamFundingInTx(tx, { managedMachineId: existingManagedId, accountId, now, env, seated, memberHours,
+            homeSources: sizes.length ? sources : undefined }) : undefined;
     return { sizes, sources, ...(existingTeamFunding ? { existingTeamFunding } : {}) };
 }
 
