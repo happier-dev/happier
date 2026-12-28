@@ -25,7 +25,7 @@ describe('approval Account exemption preserves document budget (owner R1, 2026-1
             dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
     });
     const check = (nextKind: string | null, nextBodyBytes = 10) => inTx(tx => checkArtifactStorageBudgetInTx(tx, {
-        accountId, artifactId: randomUUID(), nextKind, nextHeaderBytes: 0, nextBodyBytes, retainCurrentBody: false }));
+        accountId, artifactId: randomUUID(), nextKind, nextHeaderBytes: 0, nextBodyBytes }));
 
     it.each(Object.values(APPROVAL_ARTIFACT_KINDS_V1))('admits %s at the Account cap but not above the document cap', async kind => {
         expect(await check(storedKind(kind))).toBeNull();

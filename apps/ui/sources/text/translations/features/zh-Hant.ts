@@ -4589,7 +4589,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             restoredVersion: ({ n }) => `從版本 ${n} 還原`,
             acceptedSuggestion: '已接受的建議',
             version: ({ n }) => `版本 ${n}`,
-            keeps: ({ count }) => `保留最近 ${count} 個版本。`,
+            keeps: ({ count }) => `最多保留 ${count} 個版本，較早的版本之間間隔更長。`,
             restore: ({ n }) => `還原版本 ${n}`,
         },
         savedToday: ({ count }) => `今天儲存了 ${count} 個`,

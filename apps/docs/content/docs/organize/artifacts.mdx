@@ -164,13 +164,12 @@ confirmation never lets an Agent accept. Ordinary Doc editing remains available.
 
 Open **History** on a document, choose an earlier version, and preview its
 content. **Restore version** saves that content as a new version; it does not
-overwrite the current version in place. The history sheet shows how many
-versions the Home retains.
+overwrite the current version in place. The history sheet shows the Home's
+retention limit. History keeps the newest versions and spaces out older saves.
+Pinned Design versions can stay beyond the limit.
 
-History is bounded, not a permanent archive. A Home's operator can configure
-retention with `HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT`, so an older version
-may no longer be available. A failed history read offers **Retry** rather than
-treating the failure as an empty history.
+A Home's operator can set the limit with `HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT`.
+A failed history read offers **Retry**.
 
 In 0.3 development source, `artifact.revisions.trim` clears the saved versions
 of one Artifact you own. It keeps the current version and the file that version

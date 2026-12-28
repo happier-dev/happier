@@ -585,7 +585,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             restoredVersion: ({ n }) => `Restored from version ${n}`,
             acceptedSuggestion: 'Accepted suggestion',
             version: ({ n }) => `Version ${n}`,
-            keeps: ({ count }) => `Keeps the last ${count} versions.`,
+            keeps: ({ count }) => `Keeps up to ${count} versions, with older ones spaced further apart.`,
             restore: ({ n }) => `Restore version ${n}`,
         },
         savedToday: ({ count }) => `${count} saved today`,

@@ -1,6 +1,5 @@
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { isApprovalRequestV2TerminalStatus } from '@happier-dev/protocol/approvals/approvalRequestStatus';
-import { getDbProviderFromEnv } from "@/storage/prisma";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 import { sqlTextSetSubquery, storageSql, storedDateTimestamp } from "@/storage/storageSql";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
@@ -17,6 +16,7 @@ import { viewerMayRemoveDiscussionAttachment } from '@/app/discussions/attachmen
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { storePlainArtifactDbBytes, type ArtifactStorageOwner } from "./artifactStoredContent";
 import { selectArtifactOrphanBlobs } from "./artifactOrphanBlobs";
+import { selectArtifactRevisionEvictions, type ArtifactRevisionTime } from "./revisionRetention";
 import { accountAvatarObjectPrefix } from '@/app/account/profile/accountAvatar';
 import { publicProfilePictureAppliedReuseKey, publicProfilePictureRejectedReuseKey,
     publicProfilePictureWritingReuseKey } from "@/storage/privateFiles/accountPrivateFileCustody";
@@ -561,8 +561,7 @@ type ExistingArtifactBudgetProjection = Readonly<{
     currentHeaderBytes?: number;
     currentBodyBytes?: number;
     currentProvenanceBytes?: number;
-    retainCurrentBody?: boolean;
-    currentBodyVersion?: number;
+    displacedRevision?: ArtifactRevisionTime;
     pinnedBodyVersions?: readonly number[];
     revisionBytesDelta?: number;
     currentBlobId?: string | null;
@@ -570,50 +569,61 @@ type ExistingArtifactBudgetProjection = Readonly<{
     blobBytesDelta?: number;
 }>));
 
+type ArtifactStorageProjectionInput = ArtifactStorageOwner & Readonly<{ nextKind: string | null }>
+    & ((ArtifactNextWriteBytes & Readonly<{ freshCreate: true; allowAccountBudgetOverflow?: true }>) | ExistingArtifactBudgetProjection);
+
+export async function checkArtifactStorageBudgetInTx(tx: Tx, input: ArtifactStorageProjectionInput, env?: NodeJS.ProcessEnv): Promise<ArtifactQuotaExceeded | null> {
+    return (await projectArtifactStorageWriteInTx(tx, input, env)).quota;
+}
+
 /** Project the write before it changes the head, history or cursor. */
-export async function checkArtifactStorageBudgetInTx(tx: Tx, input: ArtifactStorageOwner & Readonly<{
-    nextKind: string | null;
-}> & ((ArtifactNextWriteBytes & Readonly<{ freshCreate: true; allowAccountBudgetOverflow?: true }>) | ExistingArtifactBudgetProjection), env?: NodeJS.ProcessEnv): Promise<ArtifactQuotaExceeded | null> {
+export async function projectArtifactStorageWriteInTx(tx: Tx, input: ArtifactStorageProjectionInput, env?: NodeJS.ProcessEnv): Promise<{
+    quota: ArtifactQuotaExceeded | null;
+    revisionEvictions?: ReadonlySet<number>;
+}> {
     const owner: ArtifactOwnerV1 = input.owner ?? { kind: 'account', accountId: input.accountId };
     const budget = await readArtifactBudgetInTx(tx, owner, env ?? await readHomeEffectiveEnv({ tx }));
     const { config, limitBytes } = budget;
     const enforceAccountLimit = !isApprovalStoredKind(input.nextKind)
         && !('freshCreate' in input && input.allowAccountBudgetOverflow);
-    if (config.documentLimitBytes === null && (!enforceAccountLimit || limitBytes === null)) return null;
+    if (config.documentLimitBytes === null && (!enforceAccountLimit || limitBytes === null)) return { quota: null };
     if ('kindOnly' in input) {
-        if (!isApprovalStoredKind(input.currentKind) || !enforceAccountLimit || limitBytes === null) return null;
+        if (!isApprovalStoredKind(input.currentKind) || !enforceAccountLimit || limitBytes === null) return { quota: null };
         const sizes = await readArtifactStoredSizesInTx(tx, [input.artifactId]);
         const documentBytes = sizes.get(input.artifactId) ?? 0;
-        return checkProjectedArtifactLimitsInTx(tx, owner, budget, documentBytes, documentBytes, enforceAccountLimit);
+        return { quota: await checkProjectedArtifactLimitsInTx(tx, owner, budget, documentBytes, documentBytes, enforceAccountLimit) };
     }
     const headBytes = storageSize(input.nextHeaderBytes + input.nextBodyBytes + (input.nextProvenanceBytes ?? 0));
     if ('freshCreate' in input) {
         // The caller proved the parent absent in this transaction, so neither child table can contribute bytes.
         const documentBytes = storageSize(headBytes + storageSize(input.candidateBlobBytes ?? 0));
-        return checkProjectedArtifactLimitsInTx(tx, owner, budget, documentBytes, documentBytes, enforceAccountLimit);
+        return { quota: await checkProjectedArtifactLimitsInTx(tx, owner, budget, documentBytes, documentBytes, enforceAccountLimit) };
     }
-    const revisionRetentionCount = retainedRevisionCount(config.revisionRetentionCount, input.approvalState);
     const { sql, identifier, bytes } = storageSql();
-    const rows = await tx.$queryRaw<Array<{ bodyVersion: number; sizeBytes: ByteCount; blobId: string | null }>>(sql.sql`
-        SELECT ${identifier("bodyVersion")}, ${bytes("body")} + COALESCE(${bytes("provenance")}, 0) AS ${identifier("sizeBytes")},
+    const rows = await tx.$queryRaw<Array<{
+        bodyVersion: ByteCount; createdAt: Date | ByteCount; sizeBytes: ByteCount; blobId: string | null;
+    }>>(sql.sql`
+        SELECT ${identifier("bodyVersion")}, ${identifier("createdAt")},
+            ${bytes("body")} + COALESCE(${bytes("provenance")}, 0) AS ${identifier("sizeBytes")},
             ${identifier("blobId")} FROM ${identifier("ArtifactRevision")}
         WHERE ${identifier("artifactId")} = ${input.artifactId} ORDER BY ${identifier("bodyVersion")} DESC`);
-    const pinned = new Set(input.pinnedBodyVersions);
+    const revisionEvictions = input.displacedRevision && selectArtifactRevisionEvictions([
+        input.displacedRevision,
+        ...rows.map(row => ({ bodyVersion: Number(row.bodyVersion), savedAtMs: storedDateTimestamp(row.createdAt) })),
+    ], retainedRevisionCount(config.revisionRetentionCount, input.approvalState), input.pinnedBodyVersions ?? []);
     let currentRevisionBytesRaw = 0;
     let retainedRevisionBytes = 0;
     const retainedIds = new Set<string>();
-    for (let index = 0; index < rows.length; index += 1) {
-        const row = rows[index]!;
+    for (const row of rows) {
         const size = storageSize(row.sizeBytes);
         currentRevisionBytesRaw += size;
-        if (!input.retainCurrentBody || index < revisionRetentionCount - 1 || pinned.has(Number(row.bodyVersion))) {
+        if (!revisionEvictions?.has(Number(row.bodyVersion))) {
             retainedRevisionBytes += size;
             if (row.blobId) retainedIds.add(row.blobId);
         }
     }
     const currentRevisionBytes = storageSize(currentRevisionBytesRaw);
-    const retainHead = input.retainCurrentBody
-        && (revisionRetentionCount > 0 || (input.currentBodyVersion !== undefined && pinned.has(input.currentBodyVersion)));
+    const retainHead = input.displacedRevision && !revisionEvictions?.has(input.displacedRevision.bodyVersion);
     const revisionBytesDelta = retainedRevisionBytes - currentRevisionBytes
         + (retainHead ? (input.currentBodyBytes ?? 0) + (input.currentProvenanceBytes ?? 0) : 0) + (input.revisionBytesDelta ?? 0);
     const blobs = await tx.artifactBlob.findMany({ where: { artifactId: input.artifactId }, select: { id: true, storedSizeBytes: true } });
@@ -633,8 +643,8 @@ export async function checkArtifactStorageBudgetInTx(tx: Tx, input: ArtifactStor
     const documentBytes = storageSize(headBytes + currentRevisionBytes + revisionBytesDelta + projectedBlobBytes);
     const currentBytes = (input.currentHeaderBytes ?? 0) + (input.currentBodyBytes ?? 0) + (input.currentProvenanceBytes ?? 0)
         + currentRevisionBytes + currentBlobBytes;
-    return checkProjectedArtifactLimitsInTx(tx, owner, budget, documentBytes,
-        documentBytes - (isApprovalStoredKind(input.currentKind) ? 0 : currentBytes), enforceAccountLimit);
+    return { quota: await checkProjectedArtifactLimitsInTx(tx, owner, budget, documentBytes,
+        documentBytes - (isApprovalStoredKind(input.currentKind) ? 0 : currentBytes), enforceAccountLimit), revisionEvictions };
 }
 
 async function checkProjectedArtifactLimitsInTx(tx: Tx, owner: ArtifactOwnerV1, budget: ArtifactBudget,
@@ -684,10 +694,11 @@ export async function checkArtifactBlobUploadBudgetInSnapshot(input: Readonly<{
         }
         const { sql, identifier: name, bytes, mysql } = storageSql();
         const [current] = await tx.$queryRaw<Array<{
-            headerVersion: ByteCount; bodyVersion: ByteCount; currentBlobId: string | null; kind: string | null;
+            headerVersion: ByteCount; bodyVersion: ByteCount; updatedAt: Date | ByteCount;
+            currentBlobId: string | null; kind: string | null;
             headerBytes: ByteCount; bodyBytes: ByteCount; provenanceBytes: ByteCount;
         }>>(sql.sql`
-            SELECT ${name('headerVersion')}, ${name('bodyVersion')}, ${name('currentBlobId')}, ${name('kind')},
+            SELECT ${name('headerVersion')}, ${name('bodyVersion')}, ${name('updatedAt')}, ${name('currentBlobId')}, ${name('kind')},
                 ${bytes('header')} AS ${name('headerBytes')}, ${bytes('body')} AS ${name('bodyBytes')},
                 COALESCE(${bytes('provenance')}, 0) AS ${name('provenanceBytes')}
             FROM ${name('Artifact')} a
@@ -702,7 +713,8 @@ export async function checkArtifactBlobUploadBudgetInSnapshot(input: Readonly<{
             nextHeaderBytes: nextHeaderBytes ?? currentHeaderBytes,
             currentHeaderBytes, currentBodyBytes: storageSize(current.bodyBytes),
             currentProvenanceBytes: storageSize(current.provenanceBytes),
-            currentBlobId: current.currentBlobId, retainCurrentBody: true, currentBodyVersion: update.expectedBodyVersion,
+            currentBlobId: current.currentBlobId,
+            displacedRevision: { bodyVersion: update.expectedBodyVersion, savedAtMs: storedDateTimestamp(current.updatedAt) },
             pinnedBodyVersions: await readProjectPinnedArtifactBodyVersionsInTx(tx, artifactId, decodeArtifactKindV1(current.kind).kindHint) });
     }, { transactionClass: 'artifact-blob-quota-snapshot' });
 }
@@ -822,44 +834,33 @@ export async function retainArtifactBodyRevisionInTx(tx: Tx, input: Readonly<{
     blobId?: string | null;
     createdAt: Date;
     pinnedBodyVersions: readonly number[];
+    revisionEvictions?: ReadonlySet<number>;
 }>, env?: NodeJS.ProcessEnv) {
-    const { approvalState, pinnedBodyVersions, ...revision } = input;
-    const revisionRetentionCount = retainedRevisionCount(
-        readArtifactStorageEnv(env ?? await readHomeEffectiveEnv({ tx })).revisionRetentionCount, approvalState);
-    if (revisionRetentionCount > 0 || pinnedBodyVersions.includes(input.bodyVersion)) {
+    const { approvalState, pinnedBodyVersions, revisionEvictions, ...revision } = input;
+    const evictions = revisionEvictions ?? await readArtifactRevisionEvictionsInTx(tx, revision, pinnedBodyVersions, approvalState, env);
+    if (!evictions.has(revision.bodyVersion)) {
         await tx.artifactRevision.create({ data: { ...revision, body: Buffer.from(input.body), provenance: input.provenance ? Buffer.from(input.provenance) : null }, select: { artifactId: true } });
     }
-    if (revisionRetentionCount === 0) {
-        await deleteArtifactRevisionsOutsideKeepSetInTx(tx, input.artifactId, pinnedBodyVersions);
-        return;
+    const staleVersions = [...evictions].filter(version => version !== revision.bodyVersion);
+    for (const chunk of portableQueryChunks({ values: staleVersions, bindingsPerValue: 1, fixedBindings: 2 })) {
+        await tx.artifactRevision.deleteMany({ where: { artifactId: revision.artifactId, bodyVersion: { in: [...chunk] } } });
     }
-    if (
-        getDbProviderFromEnv(process.env, "postgres") === "postgres"
-        && pinnedBodyVersions.length <= portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 4 })
-    ) {
-        // Keep the retained set on the database connection holding the Artifact write.
-        const { sql, identifier } = storageSql();
-        const table = identifier("ArtifactRevision");
-        const artifactId = identifier("artifactId");
-        const bodyVersion = identifier("bodyVersion");
-        await tx.$executeRaw(sql.sql`
-            DELETE FROM ${table}
-            WHERE ${artifactId} = ${input.artifactId}
-              AND ${bodyVersion} NOT IN (
-                SELECT ${bodyVersion} FROM ${table}
-                WHERE ${artifactId} = ${input.artifactId}
-                ORDER BY ${bodyVersion} DESC LIMIT ${revisionRetentionCount}
-              )
-              ${pinnedBodyVersions.length > 0 ? sql.sql`AND ${bodyVersion} NOT IN (${sql.join(pinnedBodyVersions)})` : sql.empty}`);
-        return;
-    }
-    const retained = await tx.artifactRevision.findMany({ where: { artifactId: input.artifactId },
-        orderBy: { bodyVersion: "desc" }, take: revisionRetentionCount + 1, select: { bodyVersion: true } });
-    if (retained.length <= revisionRetentionCount) return;
-    await deleteArtifactRevisionsOutsideKeepSetInTx(tx, input.artifactId, [
-        ...pinnedBodyVersions,
-        ...retained.slice(0, revisionRetentionCount).map(row => row.bodyVersion),
-    ]);
+}
+
+async function readArtifactRevisionEvictionsInTx(
+    tx: Tx,
+    revision: Readonly<{ artifactId: string; bodyVersion: number; createdAt: Date }>,
+    pinnedBodyVersions: readonly number[],
+    approvalState: string | null | undefined,
+    env?: NodeJS.ProcessEnv,
+): Promise<ReadonlySet<number>> {
+    const count = retainedRevisionCount(readArtifactStorageEnv(env ?? await readHomeEffectiveEnv({ tx })).revisionRetentionCount, approvalState);
+    const rows = await tx.artifactRevision.findMany({ where: { artifactId: revision.artifactId },
+        orderBy: { bodyVersion: "desc" }, select: { bodyVersion: true, createdAt: true } });
+    return selectArtifactRevisionEvictions([
+        { bodyVersion: revision.bodyVersion, savedAtMs: revision.createdAt.getTime() },
+        ...rows.map(row => ({ bodyVersion: row.bodyVersion, savedAtMs: row.createdAt.getTime() })),
+    ], count, pinnedBodyVersions);
 }
 
 export async function deleteArtifactRevisionsOutsideKeepSetInTx(

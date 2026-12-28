@@ -4623,7 +4623,7 @@ const artifactsBrowserTranslations = { ja: {
             restoredVersion: ({ n }) => `バージョン${n}から復元`,
             acceptedSuggestion: '承認された提案',
             version: ({ n }) => `バージョン ${n}`,
-            keeps: ({ count }) => `直近 ${count} 件のバージョンを保持します。`,
+            keeps: ({ count }) => `最大 ${count} 件のバージョンを保持します。古いバージョンほど間隔が広くなります。`,
             restore: ({ n }) => `バージョン ${n} を復元`,
         },
         savedToday: ({ count }) => `今日 ${count} 件保存`,

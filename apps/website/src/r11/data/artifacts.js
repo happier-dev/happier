@@ -2,7 +2,7 @@
 // Product truth: apps/docs/content/docs/organize/artifacts.mdx (0.3 development), artifactsBrowserTranslations
 // (page "Artifacts", Grid / List / Folders, Edit · History · Share · Copy link, "Keep what your agents make",
 // "Or ask an agent to “save that as an artifact”"), the History sheet ("Versions", "Current", "Saved by agent
-// session", "Accepted suggestion", "Restoring adds it as a new version. Nothing is lost.", compare through the prose
+// session", "Accepted suggestion", "Restoring saves a new version.", compare through the prose
 // diff viewer), passage comments that re-anchor ("This passage changed after the comment"), suggested edits
 // ("Suggested edit", Before / After, Accept / Decline, Undo, Ask to redo, "Accepted · version N"; only a person who
 // can edit accepts), access levels (Can read / Can use / Can edit / Admin, for people and Teams), public links
@@ -184,7 +184,7 @@ const DOC_HTML = `<div class="bdd" data-bdd>
       <div class="bdd-page" data-bdd-page>
         <div class="bdd-pass">
         <aside class="bdd-note bdd-histnote" data-bdd-note="hist" aria-label="Versions" hidden>
-          <p class="bda-hist__h"><b>Versions</b><small>Restoring adds it as a new version. Nothing is lost.</small></p>
+          <p class="bda-hist__h"><b>Versions</b><small>Restoring saves a new version.</small></p>
           <ol class="bda-hist" data-bdd-hist>${histHTML(ST0)}</ol>
           <div class="bda-cmp" data-bdd-cmp hidden></div>
         </aside>
@@ -590,7 +590,7 @@ const SAVE_SESSION = `<div class="bas bx-glass">
     <p class="bas-you">Save that rounding plan as an artifact for the Payments team.</p>
     <p class="bas-by">Claude Code</p>
     <p class="bas-tool">${I.check}<span>Saved artifact</span><b>Checkout rounding spec</b></p>
-    <p class="bas-agent">Saved as <b>Checkout rounding spec</b> and shared with Payments. It keeps every version, so later edits are one Restore away.</p>
+    <p class="bas-agent">Saved as <b>Checkout rounding spec</b> and shared with Payments. You can revisit earlier saved versions in History.</p>
     <div class="bas-card"><span class="bab-pane__g">${kIcon('document', 16)}</span><span><b>Checkout rounding spec</b><small>Document · Saved by agent session · Version 1</small></span><span class="bda-mini">Open</span></div>
   </div>
 </div>`;
@@ -752,7 +752,7 @@ export default {
       id: 'living-doc',
       eyebrow: 'TRY IT',
       title: 'Work on one document with your team and your agents',
-      lede: 'Sam comments on a passage and Claude suggests a fix right in the text. You decide: accept it and the spec moves to a new version, reply and the thread grows, and History keeps every version one Restore away.',
+      lede: 'Sam comments on a passage and Claude suggests a fix right in the text. Accept it to save a new version, reply to continue the thread, or open History to revisit earlier versions.',
       html: DOC_HTML,
       mount: mountDoc,
     },
@@ -848,7 +848,7 @@ export default {
         },
         {
           icon: 'clock',
-          title: 'Nothing is lost',
+          title: 'Version history',
           text: 'Every save is a version. Restoring adds a new version on top, and two people saving at once get a clear notice instead of an overwrite.',
         },
         {

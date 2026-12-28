@@ -4658,7 +4658,7 @@ const artifactsBrowserTranslations = { pt: {
             restoredVersion: ({ n }) => `Restaurado da versão ${n}`,
             acceptedSuggestion: 'Sugestão aceita',
             version: ({ n }) => `Versão ${n}`,
-            keeps: ({ count }) => `Mantém as últimas ${count} versões.`,
+            keeps: ({ count }) => `Mantém até ${count} versões, com mais tempo entre as mais antigas.`,
             restore: ({ n }) => `Restaurar versão ${n}`,
         },
         savedToday: ({ count }) => `${count} salvos hoje`,

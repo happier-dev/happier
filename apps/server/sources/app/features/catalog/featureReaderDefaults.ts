@@ -60,7 +60,7 @@ export const FEATURE_READER_DEFAULTS = {
 
     artifactRevisionRetentionCount: {
         type: 'int', default: 10, bounds: { min: 0 }, ...POLICY,
-        description: 'Number of prior bodies retained for each ordinary Account Artifact.',
+        description: 'History limit for each ordinary Account Artifact. Keeps the newest versions and spaces out older ones.',
     },
     artifactDocumentLimitBytes: {
         type: 'int', bounds: { min: 0 }, ...POLICY,

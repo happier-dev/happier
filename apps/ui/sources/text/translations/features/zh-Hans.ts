@@ -4568,7 +4568,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             restoredVersion: ({ n }) => `从版本 ${n} 恢复`,
             acceptedSuggestion: '已接受的建议',
             version: ({ n }) => `版本 ${n}`,
-            keeps: ({ count }) => `保留最近 ${count} 个版本。`,
+            keeps: ({ count }) => `最多保留 ${count} 个版本，较早的版本之间间隔更长。`,
             restore: ({ n }) => `恢复版本 ${n}`,
         },
         savedToday: ({ count }) => `今天保存了 ${count} 个`,

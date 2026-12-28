@@ -41,7 +41,7 @@ Grouped by feature family.
 | --- | --- | --- | --- | --- | --- | --- |
 | `HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES` | Setting | int ≥ 0 | — | Live | Home settings or env | Optional Account byte budget for ordinary Artifact stored headers, bodies and retained bodies; unset means unlimited. |
 | `HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES` | Setting | int ≥ 0 | — | Live | Home settings or env | Optional byte cap for an ordinary Artifact stored header, body and retained bodies; unset means unlimited. |
-| `HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT` | Setting | int ≥ 0 | `10` | Live | Home settings or env | Number of prior bodies retained for each ordinary Account Artifact. |
+| `HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT` | Setting | int ≥ 0 | `10` | Live | Home settings or env | History limit for each ordinary Account Artifact. Keeps the newest versions and spaces out older ones. |
 
 ### Attachments
 

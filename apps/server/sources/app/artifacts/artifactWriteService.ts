@@ -49,7 +49,7 @@ import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_
 import { resolveResourceBirthEnvelopeV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
-import { checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, homeMaySetArtifactAccountLimit, readProjectPinnedArtifactBodyVersionsInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
+import { checkArtifactBlobUploadBudgetInSnapshot, checkArtifactStorageBudgetInTx, homeMaySetArtifactAccountLimit, projectArtifactStorageWriteInTx, readProjectPinnedArtifactBodyVersionsInTx, retainArtifactBodyRevisionInTx, type ArtifactQuotaExceeded } from "./artifactStorageService";
 import {
     artifactDataKeyMatchesAccountMode,
     artifactProvenanceMatchesAccountMode,
@@ -2178,18 +2178,18 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     // The budget and the clearing of earlier versions follow the same Home setting.
     const env = batch?.env ?? await readHomeEffectiveEnv({ tx });
     // Linking the Workflow preserves stored content, history and billing.
-    const quota = params.reviewWorkflowLink ? undefined : await checkArtifactStorageBudgetInTx(tx, { owner, artifactId: current.id,
+    const projection = params.reviewWorkflowLink ? undefined : await projectArtifactStorageWriteInTx(tx, { owner, artifactId: current.id,
         currentKind: current.kind, nextKind: nextKind === undefined ? current.kind : nextKind.kind, approvalState: nextApprovalState,
         ...(kindOnly ? { kindOnly: true } : {
             nextHeaderBytes: (updateData.header ?? current.header).byteLength,
             nextBodyBytes: (updateData.body ?? current.body).byteLength,
-            currentHeaderBytes: current.header.byteLength, currentBodyBytes: current.body.byteLength, retainCurrentBody: Boolean(params.body),
-            currentBodyVersion: current.bodyVersion, pinnedBodyVersions,
+            currentHeaderBytes: current.header.byteLength, currentBodyBytes: current.body.byteLength, pinnedBodyVersions,
+            displacedRevision: params.body ? { bodyVersion: current.bodyVersion, savedAtMs: current.updatedAt.getTime() } : undefined,
             currentProvenanceBytes: current.provenance?.byteLength ?? 0,
             nextProvenanceBytes: (params.body ? updateData.provenance : current.provenance)?.byteLength ?? 0,
             currentBlobId: current.currentBlobId, nextBlobId: params.body ? updateData.currentBlobId : current.currentBlobId,
             candidateBlobBytes: params.preparedBlob?.candidate ? Number(params.preparedBlob.row.storedSizeBytes) : 0 }) }, env);
-    if (quota) return { ok: false, ...quota };
+    if (projection?.quota) return { ok: false, ...projection.quota };
 
     const previousFolderAudience = inheritanceChanged ? await resolveArtifactAudienceInTx(tx, params.artifactId) : undefined;
 
@@ -2294,7 +2294,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         await completeArtifactBlobCandidateCustodyInTx(tx, params.preparedBlob);
     }
     if (params.body) await retainArtifactBodyRevisionInTx(tx, {
-        approvalState: nextApprovalState, pinnedBodyVersions,
+        approvalState: nextApprovalState, pinnedBodyVersions, revisionEvictions: projection?.revisionEvictions,
         artifactId: current.id, bodyVersion: current.bodyVersion, body: current.body, blobId: current.currentBlobId,
         provenance: current.provenance,
         // History dates the displaced version by its own last save, not by the write replacing it.

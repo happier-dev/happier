@@ -1031,6 +1031,126 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
         });
     });
 
+    async function setArtifactSaveTime(id: string, seconds: number) {
+        const epoch = Date.UTC(2026, 0, 10);
+        return (await db.artifact.update({ where: { id }, data: { updatedAt: new Date(epoch + seconds * 1000) },
+            select: { updatedAt: true } })).updatedAt;
+    }
+
+    it.each([
+        { saves: 30, interval: 5 },
+        { saves: 60, interval: 10 },
+    ])('restores the hour-old version after $saves saves $interval seconds apart', async ({ saves, interval }) => {
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const id = crypto.randomUUID();
+            const url = `/v1/artifacts/${id}`;
+            const requestHeaders = headers(owner.id);
+            const header = encodePlainArtifactStoredContent({ title: 'Burst history' });
+            expect((await app.inject({ method: 'POST', url: '/v1/artifacts', headers: requestHeaders, payload: {
+                id, header, body: body('before the burst'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            } })).statusCode).toBe(200);
+            for (let version = 1; version <= saves; version++) {
+                await setArtifactSaveTime(id, version === 1 ? -3600 : (version - 2) * interval);
+                expect((await app.inject({ method: 'POST', url, headers: requestHeaders, payload: {
+                    body: body(String(version + 1)), expectedBodyVersion: version,
+                } })).statusCode).toBe(200);
+            }
+            const list = (await app.inject({ url: `${url}/revisions`, headers: requestHeaders })).json();
+            expect(list.revisions).toHaveLength(10);
+            expect(list.revisions.slice(0, 3).map((row: { bodyVersion: number }) => row.bodyVersion))
+                .toEqual([saves, saves - 1, saves - 2]);
+            const restored = await app.inject({ method: 'POST', url: `${url}/revisions/1/restore`, headers: requestHeaders, payload: {
+                header, expectedHeaderVersion: 1, expectedBodyVersion: saves + 1,
+            } });
+            expect(restored.json()).toMatchObject({ success: true, bodyVersion: saves + 2 });
+            expect((await app.inject({ url, headers: requestHeaders })).json().body).toBe(body('before the burst'));
+        });
+    });
+
+    it.each([
+        { label: 'a save six seconds before a burst', times: [-259200, -172800, -90000, -3600, -6,
+            ...Array.from({ length: 30 }, (_, index) => index * 5)] },
+        { label: 'several days of work', times: Array.from({ length: 100 }, (_, index) =>
+            Math.floor(index / 20) * 23 * 3600 + (index % 20) * 60) },
+    ])('keeps recent and older history after $label', async ({ times }) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifactId = crypto.randomUUID();
+        const bytes = privacyKit.decodeBase64(body('saved content'));
+        expect(await createArtifact({ artifactId, actorUserId: owner.id,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Spaced history' })),
+            body: bytes, dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+        for (const [index, time] of times.entries()) {
+            await setArtifactSaveTime(artifactId, time);
+            expect(await updateArtifact({ artifactId, actorUserId: owner.id,
+                body: { expectedVersion: index + 1, bytes } })).toMatchObject({ ok: true });
+        }
+        const history = await db.artifactRevision.findMany({ where: { artifactId }, orderBy: { bodyVersion: 'desc' },
+            select: { bodyVersion: true } });
+        const versions = history.map(row => row.bodyVersion);
+        expect(versions).toHaveLength(10);
+        expect(versions.slice(0, 3)).toEqual([times.length, times.length - 1, times.length - 2]);
+        if (times.length === 35) {
+            expect(versions).toEqual(expect.arrayContaining([1, 2, 3, 4]));
+        } else {
+            const age = (version: number) => times[times.length - 1]! - times[version - 1]!;
+            expect(versions.some(version => age(version) < 3600)).toBe(true);
+            expect(versions.some(version => age(version) >= 3600 && age(version) < 86400)).toBe(true);
+            expect(versions.some(version => age(version) >= 86400)).toBe(true);
+        }
+    });
+
+    it('forecasts the bytes of thinned binary history and cleans up the discarded file', async () => {
+        process.env.HAPPIER_ARTIFACT_REVISION_RETENTION_COUNT = '4';
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const id = crypto.randomUUID();
+        const keptBlobId = crypto.randomUUID();
+        const droppedBlobId = crypto.randomUUID();
+        const blob = (blobId: string, bytes: Uint8Array) => ({
+            body: encodePlainArtifactStoredContent({ body: { blobId, mime: 'application/octet-stream',
+                sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } }),
+            blob: { blobId, content: { t: 'plain', v: privacyKit.encodeBase64(bytes) } },
+        });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const requestHeaders = headers(owner.id);
+            const url = `/v1/artifacts/${id}`;
+            const usage = async () => (await app.inject({ url: '/v1/artifacts/storage/usage', headers: requestHeaders })).json().usedBytes;
+            expect((await app.inject({ method: 'POST', url: '/v1/artifacts/content/binary', headers: requestHeaders, payload: {
+                id, header: encodePlainArtifactStoredContent({ title: 'Thinning' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                ...blob(keptBlobId, Uint8Array.of(1)),
+            } })).statusCode).toBe(200);
+            const save = (expectedBodyVersion: number, content = { body: body('steady'), blob: null } as
+                { body: string; blob: ReturnType<typeof blob>['blob'] | null }) => app.inject({
+                method: 'POST', url: `${url}/content/binary`, headers: requestHeaders,
+                payload: { expectedBodyVersion, ...content },
+            });
+            await setArtifactSaveTime(id, -3600);
+            expect((await save(1, blob(droppedBlobId, new Uint8Array(1024)))).statusCode).toBe(200);
+            for (let version = 2; version <= 4; version++) {
+                await setArtifactSaveTime(id, (version - 2) * 5);
+                expect((await save(version)).statusCode).toBe(200);
+            }
+            await setArtifactSaveTime(id, 15);
+            const discarded = await db.artifactBlob.findUniqueOrThrow({ where: { id: droppedBlobId } });
+            const oldRevision = await db.artifactRevision.findUniqueOrThrow({ where: { artifactId_bodyVersion: { artifactId: id, bodyVersion: 2 } } });
+            const head = await db.artifact.findUniqueOrThrow({ where: { id } });
+            const projectedBytes = (await usage()) + head.body.byteLength - oldRevision.body.byteLength - Number(discarded.storedSizeBytes);
+            process.env.HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES = String(projectedBytes - 1);
+            const denied = await save(5);
+            expect(denied.statusCode, denied.body).toBe(413);
+            expect(denied.json()).toMatchObject({ error: 'quota_exceeded', budget: 'document', usedBytes: projectedBytes });
+            process.env.HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES = String(projectedBytes);
+            const saved = await save(5);
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(await usage()).toBe(projectedBytes);
+            expect((await db.artifactRevision.findMany({ where: { artifactId: id }, orderBy: { bodyVersion: 'desc' } }))
+                .map(row => row.bodyVersion)).toEqual([5, 4, 3, 1]);
+            await expect(readPrivateFile(discarded.storageKey)).rejects.toThrow();
+            expect((await app.inject({ url: `${url}/blobs/${keptBlobId}`, headers: requestHeaders })).statusCode).toBe(200);
+        });
+    });
+
     it("retains ten prior stored bodies, rejects stale restores, and restores through the normal update", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain" } });
         const stranger = await db.account.create({ data: { encryptionMode: "plain" } });
@@ -1042,6 +1162,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             } })).statusCode).toBe(200);
             const original = await db.artifact.findUniqueOrThrow({ where: { id } });
             for (let version = 1; version <= 12; version++) {
+                const savedAt = await setArtifactSaveTime(id, version <= 3 ? (version - 4) * 3600 : (version - 4) * 5);
                 expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}`, headers: headers(owner.id),
                     payload: { body: body(String(version + 1)), expectedBodyVersion: version } })).json())
                     .toEqual({ success: true, bodyVersion: version + 1 });
@@ -1049,7 +1170,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                     const revision = await db.artifactRevision.findUniqueOrThrow({ where: { artifactId_bodyVersion: { artifactId: id, bodyVersion: 1 } } });
                     expect(revision.body).toEqual(original.body);
                     // History dates a version by when it was saved, not when a later save replaced it.
-                    expect(revision.createdAt).toEqual(original.updatedAt);
+                    expect(revision.createdAt).toEqual(savedAt);
                 }
             }
             const list = await app.inject({ method: "GET", url: `/v1/artifacts/${id}/revisions`, headers: headers(owner.id) });
@@ -1058,7 +1179,7 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
             expect(list.json().revisions.slice(0, 2)).toMatchObject([
                 { bodyVersion: 12, body: body("12") }, { bodyVersion: 11, body: body("11") },
             ]);
-            expect(list.json().revisions.map((row: { bodyVersion: number }) => row.bodyVersion)).toEqual([12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
+            expect(list.json().revisions.map((row: { bodyVersion: number }) => row.bodyVersion)).toEqual([12, 11, 10, 9, 8, 7, 6, 3, 2, 1]);
             expect((await app.inject({ method: "GET", url: `/v1/artifacts/${id}/revisions`, headers: headers(stranger.id) })).statusCode).toBe(404);
             const restoredHeader = encodePlainArtifactStoredContent({ title: "History", revision: { headerVersion: 2, bodyVersion: 14 } });
             const stale = await app.inject({ method: "POST", url: `/v1/artifacts/${id}/revisions/3/restore`, headers: headers(owner.id),
@@ -1093,19 +1214,20 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
                     id, header: encodePlainArtifactStoredContent({ title: "Kept" }), body: body("1"), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
                 } })).statusCode).toBe(200);
                 for (let version = 1; version <= 22; version++) {
+                    await setArtifactSaveTime(id, version <= 3 ? (version - 4) * 3600 : (version - 4) * 5);
                     expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}`, headers: headers(owner.id),
                         payload: { body: body(String(version + 1)), expectedBodyVersion: version } })).statusCode).toBe(200);
                 }
                 expect((await get("storage/usage")).revisionRetentionCount).toBe(20);
                 const list = await get(`${id}/revisions`);
                 expect(list.retentionCount).toBe(20);
-                expect(list.revisions.map((row: { bodyVersion: number }) => row.bodyVersion)).toEqual(Array.from({ length: 20 }, (_, index) => 22 - index));
+                expect(list.revisions.map((row: { bodyVersion: number }) => row.bodyVersion)).toEqual([...Array.from({ length: 17 }, (_, index) => 22 - index), 3, 2, 1]);
                 const summary = await listArtifactRevisionHeaders({ actorAccountId: owner.id, artifactId: id });
                 expect(summary).toMatchObject({ ok: true, retentionCount: 20 });
-                expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}/revisions/3/restore`, headers: headers(owner.id), payload: {
+                expect((await app.inject({ method: "POST", url: `/v1/artifacts/${id}/revisions/1/restore`, headers: headers(owner.id), payload: {
                     header: encodePlainArtifactStoredContent({ title: "Kept", revision: { headerVersion: 2, bodyVersion: 24 } }),
                     expectedHeaderVersion: 1, expectedBodyVersion: 23 } })).json()).toMatchObject({ success: true, bodyVersion: 24 });
-                expect((await get(id)).body).toBe(body("3"));
+                expect((await get(id)).body).toBe(body("1"));
                 const head = await db.artifact.findUniqueOrThrow({ where: { id } });
                 const kept = await db.artifactRevision.findMany({ where: { artifactId: id } });
                 expect(kept).toHaveLength(20);
