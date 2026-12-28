@@ -1,4 +1,5 @@
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowTriggerAddRequestV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 /**
@@ -116,6 +117,7 @@ export type SessionGoalContinuationContext = Readonly<{
     sessionId: string;
     /** The machine whose daemon owns this session's triggers; null lets the relay choose. */
     machineId: string | null;
+    accountLifetime: ServerAccountScopeLifetime | null;
     /** The opened runtime exposes native goal controls (S0-D's per-open signal). */
     nativeGoalOwner: boolean;
     agentLabel: string;

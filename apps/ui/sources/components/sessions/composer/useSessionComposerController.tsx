@@ -1955,9 +1955,10 @@ export function useSessionComposerController({
     const sessionGoalContinuation = React.useMemo(() => ({
         sessionId,
         machineId: typeof goalControlMachineId === 'string' ? goalControlMachineId : null,
+        accountLifetime: sessionAccountLifetime,
         nativeGoalOwner: sessionNativeGoalOwner,
         agentLabel: sessionGoalAgentLabel,
-    }), [goalControlMachineId, sessionGoalAgentLabel, sessionId, sessionNativeGoalOwner]);
+    }), [goalControlMachineId, sessionAccountLifetime, sessionGoalAgentLabel, sessionId, sessionNativeGoalOwner]);
     // Retained workspace destinations stay mounted while hidden. Their observers retire with presentation,
     // independently of keyboard focus. The caller keeps its identity across a hide and show: hiding aborts
     // its current signal and showing starts a fresh one, so a switch renders nothing here. An operation

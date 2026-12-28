@@ -22,6 +22,7 @@ const EMPTY_TRIGGER_IDS: readonly string[] = Object.freeze([]);
 const EMPTY_TRIGGER_SCOPE: StorageSubscriptionScope = Object.freeze({});
 const EMPTY_HEALTH_SOURCES: readonly WorkflowTriggerHealthSourceV1[] = [];
 const noRetry = () => {};
+const selectNoSets = () => EMPTY_SETS;
 
 /**
  * Read lifecycle only; the existing Account Automation projection remains the row owner.
@@ -132,6 +133,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
     retry: () => void;
     retryable?: boolean;
     acknowledge: (written: WorkflowTriggerSetV1) => void;
+    readCurrentSets: () => readonly WorkflowTriggerSetV1[];
 } {
     const addressed = accountLifetime !== undefined;
     const demanded = options?.demanded !== false;
@@ -195,9 +197,8 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
             ? { workflowTriggerSetIdsByQuery: triggerQueryKeys, workflowTriggerSetsById: triggerMemberIds }
             : EMPTY_TRIGGER_SCOPE
     ), [readSets, triggerMemberIds, triggerQueryKeys]);
-    const selector = React.useMemo(() => readSets ? createWorkflowTriggerSetSelector(queryKey, workflow !== null)
-        : () => EMPTY_SETS, [readSets, queryKey, workflow]);
-    const sets = useStorage(selector, triggerSetsScope);
+    const selector = React.useMemo(() => createWorkflowTriggerSetSelector(queryKey, workflow !== null), [queryKey, workflow]);
+    const sets = useStorage(readSets ? selector : selectNoSets, triggerSetsScope);
     const readChangeSignal = readDemanded && (retainFocusedSettlement || (!selected && !health && focused && queryKey !== ''));
     const changeSelector = React.useMemo<(state: AutomationsDomain) => object | number>(() => {
         if (!readDemanded) return () => EMPTY_WORKFLOW_TRIGGER_CHANGE_SIGNAL;
@@ -225,8 +226,13 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         ? focused ? sets : snapshot.current?.identity === identity ? snapshot.current.sets : EMPTY_SETS
         : EMPTY_SETS : sets;
     const attachedPage = attachments?.identity === identity && lifetime?.isCurrent() ? attachments.page : undefined;
-    const displayed = React.useRef({ sets: currentSets, attachedPage });
-    displayed.current = { sets: currentSets, attachedPage };
+    const displayed = React.useRef({ sets: currentSets, attachedPage, readSets });
+    displayed.current = { sets: currentSets, attachedPage, readSets };
+    const readCurrentSets = React.useCallback(() => {
+        if (queryKey === '' || committedIdentity.current !== identity || !lifetime?.isCurrent()) return EMPTY_SETS;
+        if (displayed.current.readSets) return selector(getStorage().getState());
+        return snapshot.current?.identity === identity ? snapshot.current.sets : EMPTY_SETS;
+    }, [identity, lifetime, queryKey, selector]);
     React.useEffect(() => {
         if (!shareAttachedPage || !sharedLifetime?.isCurrent()) return;
         const entry = getSharedAttachedEntry(sharedLifetime, queryKey);
@@ -494,5 +500,5 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         failure: unavailableAccount ? unavailableAccount.failure : state.identity === identity && status === 'failed' ? state.failure : undefined,
         pullRequestLinks: sessionContext?.identity === identity && lifetime?.isCurrent() ? sessionContext.pullRequestLinks : undefined,
         loadMore, status: request === null ? 'ready' as const : status, retry,
-        retryable: unavailableAccount === undefined || unavailableAccount.retry !== undefined, acknowledge };
+        retryable: unavailableAccount === undefined || unavailableAccount.retry !== undefined, acknowledge, readCurrentSets };
 }

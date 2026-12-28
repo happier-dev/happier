@@ -1,8 +1,12 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
+import { renderScreen } from '@/dev/testkit';
 
 import type { SessionWorkStateSnapshot } from '@/sync/domains/session/workState/sessionWorkStateTypes';
+
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { SessionWorkStateContent } from './SessionWorkStateContent';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -147,30 +151,34 @@ function callsOf(actionId: string): unknown[][] {
     return execute.mock.calls.filter((call) => call[0] === actionId);
 }
 
-async function renderGoalControl(params: Readonly<{
+function goalControlElement(params: Readonly<{
     nativeGoalOwner: boolean;
+    accountLifetime?: ServerAccountScopeLifetime;
     snapshot?: SessionWorkStateSnapshot;
     onSetGoal?: Mock;
     onClearGoal?: Mock;
-}>): Promise<renderer.ReactTestRenderer> {
+}>) {
+    return <SessionWorkStateContent
+        open
+        snapshot={params.snapshot ?? goalSnapshot()}
+        editableGoal
+        showEmptyGoalControls
+        requestClose={vi.fn()}
+        onSetGoal={params.onSetGoal ?? vi.fn(async () => ({ ok: true }))}
+        onClearGoal={params.onClearGoal ?? vi.fn(async () => ({ ok: true }))}
+        continuation={{
+            sessionId: SESSION_ID,
+            machineId: MACHINE_ID,
+            accountLifetime: params.accountLifetime ?? captureActiveServerAccountScopeLifetime(),
+            nativeGoalOwner: params.nativeGoalOwner,
+            agentLabel: 'OpenCode',
+        }}
+    />;
+}
+
+async function renderGoalControl(params: Parameters<typeof goalControlElement>[0]): Promise<renderer.ReactTestRenderer> {
     let tree: renderer.ReactTestRenderer | undefined;
-    await act(async () => {
-        tree = renderer.create(<SessionWorkStateContent
-            open
-            snapshot={params.snapshot ?? goalSnapshot()}
-            editableGoal
-            showEmptyGoalControls
-            requestClose={vi.fn()}
-            onSetGoal={params.onSetGoal ?? vi.fn(async () => ({ ok: true }))}
-            onClearGoal={params.onClearGoal ?? vi.fn(async () => ({ ok: true }))}
-            continuation={{
-                sessionId: SESSION_ID,
-                machineId: MACHINE_ID,
-                nativeGoalOwner: params.nativeGoalOwner,
-                agentLabel: 'OpenCode',
-            }}
-        />);
-    });
+    await act(async () => { tree = renderer.create(goalControlElement(params)); });
     await act(async () => { await Promise.resolve(); });
     renderedTrees.push(tree!);
     return tree!;
@@ -203,6 +211,50 @@ describe('the Goal control: one continuation owner (FIN 04 §5.5, 07 S16c)', () 
         execute.mockReset();
         confirm.mockReset();
         alert.mockReset();
+    });
+
+    it('detaches Keep going from the opened Home while another Home stays focused', async () => {
+        const focusedScope = storage.getState().profileScope!;
+        const addressedScope = { serverId: 'home-b', accountId: 'account-b' };
+        const accountLifetime: ServerAccountScopeLifetime = {
+            scope: addressedScope,
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        };
+        const focusedSet = keepGoingSet({ maxRounds: 4, strikes: 3, secondOpinion: false });
+        const addressedSet = keepGoingSet({ maxRounds: 9, strikes: 2, secondOpinion: true });
+        storage.getState().upsertWorkflowTriggerSet({
+            set: WorkflowTriggerSetV1Schema.parse(focusedSet), queryKey: `session:${SESSION_ID}`,
+        });
+        installTriggerHost([addressedSet]);
+        const addressedHost = execute.getMockImplementation()!;
+        execute.mockImplementation((actionId, input, context) =>
+            context.runtimeAccountId === addressedScope.accountId
+                ? addressedHost(actionId, input, context)
+                : { ok: true, result: { lifetimeSession: { sessionId: SESSION_ID }, sets: [focusedSet], pullRequestLinks: [] } });
+
+        const goal = () => goalControlElement({ nativeGoalOwner: false, accountLifetime });
+        const screen = await renderScreen(goal());
+        const tree = screen.tree;
+        expect(findByTestId(tree, 'session-goal-keep-going-rounds', 'onChangeText').props.value).toBe('9');
+        const toggle = findByTestId(tree, 'session-goal-keep-going-switch');
+        expect(toggle.props.value).toBe(true);
+        await act(async () => { toggle.props.onValueChange(false); });
+
+        expect(findByTestId(tree, 'session-goal-keep-going-switch').props.value).toBe(false);
+        expect(callsOf('workflow.trigger.remove')).toEqual([[
+            'workflow.trigger.remove', { automationId: addressedSet.automationId, triggerId: addressedSet.triggers[0].id },
+            expect.objectContaining({ serverId: addressedScope.serverId, runtimeAccountId: addressedScope.accountId }),
+        ]]);
+        await screen.unmount();
+        const reopened = await renderScreen(goal());
+        await vi.waitFor(() => {
+            expect(findByTestId(reopened.tree, 'session-goal-keep-going-switch').props).toMatchObject({
+                disabled: false, value: false,
+            });
+        });
+        expect(storage.getState().profileScope).toEqual(focusedScope);
+        expect(storage.getState().workflowTriggerSetsById[focusedSet.automationId]).toMatchObject(focusedSet);
     });
 
     it('reflects another writer updating and removing Keep going while the Goal stays open', async () => {

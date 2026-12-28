@@ -98,7 +98,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     );
     const continuation = params.continuation ?? null;
     const keepGoing = useSessionKeepGoingTrigger({
-        target: continuation ? { sessionId: continuation.sessionId, machineId: continuation.machineId } : null,
+        target: continuation,
         enabled: open && continuation !== null && renderGoalControls && goal !== null,
     });
     const [draftObjective, setDraftObjective] = React.useState(goal?.title ?? '');
