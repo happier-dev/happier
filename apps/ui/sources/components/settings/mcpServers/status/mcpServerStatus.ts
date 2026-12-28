@@ -35,8 +35,8 @@ export type McpServerStatusFixes = Readonly<{
     reconnect: () => void;
     grantAccess: () => void;
     addKey?: () => void;
-    howToFix: (machineId: string) => void;
-    tryAgain: (machineId: string) => void;
+    howToFix?: (machineId: string) => void;
+    tryAgain?: (machineId: string) => void;
 }>;
 
 export type McpServerStatusInput = Readonly<{
@@ -128,9 +128,10 @@ export function mcpServerStatus(input: McpServerStatusInput): readonly Capabilit
             continue;
         }
         const machine = input.machines[0];
+        const { tryAgain } = fixes;
         statuses.push({ kind: 'error', ...(machine ? { machineName: machine.name } : {}),
             ...(reason ? { detail: describeCapabilityNoticeReason(reason) } : {}),
-            ...(machine ? { fix: { kind: 'try_again' as const, onPress: () => fixes.tryAgain(machine.machineId) } } : {}) });
+            ...(machine && tryAgain ? { fix: { kind: 'try_again' as const, onPress: () => tryAgain(machine.machineId) } } : {}) });
     }
     return statuses;
 }
@@ -161,6 +162,7 @@ export function mcpServerAttentionStatus(input: Pick<McpServerStatusInput, 'entr
 /** Each machine's own status (offline, can't run, stopped), keyed by machine id; healthy machines are absent. */
 export function mcpServerMachineStatuses(input: Pick<McpServerStatusInput, 'tests' | 'machines' | 'fixes'>): ReadonlyMap<string, CapabilityStatus> {
     const result = new Map<string, CapabilityStatus>();
+    const { howToFix, tryAgain } = input.fixes;
     for (const machine of input.machines) {
         const test = input.tests[machine.machineId];
         if (machine.online === null) continue;
@@ -172,10 +174,11 @@ export function mcpServerMachineStatuses(input: Pick<McpServerStatusInput, 'test
         result.set(machine.machineId, test.errorCode === 'mcp_sign_in_required'
             ? { kind: 'signin', machineName: machine.name, fix: { kind: 'sign_in', onPress: input.fixes.signIn } }
             : test.runtimeMissing
-            ? { kind: 'cantrun', machineName: machine.name, detail: test.runtimeMissing, fix: { kind: 'how_to_fix', onPress: () => input.fixes.howToFix(machine.machineId) } }
+            ? { kind: 'cantrun', machineName: machine.name, detail: test.runtimeMissing,
+                ...(howToFix ? { fix: { kind: 'how_to_fix' as const, onPress: () => howToFix(machine.machineId) } } : {}) }
             : { kind: 'error', machineName: machine.name,
                 ...(test.remoteFailure ? { detail: t(`capabilities.mcp.detail.remoteTest.${test.remoteFailure}`) } : {}),
-                fix: { kind: 'try_again', onPress: () => input.fixes.tryAgain(machine.machineId) } });
+                ...(tryAgain ? { fix: { kind: 'try_again' as const, onPress: () => tryAgain(machine.machineId) } } : {}) });
     }
     return result;
 }

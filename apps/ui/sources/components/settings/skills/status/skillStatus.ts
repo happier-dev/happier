@@ -15,7 +15,7 @@ import type { SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/m
 export function skillStatus(
   item: SkillListItemV1 | null,
   usage?: Readonly<{ nowMs: number; usageObservedSince: number | null }>,
-  session?: Readonly<{ skillId: string; plan: SessionSkillPlanV1 | null; notices: readonly SessionCapabilityNoticeV1[]; machineName: string; onFix: () => void }>,
+  session?: Readonly<{ skillId: string; plan: SessionSkillPlanV1 | null; notices: readonly SessionCapabilityNoticeV1[]; machineName: string; onFix?: () => void }>,
 ): readonly CapabilityStatus[] {
   const statuses = (item ? deriveSkillAccountStatusesV1(item, usage) : []).map((kind): CapabilityStatus => ({
     kind,
@@ -26,11 +26,13 @@ export function skillStatus(
   const planItem = session?.plan?.items.find(fact => fact.skillId === skillId);
   if (session && planItem?.state === 'masked_by_native') statuses.push({ kind: 'masked', machineName: session.machineName });
   if (session && (planItem?.state === 'unavailable' || planItem?.state === 'name_conflict')) statuses.push({
-    kind: 'error', machineName: session.machineName, detail: planItem.reason, fix: { kind: 'try_again', onPress: session.onFix },
+    kind: 'error', machineName: session.machineName, detail: planItem.reason,
+    ...(session.onFix ? { fix: { kind: 'try_again' as const, onPress: session.onFix } } : {}),
   });
   for (const notice of session?.notices ?? []) for (const fact of notice.items) {
     if (session && fact.kind === 'skill' && fact.itemId === skillId) statuses.push({ kind: 'error', machineName: session.machineName,
-      ...readableNoticeDetail(fact), fix: { kind: 'try_again', onPress: session.onFix } });
+      ...readableNoticeDetail(fact),
+      ...(session.onFix ? { fix: { kind: 'try_again' as const, onPress: session.onFix } } : {}) });
   }
   return statuses;
 }

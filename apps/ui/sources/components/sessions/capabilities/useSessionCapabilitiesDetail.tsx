@@ -32,7 +32,8 @@ import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import type { StorageState } from '@/sync/store/types';
 import { useSkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
 import { useFoundSkillsCache } from '@/sync/domains/skills/useFoundSkills';
-import { skillHref } from '@/components/settings/skills/skillsCollectionModel';
+import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
+import { skillHref, useSkillsDestination } from '@/components/settings/skills/skillsCollectionModel';
 import { useReachRulesLookup } from '@/sync/store/useReachRulesCatalog';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import type { SessionCapabilitiesLastKnown, SessionCapabilitiesModelInput } from './sessionCapabilitiesModel';
@@ -91,6 +92,10 @@ export function useSessionCapabilitiesDetail(
     serverId ?? active.serverId,
   );
   const scope = binding?.scope ?? null;
+  const destination = useSkillsDestination(scope);
+  const openSettings = React.useCallback((kind: 'skills' | 'mcp') => {
+    if (destination.available) router.push((kind === 'skills' ? SETTINGS_ROUTES.skills : SETTINGS_ROUTES.mcp) as never);
+  }, [destination.available, router]);
   const { rules, skillRules, skillRulesRevision, mcpCatalog, mcpCatalogRevision, mcpBrandMarks } = useReachRulesLookup(scope);
   const pluginAvailability = usePluginAccountAvailabilityReader(scope, undefined, {
     enabled: kind !== 'skills' && modelInput.view?.mcp.items.some(item => item.source === 'plugin') === true,
@@ -398,12 +403,12 @@ export function useSessionCapabilitiesDetail(
       skillStatus: (skillId) => {
         const item = skills.get(skillId);
         return skillStatus(item ?? null, undefined, { skillId, plan: modelInput.view?.skills.plan ?? null, notices, machineName,
-          onFix: () => router.push(skillHref(skillId) as never) });
+          onFix: destination.available ? () => router.push(skillHref(skillId) as never) : undefined });
       },
       mcpStatus: (serverId) => {
         const entry = servers.get(serverId);
         if (!entry) return NO_STATUSES;
-        const open = () => router.push(mcpServerRoute(serverId) as never);
+        const open = destination.available ? () => router.push(mcpServerRoute(serverId) as never) : undefined;
         return mcpServerStatus({
           entry,
           signIn: signInRequest?.id === serverId ? signIn.fact : mcpSignInFact(
@@ -430,7 +435,7 @@ export function useSessionCapabilitiesDetail(
       },
     }),
     [context, nativeSkills, freshCost, lastKnownCosts, notices, machineName, modelInput.view?.skills.plan, signInRequest, signIn.fact,
-      signInMachines, diagnostics, rules, pluginAvailability, names, skills, servers, savedSecretCatalog, grants, machineOnline, router],
+      signInMachines, diagnostics, rules, pluginAvailability, names, skills, servers, savedSecretCatalog, grants, machineOnline, destination.available, router],
   );
   const renderMark = React.useCallback(
     (id: string) => (
@@ -441,6 +446,6 @@ export function useSessionCapabilitiesDetail(
     ),
     [servers, mcpBrandMarks],
   );
-  return { detail, renderMark, library };
+  return { detail, renderMark, library, destination, openSettings };
 }
 

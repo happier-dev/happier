@@ -4,13 +4,11 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { Metadata } from '@happier-dev/session-core/state';
 
 import type { CapabilityCost } from '@/components/capabilities/facts/CapabilityFacts';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type {
   AgentInputExtraActionChip,
   AgentInputStatusBadge,
 } from '@/components/sessions/agentInput/agentInputContracts';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { useSkillComposerSource } from '@/sync/domains/skills/useSkillComposerSource';
 import type { SkillComposerSource } from '@/sync/domains/skills/skillComposerGroups';
 import { t } from '@/text';
@@ -83,14 +81,13 @@ function SessionCapabilitiesSheet(
     props.store.getSnapshot,
     props.store.getSnapshot,
   );
-  const router = useRouter();
   const height = useWindowHeight();
   const sheetMaxHeight = Math.min(
     props.maxHeight,
     Math.round(height * SESSION_CAPABILITIES_POPOVER_HEIGHT_RATIO),
   );
   const [known] = React.useState(sheetProps.readKnown);
-  const { detail, renderMark } = useSessionCapabilitiesDetail(
+  const { detail, renderMark, destination, openSettings } = useSessionCapabilitiesDetail(
     sheetProps.serverId,
     sheetProps.base.machineOnline === undefined ? true : sheetProps.base.machineOnline,
     sheetProps.onRetry,
@@ -125,22 +122,14 @@ function SessionCapabilitiesSheet(
     }
     onKnown({ rows: { skills: model.groups[0].rows.length, mcp: model.groups[1].rows.length }, costs });
   }, [view, detail, model.groups, onKnown]);
-  const onOpen = React.useCallback(
-    (destination: 'skills' | 'mcp') =>
-      router.push(
-        (destination === 'skills'
-          ? SETTINGS_ROUTES.skills
-          : SETTINGS_ROUTES.mcp) as never,
-      ),
-    [router],
-  );
   return (
     <SessionCapabilitiesContent
       model={model}
       onChange={sheetProps.onChange}
       undo={sheetProps.undo}
       onRetry={sheetProps.onRetry}
-      onOpen={onOpen}
+      onOpen={openSettings}
+      openUnavailableReason={destination.unavailableLabel}
       renderMark={renderMark}
       machineName={sheetProps.machineName}
       maxHeight={sheetMaxHeight}

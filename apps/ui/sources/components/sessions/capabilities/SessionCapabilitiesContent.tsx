@@ -387,6 +387,8 @@ export function SessionCapabilitiesContent(
         {props.onOpen && props.kind === 'mcp' ? (
           <Item testID={`${props.testID}:open:mcp`}
             title={t('capabilities.session.mcpServers')}
+            subtitle={props.openUnavailableReason ?? undefined}
+            disabled={Boolean(props.openUnavailableReason)}
             density="compact"
             onPress={() => props.onOpen?.('mcp')} />
         ) : props.onOpen ? (
@@ -429,14 +431,18 @@ export function SessionCapabilitiesContent(
               onPress={() => props.onOpen?.('skills')}
               testID={`${props.testID}:open:skills`}
             /> : null}
-            {props.kind !== 'mcp' && props.openUnavailableReason ? <Text variant="meta">{props.openUnavailableReason}</Text> : null}
             {props.kind === 'skills' ? null : <TextLinkButton
               size="meta"
               tone="strong"
               label={t('capabilities.session.mcpServers')}
+              disabled={Boolean(props.openUnavailableReason)}
+              accessibilityLabel={props.openUnavailableReason
+                ? `${t('capabilities.session.mcpServers')}: ${props.openUnavailableReason}`
+                : undefined}
               onPress={() => props.onOpen?.('mcp')}
               testID={`${props.testID}:open:mcp`}
             />}
+            {props.openUnavailableReason ? <Text variant="meta">{props.openUnavailableReason}</Text> : null}
           </View>
         ) : null}
       </View>
