@@ -750,7 +750,6 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       const failureCode = nativeOpen?.failure?.code;
       const refusedBirth = nativeOpen?.request.kind === 'create' && nativeOpen.request.sessionId === sessionId
         && (nativeOpen.refusal || (failureCode
-          && failureCode !== 'broker_unavailable'
           && failureCode !== 'preparation_pending'
           && failureCode !== DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE));
       // The takeover owner decides whether and how to retry its provisional
