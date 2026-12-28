@@ -5,7 +5,8 @@ import { TeamGroupsListInputV1Schema } from '@happier-dev/protocol/teams/group';
 import { TeamsListInputV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { collectRenderedTestIds, createDeferred, renderScreen } from '@/dev/testkit';
-import { buildShareSheetSelectionStep, ShareSheet } from '@happier-dev/plugin-ui/components';
+import { buildShareSheetSelectionStep, ShareSheet, type ShareGrantRowModel } from '@happier-dev/plugin-ui/components';
+import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { createDocumentShareAdapter } from '@/components/sharing/documents/documentShareAdapter';
 import { SelectionList } from '@/components/ui/selectionList';
@@ -160,45 +161,62 @@ describe('useSessionAccessDirectory', () => {
         ]);
     });
 
-    it('keeps the first page usable while Browse loads, fails, and retries the next page', async ({ onTestFinished }) => {
-        setReducedMotionPreferenceOverride(true);
-        onTestFinished(() => act(() => setReducedMotionPreferenceOverride(null)));
-        const { serverId } = await serveAccountSearch(1, 'https://directory-browse.example.test');
-        const nextPage = createDeferred<Response>();
-        const retryPage = createDeferred<Response>();
-        let nextPageRequests = 0;
+    /** The real sheet over the real directory; the Home answers a second page only when the test lets it. */
+    async function renderPagedPeopleSheet(serverUrl: string) {
+        const { serverId } = await serveAccountSearch(1, serverUrl);
+        const nextPages = [createDeferred<Response>(), createDeferred<Response>()];
+        const requests: Array<string | null> = [];
         const person = (id: string) => ({
             id, username: id, firstName: 'Alex', lastName: null, avatar: null, bio: null, status: 'none', publicKey: null,
         });
+        const firstPage = [person('alex-one')];
+        const secondPage = () => Response.json({ users: [...firstPage, person('alex-two')], nextCursor: null });
         setRuntimeFetch(async (input) => {
             const url = new URL(String(input));
             if (url.pathname !== '/v1/user/search') return Response.json({});
-            if (url.searchParams.get('cursor') === 'page-two') {
-                nextPageRequests += 1;
-                return nextPageRequests === 1 ? nextPage.promise : retryPage.promise;
-            }
-            return Response.json({ users: [person('alex-one')], nextCursor: 'page-two' });
+            requests.push(url.searchParams.get('cursor'));
+            if (url.searchParams.get('cursor') !== 'page-two') return Response.json({ users: firstPage, nextCursor: 'page-two' });
+            return nextPages[requests.filter(cursor => cursor === 'page-two').length - 1]!.promise;
         });
         const noop = () => {};
         const addPrincipal = vi.fn();
+        let confirmAdd!: (accountId: string) => void;
         const adapter = { ...createDocumentShareAdapter({ artifactId: 'visual', kind: 'html',
             grants: [], loading: false, readOnly: false, retryContent: noop }), composition: 'people' as const };
         function DirectorySheet() {
+            const [query, setQuery] = React.useState('Alex');
+            const [grants, setGrants] = React.useState<ShareGrantRowModel[]>([]);
+            const [operations, setOperations] = React.useState(NO_OPERATIONS);
+            confirmAdd = (accountId) => {
+                const principal = presentSharePrincipal({ ref: { kind: 'account', accountId }, name: 'Alex' });
+                setOperations(NO_OPERATIONS);
+                setGrants(current => [...current, { grant: principal.ref, principal, operation: { kind: 'idle' },
+                    level: { kind: 'editable', value: 'view', options: ['view'] }, removal: { kind: 'allowed' } }]);
+            };
             const directory = useSessionAccessDirectory({ scope: { ...scope, serverId }, availability: 'available',
-                contextTeams: [], operations: NO_OPERATIONS, revision: 1, enabled: true, principalKinds: ['account'] });
+                contextTeams: [], operations, revision: 1 + grants.length, enabled: true, principalKinds: ['account'] });
             return <ShareSheet host={SHARE_SHEET_HOST} adapter={adapter} presentation="full" testID="document-share-editor"
-                model={{ revision: 1, editable: true, stale: false, owner: null, grants: [],
-                    directory: { query: 'Alex', sections: directory.sections } }}
-                actions={{ setQuery: noop, retryDirectory: directory.retry, loadMore: directory.loadMore, addPrincipal,
+                model={{ revision: 1 + grants.length, editable: true, stale: false, owner: null, grants,
+                    directory: { query, sections: directory.sections } }}
+                actions={{ setQuery, retryDirectory: directory.retry, loadMore: directory.loadMore,
+                    addPrincipal: (ref) => {
+                        addPrincipal(ref);
+                        if (ref.kind === 'account') setOperations({ [`account:${ref.accountId}`]: { kind: 'saving' } });
+                    },
                     retryMutation: noop, setAccessLevel: noop, requestRemove: noop, confirmRemove: noop, cancelRemove: noop, explain: noop }} />;
         }
         const screen = await renderScreen(<DirectorySheet />);
-        const candidate = (id: string) => screen.findHostByTestId(`document-share-candidate-account:${id}`);
-        await vi.waitFor(() => expect(candidate('alex-one')).not.toBeNull());
-        await screen.pressByTestIdAsync('document-share-invite');
-        expect(addPrincipal).not.toHaveBeenCalled();
+        return { screen, addPrincipal, nextPages, requests, secondPage, confirmAdd: (id: string) => act(async () => confirmAdd(id)),
+            candidate: (id: string) => screen.findHostByTestId(`document-share-candidate-account:${id}`) };
+    }
+    const pagination = 'document-share-editor:list:pagination';
 
-        const pagination = 'document-share-editor:list:pagination';
+    it('keeps the first page usable while Browse loads, fails, and retries the next page', async ({ onTestFinished }) => {
+        setReducedMotionPreferenceOverride(true);
+        onTestFinished(() => act(() => setReducedMotionPreferenceOverride(null)));
+        const { screen, addPrincipal, nextPages, requests, secondPage, candidate } =
+            await renderPagedPeopleSheet('https://directory-browse.example.test');
+        await vi.waitFor(() => expect(candidate('alex-one')).not.toBeNull());
         await screen.pressByTestIdAsync('document-share-browse:account');
         await vi.waitFor(() => expect(candidate('alex-one')).not.toBeNull());
         await screen.pressByTestIdAsync(`${pagination}:more`);
@@ -207,22 +225,52 @@ describe('useSessionAccessDirectory', () => {
         await screen.pressByTestIdAsync('document-share-add:account:alex-one');
         expect(addPrincipal).toHaveBeenCalledExactlyOnceWith({ kind: 'account', accountId: 'alex-one' });
 
-        await act(async () => nextPage.resolve(Response.json({ error: 'server_error' }, { status: 500 })));
+        await act(async () => nextPages[0]!.resolve(Response.json({ error: 'server_error' }, { status: 500 })));
         await vi.waitFor(() => expect(screen.findByTestId(`${pagination}:retry`)).not.toBeNull());
+        // Said once, at the end of the rows: a row above them would move the person away from it.
+        expect(screen.findByTestId('document-share-directory-retry:account')).toBeNull();
         expect(candidate('alex-one')).not.toBeNull();
         expect(candidate('alex-two')).toBeNull();
 
         await screen.pressByTestIdAsync(`${pagination}:retry`);
         await vi.waitFor(() => expect(screen.findByTestId(`${pagination}:loading`)).not.toBeNull());
         expect(candidate('alex-one')).not.toBeNull();
-        await act(async () => retryPage.resolve(Response.json({
-            users: [person('alex-one'), person('alex-two')], nextCursor: null,
-        })));
+        await act(async () => nextPages[1]!.resolve(secondPage()));
         expect(candidate('alex-one')).not.toBeNull();
         await vi.waitFor(() => expect(candidate('alex-two')).not.toBeNull());
         expect(collectRenderedTestIds(screen.tree.toJSON()).filter((id) => id.startsWith('document-share-candidate-account:')))
             .toEqual(['document-share-candidate-account:alex-one', 'document-share-candidate-account:alex-two']);
-        expect(nextPageRequests).toBe(2);
+        expect(requests).toEqual([null, 'page-two', 'page-two']);
+    });
+
+    it('keeps every loaded page in Browse while a person is added from it', async ({ onTestFinished }) => {
+        setReducedMotionPreferenceOverride(true);
+        onTestFinished(() => act(() => setReducedMotionPreferenceOverride(null)));
+        const { screen, nextPages, requests, secondPage, candidate, confirmAdd } =
+            await renderPagedPeopleSheet('https://directory-add.example.test');
+        await vi.waitFor(() => expect(candidate('alex-one')).not.toBeNull());
+        await screen.pressByTestIdAsync('document-share-browse:account');
+        await vi.waitFor(() => expect(candidate('alex-one')).not.toBeNull());
+        await screen.pressByTestIdAsync(`${pagination}:more`);
+        await act(async () => nextPages[0]!.resolve(secondPage()));
+        await vi.waitFor(() => expect(candidate('alex-two')).not.toBeNull());
+
+        await screen.pressByTestIdAsync('document-share-add:account:alex-one');
+        expect(candidate('alex-two')).not.toBeNull();
+        await confirmAdd('alex-one');
+        expect(candidate('alex-two')).not.toBeNull();
+        await vi.waitFor(() => expect(candidate('alex-one')).toBeNull());
+        expect(candidate('alex-two')).not.toBeNull();
+        expect(requests).toEqual([null, 'page-two']);
+    });
+
+    it('opens Browse on the typed name when Invite cannot see every match', async () => {
+        const { screen, addPrincipal, candidate } = await renderPagedPeopleSheet('https://directory-invite.example.test');
+        await vi.waitFor(() => expect(candidate('alex-one')).not.toBeNull());
+        await screen.pressByTestIdAsync('document-share-invite');
+        await vi.waitFor(() => expect(screen.findByTestId(`${pagination}:more`)).not.toBeNull());
+        await vi.waitFor(() => expect(candidate('alex-one')).not.toBeNull());
+        expect(addPrincipal).not.toHaveBeenCalled();
     });
 
     it('keeps searched people after page three fails and retries that page until the query changes', async () => {
@@ -246,7 +294,6 @@ describe('useSessionAccessDirectory', () => {
         const screen = await renderScreen(<DirectorySheet query="candidate_" />);
         const candidate = (id: string) => screen.findByTestId(`document-share-candidate-account:${id}`);
         const section = () => latest.sections.find(section => section.kind === 'account');
-        const retryId = 'document-share-directory-retry:account';
         try {
             await vi.waitFor(() => expect(candidate('account-0')).not.toBeNull());
             expect(section()?.cursor).toBe('account-page-2');
@@ -254,12 +301,11 @@ describe('useSessionAccessDirectory', () => {
             await vi.waitFor(() => expect(section()?.cursor).toBe('account-page-3'));
             await vi.waitFor(() => expect(candidate('account-19')).not.toBeNull());
             await act(async () => latest.loadMore('account'));
-            await vi.waitFor(() => expect(screen.findByTestId(retryId)).not.toBeNull());
+            await vi.waitFor(() => expect(section()?.status).toBe('error'));
             await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
             expect(searches.map(search => search.cursor)).toEqual([null, 'account-page-2', 'account-page-3']);
-            expect(screen.findByTestId(retryId)).not.toBeNull();
             expect(candidate('account-19')).not.toBeNull();
-            await screen.pressByTestIdAsync(retryId);
+            await act(async () => latest.retry('account'));
             await vi.waitFor(() => expect(candidate('account-20')).not.toBeNull());
             expect(searches.filter(search => search.query === 'candidate_').map(search => search.cursor))
                 .toEqual([null, 'account-page-2', 'account-page-3', 'account-page-3']);
@@ -289,9 +335,10 @@ describe('useSessionAccessDirectory', () => {
         await screen.update(<Probe serverId={serverId} onValue={(value) => { latest = value; }}
             operations={{ 'account:account-0': { kind: 'saving' } }} />);
         const pendingSource = latest.sections.find((section) => section.kind === 'account')!;
-        // The list only re-resolves a dynamic section when its resolver key changes,
-        // and the operation is the only thing that changed since the settled page.
-        expect(pendingSource.resolverKey).not.toBe(settledSource.resolverKey);
+        // The list re-reads a dynamic section when its refresh key changes and keeps its rows meanwhile;
+        // the operation is the only thing that changed since the settled page.
+        expect(pendingSource.refreshKey).not.toBe(settledSource.refreshKey);
+        expect(pendingSource.resolverKey).toBe(settledSource.resolverKey);
         const pendingRows = await pendingSource.resolveCandidates!('candidate_', new AbortController().signal);
         expect(searches).toEqual([{ query: 'candidate_', cursor: null }]);
         expect(pendingRows[0]?.operation).toEqual({ kind: 'saving' });

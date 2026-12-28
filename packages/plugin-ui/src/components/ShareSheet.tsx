@@ -37,10 +37,11 @@ export type ShareSheetProps<TRow extends ShareGrantRowModel> = Readonly<{
 /**
  * Whom Invite may add for the typed words: everyone a directory offers for them who can be added, or only the one they
  * name exactly. Access is never given on a guess, so several matches leave the choice to the suggestions.
- * Searchable directories answer the words themselves; fixed lists match the name.
+ * Searchable directories answer the words themselves; fixed lists match the name. A directory that has more to say
+ * than it answered is named instead: the person meant may be further on.
  */
 async function findInvitees<TRow extends ShareGrantRowModel>(model: ShareSheetModel<TRow>, query: string,
-    signal: AbortSignal): Promise<readonly ShareCandidateRowModel[] | null> {
+    signal: AbortSignal): Promise<readonly ShareCandidateRowModel[] | ShareDirectoryKind | null> {
     const current = model.owner ? [model.owner, ...model.grants] : model.grants;
     const present = new Set(current.map(row => row.principal.key));
     const needle = query.toLocaleLowerCase();
@@ -62,7 +63,8 @@ async function findInvitees<TRow extends ShareGrantRowModel>(model: ShareSheetMo
             if (kind === 'team') reportIncomplete();
             return [];
         }) : source.candidates.filter(row => names(row).some(name => name.includes(needle)));
-        if (signal.aborted || incomplete) return null;
+        if (signal.aborted) return null;
+        if (incomplete) return kind;
         for (const row of rows) found.set(row.principal.key, row);
     }
     const matches = [...found.values()];
@@ -155,7 +157,9 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     const peopleComposition = presentation !== 'inline' && (linkTab !== null || adapter.composition === 'people');
     const rosterAdapter = React.useMemo(() => peopleComposition ? { ...adapter, publicLink: undefined, publishToStore: undefined, description: undefined }
         : adapter, [adapter, peopleComposition]);
-    const input = { host, model, actions, adapter: rosterAdapter, presentation, onExpand: setExpanded, onAdd: (key: string) => { adding.current = key; }, expandedKey: expanded, idPrefix, revealSuggestions,
+    // Browse keeps its list for the next person; only the root's search is done with the one it was for.
+    const input = { host, model, actions, adapter: rosterAdapter, presentation, onExpand: setExpanded,
+        onAdd: (key: string) => { if (!directoryKind) adding.current = key; }, expandedKey: expanded, idPrefix, revealSuggestions,
         tabbed: peopleComposition, headerHosted, ...(copyLink ? { copyLink } : {}) };
     // Keep the signed-in Copy link in the menu when the phone already has a guest Link tab.
     const latest = React.useRef({ copyLink, setExpanded, expanded, headerMenu: adapter.headerMenu });
@@ -196,6 +200,8 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         void findInvitees(model, query, request.signal).then((matches) => {
             if (request.signal.aborted) return;
             if (matches === null) { setAddingStarted(true); return; }
+            // Browse holds the same words with the rest of the matches, or the failure and its Retry.
+            if (typeof matches === 'string') { setDirectoryKind(matches); host.announce(host.text('shareSheet.searchIncomplete')); return; }
             const [match] = matches;
             if (match && matches.length === 1) { adding.current = match.principal.key; actions.addPrincipal(match.principal.ref); }
             else {

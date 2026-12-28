@@ -209,13 +209,18 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
             }];
         });
     };
+    // On a directory step the rows stay in place while the person just added leaves them. The root lists that person
+    // under Who has access at once, so its suggestions start over instead.
+    const keepsRows = (source: ShareDirectorySectionModel) => input.directoryKind !== undefined && source.refreshKey !== undefined;
     // A directory says it is loading once: on its Browse row when it has one, otherwise in its own section.
     const sourceSection = (source: ShareDirectorySectionModel, browseSaysLoading: boolean): SelectionListSectionDescriptor => buildDirectorySelectionSection({
         ...(browseSaysLoading ? {} : { loadingLabel: host.text('common.loading') }),
         incompleteLabel: host.text('shareSheet.searchIncomplete'),
         source, id: `directory:${source.kind}`, title: input.directoryKind
             ? source.title : host.suggestions(source.title),
-        resolverKey: JSON.stringify([source.resolverKey ?? source.kind, [...excluded], source.resolveCandidates ? undefined : model.revision]),
+        resolverKey: JSON.stringify([source.resolverKey ?? source.kind, keepsRows(source) ? undefined : [...excluded],
+            source.resolveCandidates ? undefined : model.revision]),
+        ...(keepsRows(source) ? { refreshKey: JSON.stringify([source.refreshKey, [...excluded]]) } : {}),
         // A directory step is the section, so its first load shows a skeleton row. On the root, suggestions
         // whose existence is unknown stay out until they resolve: a heading that appears and then empties
         // moved everything below it twice on every open (RUX-11.2).
@@ -293,7 +298,10 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         const browseRow = !input.directoryKind && (!input.tabbed || searchCanContinue) && browsable;
         if (suggestionsShown && !refusal) suggestionSections.push(sourceSection(source, browseRow));
         const controls: SelectionListOption[] = [];
-        const failure = source.status === 'error' && source.error
+        // A next page that failed is said where the person is, at the end of the rows (the list's own pagination).
+        const saidAtEnd = input.directoryKind !== undefined && !refusal && source.hasMore
+            && (source.refreshKey !== undefined || source.candidates.length > 0);
+        const failure = source.status === 'error' && source.error && !saidAtEnd
             && (input.directoryKind !== undefined || failureOwner.get(source.error.message) === kind) ? source.error : undefined;
         const resolution = refusal?.action;
         // A settled refusal with its own way forward (signing in again) offers that one step beside it.

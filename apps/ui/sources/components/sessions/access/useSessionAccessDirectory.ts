@@ -924,8 +924,9 @@ export function useSessionAccessDirectory(input: Readonly<{
             cursor: accountPage.nextCursor,
             hasMore: accountPage.nextCursor !== null,
             loadingMore: accountPage.loadingMore ?? false,
-            resolverKey: `${scopeKey}:account:${revision}:${accountPage.query ?? ''}:${accountPage.failed && accountPage.nextCursor === null}:${operationsKey}:${viewerPresentationKey}`,
-            refreshKey: JSON.stringify([accountPage.rows.length, accountPage.nextCursor]),
+            resolverKey: `${scopeKey}:account:${accountPage.query ?? ''}:${accountPage.failed && accountPage.nextCursor === null}:${viewerPresentationKey}`,
+            // An add changes a row, not which people were found: the loaded pages stay.
+            refreshKey: JSON.stringify([accountPage.rows.length, accountPage.nextCursor, revision, operationsKey]),
             resolveCandidates: resolveAccount,
         }];
         // Team and Group grants exist only where the Home shares Sessions.

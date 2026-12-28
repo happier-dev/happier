@@ -14,6 +14,8 @@ export function buildDirectorySelectionSection<TRow>(input: Readonly<{
     id: string;
     title: string;
     resolverKey: string;
+    /** Replaces the source's own when the caller's rows change with more than the directory. */
+    refreshKey?: string;
     showSkeletonsOnFirstLoad: boolean;
     options: (rows: readonly TRow[], query: string, incomplete?: boolean) => readonly SelectionListOption[];
 }>): SelectionListSectionDescriptor {
@@ -26,7 +28,7 @@ export function buildDirectorySelectionSection<TRow>(input: Readonly<{
             options: input.options(source.candidates, ''), ...(input.loadingLabel ? { resultHint: input.loadingLabel } : {}) };
     }
     return {
-        kind: 'dynamic', id: input.id, title: input.title, resolverKey: input.resolverKey, refreshKey: source.refreshKey,
+        kind: 'dynamic', id: input.id, title: input.title, resolverKey: input.resolverKey, refreshKey: input.refreshKey ?? source.refreshKey,
         resultFiltering: 'provider', resultTransition: 'none',
         showSkeletonsOnFirstLoad: input.showSkeletonsOnFirstLoad, loadingSkeletonRows: 1,
         // SelectionList owns debounce, cancellation and stale result rejection.
