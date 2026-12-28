@@ -50,9 +50,18 @@ export async function publishUsageGrantChangesInTx(tx: Tx, owners: readonly Gran
     await markAccountsChangedForPlanInTx(tx, accountIds);
 }
 
+export function usageResetRequestId(kind: 'grant' | 'token', actorAccountId: string, accountId: string, key?: string): string | undefined {
+    if (key === undefined) return undefined;
+    return 'reset-' + createHash('sha256').update(JSON.stringify([kind, actorAccountId, accountId, key])).digest('hex');
+}
+
+export async function readUsageResetRequestInTx(tx: Tx, id: string) {
+    return await tx.usageGrant.findUnique({ where: { id }, select: { id: true, expiresAt: true } });
+}
+
 /** Adds allowance to the current UTC month. The paid pack ledgers are separate. */
-export async function applyUsageGrantInTx(tx: Tx, input: Readonly<Omit<GrantInput, 'batchId'>>) {
-    const grant = await tx.usageGrant.create({ data: currentMonthGrantData(input) });
+export async function applyUsageGrantInTx(tx: Tx, input: Readonly<Omit<GrantInput, 'batchId'> & { requestId?: string }>) {
+    const grant = await tx.usageGrant.create({ data: { ...currentMonthGrantData(input), id: input.requestId } });
     await publishUsageGrantChangesInTx(tx, [input]);
     return grant;
 }
@@ -97,11 +106,16 @@ export async function issueUsageResetTokenInTx(tx: Tx, input: Readonly<{
     amount: number;
     now: Date;
     claimExpiresAt?: Date;
+    requestId?: string;
 }>) {
+    if (input.requestId !== undefined) {
+        const existing = await readUsageResetRequestInTx(tx, input.requestId);
+        if (existing) return { grantId: existing.id };
+    }
     const token = randomBytes(32).toString('base64url');
     const claimExpiresAt = input.claimExpiresAt ?? new Date(input.now.getTime() + 90 * 86_400_000);
     const grant = await tx.usageGrant.create({ data: {
-        ownerKind: 'account', ownerId: input.accountId, accountId: input.accountId,
+        id: input.requestId, ownerKind: 'account', ownerId: input.accountId, accountId: input.accountId,
         meter: input.meter, amount: input.amount, status: 'unredeemed',
         expiresAt: claimExpiresAt, tokenHash: createHash('sha256').update(token).digest('hex'),
     }, select: { id: true } });

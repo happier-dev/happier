@@ -323,6 +323,7 @@ export const HomeBillingResetGrantInputV1Schema = lazyZodSchema(() => z.strictOb
   accountId: z.string().check(z.minLength(1)),
   meter: z.string().check(z.minLength(1)),
   amount: z.number().check(z.int(), z.positive()),
+  key: z.optional(z.string().check(z.minLength(1))),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
 export const HomeBillingResetGrantResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -334,13 +335,17 @@ export const HomeBillingResetTokenIssueInputV1Schema = lazyZodSchema(() => z.str
   accountId: z.string().check(z.minLength(1)),
   meter: z.string().check(z.minLength(1)),
   amount: z.number().check(z.int(), z.positive()),
+  key: z.optional(z.string().check(z.minLength(1))),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
-export const HomeBillingResetTokenIssueResultV1Schema = lazyZodSchema(() => z.strictObject({
-  token: z.string().check(z.minLength(1)),
-  grantId: z.string().check(z.minLength(1)),
-  claimExpiresAt: z.number().check(z.int(), z.minimum(0)),
-}));
+export const HomeBillingResetTokenIssueResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    token: z.string().check(z.minLength(1)),
+    grantId: z.string().check(z.minLength(1)),
+    claimExpiresAt: z.number().check(z.int(), z.minimum(0)),
+  }),
+  z.strictObject({ grantId: z.string().check(z.minLength(1)) }),
+]));
 
 export const HomeBillingBulkInputV1Schema = lazyZodSchema(() => z.strictObject({
   filter: z.strictObject(homeBillingPeopleSelectionShape()),

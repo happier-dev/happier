@@ -833,7 +833,7 @@ describe('the billing sheets', () => {
     expect(
       harness.requestsFor(RESET_GRANT_PATH).map((request) => request.input),
     ).toEqual([
-      { accountId: 'ada', meter: 'hosted_ingress_events', amount: 25_000 },
+      { accountId: 'ada', meter: 'hosted_ingress_events', amount: 25_000, key: expect.any(String) },
     ]);
     await press(screen, 'home-billing-sheet-done');
 
@@ -850,8 +850,30 @@ describe('the billing sheets', () => {
     );
     expect(
       harness.requestsFor(RESET_TOKEN_PATH).map((request) => request.input),
-    ).toEqual([{ accountId: 'ada', meter: 'voice_seconds', amount: 3_600 }]);
+    ).toEqual([{ accountId: 'ada', meter: 'voice_seconds', amount: 3_600, key: expect.any(String) }]);
     expect(JSON.stringify(screen.tree.toJSON())).toContain('rst_token_value');
+  });
+
+  it('uses the same gift key after a retry and shows the committed token gift', async () => {
+    const home = await addHome();
+    harness.answer(home, RESET_TOKEN_PATH, { status: 503, body: { error: 'home_billing_provider_unavailable' } });
+    const screen = await renderWithBilling(home);
+    await openSheet(screen, 'home-billing-person-reset', 'home-billing-reset-body');
+    await press(screen, 'home-billing-reset-meter:voice_seconds');
+    await press(screen, 'home-billing-reset-how:token');
+    await pressPrimary(screen);
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-sheet-refusal')).toBe(true),
+    );
+    harness.answer(home, RESET_TOKEN_PATH, { body: { grantId: 'committed-gift' } });
+    await pressPrimary(screen);
+    await waitForHomeGovernance(() =>
+      expect(hasTestId(screen, 'home-billing-reset-done')).toBe(true),
+    );
+    const keys = harness.requestsFor(RESET_TOKEN_PATH).map((request) =>
+      (request.input as { key?: string }).key);
+    expect(keys).toEqual([expect.any(String), keys[0]]);
+    expect(hasTestId(screen, 'home-billing-reset-token')).toBe(false);
   });
 });
 
@@ -891,7 +913,7 @@ describe('resets for a paid Team member', () => {
       expect(hasTestId(screen, 'home-billing-reset-done')).toBe(true),
     );
     expect(harness.requestsFor(RESET_GRANT_PATH).map((request) => request.input)).toEqual([
-      { accountId: 'ada', meter: 'hosted_ingress_events', amount: 25_000 },
+      { accountId: 'ada', meter: 'hosted_ingress_events', amount: 25_000, key: expect.any(String) },
     ]);
   });
 });

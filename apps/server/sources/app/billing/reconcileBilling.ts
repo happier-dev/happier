@@ -428,9 +428,17 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const providerPlans = [...polar.planCandidates, ...revenueCat.planCandidates];
         const queue = deriveQueueProviderFacts({ subscriptions, subscriber, plans, now,
             polarVerifiedAt: polarRead?.verifiedAt ?? null, revenueCatVerifiedAt: storeRead?.verifiedAt ?? null });
+        const paid = pickPaidSubscription([polar.paid, revenueCat.paid], table.planOrder);
+        // A Store purchase keeps its provider dates when it moves between Accounts.
+        // Count the receiving Account only from the same observation that ends the previous payer.
+        const transferred = id === first && rest.some(isAccountIdForStorageKey)
+            && paid.plan !== null && revenueCat.paid.plans.includes(paid.plan);
         const subscriberFacts = {
             terms: [...polar.subscriberTerms, ...revenueCat.subscriberTerms],
-            paid: pickPaidSubscription([polar.paid, revenueCat.paid], table.planOrder), now,
+            paid: transferred && paid.plan ? {
+                ...paid, plan: { ...paid.plan, startedAt: now, firstStartedAt: now },
+            } : paid,
+            now,
         };
         return { id, revenueCat, subscriberFacts, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
             addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer };

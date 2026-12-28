@@ -1064,20 +1064,28 @@ describe("Home billing mutations", () => {
                 kind: "account", authority: "present_user",
                 authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
             });
-            const response = await app.inject({ method: "POST", url: "/v1/home/billing/reset/grant",
+            const give = (key: string) => app.inject({ method: "POST", url: "/v1/home/billing/reset/grant",
                 headers: { authorization: `Bearer ${token}` },
-                payload: { accountId: target.id, meter: "hosted_ingress_events", amount: 25_000, reason: "Outage" },
+                payload: { accountId: target.id, meter: "hosted_ingress_events", amount: 25_000, reason: "Outage", key },
             });
+            const response = await give("initial-gift");
             expect(response.statusCode).toBe(200);
             expect(await db.usageGrant.count({ where: { accountId: target.id, meter: "hosted_ingress_events", status: "applied" } })).toBe(1);
             const team = await db.team.create({ data: { name: "Billing reset pooled Team", paidSeats: 2 } });
             await db.teamMembership.create({ data: { teamId: team.id, accountId: target.id,
                 role: "member", status: "active" } });
-            const pooled = await app.inject({ method: "POST", url: "/v1/home/billing/reset/grant",
-                headers: { authorization: `Bearer ${token}` },
-                payload: { accountId: target.id, meter: "hosted_ingress_events", amount: 25_000 },
-            });
+            const personalReplay = await give("initial-gift");
+            expect(personalReplay.statusCode).toBe(200);
+            expect(personalReplay.json()).toEqual(response.json());
+            const pooled = await give("pooled-gift");
             expect(pooled.statusCode).toBe(200);
+            expect(pooled.json().grantId).not.toBe(response.json().grantId);
+            const pooledReplay = await give("pooled-gift");
+            expect(pooledReplay.statusCode).toBe(200);
+            expect(pooledReplay.json()).toEqual(pooled.json());
+            expect(await db.homeAdministrationEvent.count({ where: {
+                targetId: target.id, action: "billing.reset.grant",
+            } })).toBe(2);
             expect(await db.usageGrant.count({ where: { ownerKind: "team", ownerId: team.id,
                 meter: "hosted_ingress_events", status: "applied" } })).toBe(1);
             const voice = await app.inject({ method: "POST", url: "/v1/home/billing/reset/grant",

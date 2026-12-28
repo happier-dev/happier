@@ -170,7 +170,7 @@ export function startBillingReconciliationWorker(input: Readonly<{
                 onVerifiedYearlyRenewalReadback: async (accountId, subscriptions, config) => {
                     if (shouldStop()) return;
                     try {
-                        await deliverYearlyPlusRenewalNotice({ accountId, subscriptions, config, env, mailDelivery });
+                        await deliverYearlyPlusRenewalNotice({ accountId, subscriptions, config, mailDelivery });
                     } catch (error) {
                         log({ module: 'billing', level: 'warn' }, 'Yearly Plus renewal notice deferred',
                             error instanceof Error ? error.name : 'Error');

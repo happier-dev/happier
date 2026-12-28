@@ -13,7 +13,7 @@ import type { MappedPolarAccountPlanProduct } from "./polarProductFacts";
 import type { DerivedPlanFacts } from "./reconcileBilling";
 import { writeSubscriberTermsInTx, type SubscriberTerm } from "./subscriberIntake";
 import { forgetSubscriberInTx, type PaidSubscriptionFacts } from "./subscriberPeriods";
-import { isYearlyPlusRenewalNoticeDue, yearlyPlusRenewalReceiptKey } from "./yearlyPlusRenewal";
+import { isYearlyPlusRenewalNoticeDue, readYearlyPlusRenewalReceipts, yearlyPlusRenewalReceiptKey } from "./yearlyPlusRenewal";
 
 export const providerPlanCandidatesKeyPrefix = "billing.provider-plan-candidates.v1:";
 const keyFor = (accountId: string) => `${providerPlanCandidatesKeyPrefix}${accountId}`;
@@ -165,7 +165,7 @@ async function selectDueAccountBillingIds(
         select: { key: true, value: true },
     });
     const byKey = new Map(rows.map(row => [row.key, row.value]));
-    const upcomingRenewals = new Map<string, number>();
+    const upcomingRenewals = new Map<string, Array<{ subscriptionId: string; endsAtMs: number }>>();
     const now = new Date(nowMs);
     const accountIds = new Set(accounts.filter(({ id, planSource, planEndsAt, planRenews, customerReferralRewards }) => {
         const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(id)));
@@ -185,11 +185,10 @@ async function selectDueAccountBillingIds(
             if (!matches) return true;
         }
         if (canVerifyPolar && snapshot?.verified) {
-            const yearly = snapshot.candidates.find(candidate => candidate.source === "polar" && candidate.interval === "year"
-                && candidate.renews && candidate.nextInterval !== "month");
-            if (yearly?.endsAtMs != null && isYearlyPlusRenewalNoticeDue(yearly.endsAtMs, nowMs)) {
-                upcomingRenewals.set(id, yearly.endsAtMs);
-            }
+            const yearly = snapshot.candidates.flatMap(candidate => candidate.source === "polar" && candidate.interval === "year"
+                && candidate.renews && candidate.nextInterval !== "month" && candidate.endsAtMs !== null
+                ? [{ subscriptionId: candidate.subscriptionId ?? "", endsAtMs: candidate.endsAtMs }] : []);
+            if (yearly.some(({ endsAtMs }) => isYearlyPlusRenewalNoticeDue(endsAtMs, nowMs))) upcomingRenewals.set(id, yearly);
         }
         if (planRenews && (planSource === "polar" || planSource === "play") && customerReferralRewards.length) return true;
         if (!snapshot?.verified || !snapshot.subscriberOccupancyVerified) return true;
@@ -206,8 +205,10 @@ async function selectDueAccountBillingIds(
             select: { key: true, value: true },
         });
         const sentPeriods = new Map(receipts.map(({ key, value }) => [key, value]));
-        for (const [id, endsAtMs] of upcomingRenewals) {
-            if (sentPeriods.get(yearlyPlusRenewalReceiptKey(id)) !== String(endsAtMs)) accountIds.add(id);
+        for (const [id, yearly] of upcomingRenewals) {
+            const sent = readYearlyPlusRenewalReceipts(sentPeriods.get(yearlyPlusRenewalReceiptKey(id)), yearly);
+            if (yearly.some(({ subscriptionId, endsAtMs }) => isYearlyPlusRenewalNoticeDue(endsAtMs, nowMs)
+                && sent.get(subscriptionId) !== endsAtMs)) accountIds.add(id);
         }
     }
     return [...accountIds];

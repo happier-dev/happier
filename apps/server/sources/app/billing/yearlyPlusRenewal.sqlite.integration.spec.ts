@@ -46,7 +46,15 @@ it('sends and retries annual notices on the existing daily billing sweep and ski
         const subscription = subscriptions.get(accountId);
         // The daily pass also lists the plan products once; only a read of one Account counts here.
         if (url.pathname === '/v1/subscriptions/' && accountId) subscriptionReads.push(accountId);
-        const items = url.pathname === '/v1/subscriptions/' && subscription ? [subscription] : [];
+        const secondYearly = subscription?.id === 'subscription-yearly' ? {
+            ...subscription, id: 'subscription-yearly-second', amount: 7900,
+            current_period_end: subscription.current_period_end.replace('-01-31', '-01-30'),
+            customer: { ...subscription.customer, email: 'second-yearly@example.test' },
+        } : null;
+        const monthly = [...subscriptions.values()].find(item => item.id === 'subscription-monthly')!;
+        const items = url.pathname !== '/v1/subscriptions/' || !subscription ? []
+            : secondYearly ? [monthly, subscription, secondYearly].map(item => ({ ...item, metadata: { reference_id: accountId } }))
+            : [subscription];
         return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
     };
     const polar = createPolarClient({ accessToken: 'sandbox-fixture', webhookSecret: null, baseUrl: 'https://sandbox-api.polar.sh' }, fetchImpl);
@@ -82,7 +90,7 @@ it('sends and retries annual notices on the existing daily billing sweep and ski
         cancelled.cancel_at_period_end = true;
         switching.pending_update = { product_id: monthlyProduct };
         subscriptionReads.length = 0;
-        await dailyPass('2026-12-31T00:00:00.000Z');
+        await dailyPass('2026-12-30T00:00:00.000Z');
         expect(subscriptionReads).toEqual([]);
         await dailyPass('2027-01-01T00:00:00.000Z');
         expect(mails).toEqual([]);
@@ -90,7 +98,7 @@ it('sends and retries annual notices on the existing daily billing sweep and ski
         deliveryFails = false;
         subscriptionReads.length = 0;
         await dailyPass('2027-01-02T00:00:00.000Z');
-        expect(mails.map(mail => mail.to)).toEqual(['yearly@example.test']);
+        expect(mails.map(mail => mail.to)).toEqual(['yearly@example.test', 'second-yearly@example.test']);
         expect(subscriptionReads).toEqual([accounts[0].account.id]);
         expect(mails[0].text).toContain('$69.00');
         expect(mails[0].text).toContain('31 January 2027');
@@ -99,14 +107,16 @@ it('sends and retries annual notices on the existing daily billing sweep and ski
         subscriptionReads.length = 0;
         await dailyPass('2027-01-03T00:00:00.000Z');
         expect(subscriptionReads).toEqual([]);
-        expect(mails).toHaveLength(1);
+        expect(mails).toHaveLength(2);
 
         yearly.current_period_end = '2028-01-31T00:00:00.000Z';
         vi.setSystemTime(new Date('2027-01-31T00:00:00.000Z'));
         await reconcileBillingForRef(accounts[0].account.id, { env, polar });
         await dailyPass('2028-01-01T00:00:00.000Z');
-        expect(mails.map(mail => mail.to)).toEqual(['yearly@example.test', 'yearly@example.test']);
-        expect(mails[1].text).toContain('31 January 2028');
+        expect(mails.map(mail => mail.to)).toEqual([
+            'yearly@example.test', 'second-yearly@example.test', 'yearly@example.test', 'second-yearly@example.test',
+        ]);
+        expect(mails[2].text).toContain('31 January 2028');
     } finally {
         vi.useRealTimers();
     }
@@ -136,8 +146,9 @@ it("notifies the payer of a reused Polar customer whose external ID names an ear
         transport: { send: async mail => { mails.push(mail); } },
     });
     await reconcileBillingForRef(account.id, { env, polar, onVerifiedYearlyRenewalReadback: (accountId, subscriptions, config) =>
-        deliverYearlyPlusRenewalNotice({ accountId, subscriptions, config, env, mailDelivery }) });
+        deliverYearlyPlusRenewalNotice({ accountId, subscriptions, config, mailDelivery }) });
     expect(mails.map(mail => mail.to)).toEqual(['payer@example.test']);
-    await expect(db.simpleCache.findUnique({ where: { key: `billing.yearly-plus-notice.v1:${account.id}` } }))
-        .resolves.toMatchObject({ value: String(Date.parse(subscription.current_period_end)) });
+    await reconcileBillingForRef(account.id, { env, polar, onVerifiedYearlyRenewalReadback: (accountId, subscriptions, config) =>
+        deliverYearlyPlusRenewalNotice({ accountId, subscriptions, config, mailDelivery }) });
+    expect(mails).toHaveLength(1);
 });

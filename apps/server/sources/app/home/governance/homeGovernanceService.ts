@@ -39,7 +39,7 @@ import {
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { publishHomeWorkerWake } from "@/app/workers/homeWorkerWake";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
-import { applyUsageGrantInTx, applyUsageGrantsInTx, publishUsageGrantChangesInTx, RESETTABLE_USAGE_METRICS, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE, type ResettableUsageMetric } from "@/app/plans/usageGrants";
+import { applyUsageGrantInTx, applyUsageGrantsInTx, publishUsageGrantChangesInTx, readUsageResetRequestInTx, usageResetRequestId, RESETTABLE_USAGE_METRICS, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE, type ResettableUsageMetric } from "@/app/plans/usageGrants";
 import { readAccountEntitlementPageInTx, readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
 import { countEligibleBulkQuotaRecipientsInTx, readAccountEntitlementSqlRowsInTx, readEffectiveAccountPlanPageInTx, readProjectedEffectiveAccountPlanIdInTx } from "@/app/plans/accountEntitlementSql";
 import { resolveAccountQuotaOwner } from "@/app/plans/accountQuotaOwner";
@@ -532,6 +532,7 @@ export async function grantHomeBillingResetInTx(tx: Tx, input: Readonly<{
     meter: string;
     amount: number;
     reason?: string;
+    key?: string;
     env: NodeJS.ProcessEnv;
     now: Date;
 }>): Promise<HomeGovernanceResult<Readonly<{ grantId: string; expiresAt: number }>>> {
@@ -544,12 +545,17 @@ export async function grantHomeBillingResetInTx(tx: Tx, input: Readonly<{
     }
     const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true } });
     if (!target) return { status: "rejected", code: "home_account_not_found" };
+    const requestId = usageResetRequestId('grant', input.actorAccountId, target.id, input.key);
+    if (requestId !== undefined) {
+        const replay = await readUsageResetRequestInTx(tx, requestId);
+        if (replay) return { status: "ok", result: { grantId: replay.id, expiresAt: replay.expiresAt!.getTime() } };
+    }
     const limits = await readHostedAccountLimitsInTx(tx, target.id, input.env, input.now, { includeVoiceBilling: false });
     if (!limits.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
     const owner = resolveAccountQuotaOwner(target.id, limits.teamPool?.teamId ?? null, input.meter);
     const grant = await applyUsageGrantInTx(tx, {
         ...owner,
-        meter: input.meter, amount: input.amount, now: input.now,
+        meter: input.meter, amount: input.amount, now: input.now, requestId,
     });
     await recordHomeAdministrationEventInTx(tx, {
         actor: { kind: "account", accountId: input.actorAccountId },

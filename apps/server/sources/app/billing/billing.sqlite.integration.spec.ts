@@ -28,6 +28,8 @@ import { createArtifact } from "@/app/artifacts/artifactWriteService";
 import { inTx } from "@/storage/inTx";
 import { eraseAccountSupporterProfileInTx } from "@/app/supporter/supporterPerks";
 import { readVoicePackBalanceInTx } from "@/app/voice/voicePackLedger";
+import { readOperatorEconomicsAnalysis } from "@/app/economics/operatorEconomicsAnalysis";
+import { buildOperatorEconomicsGroupCsv } from "@/app/economics/operatorEconomicsCsv";
 import { readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
 import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
 import { ACCOUNT_PLAN_CHANGE_ENTITY_ID, BILLING_PLAN_CANCEL_PATH_V1, BillingPlanCancelResultV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
@@ -241,7 +243,7 @@ describe("Polar billing end to end on a real database", () => {
             product: "plan:plus:year", returnUrl: "https://app.happier.dev/settings/plan",
         });
         const check = () => post("/v1/billing/refresh", { checkoutId });
-        const switchTo = (interval: "month" | "year") => post("/v1/billing/plan-switch", { offerId: "plus", interval });
+        const switchTo = (interval: "month" | "year", yes: object = {}) => post("/v1/billing/plan-switch", { offerId: "plus", interval, ...yes });
         const estimate = (interval: "month" | "year") => app.inject({
             method: "GET", url: `/v1/billing/plan-switch/estimate?product=plan:plus:${interval}`, headers,
         });
@@ -285,9 +287,11 @@ describe("Polar billing end to end on a real database", () => {
             expect(await changeSeq()).toBe(seqBeforeMonthly + 1);
             expect(changes.at(-1)).toEqual({ product_id: monthlyId, proration_behavior: "next_period" });
             expect((await read()).plan).toMatchObject({ ...annual, nextInterval: "month" });
-            // Asking for the waiting change again, after its answer was lost, keeps the plan going.
+            // Asking for the waiting change again restarts a cancelled renewal only after a yes that showed it.
             sub.cancel_at_period_end = true;
-            expect((await switchTo("month")).statusCode).toBe(200);
+            expect((await switchTo("month")).statusCode).toBe(409);
+            expect(sub.cancel_at_period_end).toBe(true);
+            expect((await switchTo("month", { renewalShown: true })).statusCode).toBe(200);
             expect(sub).toMatchObject({ cancel_at_period_end: false, pending_update: { product_id: monthlyId } });
             expect((await switchTo("year")).statusCode).toBe(200);
             expect(changes.at(-1)).toEqual({ pending_update: null });
@@ -305,7 +309,7 @@ describe("Polar billing end to end on a real database", () => {
             // A declined card changes nothing: the ending plan still ends.
             sub.cancel_at_period_end = true;
             failedChange = 402;
-            const declined = await switchTo("year");
+            const declined = await switchTo("year", { renewalShown: true });
             expect(declined.statusCode, declined.body).toBe(402);
             expect(declined.json()).toEqual({ error: "payment_failed" });
             expect(sub.cancel_at_period_end).toBe(true);
@@ -314,7 +318,7 @@ describe("Polar billing end to end on a real database", () => {
                 expect((await read()).plan).toMatchObject({ id: "plus", renews: false });
                 changes.length = 0;
                 failedRestore = restore;
-                const result = await switchTo("year");
+                const result = await switchTo("year", { renewalShown: true });
                 failedRestore = null;
                 expect(changes).toEqual([
                     { cancel_at_period_end: false },
@@ -330,7 +334,7 @@ describe("Polar billing end to end on a real database", () => {
             }
             // Polar gave no clear answer: the change may have been made and charged, so it is neither refused nor unavailable.
             failedChange = 504;
-            const unconfirmed = await switchTo("year");
+            const unconfirmed = await switchTo("year", { renewalShown: true });
             expect(unconfirmed.statusCode, unconfirmed.body).toBe(503);
             expect(unconfirmed.json()).toEqual({ error: "plan_change_unconfirmed" });
             sub.cancel_at_period_end = true;
@@ -338,13 +342,13 @@ describe("Polar billing end to end on a real database", () => {
             failedChange = null;
             changes.length = 0;
             const seqBeforeYearly = await changeSeq();
-            expect((await switchTo("year")).statusCode).toBe(200);
+            expect((await switchTo("year", { renewalShown: true })).statusCode).toBe(200);
             expect(await changeSeq()).toBe(seqBeforeYearly + 1);
             expect(changes).toEqual([{ cancel_at_period_end: false }, { product_id: yearlyId, proration_behavior: "invoice" }]);
             expect((await read()).plan).toMatchObject({ id: "plus", interval: "year", renews: true });
             // Choosing the plan already held keeps it going too, as after a change whose answer was lost.
             sub.cancel_at_period_end = true;
-            expect((await switchTo("year")).statusCode).toBe(200);
+            expect((await switchTo("year", { renewalShown: true })).statusCode).toBe(200);
             expect(sub.cancel_at_period_end).toBe(false);
             sub.cancel_at_period_end = true;
             process.env.HAPPIER_PLANS__CONFIG = config(false);
@@ -2738,8 +2742,10 @@ describe("RevenueCat billing on SQLite", () => {
         const from = await db.account.create({ data: { publicKey: randomUUID() } });
         const to = await db.account.create({ data: { publicKey: randomUUID() } });
         const sandbox = await db.account.create({ data: { publicKey: randomUUID() } });
-        const purchaseDate = new Date(Date.now() - DAY_MS).toISOString();
-        const expiresDate = new Date(Date.now() + DAY_MS).toISOString();
+        const observedInFebruary = new Date("2026-02-15T00:00:00Z");
+        const observedInMarch = new Date("2026-03-01T00:00:00Z");
+        const purchaseDate = new Date(observedInFebruary.getTime() - DAY_MS).toISOString();
+        const expiresDate = new Date(observedInMarch.getTime() + DAY_MS).toISOString();
         const product = "dev.happier.app.plus.monthly";
         const subscriber = (isSandbox = false, refunded = false, expires = expiresDate) => ({
             entitlements: { plus: { product_identifier: product, expires_date: expires, purchase_date: purchaseDate } },
@@ -2767,7 +2773,12 @@ describe("RevenueCat billing on SQLite", () => {
             const webhook = (event: Record<string, unknown>, authorization = env.REVENUECAT_WEBHOOK_AUTH) => app.inject({
                 method: "POST", url: "/v1/billing/revenuecat", headers: { authorization }, payload: { event },
             });
-            const initial = { type: "INITIAL_PURCHASE", app_user_id: from.id, environment: "PRODUCTION" };
+            vi.useFakeTimers({ toFake: ["Date"] });
+            vi.setSystemTime(observedInFebruary);
+            const purchaseId = randomUUID();
+            const initial = { type: "INITIAL_PURCHASE", id: purchaseId, app_user_id: from.id, environment: "PRODUCTION",
+                store: "APP_STORE", product_id: product, transaction_id: purchaseId, original_transaction_id: purchaseId,
+                purchased_at_ms: Date.parse(purchaseDate), event_timestamp_ms: Date.now(), price_in_purchased_currency: 4, currency: "USD" };
             expect((await webhook(initial, "wrong")).statusCode).toBe(403);
             expect((await webhook(initial)).statusCode).toBe(200);
             const recordFor = (accountId: string) => db.supporterRecord.findUnique({ where: { accountId } });
@@ -2792,6 +2803,14 @@ describe("RevenueCat billing on SQLite", () => {
                 where: { accountId: from.id },
                 data: { publicName: "Previous owner", publicLink: "https://example.com", githubLogin: "previous-owner" },
             });
+            const analysis = () => readOperatorEconomicsAnalysis(
+                { view: "byPlan", fromDay: "2026-02-01", toDay: "2026-04-01" }, env);
+            const februaryPayers = (await analysis()).subscriptions?.months.find(row => row.month === "2026-02");
+            expect(februaryPayers?.plans).toMatchObject([{ planId: "plus", paying: 1 }]);
+            const cash = () => db.billingRevenueEntry.findMany({ where: { accountId: { in: [from.id, to.id] } } });
+            const recordedCash = await cash();
+            expect(recordedCash).toMatchObject([{ accountId: from.id, grossCents: 400 }]);
+            vi.setSystemTime(observedInMarch);
             state.delete(from.id);
             state.set(to.id, subscriber());
             const transfer = { type: "TRANSFER", transferred_from: ["$RCAnonymousID:old", from.id], transferred_to: [to.id], environment: "PRODUCTION" };
@@ -2805,7 +2824,15 @@ describe("RevenueCat billing on SQLite", () => {
             expect((await recordFor(to.id))?.code).not.toBe(original?.code);
 
             await db.account.update({ where: { id: to.id }, data: { supporterRing: true } });
-            expect(await periodsOf(to.id)).toMatchObject([{ planId: "plus", endedMonth: null }]);
+            const transferMonth = "2026-03";
+            expect(await periodsOf(from.id)).toMatchObject([{ planId: "plus", startedMonth: "2026-01", endedMonth: transferMonth }]);
+            expect(await periodsOf(to.id)).toMatchObject([{ planId: "plus", startedMonth: transferMonth, endedMonth: null }]);
+            const transferred = await analysis();
+            expect(transferred.subscriptions?.months.find(row => row.month === "2026-02")).toEqual(februaryPayers);
+            expect(transferred.subscriptions?.months.find(row => row.month === "2026-03")?.plans)
+                .toMatchObject([{ planId: "plus", paying: 1 }]);
+            expect(buildOperatorEconomicsGroupCsv(transferred)).toContain("2026-02,account,0,0,1");
+            expect(await cash()).toEqual(recordedCash);
             state.set(to.id, subscriber(false, true));
             const polarPayment = order(to.id, "supporter", "paid");
             polar.state.orders.push(polarPayment);
@@ -2846,6 +2873,7 @@ describe("RevenueCat billing on SQLite", () => {
             await db.account.update({ where: { id: sandbox.id }, data: { planEndsAt: new Date(Date.now() - DAY_MS) } });
             expect((await sandboxPlan()).plan).toBeNull();
         } finally {
+            vi.useRealTimers();
             await app.close();
         }
     });
