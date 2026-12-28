@@ -15,7 +15,7 @@ export function getLegacyToolTraceSource(event: ToolTraceSource): { protocol: To
     return null;
 }
 
-export function getToolTraceFixtureBaseKeys(event: ToolTraceSource, kind: string): [qualified: string, legacy?: string] {
+export function getToolTraceFixtureBaseKeys(event: ToolTraceSource, kind: string): [qualified: string] | [qualified: string, legacy: string] {
     const qualified = `${getToolTraceSourceKey(event)}/${kind}`;
     const legacy = event.v === 2 ? getLegacyToolTraceSource(event) : null;
     return legacy ? [qualified, `${legacy.protocol}/${legacy.provider}/${kind}`] : [qualified];
