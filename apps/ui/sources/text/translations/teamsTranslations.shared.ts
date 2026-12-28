@@ -1240,9 +1240,8 @@ export const english = {
                 accountsChanged: "The accounts in this pool changed. Check the list, then share again.",
                 copiesTitle: "Readable copies",
                 copiesAllow: "Allow copies the server can read",
-                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} doesn’t use encryption. While this is off, they get no direct copy.`
-                    : `${names} don’t use encryption. While this is off, they get no direct copies.`,
+                copiesBody: ({ names }: { names: string; count: number }) =>
+                    `Once this change takes effect, turning this off stops new readable copies from going to ${names}, and anyone who already received one keeps it.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} doesn’t use encryption, so no direct copy is made for them. You can allow one in Edit.`
                     : `${names} don’t use encryption, so no direct copies are made for them. You can allow them in Edit.`,

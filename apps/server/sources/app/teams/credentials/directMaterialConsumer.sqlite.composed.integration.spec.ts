@@ -38,6 +38,7 @@ import type {
 } from "@happier-dev/protocol/teams";
 import type { ProviderConnectionId } from "@happier-dev/protocol/providers/ids";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { deleteMachinePool } from "@/app/machines/pools/machinePoolService";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -88,6 +89,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             env: {
                 HAPPIER_FEATURE_TEAMS__ENABLED: "1",
                 HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
+                HAPPIER_FEATURE_MACHINES_POOLS__ENABLED: "1",
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             },
         });
@@ -147,11 +149,12 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 '../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionContext');
             const serverIdentityId = await getOrCreateServerIdentityId(process.env);
             const credentials = { token, encryption: { type: 'dataKey' as const, machineKey, publicKey, contentRoot: deriveAccountContentRootV2(authorSecret) } };
-            const executor = createActionExecutor(createAccountServerActionDeps({
+            const deps = createAccountServerActionDeps({
                 token, credentials, serverId: serverIdentityId, serverIdentityId, serverHttpBaseUrl,
                 externalActionMachineRequestPrivateKey: signingKey.secretKey,
                 externalActionMachineInstallationId: installationId,
-            }));
+            });
+            const executor = createActionExecutor(deps);
             const authoredId = crypto.randomUUID();
             const sealedId = crypto.randomUUID();
             const label = 'Direct Provider credential';
@@ -163,9 +166,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 groupGrants: [], usageLimits: [], memberGrants: [plainMember!, encryptedMember!]
                     .map(member => ({ teamMembershipId: member.id, allowedRoutes: ['direct'] })),
             };
-            const create = async (resourceId: string, displayName: unknown) => {
-                const actionId = 'teams.credentials.create';
-                const input = { ...draft, resourceId, displayName };
+            const execute = async (actionId: ActionId, input: unknown) => {
                 const target = { kind: 'machine' as const, machineId: machine.id };
                 const requestId = crypto.randomUUID();
                 const root = await auth.mintExternalActionExecutionAuthorization({
@@ -184,6 +185,8 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                     externalActionExecutionAuthorization: { ...root, requesterAccountProjection },
                 });
             };
+            const create = (resourceId: string, displayName: unknown) =>
+                execute('teams.credentials.create', { ...draft, resourceId, displayName });
             const authored = await create(authoredId, label);
             const sealed = await create(sealedId, await prepareCurrentE2eePrivateLabelForAccount(author.id,
                 teamCredentialDisplayNamePrivateLabelBindingV1(sealedId), label, { teamIds: [team.id] }));
@@ -210,6 +213,53 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             expect(homeOnly.json()).toMatchObject({ ok: false, errorCode: 'share_again_required',
                 details: { resourceId: homeOnlyId, actionId: 'teams.credentials.update' } });
             expect(await db.teamCredentialResource.count({ where: { id: homeOnlyId } })).toBe(1);
+            const pool = await db.machinePool.create({ data: {
+                id: crypto.randomUUID(), accountId: author.id, name: storedPlainPrivateLabel('Broker Pool'),
+            } });
+            const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Broker users') } });
+            const mixedId = crypto.randomUUID();
+            const mixed = await execute('teams.credentials.create', {
+                ...draft, resourceId: mixedId, displayName: label,
+                brokerPlacement: { kind: 'machine_pool', poolId: pool.id },
+                deliveryPolicy: { preferredAllowedModes: ['direct', 'brokered'] },
+                allMembersAllowedRoutes: ['direct'],
+                groupGrants: [{ teamGroupId: group.id, allowedRoutes: ['brokered'] }],
+                memberGrants: [],
+            });
+            expect(mixed).toMatchObject({ ok: true, result: { id: mixedId } });
+            const readResource = () => db.teamCredentialResource.findUniqueOrThrow({
+                where: { id: mixedId },
+                select: { revision: true, brokerMachineId: true, brokerPoolId: true, disclosureCeiling: true,
+                    allMembersDeliveryMode: true, groupGrants: true },
+            });
+            const setCopies = (expectedRevision: number, unencryptedRecipients: boolean) =>
+                execute('teams.credentials.update', { resourceId: mixedId, expectedRevision,
+                    share: { teamId: team.id, unencryptedRecipients } });
+            const readCopies = async () => {
+                const record = await deps.teamCredentialShareRecord?.({ actionId: 'teams.credentials.update' }, { surface: 'cli' });
+                if (record?.mode !== 'e2ee') throw new Error('Expected the encrypted share record');
+                return (await record.store.read()).shares.find(entry => entry.resourceId === mixedId)?.unencryptedRecipients;
+            };
+
+            expect(await readCopies()).toBe(false);
+            expect(await setCopies((await readResource()).revision, true)).toMatchObject({ ok: true });
+            expect(await readCopies()).toBe(true);
+            expect(await deleteMachinePool({
+                accountId: author.id, input: { poolId: pool.id, expectedRevision: pool.revision },
+                io: { in: () => ({ fetchSockets: async () => [] }) },
+            })).toMatchObject({ ok: true });
+
+            const saved = await readResource();
+            expect(saved).toMatchObject({
+                brokerPoolId: null, allMembersDeliveryMode: JSON.stringify(['direct']),
+                groupGrants: [{ teamGroupId: group.id, deliveryMode: JSON.stringify(['brokered']) }],
+            });
+            expect(await setCopies(saved.revision, false)).toMatchObject({
+                ok: true, result: { resourceId: mixedId, revision: saved.revision },
+            });
+            expect(await readCopies()).toBe(false);
+            expect(await readResource()).toEqual(saved);
+
             requests.length = 0;
             signedRequests.length = 0;
             const unready = await db.account.create({ data: { encryptionMode: 'e2ee' } });

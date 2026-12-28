@@ -21190,9 +21190,8 @@ const portuguese: TeamsTranslationRoot = {
                 accountsChanged: "As contas deste pool mudaram. Verifique a lista e partilhe novamente.",
                 copiesTitle: "Cópias legíveis",
                 copiesAllow: "Permitir cópias que o servidor pode ler",
-                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} não usa encriptação. Enquanto isto estiver desligado, não recebe nenhuma cópia direta.`
-                    : `${names} não usam encriptação. Enquanto isto estiver desligado, não recebem cópias diretas.`,
+                copiesBody: ({ names }: { names: string; count: number }) =>
+                    `Quando a desativação produzir efeito, deixarão de ser enviadas novas cópias legíveis para ${names}, e quem já recebeu uma fica com ela.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} não usa encriptação, por isso não é criada nenhuma cópia direta. Pode permiti-la em Editar.`
                     : `${names} não usam encriptação, por isso não são criadas cópias diretas. Pode permiti-las em Editar.`,

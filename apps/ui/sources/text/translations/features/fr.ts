@@ -21278,9 +21278,8 @@ const french: TeamsTranslationRoot = {
                 accountsChanged: "Les comptes de ce pool ont changé. Vérifie la liste, puis partage à nouveau.",
                 copiesTitle: "Copies lisibles",
                 copiesAllow: "Autoriser les copies lisibles par le serveur",
-                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} n’utilise pas le chiffrement. Tant que cette option est désactivée, aucune copie directe ne lui est remise.`
-                    : `${names} n’utilisent pas le chiffrement. Tant que cette option est désactivée, aucune copie directe ne leur est remise.`,
+                copiesBody: ({ names }: { names: string; count: number }) =>
+                    `Une fois la désactivation prise en compte, aucune nouvelle copie lisible ne sera envoyée à ${names}, et quiconque en a déjà reçu une la conserve.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} n’utilise pas le chiffrement : aucune copie directe n’est créée. Tu peux l’autoriser dans Modifier.`
                     : `${names} n’utilisent pas le chiffrement : aucune copie directe n’est créée. Tu peux les autoriser dans Modifier.`,

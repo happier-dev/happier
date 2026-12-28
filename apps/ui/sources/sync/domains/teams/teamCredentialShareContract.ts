@@ -11,8 +11,13 @@ export type TeamCredentialReshareInput = TeamCredentialReshareInputV1;
 /** Somebody in the Team whose Account doesn't use encryption. */
 export type TeamCredentialUnencryptedMember = TeamCredentialSourceCandidateListOutputV1['unencryptedMembers'][number];
 
-/** How the person's own share stands on this device; `loading` while its read runs. */
-export type TeamCredentialShareState = TeamCredentialShareStateV1 | Readonly<{ kind: 'loading' | 'unavailable' | 'needs_key' }>;
+type TeamCredentialShareRecordStatus = Readonly<{ kind: 'plain' | 'unavailable' | 'needs_key' }>;
+type TeamCredentialShareLoading = Readonly<{ kind: 'loading' }>;
+
+/** How the person's own share stands on this device. */
+export type TeamCredentialObservedShareState = TeamCredentialShareStateV1 | TeamCredentialShareRecordStatus;
+export type TeamCredentialShareState = TeamCredentialObservedShareState | TeamCredentialShareLoading;
 
 /** Whether this device can share at all, before any share exists. */
-export type TeamCredentialShareAvailability = Readonly<{ kind: 'loading' | 'unavailable' | 'needs_key' | 'ready' }>;
+export type TeamCredentialObservedShareAvailability = Readonly<{ kind: 'ready' }> | TeamCredentialShareRecordStatus;
+export type TeamCredentialShareAvailability = TeamCredentialObservedShareAvailability | TeamCredentialShareLoading;

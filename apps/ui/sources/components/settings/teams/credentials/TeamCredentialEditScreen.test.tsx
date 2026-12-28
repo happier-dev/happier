@@ -19,7 +19,10 @@ import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machin
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { accountDisplayProfileFixture, collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamGroupFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { teamCredentialDisplayNameBinding } from '@/sync/ops/teams/teamCredentialLabels';
+import { projectTeamCredentialShareSourceV1, TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import {
     applyTeamCredentialResource,
     applyTeamCredentialResourcesPage,
@@ -55,6 +58,8 @@ const administrationTarget = createMachineAdministrationTargetSelectionMock({ se
 installMachineAdministrationTargetSelectionBoundary(administrationTarget);
 // Cold-load the real owner graph after transport installation, before case deadlines.
 const { storage } = await import('@/sync/domains/state/storage');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { openTeamCredentialShareRecord } = await import('@/sync/ops/teams/teamCredentialShareRecord');
 const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { resetTeamActionClientForTests } = await import('@/sync/ops/teams/teamActionClient');
@@ -185,6 +190,7 @@ async function renderEditor(params?: Readonly<{
     groups?: readonly ReturnType<typeof teamGroupFixture>[];
     beforeMount?: (serverId: string) => void;
     sourceReadFails?: boolean;
+    unencryptedMembers?: readonly { teamMembershipId: string; displayName: string }[];
     limitsRefusal?: Readonly<{ status: number; error: string }>;
     usageLimits?: readonly TeamCredentialUsageLimitV1[];
     requestPolicySupportUnavailable?: boolean;
@@ -193,6 +199,7 @@ async function renderEditor(params?: Readonly<{
     heldFromList?: Parameters<typeof teamCredentialResourceFixture>[0];
     /** The person's Account keeps its content end-to-end encrypted on this device. */
     encryptedAccount?: boolean;
+    missingShareRecord?: boolean;
     /** Holds the answer this device needs before it can open an encrypted name. */
     nameStillOpening?: Promise<unknown>;
     automationScopeBoundary?: Readonly<{ current: () => boolean; allow: () => void }>;
@@ -214,7 +221,8 @@ async function renderEditor(params?: Readonly<{
         const opening = params.nameStillOpening;
         harness.answer(serverId, '/v1/account/encryption', { select: async () => { await opening; return undefined; }, body: { mode: 'e2ee', updatedAt: 0 } });
     }
-    harness.answer(serverId, '/v1/account/profile', { body: teamCredentialPoolProfileFixture({ id: 'account-ada' }) });
+    const accountProfile = teamCredentialPoolProfileFixture({ id: 'account-ada' });
+    harness.answer(serverId, '/v1/account/profile', { body: accountProfile });
     harness.answer(serverId, '/v1/account/private-labels/recipient-census', {
         body: PrivateLabelRecipientCensusResponseV1Schema.parse({ contentEncryptionMode: 'plain', recipients: [] }),
     });
@@ -321,6 +329,14 @@ async function renderEditor(params?: Readonly<{
             return { body: { resourceId: resource.id, revision: resource.revision } };
         } });
     }
+    if (params?.unencryptedMembers && resource.source) {
+        harness.answer(serverId, '/v1/teams/credential-resources/sources/list', { body: {
+            candidates: [teamCredentialSourceCandidateFixture({ source: resource.source, directExportSupport: 'supported' })],
+            supportedKinds: ['connected_account', 'connected_pool'],
+            brokerPresentation: resource.brokerPresentation,
+            unencryptedMembers: params.unencryptedMembers,
+        } });
+    }
     if (params?.sourceReadFails) {
         harness.answer(serverId, '/v1/teams/credential-resources/sources/list', { status: 503 });
     }
@@ -341,6 +357,37 @@ async function renderEditor(params?: Readonly<{
         viewer: teamCredentialViewerFixture({ manageCredentials: true }),
         observedAt: 1,
     });
+    if (params?.encryptedAccount && params.unencryptedMembers && resource.source) {
+        harness.answer(serverId, '/v1/account/encryption/currentness', {
+            body: createAccountEncryptionCurrentnessFixtureForCredentials(encryptedAccountCredentials),
+        });
+        const kv = createAccountKvHttpFixture();
+        const answerKv = { select: async (_input: unknown, { url, init }: { url: string; init?: RequestInit }) => {
+            const response = await kv.handleFetch(url, init);
+            if (!response) throw new Error('Expected a KV request');
+            return { status: response.status, body: await response.json() };
+        } };
+        harness.answer(serverId, `/v1/kv/${TEAM_CREDENTIAL_SHARES_KV_KEY_V1}`, answerKv);
+        harness.answer(serverId, '/v1/kv', answerKv);
+        harness.answer(serverId, '/v1/kv/bulk', answerKv);
+
+        if (!params.missingShareRecord) {
+            const account = await captureLazyActionAccountContext(serverId, undefined, undefined, scope);
+            try {
+                const host = await openTeamCredentialShareRecord(account);
+                const shareSource = projectTeamCredentialShareSourceV1(
+                    resource.source, accountProfile.connectedAccountsV4?.map(({ ref }) => ref.accountId),
+                );
+                if (host.mode !== 'e2ee' || !shareSource) throw new Error('Expected a record for an encrypted share');
+                await host.store.put({
+                    resourceId: resource.id, statement: { v: 1, teamIds: [resource.teamId] },
+                    source: shareSource, routes: resource.deliveryPolicy.preferredAllowedModes, unencryptedRecipients: false,
+                });
+            } finally {
+                account.dispose();
+            }
+        }
+    }
     if (params?.approvalRequired === true) {
         await harness.requireUiApproval(serverId, 'teams.credentials.update');
     }
@@ -493,6 +540,86 @@ beforeEach(async () => {
 
 afterEach(() => {
     standardCleanup();
+});
+
+describe('TeamCredentialEditScreen readable copies', () => {
+    const directShare = {
+        unencryptedMembers: [{ teamMembershipId: 'membership-bob', displayName: 'Bob Stone' }],
+        resourceOverrides: {
+            deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] },
+            allMembersAllowedRoutes: ['direct'],
+        },
+    } satisfies NonNullable<Parameters<typeof renderEditor>[0]>;
+
+    it('shows direct access without a readable copies switch for a Plain Account', async () => {
+        const { screen } = await renderEditor(directShare);
+        expect(screen.findByTestId('team-credential-edit-save')).not.toBeNull();
+        expect(screen.findAllByTestId('team-credential-edit:readable-copies')).toHaveLength(0);
+    });
+
+    async function encryptedDirectShare(missingShareRecord = false) {
+        const dataKey = new Uint8Array(32).fill(27);
+        const encryption = await createEncryptionFromAuthCredentials(encryptedAccountCredentials);
+        const envelope = {
+            encryptedDataKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'private-label' }), 'base64'),
+            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey),
+        };
+        const { content } = sealPrivateLabelV1({
+            mode: 'e2ee', binding: teamCredentialDisplayNameBinding('resource-1'), value: 'Shared credential', dataKey,
+            recipients: [{ accountId: 'account-ada', envelope }], randomBytes: length => new Uint8Array(length).fill(19),
+        });
+        return renderEditor({
+            ...directShare, encryptedAccount: true, missingShareRecord,
+            resourceOverrides: { ...directShare.resourceOverrides, displayName: { content, recipientEnvelope: envelope } },
+        });
+    }
+
+    it('offers Share Again when the record is missing and still saves an audience change', async () => {
+        const { screen, resource } = await encryptedDirectShare(true);
+        expect(screen.findAllByTestId('team-credential-edit:readable-copies')).toHaveLength(0);
+        await vi.waitFor(() => expect(findDeclaredRow(screen, 'team-credential-edit-share-again')?.props.disabled).toBe(false));
+
+        await screen.pressByTestIdAsync('team-credential-audience-everyone');
+        await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:remove');
+        await screen.pressByTestIdAsync('team-credential-edit-share-again');
+        expect(vi.mocked((await import('@/modal')).Modal.show).mock.lastCall?.[0]?.component).toBeDefined();
+        expect(findDeclaredRow(screen, 'team-credential-audience-everyone')?.props.detail)
+            .toBe(t('teams.credentials.audience.everyoneOff'));
+        expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(0);
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH), JSON.stringify({
+            text: screen.getTextContent(), requests: harness.requests.map(request => request.path),
+        })).toHaveLength(1));
+        await vi.waitFor(() => expect(routerBack).toHaveBeenCalledOnce());
+        expect(lastCredentialUpdateInput()).toMatchObject({
+            resourceId: resource.id,
+            replacement: { allMembersAllowedRoutes: null },
+        });
+    });
+
+    it('saves just the readable copies choice through the share update Action', async () => {
+        const { screen, serverId, resource } = await encryptedDirectShare();
+        await vi.waitFor(() => expect(findDeclaredRow(screen, 'team-credential-edit:readable-copies')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('team-credential-edit:readable-copies');
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+
+        await vi.waitFor(() => expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH), JSON.stringify({
+            text: screen.getTextContent(), requests: harness.requests.map(request => request.path),
+        })).toHaveLength(1));
+        expect(lastCredentialUpdateInput()).toMatchObject({ resourceId: resource.id, expectedRevision: resource.revision });
+        expect(lastCredentialUpdateInput()).not.toHaveProperty('replacement');
+        await vi.waitFor(() => expect(routerBack).toHaveBeenCalledOnce());
+        const account = await captureLazyActionAccountContext(serverId, undefined, undefined, { serverId, accountId: 'account-ada' });
+        try {
+            const host = await openTeamCredentialShareRecord(account);
+            if (host.mode !== 'e2ee') throw new Error('Expected the encrypted share record');
+            expect((await host.store.read()).shares).toContainEqual(expect.objectContaining({
+                resourceId: resource.id, unencryptedRecipients: true,
+            }));
+        } finally {
+            account.dispose();
+        }
+    });
 });
 
 describe('TeamCredentialEditScreen broker placement', () => {

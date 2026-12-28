@@ -653,10 +653,11 @@ export async function updateTeamCredentialResourceInTx(
         const withdrawal = await authority.requireWithdrawal();
         if (!withdrawal.ok) return withdrawal;
     }
-    const requestedPlacement = patch.brokerPlacement;
-    if (requestedPlacement !== undefined && (
-        (requestedPlacement?.kind === "machine" ? requestedPlacement.machineId : null) !== resource.brokerMachineId
-        || (requestedPlacement?.kind === "machine_pool" ? requestedPlacement.poolId : null) !== resource.brokerPoolId)) {
+    const storedPlacement = readTeamCredentialBrokerPlacement(resource);
+    if (!storedPlacement.ok) return { ok: false, error: "resource_corrupt" };
+    const nextPlacement = patch.brokerPlacement === undefined ? storedPlacement.placement : patch.brokerPlacement;
+    const placementChanged = !isDeepStrictEqual(storedPlacement.placement, nextPlacement);
+    if (placementChanged) {
         const consent = await authority.requireCustodianConsent();
         if (!consent.ok) return consent;
     }
@@ -757,39 +758,24 @@ export async function updateTeamCredentialResourceInTx(
     const storedNextAudience = serializeTeamCredentialAudienceWithAutomationScopes(nextAudience, {
         ...resource, groupGrants: currentGroups, memberGrants: currentMembers,
     });
-    const storedPlacement = readTeamCredentialBrokerPlacement(resource);
-    if (!storedPlacement.ok) return { ok: false, error: "resource_corrupt" };
-    const nextPlacement = patch.brokerPlacement === undefined ? storedPlacement.placement : patch.brokerPlacement;
     const brokerMachineId = nextPlacement?.kind === "machine" ? nextPlacement.machineId : null;
     const brokerPoolId = nextPlacement?.kind === "machine_pool" ? nextPlacement.poolId : null;
     const existingBrokerAudience = nextAudience.allMembersAllowedRoutes?.includes('brokered') === true
         || nextAudience.groupGrants.some(grant => grant.allowedRoutes.includes('brokered'))
         || nextAudience.memberGrants.some(grant => grant.allowedRoutes.includes('brokered'));
-    // Save readiness answers "may this placement be selected", so it is asked of
-    // a placement this patch actually selects. A patch that only takes authority
-    // away — disabling the resource, or narrowing its ceiling — keeps whatever
-    // placement is already stored, and must not be blocked by that placement's
-    // Machine having been revoked, replaced or removed: withdrawal is exactly
-    // the custodian's recovery when the broker is gone, and `resourceDelete`
-    // already works. A visibility change also leaves broker authority alone.
-    // Any newly selected placement is validated normally.
-    const keepsStoredPlacement = brokerMachineId === resource.brokerMachineId
-        && brokerPoolId === resource.brokerPoolId;
-    const keepsBrokerAuthority = keepsStoredPlacement
-        && !isWideningDisclosure
-        && !(patch.enabled === true && !resource.enabled)
-        && sessionUsePolicy === resource.sessionUsePolicy
-        && !requestPolicyChanged
-        && (patch.enabled === false || isLoweringDisclosure || patch.quotaVisible !== undefined);
-    if (!keepsBrokerAuthority) {
-        if (existingBrokerAudience && brokerMachineId === null && brokerPoolId === null) return { ok: false, error: "broker_unavailable" };
-        if (!keepsStoredPlacement || existingBrokerAudience) {
-            const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {
-                custodianAccountId: resource.custodianAccountId,
-                placement: nextPlacement,
-            });
-            if (!placement.ok) return placement;
-        }
+    const changesBrokeredUse = existingBrokerAudience && (
+        isWideningDisclosure
+        || (patch.enabled === true && !resource.enabled)
+        || sessionUsePolicy !== resource.sessionUsePolicy
+        || requestPolicyChanged
+    );
+    if (placementChanged || changesBrokeredUse) {
+        if (existingBrokerAudience && nextPlacement === null) return { ok: false, error: "broker_unavailable" };
+        const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {
+            custodianAccountId: resource.custodianAccountId,
+            placement: nextPlacement,
+        });
+        if (!placement.ok) return placement;
     }
     const displayName = patch.displayName === undefined
         ? { kind: 'ready' as const, label: storedDisplayName, serialized: resource.displayName }
@@ -805,8 +791,7 @@ export async function updateTeamCredentialResourceInTx(
         || deliveryPolicyChanged
         || sessionUsePolicy !== resource.sessionUsePolicy
         || requestPolicyChanged
-        || brokerMachineId !== resource.brokerMachineId
-        || brokerPoolId !== resource.brokerPoolId;
+        || placementChanged;
     const clearsDirectMaterial = patch.enabled === false
         || (isLoweringDisclosure && !nextDeliveryPolicy.preferredAllowedModes.includes('direct'));
     const nextRevision = authorityChanged ? patch.expectedRevision + 1 : patch.expectedRevision;

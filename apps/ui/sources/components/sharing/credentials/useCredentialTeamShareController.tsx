@@ -393,17 +393,13 @@ export function useCredentialTeamShareController(input: Readonly<{
      * runs (its broker location). A widening to direct delivery is confirmed by the caller before it gets here.
      */
     const replace = React.useCallback(async (teamId: string, change: Readonly<{
-        routes: readonly TeamCredentialRouteV1[];
-        placement: TeamCredentialBrokerPlacementV1 | null;
-        saving: 'level' | 'placement' | 'copies';
         widening: boolean;
-        unencryptedRecipients?: boolean;
-    }>) => {
+    } & ({ saving: 'level' | 'placement'; routes: readonly TeamCredentialRouteV1[]; placement: TeamCredentialBrokerPlacementV1 | null }
+        | { saving: 'copies'; unencryptedRecipients: boolean })>) => {
         const row = rowsRef.current.get(teamId);
         if (!row || row.phase.kind !== 'shared' || row.phase.saving !== null) return;
         const { shared } = row.phase;
-        const { routes, placement } = change;
-        const unencryptedRecipients = change.unencryptedRecipients ?? shared.agreement.unencryptedRecipients;
+        const unencryptedRecipients = change.saving === 'copies' ? change.unencryptedRecipients : shared.agreement.unencryptedRecipients;
         update(teamId, (current) => current.phase.kind === 'shared'
             ? { ...current, phase: { ...current.phase, saving: change.saving, error: null } } : current);
         const failed = (message: string) => update(teamId, (current) => current.phase.kind === 'shared'
@@ -418,7 +414,8 @@ export function useCredentialTeamShareController(input: Readonly<{
         };
         const saved = (revision: number) => update(teamId, (current) => current.phase.kind === 'shared' ? {
             ...current,
-            phase: { kind: 'shared', shared: { ...current.phase.shared, revision, routes, placement,
+            phase: { kind: 'shared', shared: { ...current.phase.shared, revision,
+                ...(change.saving === 'copies' ? {} : { routes: change.routes, placement: change.placement }),
                 agreement: { ...current.phase.shared.agreement, unencryptedRecipients } }, saving: null, error: null },
         } : current);
         try {
@@ -428,16 +425,15 @@ export function useCredentialTeamShareController(input: Readonly<{
                 resourceId: shared.resourceId,
                 expectedRevision: shared.revision,
                 ...(change.widening ? { confirmedByPresentUser: true as const } : {}),
-                // Moving where its use runs changes nothing else, so the Home keeps the offer's grant and delivery as they are.
-                ...(change.saving === 'placement' ? { brokerPlacement: placement } : {
-                // The accounts agreed to when the Team was added stay as they are.
-                ...(change.unencryptedRecipients === undefined ? {} : { share: { teamId, unencryptedRecipients: change.unencryptedRecipients } }),
-                replacement: {
-                    allMembersAllowedRoutes: [...routes],
+                // Moving where its use runs, or the choice of readable copies, changes nothing else: the Home keeps
+                // everybody's access, the delivery and the accounts agreed to when the Team was added.
+                ...(change.saving === 'placement' ? { brokerPlacement: change.placement }
+                    : change.saving === 'copies' ? { share: { teamId, unencryptedRecipients: change.unencryptedRecipients } } : { replacement: {
+                    allMembersAllowedRoutes: [...change.routes],
                     custodian: {
                         source: shared.offer.candidate.candidate.source,
-                        deliveryPolicy: { preferredAllowedModes: [...routes] },
-                        brokerPlacement: placement,
+                        deliveryPolicy: { preferredAllowedModes: [...change.routes] },
+                        brokerPlacement: change.placement,
                     },
                 } }),
                 handlers: {
@@ -458,8 +454,7 @@ export function useCredentialTeamShareController(input: Readonly<{
     const setReadableCopies = React.useCallback((teamId: string, unencryptedRecipients: boolean) => {
         const row = rowsRef.current.get(teamId);
         if (row?.phase.kind !== 'shared' || row.phase.shared.routes === null || row.phase.shared.agreement.locked) return;
-        const { routes, placement } = row.phase.shared;
-        void replace(teamId, { routes, placement, saving: 'copies', widening: unencryptedRecipients, unencryptedRecipients });
+        void replace(teamId, { saving: 'copies', widening: unencryptedRecipients, unencryptedRecipients });
     }, [replace]);
 
     const choosePlacement = React.useCallback((teamId: string, placement: TeamCredentialBrokerPlacementV1 | null) => {
@@ -671,6 +666,7 @@ export const CredentialTeamOfferResolver = React.memo(function CredentialTeamOff
             return;
         }
         if (sources.status !== 'ready' || (providerSource && providerOffers.loading && providerOffers.offers.length === 0)) return;
+        const unencryptedMembers = availability.kind === 'plain' ? [] : sources.unencryptedMembers;
         if (heldResourceId !== null) {
             if (!held.resolved) return;
             if (held.resource === null) {
@@ -697,7 +693,7 @@ export const CredentialTeamOfferResolver = React.memo(function CredentialTeamOff
                     },
                     managesAudience: projection.viewer.manageCredentials === true,
                     brokerPresentation: sources.brokerPresentation,
-                    unencryptedMembers: sources.unencryptedMembers,
+                    unencryptedMembers,
                 } });
             return;
         }
@@ -717,7 +713,7 @@ export const CredentialTeamOfferResolver = React.memo(function CredentialTeamOff
                 candidate,
                 managesAudience: projection.viewer.manageCredentials === true,
                 brokerPresentation: sources.brokerPresentation,
-                unencryptedMembers: sources.unencryptedMembers,
+                unencryptedMembers,
             } });
     }, [availability, heldShare, poolStatus, router, held.error, held.resolved, held.resource, heldResourceId, mayOffer, onOpenResource, onResolved, projection.error, projection.viewer, providerOffers.loading, providerOffers.offers.length,
         providerSource, source, sources.brokerPresentation, sources.candidates, sources.error, sources.hasObservation, sources.status, sources.unencryptedMembers, teamId]);

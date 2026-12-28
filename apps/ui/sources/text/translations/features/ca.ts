@@ -21218,9 +21218,8 @@ const catalan: TeamsTranslationRoot = {
                 accountsChanged: "Els comptes d’aquest pool han canviat. Revisa la llista i torna a compartir.",
                 copiesTitle: "Còpies llegibles",
                 copiesAllow: "Permet còpies que el servidor pot llegir",
-                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} no fa servir xifratge. Mentre això estigui desactivat, no rep cap còpia directa.`
-                    : `${names} no fan servir xifratge. Mentre això estigui desactivat, no reben cap còpia directa.`,
+                copiesBody: ({ names }: { names: string; count: number }) =>
+                    `Un cop s’apliqui el canvi, desactivar aquesta opció deixarà d’enviar còpies llegibles a ${names}, i qui ja n’hagi rebut una la conservarà.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} no fa servir xifratge, així que no se li crea cap còpia directa. Pots permetre-la a Edita.`
                     : `${names} no fan servir xifratge, així que no se’ls crea cap còpia directa. Les pots permetre a Edita.`,

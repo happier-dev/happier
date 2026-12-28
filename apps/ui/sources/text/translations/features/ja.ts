@@ -21141,9 +21141,8 @@ const japanese: TeamsTranslationRoot = {
                 accountsChanged: "このプールのアカウントが変わりました。一覧を確認してから、もう一度共有してください。",
                 copiesTitle: "読み取り可能なコピー",
                 copiesAllow: "サーバーが読み取れるコピーを許可",
-                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names}は暗号化を使っていません。オフの間、直接渡すコピーは届きません。`
-                    : `${names}は暗号化を使っていません。オフの間、直接渡すコピーは届きません。`,
+                copiesBody: ({ names }: { names: string; count: number }) =>
+                    `オフにした変更が反映されると、${names}に読み取り可能なコピーが新たに送られることはなく、すでに受け取ったコピーはそのまま残ります。`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names}は暗号化を使っていないため、直接渡すコピーは作成されません。「編集」で許可できます。`
                     : `${names}は暗号化を使っていないため、直接渡すコピーは作成されません。「編集」で許可できます。`,

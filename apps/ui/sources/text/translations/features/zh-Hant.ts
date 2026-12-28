@@ -21102,9 +21102,8 @@ const traditionalChinese: TeamsTranslationRoot = {
                 accountsChanged: "此帳號池中的帳號已變更。請檢查清單，然後再次共用。",
                 copiesTitle: "可讀副本",
                 copiesAllow: "允許伺服器可讀取的副本",
-                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names}未使用加密。關閉時不會取得直接副本。`
-                    : `${names}未使用加密。關閉時他們不會取得直接副本。`,
+                copiesBody: ({ names }: { names: string; count: number }) =>
+                    `關閉生效後，${names}將不再收到新的可讀副本，已經收到副本的人會保留該副本。`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names}未使用加密，因此不會建立直接副本。你可以在「編輯」中允許。`
                     : `${names}未使用加密，因此不會為他們建立直接副本。你可以在「編輯」中允許。`,

@@ -21233,9 +21233,8 @@ const polish: TeamsTranslationRoot = {
                 accountsChanged: "Konta w tej puli się zmieniły. Sprawdź listę i udostępnij ponownie.",
                 copiesTitle: "Czytelne kopie",
                 copiesAllow: "Zezwalaj na kopie czytelne dla serwera",
-                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} nie używa szyfrowania. Gdy ta opcja jest wyłączona, nie otrzymuje bezpośredniej kopii.`
-                    : `${names} nie używają szyfrowania. Gdy ta opcja jest wyłączona, nie otrzymują bezpośrednich kopii.`,
+                copiesBody: ({ names }: { names: string; count: number }) =>
+                    `Po zastosowaniu wyłączenia tej opcji nowe czytelne kopie nie będą już trafiać do ${names}, a osoby, które już otrzymały kopię, zachowają ją.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} nie używa szyfrowania, więc bezpośrednia kopia nie powstaje. Możesz na nią zezwolić w opcji Edytuj.`
                     : `${names} nie używają szyfrowania, więc bezpośrednie kopie nie powstają. Możesz na nie zezwolić w opcji Edytuj.`,

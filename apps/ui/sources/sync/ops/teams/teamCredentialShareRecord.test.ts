@@ -89,7 +89,7 @@ describe('the App record of shared accounts', () => {
 
     it('leaves a Plain Account without a record', async () => {
         const { scope } = await device({ mode: 'plain', hasKey: false });
-        await expect(readTeamCredentialShareAvailability(scope)).resolves.toEqual({ kind: 'ready' });
-        expect((await readTeamCredentialShareStates(scope, [shared('share')])).get('share')).toEqual({ kind: 'shared', recorded: null });
+        await expect(readTeamCredentialShareAvailability(scope)).resolves.toEqual({ kind: 'plain' });
+        expect((await readTeamCredentialShareStates(scope, [shared('share')])).get('share')).toEqual({ kind: 'plain' });
     });
 });

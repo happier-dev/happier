@@ -21010,9 +21010,8 @@ const german: TeamsTranslationRoot = {
                 accountsChanged: "Die Konten in diesem Pool haben sich geändert. Prüfe die Liste und teile dann erneut.",
                 copiesTitle: "Lesbare Kopien",
                 copiesAllow: "Kopien erlauben, die der Server lesen kann",
-                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} nutzt keine Verschlüsselung. Solange dies aus ist, gibt es dafür keine direkte Kopie.`
-                    : `${names} nutzen keine Verschlüsselung. Solange dies aus ist, bekommen sie keine direkten Kopien.`,
+                copiesBody: ({ names }: { names: string; count: number }) =>
+                    `Sobald das Ausschalten wirksam ist, werden keine neuen lesbaren Kopien mehr an ${names} gesendet, und wer bereits eine erhalten hat, behält sie.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} nutzt keine Verschlüsselung, daher wird keine direkte Kopie erstellt. Du kannst sie unter „Bearbeiten“ erlauben.`
                     : `${names} nutzen keine Verschlüsselung, daher werden keine direkten Kopien erstellt. Du kannst sie unter „Bearbeiten“ erlauben.`,

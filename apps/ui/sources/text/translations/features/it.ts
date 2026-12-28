@@ -21205,9 +21205,8 @@ const italian: TeamsTranslationRoot = {
                 accountsChanged: "Gli account di questo pool sono cambiati. Controlla l’elenco, poi condividi di nuovo.",
                 copiesTitle: "Copie leggibili",
                 copiesAllow: "Consenti copie leggibili dal server",
-                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} non usa la crittografia. Finché è disattivato, non riceve alcuna copia diretta.`
-                    : `${names} non usano la crittografia. Finché è disattivato, non ricevono alcuna copia diretta.`,
+                copiesBody: ({ names }: { names: string; count: number }) =>
+                    `Una volta applicata la disattivazione, non verranno più inviate nuove copie leggibili a ${names}, e chi ne ha già ricevuta una la conserva.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} non usa la crittografia, quindi non viene creata alcuna copia diretta. Puoi consentirla in Modifica.`
                     : `${names} non usano la crittografia, quindi non viene creata alcuna copia diretta. Puoi consentirle in Modifica.`,

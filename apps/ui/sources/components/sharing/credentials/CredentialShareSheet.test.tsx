@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
-import type { TeamCredentialSourceCandidateV1 } from '@happier-dev/protocol/teams';
+import { TeamCredentialResourceCreateInputV1Schema, TeamCredentialResourceGetInputV1Schema, TeamCredentialResourceUpdateInputV1Schema, type TeamCredentialSourceCandidateV1 } from '@happier-dev/protocol/teams';
 import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from '@happier-dev/protocol/teams/credentials/actionsV1';
 import type { TeamCredentialSourceHint } from '@/components/settings/teams/teamsRoutes';
 
@@ -25,12 +25,12 @@ import type { ShareSheetActions, ShareSheetAdapter, ShareSheetModel } from '@/co
 
 const routerPush = vi.hoisted(() => vi.fn());
 /** The person's encrypted record on this device, which only its own reader opens. */
-const record = vi.hoisted(() => ({ availability: 'ready' as 'ready' | 'needs_key', host: { mode: 'plain' } as unknown }));
+const record = vi.hoisted(() => ({ availability: 'plain' as 'plain' | 'ready' | 'needs_key', host: { mode: 'plain' } as unknown }));
 // test-policy-boundary: the record is end-to-end encrypted Account storage; its reader needs the Account's key.
 vi.mock('@/sync/ops/teams/teamCredentialShareRecord', () => ({
     readTeamCredentialShareAvailability: async () => ({ kind: record.availability }),
     readTeamCredentialShareStates: async (_scope: unknown, resources: readonly { id: string }[]) =>
-        new Map(resources.map(({ id }) => [id, { kind: 'shared', recorded: null }])),
+        new Map(resources.map(({ id }) => [id, record.availability === 'plain' ? { kind: 'plain' } : { kind: 'shared', recorded: null }])),
     openTeamCredentialShareRecord: async () => record.host,
 }));
 // The person's answer to the disclosure question; each case states its own.
@@ -84,6 +84,21 @@ function poolSource() {
 const POOL_SOURCE = poolSource();
 
 const HOME_A = { name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada' } as const;
+
+async function useEncryptedShareRecord() {
+    const stored = { value: null as unknown, version: 0 };
+    const { createTeamCredentialShareStoreV1 } = await import('@happier-dev/protocol/teams/credentials/shareRecordV1');
+    const store = createTeamCredentialShareStoreV1({
+        read: async () => ({ ...stored }),
+        compareAndSet: async (value, version) => {
+            if (version !== stored.version) return { success: false, ...stored };
+            Object.assign(stored, { value, version: version + 1 });
+            return { success: true, version: stored.version };
+        },
+    });
+    record.availability = 'ready';
+    record.host = { mode: 'e2ee', accountId: HOME_A.accountId, store };
+}
 
 async function addHome(home: Readonly<{ name: string; serverUrl: string; accountId: string; active?: boolean; serverIdentityId?: string }> = HOME_A): Promise<string> {
     const serverId = await harness.addHome({ ...home, teamsEnabled: true, credentialResourcesEnabled: true });
@@ -168,6 +183,7 @@ beforeEach(async () => {
     alert.mockReset();
     providerHarness.reset();
     administrationTarget.controller.reset();
+    record.availability = 'plain';
     record.host = { mode: 'plain' };
     openShare = null;
     sharedService = POOL_SOURCE.target.service;
@@ -374,12 +390,7 @@ describe('Credential Share sheet', () => {
         });
 
         it('asks again before Retry gives away a pool whose accounts changed', async () => {
-            const stored = { value: null as string | null, version: 0 };
-            const { createTeamCredentialShareStoreV1 } = await import('@happier-dev/protocol/teams/credentials/shareRecordV1');
-            record.host = { mode: 'e2ee', accountId: HOME_A.accountId, store: createTeamCredentialShareStoreV1({
-                read: async () => stored,
-                compareAndSet: async (value, version) => { Object.assign(stored, { value, version: version + 1 }); return { success: true, version: version + 1 }; },
-            }) };
+            await useEncryptedShareRecord();
             const profile = (accounts: readonly { accountId: string; name: string }[]) => ({ body: teamCredentialPoolProfileFixture({
                 id: HOME_A.accountId, service: DEVIN, accounts,
                 borrowed: [{ memberKey: 'borrowed-1', teamId: 'team-2', resourceId: 'resource-borrowed' }] }) });
@@ -526,14 +537,26 @@ describe('Credential Share sheet', () => {
             await act(async () => level.reason.action?.onPress());
             expect(routerPush).toHaveBeenCalledWith('/settings/account/security');
             expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
-        } finally { record.availability = 'ready'; }
+        } finally { record.availability = 'plain'; }
     });
 
     it('names who could only get a readable copy once the value is given, and turns it on alone', async () => {
+        await useEncryptedShareRecord();
         const serverId = await addHome();
         answerTeam(serverId, { viewer: MANAGER, candidate: { directExportSupport: 'supported' },
             unencryptedMembers: [{ teamMembershipId: 'membership-bob', displayName: 'Bob Stone' }] });
-        harness.answer(serverId, UPDATE_PATH, { body: { resourceId: 'resource-created', revision: 2 } });
+        harness.answer(serverId, CREATE_PATH, { select: input => {
+            const { resourceId, deliveryPolicy } = TeamCredentialResourceCreateInputV1Schema.parse(input);
+            return { body: teamCredentialResourceFixture({ id: resourceId, revision: 1, deliveryPolicy }) };
+        } });
+        harness.answer(serverId, '/v1/teams/credential-resources/get', { select: input => {
+            const { resourceId } = TeamCredentialResourceGetInputV1Schema.parse(input);
+            return { body: teamCredentialResourceFixture({ id: resourceId, custodianAccountId: HOME_A.accountId }) };
+        } });
+        harness.answer(serverId, UPDATE_PATH, { select: input => {
+            const { resourceId, expectedRevision } = TeamCredentialResourceUpdateInputV1Schema.parse(input);
+            return { body: { resourceId, revision: expectedRevision + 1 } };
+        } });
         const { screen, sheet, row, addTeam } = await openSheet(serverId);
         await addTeam();
         await vi.waitFor(() => expect(screen.findAllByType(TeamCredentialBrokerPlacementSection)).toHaveLength(1));
@@ -548,6 +571,31 @@ describe('Credential Share sheet', () => {
         // The choice is the sharer's own agreement; the Home sees two updates and never the choice.
         expect(harness.requestsFor(UPDATE_PATH)).toHaveLength(2);
         for (const { input } of harness.requestsFor(UPDATE_PATH)) expect(input).not.toHaveProperty('share');
+        await act(async () => copies()!.props.onPress());
+        await vi.waitFor(() => expect(copies()?.props.accessibilityChecked).toBe(false));
+        // The switch alone leaves everybody's access and the credential's own routes as they are.
+        const [level, ...switches] = harness.requestsFor(UPDATE_PATH).map(({ input }) => input);
+        expect(level).toHaveProperty('replacement');
+        expect(switches).toHaveLength(2);
+        for (const input of switches) {
+            expect(input).not.toHaveProperty('replacement');
+            expect(input).not.toHaveProperty('deliveryPolicy');
+        }
+    });
+
+    it('shows direct access without a readable copies switch for a Plain Account', async () => {
+        const serverId = await addHome();
+        answerTeam(serverId, { viewer: MANAGER, candidate: { directExportSupport: 'supported' },
+            unencryptedMembers: [{ teamMembershipId: 'membership-bob', displayName: 'Bob Stone' }] });
+        harness.answer(serverId, UPDATE_PATH, { body: { resourceId: 'resource-created', revision: 2 } });
+        const { screen, sheet, row, addTeam } = await openSheet(serverId);
+        await addTeam();
+        await vi.waitFor(() => expect(screen.findAllByType(TeamCredentialBrokerPlacementSection)).toHaveLength(1));
+        await act(async () => screen.findByType(TeamCredentialBrokerPlacementSection).props.onChange({ kind: 'machine', machineId: 'machine-broker' }));
+        await vi.waitFor(() => expect(row()?.level.kind).toBe('editable'));
+        await act(async () => sheet().actions.setAccessLevel(TEAM, 'edit'));
+        await vi.waitFor(() => expect(harness.requestsFor(UPDATE_PATH)).toHaveLength(1));
+        expect(screen.findAllByTestId('credential-share:team-1:readable-copies')).toHaveLength(0);
     });
 
     it('says why a Team cannot take it, and writes nothing', async () => {

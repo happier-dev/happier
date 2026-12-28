@@ -21140,9 +21140,8 @@ const spanish: TeamsTranslationRoot = {
                 accountsChanged: "Las cuentas de este pool han cambiado. Revisa la lista y vuelve a compartir.",
                 copiesTitle: "Copias legibles",
                 copiesAllow: "Permitir copias que el servidor puede leer",
-                copiesBody: ({ names, count }: { names: string; count: number }) => count === 1
-                    ? `${names} no usa cifrado. Mientras esto esté desactivado, no recibe ninguna copia directa.`
-                    : `${names} no usan cifrado. Mientras esto esté desactivado, no reciben ninguna copia directa.`,
+                copiesBody: ({ names }: { names: string; count: number }) =>
+                    `Cuando se aplique el cambio, desactivar esta opción dejará de enviar copias legibles a ${names}, y quien ya haya recibido una la conservará.`,
                 copiesNone: ({ names, count }: { names: string; count: number }) => count === 1
                     ? `${names} no usa cifrado, así que no se le crea ninguna copia directa. Puedes permitirla en Editar.`
                     : `${names} no usan cifrado, así que no se les crea ninguna copia directa. Puedes permitirlas en Editar.`,
