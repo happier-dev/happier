@@ -1162,6 +1162,35 @@ it('keeps the typed start refusal on the failed background Run, which the App re
   });
 });
 
+it('omits split native citation markers from streaming and reopened answers', () => withCodexEngine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  let session = await openSession(withRuntimeObserver(engine, event => events.push(event)), 'Find a reference');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const threadId = '$conversation';
+    const turnId = '$turn';
+    const itemId = 'web-answer';
+    const answer = 'Found it. The literal citeturn0search0 stays.';
+    const chunks = ['Found it.\uE200ci', 'te\uE202turn0search0\uE202turn0search3\uE201 The literal citeturn0search0 stays.'];
+    const displayedDeltas = () => events.flatMap(event => event.kind === 'message-delta' && event.channel === 'assistant'
+      ? [event.text] : []).join('');
+    for (const delta of chunks) {
+      await engine.vendor.replay!([{ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId, delta } }]);
+    }
+    await vi.waitFor(() => expect(displayedDeltas()).toBe(answer));
+    await engine.vendor.replay!([{ method: 'item/completed', params: {
+      threadId, turnId, item: { id: itemId, type: 'agentMessage', text: chunks.join('') },
+    } }]);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    session = await session.reopen(null);
+    const messages = session.readAppTranscriptSources().rows.flatMap(row => row.role === 'agent'
+      ? row.content.flatMap(content => content.type === 'text' ? [content.text] : []) : []);
+    expect(messages).toContain(answer);
+    expect(messages.join('')).not.toContain('\uE200');
+  } finally { await session.dispose(); }
+}));
+
 describe('Codex approval reviewer requests', () => {
   // Codex was recorded choosing its own reviewer when none was named with these scalar policies.
   it.each([

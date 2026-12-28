@@ -1,3 +1,4 @@
+import { splitCodexAssistantDelta, stripCodexCitationMarkers } from '../../../assistantText.js';
 import type { CodexAppServerEvent } from '../core.js';
 
 type AssistantPhase = Extract<CodexAppServerEvent, { kind: 'message-delta' }>['phase'];
@@ -38,6 +39,8 @@ export type CodexAppServerAssistantReasoningProjectionContext = Readonly<{
     streamScopeId: string;
 }>;
 
+type StreamText = Readonly<{ text: string; citationTail?: string }>;
+
 type PendingRawAssistantFinal = Readonly<{
     text: string;
     sidechainId: string | null;
@@ -56,9 +59,9 @@ function readString(value: unknown): string | null {
 export function createCodexAppServerAssistantReasoningProjector(params: Readonly<{
     bridge: AssistantReasoningBridge;
 }>) {
-    const assistantTextByItemId = new Map<string, string>();
+    const assistantTextByItemId = new Map<string, StreamText>();
     const assistantPhaseByItemKey = new Map<string, NonNullable<AssistantPhase>>();
-    const reasoningTextByItemId = new Map<string, string>();
+    const reasoningTextByItemId = new Map<string, StreamText>();
     const latestAssistantItemIdByStreamScope = new Map<string, string>();
     const normalizedAssistantFinals = new Map<string, string>();
     const rawAssistantFinalByItemKey = new Map<string, PendingRawAssistantFinal>();
@@ -75,22 +78,24 @@ export function createCodexAppServerAssistantReasoningProjector(params: Readonly
     const appendStreamDelta = (
         itemKey: string,
         text: string,
-        values: Map<string, string>,
+        values: Map<string, StreamText>,
         append: (deltaText: string) => void,
+        citationTail?: string,
     ): void => {
-        if (!text) return;
-        append(text);
-        values.set(itemKey, `${values.get(itemKey) ?? ''}${text}`);
+        if (text) append(text);
+        if (text || citationTail || values.has(itemKey)) {
+            values.set(itemKey, { text: `${values.get(itemKey)?.text ?? ''}${text}`, citationTail });
+        }
     };
 
     const appendStreamFinal = (
         itemKey: string,
         text: string,
-        values: Map<string, string>,
+        values: Map<string, StreamText>,
         append: (deltaText: string) => void,
         override: (finalText: string) => void,
     ): void => {
-        const accumulated = values.get(itemKey) ?? '';
+        const accumulated = values.get(itemKey)?.text ?? '';
         values.delete(itemKey);
         if (!accumulated) {
             if (text) append(text);
@@ -180,10 +185,11 @@ export function createCodexAppServerAssistantReasoningProjector(params: Readonly
         hasAssistantOutput(streamScopeId: string): boolean {
             const prefix = `${streamScopeId}:`;
             const planKey = buildPlanStateKey(streamScopeId);
-            for (const texts of [assistantTextByItemId, normalizedAssistantFinals]) {
-                for (const [key, text] of texts) {
-                    if ((key.startsWith(prefix) || key === planKey) && text.trim()) return true;
-                }
+            for (const [key, { text }] of assistantTextByItemId) {
+                if ((key.startsWith(prefix) || key === planKey) && text.trim()) return true;
+            }
+            for (const [key, text] of normalizedAssistantFinals) {
+                if ((key.startsWith(prefix) || key === planKey) && text.trim()) return true;
             }
             for (const pending of rawAssistantFinalByItemKey.values()) {
                 if (pending.streamScopeId === streamScopeId && pending.text.trim()) return true;
@@ -212,7 +218,7 @@ export function createCodexAppServerAssistantReasoningProjector(params: Readonly
                 const text = readString(update.text);
                 if (text === null) return false;
                 const planKey = buildPlanStateKey(context.streamScopeId);
-                assistantTextByItemId.set(planKey, `${assistantTextByItemId.get(planKey) ?? ''}${text}`);
+                assistantTextByItemId.set(planKey, { text: `${assistantTextByItemId.get(planKey)?.text ?? ''}${text}` });
                 return true;
             }
             if (update.type === 'assistant-text-delta') {
@@ -234,14 +240,15 @@ export function createCodexAppServerAssistantReasoningProjector(params: Readonly
                 }
                 if (pending?.possiblePlanRepeat) rawAssistantFinalByItemKey.delete(itemKey);
                 const phase = assistantPhaseByItemKey.get(itemKey);
-                appendStreamDelta(itemKey, bufferedText, assistantTextByItemId, (deltaText) => {
+                const delta = splitCodexAssistantDelta((assistantTextByItemId.get(itemKey)?.citationTail ?? '') + bufferedText);
+                appendStreamDelta(itemKey, delta.text, assistantTextByItemId, (deltaText) => {
                     params.bridge.appendAssistantDelta({
                         deltaText,
                         streamKey: buildAssistantItemStreamKey(context.streamScopeId, itemId),
                         sidechainId: context.sidechainId,
                         ...(phase ? { phase } : {}),
                     });
-                });
+                }, delta.citationTail);
                 return true;
             }
 
@@ -249,8 +256,9 @@ export function createCodexAppServerAssistantReasoningProjector(params: Readonly
                 const itemId = readString(update.itemId);
                 const isPlan = update.type === 'assistant-plan-final';
                 const planKey = buildPlanStateKey(context.streamScopeId);
-                const text = readString(update.text) ?? (isPlan ? assistantTextByItemId.get(planKey) : undefined);
-                if (itemId === null || text === undefined) return false;
+                const rawText = readString(update.text) ?? (isPlan ? assistantTextByItemId.get(planKey)?.text : undefined);
+                if (itemId === null || rawText === undefined) return false;
+                const text = stripCodexCitationMarkers(rawText);
                 const itemKey = buildItemStateKey(context.streamScopeId, itemId);
                 if (isPlan && normalizedAssistantFinals.has(itemKey)) return true;
 
@@ -305,7 +313,7 @@ export function createCodexAppServerAssistantReasoningProjector(params: Readonly
                     return true;
                 }
                 rawAssistantFinalByItemKey.set(itemKey, {
-                    text,
+                    text: stripCodexCitationMarkers(text),
                     sidechainId: context.sidechainId,
                     streamScopeId: context.streamScopeId,
                     itemId,

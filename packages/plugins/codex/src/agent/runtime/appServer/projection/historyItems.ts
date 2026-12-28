@@ -1,5 +1,6 @@
 import { readProviderEventText, readProviderUserMessageClientId, readProviderUserMessageContent } from '../wire/fields.js';
 import { projectCodexAppServerToolEventsFromNotification } from './toolEvents.js';
+import { stripCodexCitationMarkers } from '../../../assistantText.js';
 import { isCodexHarnessUserRecord } from '../../../rollout/projection/harnessRecord.js';
 import type { CodexProjectedRolloutEvent } from '../../../rollout/projection/messages.js';
 
@@ -18,8 +19,10 @@ export function projectCodexNativeHistoryItem(item: Readonly<Record<string, unkn
     return [{ type: 'user-text', ...content, ...(clientId ? { clientId } : {}) }];
   }
   if (item.type === 'agentMessage') {
-    const text = readProviderEventText({ item }, ['text', 'message']);
-    return text === null ? null : [{ type: 'assistant-text', text, sidechainId: null }];
+    const nativeText = readProviderEventText({ item }, ['text', 'message']);
+    if (nativeText === null) return null;
+    const text = stripCodexCitationMarkers(nativeText);
+    return text ? [{ type: 'assistant-text', text, sidechainId: null }] : [];
   }
   // A tool still running has no result yet. Its call keeps the same place when the result follows.
   const method = item.status === 'inProgress' ? 'item/started' : 'item/completed';
