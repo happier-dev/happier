@@ -967,6 +967,45 @@ describe('PetsSettingsScreen', () => {
         expect(screen.findByTestId('settings-pets-detected-codex-pets-list')).toBeNull();
     });
 
+    it('settles an unreadable preview while two other cold previews render', async () => {
+        const unreadablePet = {
+            ...detectedPet,
+            petId: 'unreadable-pet',
+            sourceKey: 'detected:unreadable-pet',
+            digest: 'sha256:unreadable',
+            manifest: { ...petManifest, id: 'unreadable-pet' },
+        };
+        machineRpcWithServerScopeMock.mockImplementation(async ({ method, payload }: {
+            method: string;
+            payload?: { sourceKey: string };
+        }) => {
+            if (method === PET_DAEMON_RPC_METHODS.DISCOVER_PACKAGES) {
+                return { ok: true, pets: [detectedPet, alternateDetectedPet, unreadablePet] };
+            }
+            if (method !== PET_DAEMON_RPC_METHODS.READ_PREVIEW_ASSET) throw new Error(`Unexpected RPC method ${method}`);
+            if (payload?.sourceKey === unreadablePet.sourceKey) throw new Error('Unreadable preview');
+            const pet = payload?.sourceKey === detectedPet.sourceKey ? detectedPet : alternateDetectedPet;
+            return {
+                sourceKey: pet.sourceKey,
+                mediaType: pet.mediaType,
+                digest: pet.digest,
+                dataBase64: 'AQID',
+                sizeBytes: 3,
+            };
+        });
+        const { PetsSettingsScreen } = await import('./PetsSettingsScreen');
+        const screen = await renderScreen(<PetsSettingsScreen />);
+        await screen.pressByTestIdAsync('settings-pets-detect-codex-pets');
+        await flushHookEffects();
+
+        for (const pet of [detectedPet, alternateDetectedPet]) {
+            const preview = screen.findByTestId(`settings-pets-detected-preview-${pet.petId}`);
+            expect(preview?.findAllByType('Image')).toHaveLength(1);
+        }
+        expect(screen.findByTestId('settings-pets-detected-preview-unreadable-pet-skeleton')).toBeNull();
+        expect(screen.findByTestId('settings-pets-detected-preview-unreadable-pet-unavailable')).not.toBeNull();
+    });
+
     it('shows a skeleton while detected Codex pet previews are loading', async () => {
         const preview = createDeferred<{
             sourceKey: string;
@@ -1164,7 +1203,7 @@ describe('PetsSettingsScreen', () => {
         expect(screen.findByTestId('settings-pets-account-pet-card-grid')).not.toBeNull();
         expect(screen.findByTestId('settings-pets-account-tile-blink-e2e-fixture')).not.toBeNull();
         expect(screen.findByTestId('settings-pets-account-preview-blink-e2e-fixture')).not.toBeNull();
-        expect(screen.findByTestId('settings-pets-account-preview-blink-e2e-fixture-skeleton')).not.toBeNull();
+        expect(screen.findByTestId('settings-pets-account-preview-blink-e2e-fixture-unavailable')).not.toBeNull();
         expect(findSettingsItemByTestId(screen, 'settings-pets-select-source-account-blink-e2e-fixture')).toBeNull();
         expect(screen.findByTestId('settings-pets-select-source-account-blink-e2e-fixture')).not.toBeNull();
     });
