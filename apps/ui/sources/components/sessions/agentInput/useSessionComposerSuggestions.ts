@@ -36,10 +36,10 @@ export function useSessionComposerSuggestions(options: Readonly<{
         kinds, signal, onUpdate, composerReferenceHost: skillHost, skillSource,
     }), [sessionId, kinds, skillHost, skillSource, nativeSkillChange]);
     const slash = React.useCallback<ActiveSuggestionsHandler>((query, signal, onUpdate) => resolveSessionComposerSuggestions(sessionId, query, {
-        kinds, signal, onUpdate, composerReferenceHost: slashHost, contributedActions: actionController.listSlashCommands(),
+        kinds, signal, onUpdate, accountLifetime, composerReferenceHost: slashHost, contributedActions: actionController.listSlashCommands(),
         compaction,
         compactionAvailability,
-    }), [sessionId, kinds, slashHost, actionController, compaction, compactionAvailability]);
+    }), [sessionId, kinds, accountLifetime, slashHost, actionController, compaction, compactionAvailability]);
     // `:shortcode:` reads the bundled Unicode catalog and the Session Account's installed packs.
     const expression = React.useCallback<ActiveSuggestionsHandler>((query, signal, onUpdate) => resolveSessionComposerSuggestions(sessionId, query, {
         kinds, signal, onUpdate, composerReferenceHost: null, accountLifetime,

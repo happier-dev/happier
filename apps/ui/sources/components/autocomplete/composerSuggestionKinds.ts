@@ -831,6 +831,7 @@ async function resolveSlashCommandSuggestions(
     const catalogs = context.loadCatalogs ? await context.loadCatalogs() : context.catalogs;
     return await getCommandSuggestions(context.sessionId, context.scopedQuery, {
         serverId: context.serverId,
+        accountLifetime: context.accountLifetime,
         limit: context.limit,
         contributedActions: context.contributedActions,
         compaction: context.compaction,

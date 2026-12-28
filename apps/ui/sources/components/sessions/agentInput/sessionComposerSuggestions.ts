@@ -32,7 +32,7 @@ export function resolveSessionComposerSuggestions(
     options: Readonly<{
         kinds: readonly ComposerSuggestionKindId[];
         signal: AbortSignal;
-        /** The Session's Account, for its installed expression packs. */
+        /** The Session's Account, for its installed expression packs and saved commands. */
         accountLifetime?: ServerAccountScopeLifetime | null;
         composerReferenceHost?: ComposerReferenceSearchHost | null;
         contributedActions?: readonly PluginContributedActionDescriptor[];

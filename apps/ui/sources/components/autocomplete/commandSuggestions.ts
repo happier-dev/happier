@@ -5,7 +5,7 @@ import type { AutocompleteSuggestion } from './autocompleteTypes';
 import { COMMAND_SUGGESTION_ROW_HEIGHT } from './commandSuggestionConstants';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { readCurrentPromptLibraryCatalogValue } from '@/sync/engine/settings/promptLibraryCatalogEngine';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 export async function getCommandSuggestions(
     sessionId: string | null,
@@ -13,6 +13,7 @@ export async function getCommandSuggestions(
     options?: Readonly<{
         limit?: number;
         serverId?: string | null;
+        accountLifetime?: ServerAccountScopeLifetime | null;
         nativeCommands?: readonly Pick<CommandItem, 'command' | 'description'>[];
         contributedActions?: readonly PluginContributedActionDescriptor[];
         compaction?: AgentSessionCompactionCapability | null;
@@ -21,9 +22,13 @@ export async function getCommandSuggestions(
     }>,
 ): Promise<AutocompleteSuggestion[]> {
     const searchTerm = query.startsWith('/') ? query.slice(1) : query;
-    const scope = selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), options?.serverId ?? null);
+    const lifetime = options?.accountLifetime;
+    if (lifetime && !lifetime.isCurrent()) return [];
+    const scope = lifetime === undefined
+        ? selectActiveServerAccountScopeForServer(getActiveServerAccountScope(), options?.serverId ?? null)
+        : lifetime?.scope ?? null;
     const invocations = scope ? (await readCurrentPromptLibraryCatalogValue(scope, 'invocations')).value : undefined;
-    if (scope && !areServerAccountScopesEqual(scope, getActiveServerAccountScope())) return [];
+    if (lifetime ? !lifetime.isCurrent() : scope && !areServerAccountScopesEqual(scope, getActiveServerAccountScope())) return [];
 
     // Failures propagate. A `catch { return [] }` here made a rejected command-search
     // RPC indistinguishable from "no command matches that prefix" — the same silent

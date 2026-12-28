@@ -497,6 +497,7 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
             const suggestions = await resolveSessionComposerSuggestions(sessionId, query, {
                 kinds: SESSION_AUTHORING_SUGGESTION_KINDS,
                 signal,
+                accountLifetime,
                 composerReferenceHost: referenceHost,
                 ...(onUpdate === undefined ? {} : { onUpdate }),
             });
@@ -518,6 +519,7 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
         return [...local, ...suggestions];
     }, [
         props.additionalSuggestions,
+        accountLifetime,
         machineFileScope?.directory,
         machineFileScope?.machineHomeDir,
         machineFileScope?.machineId,
