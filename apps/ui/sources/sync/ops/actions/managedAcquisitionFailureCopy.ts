@@ -38,7 +38,7 @@ export function describeManagedAcquisitionRefusal(code: string, details?: unknow
         case HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET: return t('managedOneOff.hostedLaunchRequiresPlainPreset');
         case 'recipient_key_unavailable':
         case 'encryption-material-unavailable':
-        case PAIRING_CONTENT_RELINK_REQUIRED: return t('managedMachines.creation.needsRecoveryKeyDevice');
+        case PAIRING_CONTENT_RELINK_REQUIRED: return t('machineSignIn.needsRecoveryKeyDevice');
         case 'machine_setup_app_preparation_unavailable': return t('cloudComputers.appSetupUnavailable');
         case 'controller_pairing_required': return t('session.startFailure.cause.controller_pairing_required');
         case 'controller_retired': return t('session.startFailure.cause.controller_retired');

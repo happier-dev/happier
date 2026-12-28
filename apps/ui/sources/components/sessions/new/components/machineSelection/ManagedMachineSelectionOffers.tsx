@@ -274,7 +274,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
                 try {
                     if (!mounted.current || !binding.isCurrent()) return;
                     if (!hasActiveTerminalRecoveryKey(account.credentials)) {
-                        Modal.alert(t('common.error'), t('managedMachines.creation.needsRecoveryKeyDevice'));
+                        Modal.alert(t('common.error'), t('machineSignIn.needsRecoveryKeyDevice'));
                         return;
                     }
                 } finally {

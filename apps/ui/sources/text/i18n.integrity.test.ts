@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getThemeSurfaceReference } from '@happier-dev/plugin-sdk/ui';
 import { ACTION_ID_FAMILIES_V1, type ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolvePluginUiFrameworkTranslations } from '@/components/plugins/surfaces/pluginUiFrameworkTranslations';
 import { actionIdFamilyTitleKey } from '@/components/settings/actions/actionSettingsFamily';
 
 import { en } from './translations/en';
@@ -1091,7 +1092,7 @@ describe('i18n integrity', () => {
 });
 
 import { readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 
@@ -1110,9 +1111,10 @@ it('resolves literal translation call-site keys to English leaves', () => {
         }
     }
     collect(join(repo, 'apps/ui/sources'));
-    for (const plugin of readdirSync(join(repo, 'packages/plugins'), { withFileTypes: true })) {
+    const pluginRoot = join(repo, 'packages/plugins');
+    for (const plugin of readdirSync(pluginRoot, { withFileTypes: true })) {
         if (!plugin.isDirectory()) continue;
-        const src = join(repo, 'packages/plugins', plugin.name, 'src');
+        const src = join(pluginRoot, plugin.name, 'src');
         try {
             if (readdirSync(src).includes('ui')) collect(join(src, 'ui'));
         } catch (error) {
@@ -1121,16 +1123,18 @@ it('resolves literal translation call-site keys to English leaves', () => {
     }
     const english = new Set(flattenTranslationLeaves(en).map(({ key }) => key));
     for (const key of Object.keys(englishBundle)) english.add(key);
+    const frameworkKeys = new Set(Object.keys(resolvePluginUiFrameworkTranslations()));
     const missing = new Set<string>();
     for (const file of files.sort()) {
+        const pluginFile = file.startsWith(pluginRoot + sep);
         const text = readFileSync(file, 'utf8');
         if (!/\bt\s*\(/.test(text)) continue;
-        const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+        const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
         function visit(node: ts.Node): void {
             if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 't'
                 && node.arguments[0] && ts.isStringLiteral(node.arguments[0])) {
                 const key = node.arguments[0].text;
-                if (!english.has(key)) missing.add(`${relative(repo, file).split('\\').join('/')}:${key}`);
+                if (!english.has(key) && !(pluginFile && frameworkKeys.has(key))) missing.add(`${relative(repo, file).split('\\').join('/')}:${key}`);
             }
             ts.forEachChild(node, visit);
         }
