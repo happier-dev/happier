@@ -98,12 +98,10 @@ export function selectAntigravityAuthentication(input: Readonly<{
   return input.methodId ? { methodId: input.methodId } : null;
 }
 
-export function resolveAntigravityLaunch(input: Readonly<{
+export function resolveAntigravityLaunchProfile(input: Readonly<{
   launchEnvironment?: AgentLaunchEnvironment;
   inheritedEnvironment?: Readonly<Record<string, string>>;
-  /** Reports a conversation store whose recorded turn error could not be read. */
-  onTurnErrorRecordUnreadable?: (reason: string) => void;
-}>): AntigravityLaunch {
+}>) {
   const values = input.launchEnvironment?.values ?? {};
   const unset = input.launchEnvironment?.unset ?? [];
   const { connected, methodId } = resolveAntigravityAuthentication({
@@ -128,6 +126,16 @@ export function resolveAntigravityLaunch(input: Readonly<{
         values: Object.fromEntries(Object.entries(values).filter(([key]) => key !== ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV)),
         unset: [...new Set([...unset, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV])],
       };
+  return { connected, methodId, geminiDir, launchEnvironment,
+    commandArgsSuffix: geminiDir ? ['--gemini-dir', geminiDir, '--app-data-dir', ANTIGRAVITY_APP_DATA_DIR] : [],
+  };
+}
+
+export function resolveAntigravityLaunch(input: Parameters<typeof resolveAntigravityLaunchProfile>[0] & Readonly<{
+  /** Reports a conversation store whose recorded turn error could not be read. */
+  onTurnErrorRecordUnreadable?: (reason: string) => void;
+}>): AntigravityLaunch {
+  const { connected, methodId, geminiDir, launchEnvironment, commandArgsSuffix } = resolveAntigravityLaunchProfile(input);
   const connectedServiceId = connected && methodId === null ? ANTIGRAVITY_GOOGLE_ACCOUNT_SERVICE_ID : undefined;
   return {
     connected, authenticationMethodId: methodId, geminiDir, launchEnvironment,
@@ -135,7 +143,7 @@ export function resolveAntigravityLaunch(input: Readonly<{
       transport: {
         kind: 'stdio',
         executable: { kind: 'systemTool', id: ANTIGRAVITY_CLI_SYSTEM_TOOL_ID },
-        args: ['acp', ...(geminiDir ? ['--gemini-dir', geminiDir, '--app-data-dir', ANTIGRAVITY_APP_DATA_DIR] : [])],
+        args: ['acp', ...commandArgsSuffix],
       },
       prepareExternalTranscriptSource({ cwd, environment }) {
         const brainDir = canonicalizePathSync(resolveAntigravityBrainDir(environment, geminiDir ? resolve(cwd, geminiDir) : null));

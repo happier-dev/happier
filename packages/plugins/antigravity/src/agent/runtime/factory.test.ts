@@ -32,8 +32,8 @@ const prepared = <Values extends Record<string, string>>(values: Values) =>
 
 /** The model check prepares its launch the way the host does, then picks agy's sign-in from what that left. */
 async function selectPreflightMethod(values: Record<string, string>, version: string) {
-  const launch = await ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS.prepareLaunchEnvironment({ environment: values });
-  const environment = Object.fromEntries(Object.entries(launch.environment).filter(([key]) => !launch.unset.includes(key)));
+  const { launchEnvironment } = ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS.catalogs.projectLaunchProfile(values);
+  const environment = Object.fromEntries(Object.entries(launchEnvironment.values).filter(([key]) => !launchEnvironment.unset.includes(key)));
   return ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS.catalogs.selectAuthentication({
     initializeResult: { agentInfo: { version } },
     probe: {
@@ -136,12 +136,14 @@ it('passes a user GEMINI_HOME to native agy as its profile directory', async () 
 });
 
 it('isolates a connected Google account in its materialized profile and requires agy 1.5.16 before any Session', async () => {
-  const opened = await openAll(prepared({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', GEMINI_HOME: '/accounts/a/gemini-home' }),
-    { GEMINI_HOME: '/user/custom-gemini' });
+  const selected = prepared({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1', GEMINI_HOME: '/accounts/a/gemini-home' });
+  const opened = await openAll(selected, { GEMINI_HOME: '/user/custom-gemini' });
+  const args = ['--gemini-dir', '/accounts/a/gemini-home', '--app-data-dir', 'antigravity-cli'];
+  expect(ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS.catalogs.projectLaunchProfile(selected)).toMatchObject({
+    commandArgsSuffix: args, launchEnvironment: { values: selected, unset: [] },
+  });
   for (const { launchEnvironment, options } of opened) {
-    expect(options.transport).toMatchObject({
-      args: ['acp', '--gemini-dir', '/accounts/a/gemini-home', '--app-data-dir', 'antigravity-cli'],
-    });
+    expect(options.transport).toMatchObject({ args: ['acp', ...args] });
     expect(launchEnvironment?.values.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1');
     expect(launchEnvironment?.unset).not.toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE');
     expect(selectMethod(options, '1.5.16')).toBeNull();

@@ -71,6 +71,7 @@ type AcpWire = Readonly<{
   quietStart?: true;
   /** The person configured this Agent with their own executable. */
   configured?: true;
+  recordLaunchArguments?: true;
   recordPrompt?: (env: Readonly<Record<string, string | undefined>>, mode: string | undefined, text: string) => AcpPromptRecording;
 }>;
 
@@ -80,6 +81,7 @@ type Message = Readonly<{ id?: number | string; method?: string; params?: any; r
 /** An Agent that speaks ACP over its own stdio process. The process only relays its bytes to this test. */
 const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: AcpWire = {}) => (
   run: (engine: SimulatedEngine & {
+    readLaunchArguments(): readonly string[][];
     vendor: {
       emitStdout(line: string): void;
       loseConversation(): void;
@@ -362,9 +364,13 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     });
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     const { port } = server.address() as { port: number };
+    const launchArgumentsPath = join(cwd, 'launch-arguments.jsonl');
     const relay = writeAcpTestAgentScript({ dir: cwd, fileName: 'relay.cjs', source: `
       if (process.argv.includes('--help')) { console.log('--acp'); process.exit(0); }
       if (process.argv.includes('--version')) { console.log('99.0.0'); process.exit(0); }
+      if (${wire.recordLaunchArguments === true}) {
+        require('node:fs').appendFileSync(${JSON.stringify(launchArgumentsPath)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+      }
       const socket = require('node:net').connect(${port}, '127.0.0.1');
       if (${wire.journal === 'gemini'}) {
         socket.write(JSON.stringify({ jsonrpc: '2.0', method: 'fixture/gemini_home', params: { home: process.env.GEMINI_CLI_HOME } }) + '\\n');
@@ -443,6 +449,10 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       const registration = geminiActivation?.registration('agents', 'gemini');
       const runtime = await createRuntime({ plugin: { id: `happier.agent.${agentId}`, version: '0.0.0' }, agent: { id: agentId }, signal });
       await runInHostedSessionScope({ environment: { ...process.env, ...env } }, () => run({ agentId, cwd, runtime, env,
+        readLaunchArguments() {
+          if (!existsSync(launchArgumentsPath)) return [];
+          return readFileSync(launchArgumentsPath, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
+        },
         writePreflightExecutable(name) {
           const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
           return writeExecutableShimSync({
@@ -614,3 +624,7 @@ export const withDevinEngine = acpEngine('devin', createHostDeclarativeAcpAgentR
     cloudFactory: createDevinCloudRuntime,
   },
 ), { models: 'suffix', effortOption: 'reasoning_effort' });
+
+export const withAntigravityProfileEngine = acpEngine('antigravity', createAntigravityAgentRuntime, {
+  effortOption: 'thought_level', steering: 'prompt', recordLaunchArguments: true,
+});

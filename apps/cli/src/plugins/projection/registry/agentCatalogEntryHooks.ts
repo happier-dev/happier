@@ -5,6 +5,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { writeSecureTempTextFileSync } from '@happier-dev/plugin-sdk/fs';
 import { removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { logger } from '@/ui/logger';
+import { stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createPreflightCatalogCleanupScope, type PreflightCatalogCleanupScope } from '@/capabilities/probes/preflightCatalogCleanupScope';
 import { AgentPreflightDeadlineError, isAgentPreflightDeadlineAbort } from '@/capabilities/probes/preflightDeadline';
@@ -1007,6 +1008,9 @@ type HostPreflightJsonRpcInspection<TResult> = (
     signal: AbortSignal,
     processObservation: AcpCatalogProcessObservation,
 ) => Promise<TResult> | TResult;
+type DeclaredPreflightJsonRpcInspection<TResult> = (
+    ...args: [...Parameters<HostPreflightJsonRpcInspection<TResult>>, AgentPreflightSessionControlsProbeInputV1]
+) => Promise<TResult> | TResult;
 
 function isExactPreflightCommand(
     command: AgentPreflightSessionControlsCommandV1,
@@ -1020,7 +1024,7 @@ function isExactPreflightCommand(
 function resolveDeclaredPreflightCommand(
     contribution: AgentPreflightSessionControlsContributionV1,
     requested: PreflightCommandRequest,
-): AgentPreflightSessionControlsCommandV1 | null {
+): Readonly<{ command: AgentPreflightSessionControlsCommandV1; declared: AgentPreflightSessionControlsCommandV1 }> | null {
     const candidates = [
         contribution.catalogs?.command,
         contribution.models?.command,
@@ -1031,7 +1035,7 @@ function resolveDeclaredPreflightCommand(
     const exact = candidates.find((candidate): candidate is AgentPreflightSessionControlsCommandV1 => (
         candidate !== undefined && isExactPreflightCommand(candidate, requested)
     ));
-    if (exact) return exact;
+    if (exact) return { command: exact, declared: exact };
 
     for (const declaration of [contribution.models, contribution.catalogs]) {
         if (requested.toolId === undefined || !declaration?.commandToolIds?.includes(requested.toolId)) continue;
@@ -1043,7 +1047,7 @@ function resolveDeclaredPreflightCommand(
             ));
         if (selected) {
             const { executable: _executable, ...command } = selected;
-            return Object.freeze({ ...command, toolId: requested.toolId });
+            return { command: Object.freeze({ ...command, toolId: requested.toolId }), declared: selected };
         }
     }
     return null;
@@ -1085,8 +1089,8 @@ export function projectAgentRuntimeInputCapacityCatalogEntry(params: Readonly<{
 /**
  * Projects a public Agent preflight declaration through the incumbent catalog
  * probe seam. The Agent receives only strict settings JSON, environment
- * presence facts, bounded command output, and a protocol-only JSON-RPC client. This
- * host remains the sole executor, cancellation/currentness owner, and result
+ * presence facts, bounded command output, and a protocol-only JSON-RPC client for inspection.
+ * Native launch projection receives the selected launch values. The host remains the sole executor, cancellation/currentness owner, and result
  * projection owner.
  */
 export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonly<{
@@ -1121,6 +1125,8 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
     const contribution = params.preflightSessionControls;
     const readOnlyPermissionModeConfigOptionId = readAgentPrimaryRuntime(params.agentDefinition)?.readOnlyPermissionModeConfigOptionId;
     type AcpPreflightDeclaration = Extract<NonNullable<AgentPreflightSessionControlsContributionV1['catalogs']>, { kind: 'acp' }>;
+    const acpDeclaration = contribution.catalogs && 'kind' in contribution.catalogs && contribution.catalogs.kind === 'acp'
+        ? contribution.catalogs : null;
     const declaredAcpAuthentication = (catalogs: AcpPreflightDeclaration, probe: AgentPreflightSessionControlsProbeInputV1) => ({
         ...(catalogs.authenticationMethodId ? { authenticationMethodId: catalogs.authenticationMethodId } : {}),
         ...(catalogs.selectAuthentication ? { selectAuthentication: (initializeResult: JsonValue) => catalogs.selectAuthentication!({ initializeResult, probe }) } : {}),
@@ -1203,8 +1209,8 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             probeKind?: PreflightSessionControlsProbeParams['probeKind'] | 'resume_reachability';
         },
     ): Promise<Readonly<{
-        context: AgentPreflightSessionControlsProbeContextV1 & Readonly<{ acquireNativeInput(): Promise<AgentPreflightSessionControlsProbeInputV1> }>;
-        withDeclaredHostJsonRpcClient<T>(request: PreflightCommandRequest, inspect: HostPreflightJsonRpcInspection<T>): Promise<T>;
+        context: AgentPreflightSessionControlsProbeContextV1;
+        withDeclaredHostJsonRpcClient<T>(request: PreflightCommandRequest, inspect: DeclaredPreflightJsonRpcInspection<T>): Promise<T>;
     }>> => {
         const signal = createPreflightProbeSignal(probeParams.signal, params.retirementSignal);
         const assertCurrent = (): void => {
@@ -1267,7 +1273,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
         });
         const runDeclaredSystemToolCommand: AgentPreflightSessionControlsProbeContextV1['runDeclaredSystemToolCommand'] =
             async (request) => {
-                const command = resolveDeclaredPreflightCommand(contribution, request);
+                const command = resolveDeclaredPreflightCommand(contribution, request)?.command;
                 if (!command) return unavailable();
                 try {
                     assertCurrent();
@@ -1306,13 +1312,20 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 }
             };
         const withDeclaredHostJsonRpcClient =
-            async <T>(request: PreflightCommandRequest, inspect: HostPreflightJsonRpcInspection<T>): Promise<T> => {
-                const command = resolveDeclaredPreflightCommand(contribution, request);
-                if (!command) {
+            async <T>(request: PreflightCommandRequest, inspect: DeclaredPreflightJsonRpcInspection<T>): Promise<T> => {
+                const resolved = resolveDeclaredPreflightCommand(contribution, request);
+                if (!resolved) {
                     throw new Error('Agent preflight JSON-RPC command is not declared');
                 }
+                const { command, declared } = resolved;
                 assertCurrent();
-                const { environment, exec, input } = await acquireNativeContext();
+                const native = await acquireNativeContext();
+                const profile = declared === acpDeclaration?.command ? acpDeclaration.projectLaunchProfile?.(native.environment) : undefined;
+                const environment = profile ? Object.freeze(stripUnsetEnvironmentVariables(
+                    profile.launchEnvironment.values, profile.launchEnvironment.unset,
+                )) : native.environment;
+                const exec = profile ? createExec(environment) : native.exec;
+                const input = profile ? readPreflightProbeInput({ ...native.input, environment }) : native.input;
                 return await withPreparedPreflightCommand(command, { ...input, bypassCache: probeParams.bypassCache, signal }, environment, async (args, env, preferredPath, requiredFiles) => {
                     assertCurrent();
                     const executable = command.toolId !== undefined
@@ -1350,8 +1363,8 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                                 retryable: failure?.retryable ?? false,
                             });
                         },
-                    }, inspect);
-                }, probeParams.cleanupScope, probeParams.commandArgsSuffix);
+                    }, (client, inspectSignal, observation) => inspect(client, inspectSignal, observation, input));
+                }, probeParams.cleanupScope, [...(probeParams.commandArgsSuffix ?? []), ...(profile?.commandArgsSuffix ?? [])]);
             };
         const resolveDeclaredSystemTool: AgentPreflightSessionControlsProbeContextV1['resolveDeclaredSystemTool'] = async (request) => {
             if (!declaredSystemToolIds.has(request.toolId)) throw new Error('Agent preflight system tool is not declared');
@@ -1402,30 +1415,33 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 }
             }, probeParams.cleanupScope, probeParams.commandArgsSuffix);
         };
-        const resolveRequestedAcpControls = async (request: PreflightCommandRequest & Readonly<{ authenticationMethodId?: string }>) => {
+        const resolveRequestedAcpControls = (
+            request: PreflightCommandRequest & Readonly<{ authenticationMethodId?: string }>,
+            input: AgentPreflightSessionControlsProbeInputV1,
+        ) => {
             const catalogs = contribution.catalogs;
             const declaration = catalogs && 'kind' in catalogs && catalogs.kind === 'acp' && isExactPreflightCommand(catalogs.command, request)
                 ? catalogs : null;
             const authentication = request.authenticationMethodId ? { authenticationMethodId: request.authenticationMethodId }
-                : declaration ? declaredAcpAuthentication(declaration, (await acquireNativeContext()).input) : {};
+                : declaration ? declaredAcpAuthentication(declaration, input) : {};
             return { ...authentication, resolveSessionModeIds: declaration?.resolveSessionModeIds,
                 sessionModesWhenOmitted: declaration?.sessionModesWhenOmitted,
                 projectSessionOpenError: declaration?.projectSessionOpenError,
                 readOnlyPermissionModeConfigOptionId };
         };
         const probeDeclaredAcpCatalogs: AgentPreflightSessionControlsProbeContextV1['probeDeclaredAcpCatalogs'] =
-            async (request) => await withDeclaredHostJsonRpcClient(request, async (client, scopedSignal, processObservation) => (
+            async (request) => await withDeclaredHostJsonRpcClient(request, async (client, scopedSignal, processObservation, input) => (
                 await probeAcpCatalogs({ client, processObservation, signal: scopedSignal, cwd: probeParams.cwd,
-                    ...await resolveRequestedAcpControls(request),
+                    ...resolveRequestedAcpControls(request, input),
                 })
             ));
         const probeDeclaredAcpSessionControls: NonNullable<AgentPreflightSessionControlsProbeContextV1['probeDeclaredAcpSessionControls']> =
-            async (request) => await withDeclaredHostJsonRpcClient(request, async (client, scopedSignal) => {
+            async (request) => await withDeclaredHostJsonRpcClient(request, async (client, scopedSignal, _processObservation, input) => {
                 const modelConfigOptionId = request.modelConfigOptionId ?? await resolveModelConfigOptionId();
                 const controls = await probeAcpSessionControls({ client, signal: scopedSignal, cwd: probeParams.cwd,
                     modelConfigOptionId: request.modelConfigOptionId ?? modelConfigOptionId,
                     configOptionOverrides: request.configOptionOverrides ?? probeParams.configOptionOverrides,
-                    ...await resolveRequestedAcpControls(request) });
+                    ...resolveRequestedAcpControls(request, input) });
                 const { normalizeAcpModelsSnapshot } = await import('@/capabilities/probes/agentModelsProbe');
                 const { normalizeAcpModesSnapshot } = await import('@/capabilities/probes/agentModesProbe');
                 return {
@@ -1445,7 +1461,6 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
         const withDeclaredJsonRpcClient: AgentPreflightSessionControlsProbeContextV1['withDeclaredJsonRpcClient'] =
             (request, inspect) => withDeclaredHostJsonRpcClient(request, (client, signal) => inspect(client, signal));
         const context = Object.freeze({
-            acquireNativeInput: async () => (await acquireNativeContext()).input,
             ...input,
             ...(probeParams.configOptionOverrides ? { configOptionOverrides: probeParams.configOptionOverrides } : {}),
             cwd: probeParams.cwd,
@@ -1490,7 +1505,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
         if (catalogs.resolveCommandToolId && !toolId) throw new Error('Agent catalog preflight tool is unavailable');
         return await withDeclaredHostJsonRpcClient(
             toolId ? { toolId, args: catalogs.command.args } : { executable: catalogs.command.executable!, args: catalogs.command.args },
-            async (client, signal, processObservation) => await inspect({
+            async (client, signal, processObservation, input) => await inspect({
                 client, signal, processObservation, cwd: context.cwd,
                 configOptionOverrides: context.configOptionOverrides,
                 parameterizedModelPicker: catalogs.parameterizedModelPicker,
@@ -1499,12 +1514,10 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 projectSessionOpenError: catalogs.projectSessionOpenError,
                 readOnlyPermissionModeConfigOptionId,
                 ...(modelConfigOptionId === undefined ? {} : { modelConfigOptionId }),
-                ...declaredAcpAuthentication(catalogs, await context.acquireNativeInput()),
+                ...declaredAcpAuthentication(catalogs, input),
             }),
         );
     };
-    const acpDeclaration = contribution.catalogs && 'kind' in contribution.catalogs && contribution.catalogs.kind === 'acp'
-        ? contribution.catalogs : null;
     /**
      * One probe's lifetime: its deadline, the caller's cancellation and plugin retirement all end it.
      * `keepAtDeadline` records what the probe has observed so far; only the deadline returns it, since

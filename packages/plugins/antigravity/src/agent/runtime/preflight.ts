@@ -2,7 +2,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV } from '../install/cliRuntime.js';
 import { ANTIGRAVITY_CLI_SYSTEM_TOOL_ID } from '../systemTool.js';
-import { PREPARED_NAMES_ENV, resolveAntigravityAuthentication, resolveAntigravityLaunch, selectAntigravityAuthentication } from './factory.js';
+import { PREPARED_NAMES_ENV, resolveAntigravityAuthentication, resolveAntigravityLaunchProfile, selectAntigravityAuthentication } from './factory.js';
 import { ANTIGRAVITY_MODEL_CONFIG_ID } from './modelControls.js';
 
 function isJsonRecord(value: JsonValue | undefined): value is Readonly<{ [key: string]: JsonValue }> {
@@ -24,6 +24,7 @@ export const ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
   catalogs: Object.freeze({
     kind: 'acp' as const,
     command: Object.freeze({ toolId: ANTIGRAVITY_CLI_SYSTEM_TOOL_ID, args: Object.freeze(['acp']) }),
+    projectLaunchProfile: environment => resolveAntigravityLaunchProfile({ launchEnvironment: { values: environment, unset: [] } }),
     modelConfigOptionId: ANTIGRAVITY_MODEL_CONFIG_ID,
     modelScopedOptionsDiscovery: 'select_each_model' as const,
     selectAuthentication: ({ initializeResult, probe }) => {
@@ -39,15 +40,4 @@ export const ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
       });
     },
   }),
-  // A selected Connected Account opens the probe in its own materialized profile, as a Session would.
-  async prepareLaunchEnvironment({ environment }: Readonly<{ environment: Readonly<Record<string, string>> }>) {
-    const launch = resolveAntigravityLaunch({ launchEnvironment: { values: environment, unset: [] } });
-    const transport = launch.options.transport;
-    return {
-      environment: launch.launchEnvironment.values,
-      unset: launch.launchEnvironment.unset,
-      commandArgsSuffix: transport.kind === 'stdio' ? (transport.args ?? []).slice(1) : [],
-      dispose() {},
-    };
-  },
 } satisfies AgentPreflightSessionControlsContributionV1);

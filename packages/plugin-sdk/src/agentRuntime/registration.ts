@@ -846,7 +846,14 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
     modelScopedOptionsDiscovery?: 'select_each_model';
     /** The model selector the Agent's opened Sessions declare (`AgentAcpRuntimeOptions.definition.modelConfigOptionId`). */
     modelConfigOptionId?: string;
-    /** The opened Session's observed-only permission option, excluded from draft controls. */
+    /**
+     * Project the host-selected profile into the same environment and arguments used by a Session.
+     * Receives scoped launch values after Profile and Connected Account materialization.
+     */
+    projectLaunchProfile?(environment: Readonly<Record<string, string>>): Readonly<{
+      launchEnvironment: AgentLaunchEnvironment;
+      commandArgsSuffix: readonly string[];
+    }>;
     /** Provider-owned selection from the native handshake and host-selected probe facts. */
     selectAuthentication?(input: Readonly<{
       initializeResult: JsonValue;
