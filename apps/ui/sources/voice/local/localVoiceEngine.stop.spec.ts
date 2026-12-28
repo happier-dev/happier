@@ -776,7 +776,10 @@ describe('local voice engine stop', () => {
     }
   });
 
-  it.each(['recorded', 'device', 'device-committed', 'recorded-starting', 'recorded-starting-finite', 'recorded-starting-replace', 'recorded-stop-failed', 'recorded-starting-stop-failed', 'recorded-muted'] as const)('discards %s conversation input before Say and keeps the conversation idle', async capture => {
+  it.each([
+    'recorded', 'device', 'device-committed', 'recorded-starting', 'recorded-starting-finite', 'recorded-starting-replace',
+    'recorded-stop-failed', 'recorded-starting-stop-failed', 'recorded-muted', 'recorded-reset', 'recorded-reset-then-end',
+  ] as const)('discards %s conversation input before Say and leaves the microphone idle', async capture => {
     const storage = await getStorage();
     const local = readLocalConversationVoiceSettings(storage.getState().settings.voice);
     storage.__setState({ settings: { ...storage.getState().settings, voice: {
@@ -891,6 +894,18 @@ describe('local voice engine stop', () => {
       }
       await starting;
       expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening' });
+      if (capture === 'recorded-reset' || capture === 'recorded-reset-then-end') {
+        // The iOS media server already discarded the recorder, so native can acknowledge the stop without a file.
+        const recorder = localVoiceSpeechOutputBoundary.fileRecording;
+        recorder.stop.mockResolvedValueOnce({});
+        if (capture === 'recorded-reset-then-end') await lifecycle.stop(target.sessionId);
+        expect(await executeVoiceSpeechAction('ui.voice_global.say.start', { text: 'Read after the audio reset.' }))
+          .toEqual({ status: 'completed' });
+        expect(expoSpeechSpeak.mock.calls.map(([text]) => text)).toEqual(['Read after the audio reset.']);
+        expect(recorder.stop.mock.calls).toEqual([[{ recordingId: 'local-engine-recording' }]]);
+        expect(localVoiceSpeechTranscription).not.toHaveBeenCalled();
+        return;
+      }
       if (capture === 'device-committed') {
         const enqueueEntered = createDeferred<void>();
         const acknowledgeEnqueue = createDeferred<void>();

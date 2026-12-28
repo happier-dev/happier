@@ -33,7 +33,8 @@ export type AudioStreamPlaybackTerminalEvent = Readonly<{
 }>;
 
 export type VoiceFileRecordingStopResult = Readonly<{
-  uri: string;
+  /** Omitted when native has already retired the recording. */
+  uri?: string;
 }>;
 
 export type VoiceEncodedAudioPlaybackEvent = Readonly<{

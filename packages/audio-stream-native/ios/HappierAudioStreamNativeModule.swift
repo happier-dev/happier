@@ -1051,9 +1051,9 @@ public final class HappierAudioStreamNativeModule: Module {
 
     AsyncFunction("stopFileRecording") { (params: [String: Any]) -> [String: String] in
       let recordingId = (params["recordingId"] as? String) ?? ""
-      return try self.queue.sync {
+      return self.queue.sync {
         guard recordingId == self.fileRecordingId, let recorder = self.fileRecorder else {
-          throw NSError(domain: "HappierAudioStreamNative", code: 407, userInfo: [NSLocalizedDescriptionKey: "file_recording_not_active"])
+          return [:] // The requested recorder is already gone, including after a media reset.
         }
         self.fileRecorder = nil
         self.fileRecordingId = nil
