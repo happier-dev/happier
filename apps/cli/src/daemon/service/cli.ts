@@ -1873,13 +1873,14 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
       return;
     }
 
+    let lingerNotice: string | undefined;
     try {
       await withManualRelayTakeoverRecovery({
         shouldTakeOverManualOwner: takeoverNotice !== null,
         action: 'install',
         run: async (beforeApply) => {
           let priorLaunchdRuns: number | null = null;
-          await installDaemonService({
+          const installed = await installDaemonService({
             desktopBundleId: flags.desktopBundleId ?? undefined,
             preserveDesktopOwnership: flags.preserveDesktopOwnership,
             deadlineMs: ownershipDeadlineMs,
@@ -1925,6 +1926,7 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
             runCommands: true,
             commandFailureMode: 'strict',
           });
+          if (installed.lingerRefused) lingerNotice = (await import('./userServiceLinger')).describeUserServiceLingerRefusal();
           // A stopped disabled service is not started, so no daemon of it is waited for.
           if (standingByFor.length > 0 || (enablement === 'disabled' && !preserveRunningWhenDisabled)) return;
           await assertExpectedDaemonServiceOwnership({
@@ -1980,11 +1982,13 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
         ok: true,
         platform: installRuntime.platform,
         takeover: takeoverNotice ? `${takeoverNotice.title} ${takeoverNotice.lines.join(' ')}`.trim() : undefined,
+        warning: lingerNotice,
         ...buildStandingByJson(installRuntime.activeServerId, standingByFor),
       });
       return;
     }
     process.stdout.write('Background service installed.\n');
+    if (lingerNotice) process.stdout.write(`${lingerNotice}\n`);
     writeStandingByLines(installRuntime.activeServerId, standingByFor);
     if (takeoverNotice) {
       process.stdout.write(`${takeoverNotice.title}\n`);

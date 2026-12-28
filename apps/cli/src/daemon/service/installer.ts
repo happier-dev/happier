@@ -372,6 +372,9 @@ function previewPlanFileForTarget(params: Readonly<{
     : null;
 }
 
+/** `lingerRefused`: installed and running, but this account's services wait for a login after a restart. */
+export type DaemonServiceInstallOutcome = Readonly<{ lingerRefused?: true }>;
+
 export async function installDaemonService(options: Readonly<{
   platform?: SupportedPlatform;
   uid?: number;
@@ -409,7 +412,7 @@ export async function installDaemonService(options: Readonly<{
   beforeApply?: () => Promise<void>;
   commandFailureMode?: DaemonServiceCommandFailureMode;
   deadlineMs?: number;
-}> = {}): Promise<void> {
+}> = {}): Promise<DaemonServiceInstallOutcome> {
   const platformInput = options.platform ?? process.platform;
   const platform = resolveSupportedPlatform(platformInput);
   if (!platform) {
@@ -471,8 +474,8 @@ export async function installDaemonService(options: Readonly<{
       deadlineMs: options.deadlineMs,
     });
   };
-  if (!definitionPath) return await apply();
-  await withDesktopResourceOwnership({
+  if (!definitionPath) await apply();
+  else await withDesktopResourceOwnership({
     resourcePath: definitionPath, bundleId: options.desktopBundleId, preserve: options.preserveDesktopOwnership,
     operation: async () => {
       const exists = await lstat(definitionPath).then(() => true).catch((error: unknown) => {
@@ -483,6 +486,12 @@ export async function installDaemonService(options: Readonly<{
       return { value: undefined, created: !exists };
     },
   });
+  // A systemd user service that starts by itself still needs its account to linger: without that it waits for a login
+  // after a restart. Linger belongs to the account running this command, so another account's service is left alone.
+  const startsByItself = preview.plan.commands.some((command) => command.cmd === 'systemctl' && command.args.includes('enable'));
+  if (platform !== 'linux' || options.mode === 'system' || options.runCommands === false || !startsByItself || uid !== process.getuid?.()) return {};
+  const { keepUserServicesRunningWithoutLogin } = await import('./userServiceLinger');
+  return await keepUserServicesRunningWithoutLogin(options.deadlineMs) ? {} : { lingerRefused: true };
 }
 
 export function resolveDaemonServiceInstallerStrategyFromEnv(processEnv: NodeJS.ProcessEnv): DaemonServiceInstallStrategy {

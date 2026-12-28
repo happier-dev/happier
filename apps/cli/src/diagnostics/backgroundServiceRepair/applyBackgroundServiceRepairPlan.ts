@@ -1,4 +1,4 @@
-import { installDaemonService, uninstallDaemonService } from '@/daemon/service/installer';
+import { installDaemonService, uninstallDaemonService, type DaemonServiceInstallOutcome } from '@/daemon/service/installer';
 import { assertDaemonServiceCommandsAvailable } from '@/daemon/service/apply';
 import { planDaemonServiceLifecycle, planDaemonServiceUninstall } from '@/daemon/service/plan';
 
@@ -29,7 +29,8 @@ function hasPreexistingExactDefaultTarget(
 export async function applyBackgroundServiceRepairPlan(
   plan: BackgroundServiceRepairPlan,
   runtime: BackgroundServiceRepairApplyRuntime,
-): Promise<Readonly<{ executedActions: readonly string[] }>> {
+): Promise<Readonly<{ executedActions: readonly string[] } & DaemonServiceInstallOutcome>> {
+  let installed: DaemonServiceInstallOutcome = {};
   const executedActions: string[] = [];
   const removedServices: BackgroundServiceRepairRemovedService[] = [];
   const attemptedDefaultInstalls: AttemptedDefaultInstall[] = [];
@@ -78,7 +79,7 @@ export async function applyBackgroundServiceRepairPlan(
           rollbackUninstall: true,
         });
       }
-      await installDaemonService({
+      installed = await installDaemonService({
         platform: runtime.platform,
         uid: runtime.uid ?? undefined,
         userHomeDir: runtime.userHomeDir,
@@ -108,7 +109,7 @@ export async function applyBackgroundServiceRepairPlan(
       executedActions.push(`install-default:${action.releaseChannel}`);
     }
 
-    return { executedActions };
+    return { executedActions, ...installed };
   } catch (error) {
     const rollbackErrors: unknown[] = [];
     for (const attemptedInstall of [...attemptedDefaultInstalls].reverse()) {

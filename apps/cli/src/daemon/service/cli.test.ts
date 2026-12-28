@@ -949,6 +949,65 @@ describe('runDaemonServiceCliCommand', () => {
     });
   });
 
+  it('installs the service and names the command to run when the system refuses to start it without a login', async () => {
+    await withTempDir('happier-service-install-linger-refused-', async (homeDir) => {
+      const happierHomeDir = `${homeDir}/.happier`;
+      envScope.patch({
+        HAPPIER_HOME_DIR: happierHomeDir,
+        HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
+        HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
+        HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: happierHomeDir,
+        HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS: '50',
+        HAPPIER_DAEMON_START_WAIT_POLL_MS: '10',
+        HAPPIER_DAEMON_SERVICE_OWNERSHIP_WAIT_TIMEOUT_MS: '120',
+        HAPPIER_DAEMON_SERVICE_OWNERSHIP_WAIT_POLL_MS: '10',
+        HAPPIER_DAEMON_SERVICE_OWNERSHIP_STABLE_MS: '20',
+      });
+      vi.resetModules();
+      vi.doMock('node:child_process', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('node:child_process')>();
+        return {
+          ...actual,
+          spawnSync: vi.fn((command: string, args: readonly string[] = []) => {
+            if (command === 'systemctl' && args.includes('disable') && args.includes('happier-daemon.service')) {
+              return {
+                status: 1,
+                stdout: Buffer.from(''),
+                stderr: Buffer.from('Failed to disable unit: Unit file happier-daemon.service does not exist.'),
+              };
+            }
+            if (command === 'systemctl' && args.includes('is-active')) {
+              return { status: 0, stdout: Buffer.from('active'), stderr: Buffer.from('') };
+            }
+            if (args.some((arg) => arg.includes('loginctl'))) {
+              return { status: 1, stdout: Buffer.from('linger_refused\n'), stderr: Buffer.from('') };
+            }
+            return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
+          }),
+        };
+      });
+      vi.doMock('./commandExistsInPath', () => ({
+        commandExistsInPath: vi.fn(() => true),
+      }));
+
+      const [{ runDaemonServiceCliCommand }, { clearDaemonStateForTestTeardown }] = await Promise.all([
+        loadCliModule(),
+        import('@/persistence'),
+      ]);
+      await clearDaemonStateForTestTeardown();
+
+      const output = captureStdoutJsonOutput<{ ok: boolean; warning?: string }>();
+      try {
+        await runDaemonServiceCliCommand({ argv: ['install', '--json', '--yes'] });
+        const payload = output.json();
+        expect(payload.ok).toBe(true);
+        expect(payload.warning).toContain('sudo loginctl enable-linger ');
+      } finally {
+        output.restore();
+      }
+    });
+  });
+
   it('sets systemd user bus env when probing service health during install', async () => {
     await withTempDir('happier-service-install-systemd-env-', async (homeDir) => {
       const happierHomeDir = `${homeDir}/.happier`;

@@ -398,6 +398,8 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     userHomeDir: runtime.userHomeDir,
     happierHomeDir: runtime.happierHomeDir,
   });
+  const lingerNotice = result.lingerRefused
+    ? (await import('@/daemon/service/userServiceLinger')).describeUserServiceLingerRefusal() : undefined;
   if (parsed.asJson) {
     await writeJsonStdout({
       ok: true,
@@ -409,7 +411,7 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
       executedActions: result.executedActions,
       ...(heldActions.length > 0 ? { heldActions } : {}),
       manualWarnings: plan.manualWarnings,
-      warning: ownershipWarningText,
+      warning: lingerNotice ?? ownershipWarningText,
       ...repairSnapshotJson,
     }, { pretty: true });
     return;
@@ -420,6 +422,7 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
   if (result.executedActions.length > 0) {
     console.log(chalk.green('✓'), `Applied ${result.executedActions.length} automatic startup repair action(s).`);
   }
+  if (lingerNotice) console.log(lingerNotice);
 
   const outstandingFindings = installerApproved
     ? unappliedFindings.filter((finding) => finding.kind !== 'channel_switch_recommended' && !finding.kind.startsWith('automatic_startup_'))

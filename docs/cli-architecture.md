@@ -3614,7 +3614,12 @@ fails with `daemon_service_not_ready` and the remedy (an administrator enables
 linger, or the Machine enrolls with a dedicated daemon user); it never reports an
 enrolled Machine that goes offline when the session closes.
 `machineSetup/userLinger.ts` owns the linger command and marker check for this
-step, the dedicated bootstrap and rootless Docker.
+step, the dedicated bootstrap and rootless Docker. `installDaemonService` runs the
+same command after it installs a user service that starts by itself, so `happier setup`
+and `happier service install` also bring the Machine back after a restart. There a
+refusal never fails the install: the CLI prints the `loginctl enable-linger` command
+for an administrator. Uninstalling the service leaves linger on, because other
+services of that account may rely on it.
 Node-only SSH/file operations stay in `openSshRemoteCliTransport.ts`. The general
 SSH JSON executor owns ordinary enrollment commands' dedicated-user invocation;
 both streamed and labelled commands consume the captured identity.

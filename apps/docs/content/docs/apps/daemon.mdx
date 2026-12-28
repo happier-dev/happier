@@ -52,7 +52,7 @@ launcher when available. Explicit runtime paths take precedence.
 Platform notes:
 
 - **macOS**: LaunchAgent
-- **Linux**: `systemd --user`, with `systemctl` available and a working systemd user session. Linux systems without systemd cannot use this automatic startup path.
+- **Linux**: `systemd --user`, with `systemctl` available and a working systemd user session. Linux systems without systemd cannot use this automatic startup path. In current development builds, installing the service also lets it start after a restart before anyone logs in; if your system refuses that, Happier prints the one command to run.
 - **Windows**: Scheduled Task (user-level). Run `happier service paths` to print the Scheduled Task name and wrapper path.
 
 To remove automatic startup:
@@ -62,6 +62,8 @@ happier service uninstall
 ```
 
 On Windows, if the Scheduled Task owns the active daemon, `happier service uninstall` stops its tracked Sessions before removing the task. If a Session stays active, uninstall leaves the task registered. Stop the blocking Session, then retry uninstall. In 0.3 development builds, service repair follows the same rule when it removes a Scheduled Task.
+
+On Linux, uninstalling leaves your account's `loginctl` linger setting on, because other services may use it. To turn it off, run `loginctl disable-linger`.
 
 ## What depends on the daemon
 
