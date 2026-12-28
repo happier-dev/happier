@@ -6906,12 +6906,25 @@ export async function startDaemonSessionControlRuntime(
               failurePhase: 'session_lookup',
             });
           }
-          // The pool pays for the model: the next request asks for the current account by itself.
-          if (readModelSourceRefusal(builderInput.sessionId, restartInput.serviceId)) {
+          const applicationState = readConnectedServiceCredentialApplicationState(
+            {
+              serviceId: restartInput.serviceId,
+              connectedServicesBindingsRaw: tracked
+                ? resolveTrackedConnectedServiceBindingsRaw(tracked)
+                : inactiveContext?.connectedServices,
+              connectedServiceSelectionsEnv:
+                tracked?.spawnOptions?.environmentVariables,
+            },
+          );
+          const binding = applicationState?.binding;
+          const modelSourceRefusal = readModelSourceRefusal(builderInput.sessionId, restartInput.serviceId);
+          // A request-time binding keeps its pool. The next request reads the committed account.
+          if (modelSourceRefusal || (binding?.source === 'connected' && binding.selection === 'group'
+            && binding.groupId === restartInput.groupId && await readsPoolForEveryRequest(tracked, restartInput.serviceId))) {
             await holdInput?.();
             const { serviceId, groupId, activeProfileId: profileId, generation, credentialRevision } = restartInput;
             return { ok: true, mode: 'hot_apply',
-              ...(groupId && profileId && generation !== null && credentialRevision
+              ...(modelSourceRefusal && groupId && profileId && generation !== null && credentialRevision
                 ? { materializedTargetByServiceId: { [serviceId]: { serviceId, groupId, profileId, generation, credentialRevision } } } : {}) };
           }
           const sameProviderAccountFanout =
@@ -6984,16 +6997,6 @@ export async function startDaemonSessionControlRuntime(
           if (!agentId) {
             return sameProviderAccountFanout ? hotApplyOnlyFailure() : missingApplicationTarget();
           }
-          const applicationState = readConnectedServiceCredentialApplicationState(
-            {
-              serviceId: restartInput.serviceId,
-              connectedServicesBindingsRaw: tracked
-                ? resolveTrackedConnectedServiceBindingsRaw(tracked)
-                : inactiveContext?.connectedServices,
-              connectedServiceSelectionsEnv:
-                tracked?.spawnOptions?.environmentVariables,
-            },
-          );
           if (!applicationState)
             return sameProviderAccountFanout ? hotApplyOnlyFailure() : missingApplicationTarget();
           restartInput = {

@@ -26,7 +26,13 @@ import { hostBoundaries } from '../../../../../../packages/plugins/pi/src/agent/
 const providerSessionId = '01a221eb-92f1-724c-a468-7d220e4cf02d';
 const modelId = 'gpt-4.1-nano';
 
-async function openNativeSession(agent: 'claude' | 'pi', sessionId: string, cwd: string) {
+type PiOpeningInput = {
+  input: { text: string; localId: string };
+  onNativeSpawn: () => Promise<void>;
+  onNativePrompt: (message: string) => Promise<void>;
+};
+
+async function openNativeSession(agent: 'claude' | 'pi', sessionId: string, cwd: string, piOpeningInput?: PiOpeningInput) {
   const identity = { plugin: { id: `happier.agent.${agent}`, version: '0.0.0' }, agent: { id: agent } };
   if (agent === 'claude') {
     const exec = createSdkExecFixture();
@@ -52,6 +58,21 @@ async function openNativeSession(agent: 'claude' | 'pi', sessionId: string, cwd:
   const signal = new AbortController().signal;
   const process = hostBoundaries(signal, { sessionId: providerSessionId, sessionFile: join(cwd, 'native.jsonl'),
     messageCount: 1, model: { id: modelId, provider: 'openai' } });
+  if (piOpeningInput) {
+    const spawn = process.spawn.getMockImplementation()!;
+    process.spawn.mockImplementationOnce(async spec => {
+      const handle = await spawn(spec);
+      await piOpeningInput.onNativeSpawn();
+      return handle;
+    });
+    const write = process.write.getMockImplementation()!;
+    process.write.mockImplementation(async command => {
+      if (isJsonObject(command) && command.type === 'prompt' && typeof command.message === 'string') {
+        await piOpeningInput.onNativePrompt(command.message);
+      }
+      await write(command);
+    });
+  }
   const context = { ...process.context, ...identity };
   const runtime = await createPiAgentRuntime({ ...identity, signal });
   if (!runtime.sessions) throw new Error('Pi does not provide Session operations');
@@ -87,13 +108,21 @@ export async function startModelSourcePoolAppSession(params: {
   cwd: string;
   model: SessionModelRef;
   catalogEntry: SessionLoopLifecycleParams['agentCatalogEntry'];
+  piOpeningInput?: PiOpeningInput;
   readFailureEvidence: SessionBrokerApplicationEvidence['readFailureEvidence'];
   notifyTurnLifecycle: NonNullable<SessionLoopLifecycleParams['deps']['notifyDaemonConnectedServiceTurnLifecycleFn']>;
 }) {
   const { agent, sessionId, cwd } = params;
-  const native = await openNativeSession(agent, sessionId, cwd);
   const base = createLifecycleParams({ sessionId, policyAgentId: agent, runPermissionModePromptLoopFn: runPermissionModePromptLoop });
   base.session.getProjectKey = () => null;
+  let promptCount = 0;
+  if (params.piOpeningInput) {
+    promptCount += 1;
+    base.permissionModeState.messageQueue.push(
+      { ...params.piOpeningInput.input, userMessageSeq: promptCount }, { permissionMode: 'default' },
+    );
+  }
+  const native = await openNativeSession(agent, sessionId, cwd, params.piOpeningInput);
   if (agent === 'pi') {
     // The stand-in Home acknowledges each transcript row so the resumed turn can settle.
     let committedSequence = 0;
@@ -124,7 +153,6 @@ export async function startModelSourcePoolAppSession(params: {
   }));
   void running.catch(error => ready.reject(error));
   const stop = await ready.promise;
-  let promptCount = 0;
   let failedCount = 0;
   return {
     readActiveTurnId: () => runtime.readActiveTurnAdmissionWitness?.()?.turnId ?? null,

@@ -8590,6 +8590,7 @@ describe('startDaemonSessionControlRuntime', () => {
         switchAccountNow: (request?: Readonly<{ accountId?: string | null; resumePromptMode?: 'standard' | 'off' }>) => Promise<unknown>;
         onPoolSwitch: (effect: () => void) => void;
         readLimitWait: () => import('@happier-dev/protocol').SessionUsageLimitRecoveryV1 | undefined;
+        settlePiOpeningInput: () => Promise<readonly { accountId: string; message: string }[]>;
         enableLimitWait: () => Promise<unknown>;
         checkLimitNow: (attemptId: string, resumePromptMode: 'standard' | 'off') => Promise<unknown>;
         refreshPoolQuota: (accountId: string, spent: boolean) => Promise<void>;
@@ -8615,7 +8616,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     };
     /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
-    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity, piSignIn = false) => {
+    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true, gatewayAgent?: 'claude' | 'pi', claudeIdentity?: ClaudePoolIdentity, piSignIn: boolean | 'switch_during_open' = false) => {
         const readWallClock = Date.now.bind(Date);
         let offsetMs = 0;
         const clock = gatewayAgent || piSignIn ? vi.spyOn(Date, 'now').mockImplementation(() => readWallClock() + offsetMs) : undefined;
@@ -8697,6 +8698,12 @@ describe('startDaemonSessionControlRuntime', () => {
             const request = new URL(String(url));
             if ((gatewayAgent || claudeIdentity || piSignIn) && request.pathname === '/v4/connect/qualified/group') {
                 return { status: 200, data: { group: await readGroup() } };
+            }
+            if (piSignIn && request.pathname === '/v4/connect/qualified/accounts') {
+                return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
+                    accounts: members.map(accountId => ({ ref: { service, accountId }, status: 'connected', authenticationModeId: 'oauth',
+                        revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [] })),
+                }) };
             }
             if ((claudeIdentity || piSignIn) && request.pathname === '/v4/connect/qualified/credential') {
                 const { accountId } = JSON.parse(request.searchParams.get('ref') ?? 'null') as { accountId: string };
@@ -8815,9 +8822,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     [serviceId]: { source: 'connected', selection: 'group', groupId: 'two-keys', profileId: 'first' } } },
                 ...(ownSignIn ? { connectedServiceSelectionsEnv: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{ kind: 'group',
                     serviceId, groupId: 'two-keys', activeProfileId: 'first', fallbackProfileId: 'first', generation: 1, credentialRevision }]) } } : {}) });
-            if (road === 'fixed-cloud' && tracked.spawnOptions) {
+            if ((road === 'fixed-cloud' || piSignIn === 'switch_during_open') && tracked.spawnOptions) {
                 const sessionTarget = registry.getBySessionId('pool-session');
-                if (!sessionTarget) throw new Error('Expected the cloud Session to have an opened account');
+                if (!sessionTarget) throw new Error('Expected the Session to have a pool binding');
                 tracked.spawnOptions = {
                     ...tracked.spawnOptions,
                     connectedServices: ConnectedServiceBindingsV2Schema.parse(sessionTarget.connectedServicesBindingsRaw),
@@ -8935,6 +8942,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         providerCode: 'openrouter_key_limit', evidenceSource: { kind: 'structured' } } } } });
             };
             const resumedPiRequests: string[] = [];
+            const piOpeningRequests: { accountId: string; message: string }[] = [];
             let runner: Awaited<ReturnType<typeof startModelSourcePoolAppSession>> | undefined;
             let vendorRefusal: { status: number; body: string; resetAtMs: number | null; errorMessage?: string } | undefined;
             let consumer: Awaited<ReturnType<typeof import('@/agent/runtime/session/process/runnerManagedProviderConsumerAccess').createRunnerManagedProviderConsumerAccess>> | undefined;
@@ -9019,6 +9027,22 @@ describe('startDaemonSessionControlRuntime', () => {
                     readFailureEvidence: evidence.readFailureEvidence,
                 });
             }
+            const recordPiPoolQuota = (accountId: string, spent: boolean) => {
+                const now = Date.now();
+                const observed = mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot({
+                    subject: { providerId: CODEX_ACCOUNT_USAGE_PROVIDER_ID, kind: 'providerSubject', accountSubjectId: 'user-' + accountId,
+                        proof: 'connected_service_provider_account_id' },
+                    rawSnapshot: { rateLimits: { primary: { usedPercent: spent ? 100 : 25 } } },
+                    observedAtMs: now, fetchedAtMs: now,
+                });
+                const source = { serviceId, profileId: accountId } as const;
+                expect(runtime.providerAccountUsageStore.recordSnapshot({
+                    ...observed, recordId: buildProviderAccountUsageRecordId(observed.recordKey),
+                }, { live: true, sources: [
+                    { ...source, bindingKind: 'profile' },
+                    { ...source, bindingKind: 'group_member', groupId: 'two-keys', groupGeneration: generation },
+                ] })).toMatchObject({ status: 'snapshot_advanced' });
+            };
             if (piSignIn) {
                 const state = vi.spyOn(daemonPersistence, 'readDaemonState');
                 onTestFinished(() => { state.mockRestore(); });
@@ -9032,6 +9056,24 @@ describe('startDaemonSessionControlRuntime', () => {
                 runner = await startModelSourcePoolAppSession({
                     agent: 'pi', sessionId: 'pool-session', catalogEntry: AGENTS.pi, cwd: requestAuthDirectory,
                     model: { source: 'native', agentTargetKey: 'pi', modelId: 'gpt-4.1-nano' },
+                    ...(piSignIn === 'switch_during_open' ? { piOpeningInput: {
+                        input: { text: 'Say the word clover', localId: 'first-input' },
+                        onNativeSpawn: async () => {
+                            recordPiPoolQuota('second', false);
+                            recordPiPoolQuota('first', true);
+                            await expect(runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator.switchBeforeTurn({
+                                sessionId: 'pool-session', serviceId, groupId: 'two-keys', reason: 'soft_threshold', observedProfileId: 'first',
+                            })).resolves.toMatchObject({ status: 'switched', activeProfileId: 'second', mode: 'hot_apply' });
+                        },
+                        onNativePrompt: async message => {
+                            const subject = await readRequestSubject('pool-session');
+                            if (!subject) throw new Error('Expected the Pi request-auth subject');
+                            const { credentialContext } = await requestAuth.lookupRequestAuth({
+                                subject, purpose: subject.listPurposeUses()[0]!.binding.purpose,
+                            });
+                            piOpeningRequests.push({ accountId: credentialContext.account.accountId, message });
+                        },
+                    } } : {}),
                     notifyTurnLifecycle: accountUsageControlTransport.notifyDaemonConnectedServiceTurnLifecycle,
                     readFailureEvidence: async turnId => {
                         const reply = await controlServerInput.agentRuntimeDaemonServices!.dispatch(
@@ -9239,6 +9281,12 @@ describe('startDaemonSessionControlRuntime', () => {
             };
             try {
                 await run({ staged, readActive: () => active, askClaudePool,
+                    settlePiOpeningInput: async () => {
+                        if (!runner) throw new Error('Expected the opened Pi Session');
+                        await expect.poll(() => piOpeningRequests.length).toBe(1);
+                        await runner.answerPiTurn();
+                        return piOpeningRequests;
+                    },
                     readCloudSessionAccount: () => registry.getBySessionId('pool-session')?.activeBindings
                         .find(binding => binding.serviceId === serviceId)?.profileId,
                     reportCloudRefusal: async (kind, used) => {
@@ -9278,20 +9326,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     vendorModelRequests,
                     refreshPoolQuota: async (accountId, spent) => {
                         if (piSignIn) {
-                            const now = Date.now();
-                            const observed = mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot({
-                                subject: { providerId: CODEX_ACCOUNT_USAGE_PROVIDER_ID, kind: 'providerSubject', accountSubjectId: 'user-' + accountId,
-                                    proof: 'connected_service_provider_account_id' },
-                                rawSnapshot: { rateLimits: { primary: { usedPercent: spent ? 100 : 25 } } },
-                                observedAtMs: now, fetchedAtMs: now,
-                            });
-                            const source = { serviceId, profileId: accountId } as const;
-                            expect(runtime.providerAccountUsageStore.recordSnapshot({
-                                ...observed, recordId: buildProviderAccountUsageRecordId(observed.recordKey),
-                            }, { live: true, sources: [
-                                { ...source, bindingKind: 'profile' },
-                                { ...source, bindingKind: 'group_member', groupId: 'two-keys', groupGeneration: generation },
-                            ] })).toMatchObject({ status: 'snapshot_advanced' });
+                            recordPiPoolQuota(accountId, spent);
                             return;
                         }
                         const coordinator = quotaCoordinator;
@@ -9412,6 +9447,21 @@ describe('startDaemonSessionControlRuntime', () => {
             await rm(requestAuthDirectory, { recursive: true, force: true });
         }
     };
+
+    it('opens Pi and sends the first prompt once when the ChatGPT pool switches during native launch', async () => {
+        const { applyConnectedServiceAuthGenerationToTrackedSession } = await vi.importActual<
+            typeof import('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth')
+        >('../connectedServices/sessionAuthSwitch/switchSessionConnectedServiceAuth');
+        const apply = applyConnectedServiceAuthGenerationToTrackedSessionMock;
+        const previousApply = apply.getMockImplementation()!;
+        apply.mockImplementation(applyConnectedServiceAuthGenerationToTrackedSession);
+        onTestFinished(() => { apply.mockImplementation(previousApply); });
+        await withSessionsOnPool('direct', true, async ({ settlePiOpeningInput }) => {
+            await expect(settlePiOpeningInput()).resolves.toEqual([
+                { accountId: 'second', message: expect.stringContaining('Say the word clover') },
+            ]);
+        }, true, undefined, undefined, 'switch_during_open');
+    });
 
     it.each(['auto_wait', 'ask'] as const)('uses the owner’s %s setting when Pi’s ChatGPT sign-in pool runs out', async mode => {
         getActiveAccountSettingsSnapshotMock.mockImplementation(() => ({
