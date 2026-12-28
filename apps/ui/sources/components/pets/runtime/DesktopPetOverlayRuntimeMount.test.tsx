@@ -278,7 +278,7 @@ describe('DesktopPetOverlayRuntimeMount', () => {
             openSession: expect.any(Function),
         }));
 
-        expect(executePetOverlayMainWindowActionMock).toHaveBeenCalledWith(
+        expect(executePetOverlayMainWindowActionMock).toHaveBeenCalledExactlyOnceWith(
             'session.open',
             { sessionId: 'session-from-tray' },
             {

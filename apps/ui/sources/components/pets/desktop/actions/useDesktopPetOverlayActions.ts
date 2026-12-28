@@ -1,14 +1,11 @@
 import * as React from 'react';
 
 import type { PetCompanionTrayItem } from '@/components/pets/activity';
-import {
-    showMainWindowFromDesktopPetOverlay,
-} from '@/components/pets/desktop/bridge/desktopPetOverlayBridge';
+import { showMainWindowFromDesktopPetOverlay } from '@/components/pets/desktop/bridge/desktopPetOverlayBridge';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { useApplyLocalSettings } from '@/sync/store/settingsWriters';
 
 import {
-    openDesktopPetOverlayTrayItem,
     sendDesktopPetOverlayQuickReply,
     tuckDesktopPetOverlay,
 } from './desktopPetOverlayActions';
@@ -22,12 +19,12 @@ export function useDesktopPetOverlayActions(): Readonly<{
     const executor = React.useMemo(() => createDefaultActionExecutor(), []);
 
     const openTrayItem = React.useCallback(async (item: PetCompanionTrayItem) => {
-        await openDesktopPetOverlayTrayItem({
-            item,
-            executor,
-            showMainWindow: showMainWindowFromDesktopPetOverlay,
+        await showMainWindowFromDesktopPetOverlay({
+            reason: 'tray-action',
+            targetServerId: item.address.serverId,
+            targetSessionId: item.address.sessionId,
         });
-    }, [executor]);
+    }, []);
 
     const quickReply = React.useCallback((item: PetCompanionTrayItem, message: string) =>
         sendDesktopPetOverlayQuickReply({ item, message, executor }), [executor]);

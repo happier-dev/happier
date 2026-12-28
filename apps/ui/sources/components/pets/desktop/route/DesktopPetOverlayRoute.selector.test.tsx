@@ -1386,7 +1386,7 @@ describe('DesktopPetOverlayRoute selectors', () => {
         expect(screen.findByTestId('desktop-pet-overlay-tray-reply-input-session-stable-reply')).not.toBeNull();
     });
 
-    it('opens tray items through the existing session action path', async () => {
+    it('hands a tray item to the main window without opening it in the overlay', async () => {
         sessionsState.current = [
             createSessionFixture({ id: 'session-open', active: true, pendingCount: 1 }),
         ];
@@ -1401,15 +1401,8 @@ describe('DesktopPetOverlayRoute selectors', () => {
             invokeTestInstanceHandler(item, 'onPress');
         });
 
-        expect(executePetOverlayActionMock).toHaveBeenCalledWith(
-            'session.open',
-            { sessionId: 'session-open' },
-            expect.objectContaining({
-                defaultSessionId: 'session-open',
-                serverId: 'server-pets',
-            }),
-        );
-        expect(showMainWindowFromDesktopPetOverlayMock).toHaveBeenCalledWith({
+        expect(executePetOverlayActionMock).not.toHaveBeenCalled();
+        expect(showMainWindowFromDesktopPetOverlayMock).toHaveBeenCalledExactlyOnceWith({
             reason: 'tray-action',
             targetServerId: 'server-pets',
             targetSessionId: 'session-open',

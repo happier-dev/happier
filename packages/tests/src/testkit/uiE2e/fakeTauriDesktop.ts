@@ -322,6 +322,7 @@ export async function applyFakeTauriDesktopCommand(
         case 'desktop_activity_overlay_emit_interaction':
         case 'desktop_activity_overlay_emit_interaction_result':
         case 'desktop_show_main_window':
+        case 'desktop_pet_overlay_show_main_window':
             return {
                 result: null,
                 state: nextStateBase,
@@ -662,6 +663,7 @@ export async function installFakeTauriDesktopBridge(
                 case 'desktop_activity_overlay_emit_interaction':
                 case 'desktop_activity_overlay_emit_interaction_result':
                 case 'desktop_show_main_window':
+                case 'desktop_pet_overlay_show_main_window':
                     return {
                         result: null,
                         state: nextStateBase,
