@@ -97,7 +97,9 @@ export function formatCliActionFailureText(
   const projected = projectCliActionFailure(failure, options?.requestId, options);
   const heading = projected.code === 'invalid_request' && projected.message === 'session_is_not_external'
     ? 'This Session already runs in Happier and you can continue it there.'
-    : message ?? projected.message ?? projected.code;
+    : message ?? (projected.code === 'server_unreachable' && /^Home identity probe failed: (?:network|timeout)$/u.test(projected.message ?? '')
+      ? "Couldn't reach your Home. Make sure it is running and reachable, then try again."
+      : projected.message ?? projected.code);
   const summary = options?.suffix ? `${heading} ${options.suffix}` : heading;
   const cause = projected.failureCause;
   const recipientReason = projected.code === 'recipient_key_unavailable' && isRecord(projected.details)

@@ -316,6 +316,32 @@ describe('runWithRunnerHomeTransport', () => {
       expect(boundary.endpoints.size).toBe(0);
     }, 60_000);
 
+    it('tells the person at once that the Home is off when they list Sessions', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      boundary.failWith(new IrohError('home_unreachable', 'Home is off'));
+      const { dispatchCli } = await import('@/cli/dispatch');
+      const exitCode = process.exitCode;
+      const output = captureStdoutJsonOutput<{ ok: boolean; error: { code: string } }>();
+      try {
+        await dispatchCli({ args: ['session', 'list', '--json'], rawArgv: ['happier', 'session', 'list', '--json'], terminalRuntime: null });
+        // Not `timeout`: the command doesn't keep asking a Home that already failed to answer.
+        expect(output.json()).toMatchObject({ ok: false, error: { code: 'server_unreachable' } });
+      } finally {
+        output.restore();
+      }
+      const written = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        await dispatchCli({ args: ['session', 'list'], rawArgv: ['happier', 'session', 'list'], terminalRuntime: null });
+        expect(written.mock.calls.flat().join('\n')).toContain('Make sure it is running and reachable');
+      } finally {
+        written.mockRestore();
+        process.exitCode = exitCode;
+      }
+    }, 150_000);
+
     it('ends instead of serving other programs without a connection when the Home is off', async () => {
       const listener = await listenAsHome('srv_other_home');
       await listener.close();

@@ -342,7 +342,9 @@ export function createSessionListActionDeps(params: Readonly<{
       const [{ runWithServerHttpBaseUrl }, { readRequesterHomeWithinActionLifetime }] = await Promise.all([import("@/api/client/serverHttpBaseUrl"), import("@/daemon/sessionEncryption/requesterCurrentness")]);
       return await readRequesterHomeWithinActionLifetime(() => params.serverHttpBaseUrl
         ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, run)
-        : run(), signal);
+        : run(),
+        // A person at a terminal is told at once and tries again; nothing admitted has to outlive the outage.
+        context.surface === 'cli' && !context.externalActionExecutionAuthorization ? undefined : signal);
     } catch (error) {
       // The admitted one-Session corpus cannot answer every query arm; that is a
       // typed contract answer, not a transport failure.
