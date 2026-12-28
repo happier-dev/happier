@@ -50,7 +50,7 @@ export function createAssistantTurnOutput() {
               completedAssistantPrefix = joinEarlierMessages(false);
               if (withdrawnMessageIds.size > 0) retainedPrefix = joinEarlierMessages(true);
               transcriptText = joinAssistantMessages(completedAssistantPrefix, currentAssistantText);
-              return { revisedEarlierMessage: true } as const;
+              return { revisedEarlierMessage: true, transcriptText } as const;
             }
           }
         } else if (committedMessageIds.has(message.messageId)) return;

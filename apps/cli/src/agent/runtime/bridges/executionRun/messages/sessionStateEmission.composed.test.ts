@@ -384,6 +384,34 @@ describe('createExecutionRunControllerMessageHandler', () => {
     ctrl.streamWriter.discard();
   });
 
+  it.each(['FIRST', 'FIR', 'FIRST and more'])('keeps the active transcript row separate when an earlier snapshot is %j', async copy => {
+    const ctrl = createController();
+    const rows = new Map<string, string>();
+    let rowOrdinal = 0;
+    const writer = ctrl.streamWriter = createStreamedTranscriptWriter({
+      provider: 'opencode', makeLocalId: () => `row-${++rowOrdinal}`,
+      session: { async enqueueAgentMessageCommitted(_provider, body, options) {
+        if (body.type === 'message') rows.set(options.localId, body.message);
+        return { persisted: true, delivered: false };
+      } },
+    });
+    const handler = createExecutionRunControllerMessageHandler({
+      ctrl, runId: 'run_1', sidechainId: 'sidechain_1', computeSidechainStreamText: text => text, sendAcp: async () => {},
+      parentProvider: 'opencode', runs: new Map([['run_1', createRunningRun()]]), backendSupportsResume: true,
+      writeActivityMarker: async () => {}, getNowMs: () => 123,
+    });
+    try {
+      handler({ type: 'model-output', messageId: 'first', textDelta: 'FIRST' });
+      handler({ type: 'model-output', messageId: 'second', textDelta: 'SEC' });
+      handler({ type: 'model-output', messageId: 'first', fullText: copy });
+      handler({ type: 'model-output', messageId: 'second', textDelta: 'OND' });
+      handler({ type: 'model-output', messageId: 'second', fullText: 'SECOND ENDS' });
+      await writer.flushAll({ reason: 'turn-end' });
+      expect([...rows.values()]).toEqual(['FIRST', 'SECOND ENDS']);
+      expect(ctrl.buffer).toBe(`${copy}\n\nSECOND ENDS`);
+    } finally { writer.discard(); }
+  });
+
   it.each([
     { profile: ReviewProfile, result: { reviewOutcome: 'complete', summary: 'One finding.', overviewMarkdown: 'Read it all.', questions: [], assumptions: [],
       findings: [{ id: 'f1', title: 'Wrong order', severity: 'high', category: 'correctness', summary: 'Runs before it is stored.', filePath: 'a.ts', startLine: 3 }] } },

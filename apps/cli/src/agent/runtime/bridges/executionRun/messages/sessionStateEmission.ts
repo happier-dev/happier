@@ -490,7 +490,16 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     // A structured contract applies to the final assistant message only.
     args.ctrl.buffer = readTurnOutput();
     if (output.revisedEarlierMessage) {
-      // A revision to a previous message cannot finalize the active transcript segment.
+      // Rebase the cursor for the active row without writing to that row.
+      if (args.ctrl.streamWriter) {
+        const revisedStreamText = args.computeSidechainStreamText(output.transcriptText, undefined, args.ctrl.turnResultContract);
+        streamedSourceLength = output.transcriptText.length;
+        if (revisedStreamText !== null) {
+          const activeRowLength = args.ctrl.sidechainStreamBuffer.length - completedStreamPrefix.length;
+          completedStreamPrefix = revisedStreamText.slice(0, Math.max(0, revisedStreamText.length - activeRowLength));
+          args.ctrl.sidechainStreamBuffer = revisedStreamText;
+        }
+      }
       args.onModelOutput?.();
       return;
     }
