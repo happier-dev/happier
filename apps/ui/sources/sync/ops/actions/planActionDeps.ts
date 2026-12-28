@@ -183,7 +183,7 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 return await postBillingPlanChange(input, account.request, signal);
             } catch (error) {
                 if (!(error instanceof PlanSurfaceRequestError) || !error.code) throw error;
-                if (error.code === 'plan_ending' && !signal.aborted) {
+                if (error.code === 'plan_ending' && !signal?.aborted) {
                     await refreshAccountPlan({ serverId: account.serverId });
                 }
                 return refusal(error.code);
