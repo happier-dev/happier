@@ -13,7 +13,7 @@ import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrie
 import { CrossDeviceMoveSourceCleanupError } from '@/utils/fs/moveFileWithCrossDeviceFallback';
 
 import { isSafeDirectTransferEndpointCandidate } from '@happier-dev/protocol/machines/transfer/directPeerUrls';
-import { TransferChunkEnvelopeSchema, TransferEndpointCandidateSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
+import { TransferChunkEnvelopeSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
 import type { TransferEndpointCandidate } from '@happier-dev/protocol';
 
 import {
@@ -607,18 +607,13 @@ async function requestDirectPeerTransfer<TPayload>(params: Readonly<{
   for (const candidate of params.endpointCandidates) {
     params.signal?.throwIfAborted();
     if (!isSafeDirectTransferEndpointCandidate(candidate)) continue;
-    const parsedCandidate = TransferEndpointCandidateSchema.safeParse(candidate);
-    if (!parsedCandidate.success) continue;
-    if (parsedCandidate.data.expiresAt + expirySkewMs < now()) continue;
-    if (parsedCandidate.data.kind !== 'http' && parsedCandidate.data.kind !== 'https') {
-      continue;
-    }
+    if (candidate.expiresAt + expirySkewMs < now()) continue;
     let auth: Readonly<{
       requestUrl: string;
       authorizationHeader?: string;
     }>;
     try {
-      auth = extractDirectPeerRequestAuth(parsedCandidate.data);
+      auth = extractDirectPeerRequestAuth(candidate);
     } catch {
       continue;
     }

@@ -530,7 +530,6 @@ export {
   type IrohMachineCarrierFlowV1,
   type IrohMachineHandshakeV1,
 } from './connectivity/iroh/machineHandshakeV1.js';
-export * from './connectivity/iroh/machineAdmissionHandshakeV1.js';
 
 export {
   PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE,

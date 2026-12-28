@@ -8,6 +8,7 @@ import {
   MachineLiveStreamCodecIdV1Schema,
   getMachineLiveStreamPayloadSizeAfterBase64Check,
 } from './codecsV1.js';
+import { MachineLiveStreamCapsV1Schema, MachineLiveStreamCapsV1Shape } from './relayCapsV1.js';
 import { MachineLiveStreamSourceAdmissionBindingV1Schema } from './sourceAdmissionV1.js';
 import { SocketRpcSessionBrowserAuthorizationContextSchema } from '../../../../sessions/access/sessionBrowserAccessV1.js';
 export {
@@ -20,6 +21,11 @@ export {
 } from './sourceAdmissionV1.js';
 
 export { getMachineLiveStreamPayloadDecodedByteLength } from './codecsV1.js';
+export {
+  MachineLiveStreamCapsV1Schema,
+  MachineLiveStreamRelayCapsV1Schema,
+  type MachineLiveStreamRelayCaps,
+} from './relayCapsV1.js';
 
 export const MACHINE_LIVE_STREAM_SOCKET_EVENT = 'machines.liveStream.v1' as const;
 export const MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1 = 'happier-live-stream-relay-authorization' as const;
@@ -27,23 +33,6 @@ export const MACHINE_LIVE_STREAM_RELAY_AUTHORIZATION_AUDIENCE_V1 = 'happier-live
 const PositiveIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.positive()));
 const NonNegativeIntSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
 const Base64UrlSchema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9_-]+$/)));
-
-const MachineLiveStreamCapsV1Shape = {
-  maxBitrateBps: z.optional(PositiveIntSchema),
-  maxFramesPerSecond: z.optional(PositiveIntSchema),
-  maxFrameBytes: z.optional(PositiveIntSchema),
-  maxDurationMs: z.optional(PositiveIntSchema),
-  maxTotalBytes: z.optional(PositiveIntSchema),
-} as const;
-
-export const MachineLiveStreamCapsV1Schema = lazyZodSchema(() => z.looseObject(MachineLiveStreamCapsV1Shape));
-
-export const MachineLiveStreamRelayCapsV1Schema = lazyZodSchema(() => z.looseObject({
-    ...MachineLiveStreamCapsV1Shape,
-    maxConcurrentStreamsPerAccount: z.optional(PositiveIntSchema),
-    maxConcurrentStreamsPerSocket: z.optional(PositiveIntSchema),
-    maxConcurrentStreamsPerMachine: z.optional(PositiveIntSchema),
-  }));
 
 export const MachineLiveStreamRouteKindV1Schema = lazyZodSchema(() => z.enum(['loopback_direct', 'server_relay']));
 export const MachineLiveStreamPayloadKindV1Schema = lazyZodSchema(() => z.enum(['image_delta', 'image_keyframe', 'metadata']));
@@ -400,4 +389,3 @@ export type MachineLiveStreamControlV1 = z.infer<typeof MachineLiveStreamControl
 export type MachineLiveStreamRelayEnvelopeV1 = z.infer<typeof MachineLiveStreamDecodedEnvelopeV1Schema>;
 export type MachineLiveStreamWireEnvelopeV1 = z.infer<typeof MachineLiveStreamRelayEnvelopeV1Schema>;
 export type MachineLiveStreamWireFrameV1 = z.infer<typeof MachineLiveStreamWireFrameV1Schema>;
-export type MachineLiveStreamRelayCaps = z.infer<typeof MachineLiveStreamRelayCapsV1Schema>;
