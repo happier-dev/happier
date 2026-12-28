@@ -4939,10 +4939,14 @@ They require no Machine transport; Machine-origin Actions retain their Machine
 admission and RPC path. On a shared Machine the Home admits the acting person for
 the exact Session, and the daemon opens the selected Message as the person that
 Session runs for. The Machine's own custodian always reads as their own Account.
-A selected Message never changes the Action's placement. Triage's existing Tasks launcher uses
-`visibleText` only as an omitted body seed; explicit drafts remain authoritative
-and opening the draft performs no task write. Loaded-runtime verification and
-registry publication remain separate from this development-source contract.
+A selected Message never changes the Action's placement. For a user Message
+with an upload and no visible text, the shared resolver uses the first upload's
+display name as the bounded `structuredPresentationSummary`. Triage's Create
+task Action proposes a title from visible text or uses that display name in full
+for an attachment-only Message. Both use the same selected Message as the draft
+origin. A supplied title takes precedence, and opening the draft performs no
+task write. Loaded-runtime verification and registry publication remain
+separate from this development-source contract.
 
 [`definePlugin`](../packages/plugin-sdk/src/definePlugin.ts) is the code-defined author path. It projects a portable manifest and compiles registration callbacks into the named `activate(api)` ABI declared in [`activation.ts`](../packages/plugin-sdk/src/activation.ts). Raw host-generated `contributes` is not an additional `definePlugin` author input. In 0.3 development, `projectDefinedTargetedContributionPoints` from `@happier-dev/plugin-sdk/contributions` derives routing refs from the same plugin id and contribution-point declarations passed to `definePlugin`. Keep those declarations in a lightweight module so readers need not import the plugin activation or handlers.
 

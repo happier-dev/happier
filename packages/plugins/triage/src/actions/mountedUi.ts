@@ -62,7 +62,7 @@ export function activate(api: PluginClientApi): void {
     if (context.signal.aborted || context.ephemeralSharedScope === null) return { status: 'unavailable' };
     const message = context.messageAction;
     const quote = message?.visibleText ?? message?.structuredPresentationSummary;
-    const proposedTitle = proposeMessageTaskTitle(quote);
+    const proposedTitle = proposeMessageTaskTitle(message?.visibleText) ?? message?.structuredPresentationSummary ?? undefined;
     // This exact read supplies display/Where context, never a guessed Home or repository.
     const session = message === undefined ? null : await context.ui.readSession(message.sessionId,
       { signal: context.signal }).catch(() => null);
