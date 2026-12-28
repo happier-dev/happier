@@ -4,6 +4,10 @@ import { useStorage } from '@/sync/domains/state/storageStore';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import type { StorageState } from '@/sync/store/types';
+import {
+    areSessionMachineTargetInputsEqual,
+    resolveSessionMachinesForServerId,
+} from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
 import type { ActivityPersonalSessionMembership } from './activityPersonalSessionMembership';
@@ -32,6 +36,8 @@ type Projected = Readonly<{ nextAttentionBoundaryMs: number | null }>;
  * projection and again after a freshness boundary, so a boundary always re-projects completely.
  */
 export type ActivitySourceProjector<T extends Projected> = Readonly<{
+    /** Re-attribute Sessions when this Home's Machines change their display target, or any Home's when null. */
+    machineTargetServerId?: string | null;
     /** Called when the source moved. */
     project: (input: ActivitySourceProjectionInput) => T;
     /** Called for a publication the source owner found nothing in, so a changed-id reader keeps its revision. */
@@ -69,6 +75,30 @@ function audienceScopesKey(scopes: ReadonlyMap<string, ServerAccountScope>): str
     return JSON.stringify([...scopes].map(([home, scope]) => [home, scope.serverId, scope.accountId]).sort());
 }
 
+type MachineTargetInputs = Pick<StorageState, 'machines' | 'machineListByServerId' | 'machineListStatusByServerId'>;
+
+function haveMachineTargetInputsChanged(
+    previous: MachineTargetInputs,
+    next: MachineTargetInputs,
+    serverId: string | null,
+    activeServerId: string,
+): boolean {
+    if (previous.machines === next.machines
+        && previous.machineListByServerId === next.machineListByServerId
+        && previous.machineListStatusByServerId === next.machineListStatusByServerId) return false;
+
+    const homes = serverId === null
+        ? new Set([activeServerId, ...Object.keys(previous.machineListByServerId), ...Object.keys(next.machineListByServerId)])
+        : [serverId];
+    for (const home of homes) {
+        if (!areSessionMachineTargetInputsEqual(
+            resolveSessionMachinesForServerId(previous, home),
+            resolveSessionMachinesForServerId(next, home),
+        )) return true;
+    }
+    return false;
+}
+
 type SharedProjectionStateIdentity = Readonly<{
     isDataReady: StorageState['isDataReady'];
     sessions: StorageState['sessions'];
@@ -79,6 +109,7 @@ type SharedProjectionStateIdentity = Readonly<{
     sessionListRenderableDelta: StorageState['sessionListRenderableDelta'];
     projectAccountRows: StorageState['projectAccountRows'];
     profileScope: StorageState['profileScope'];
+    machineTargets?: MachineTargetInputs;
     sessionMessages?: StorageState['sessionMessages'];
     sessionOrganizationTagAssignmentsBySessionKey?: StorageState['sessionOrganizationTagAssignmentsBySessionKey'];
     sessionOrganizationFolderAssignmentsBySessionKey?: StorageState['sessionOrganizationFolderAssignmentsBySessionKey'];
@@ -88,6 +119,7 @@ function readSharedProjectionStateIdentity(
     state: StorageState,
     includeSessionMessages: boolean,
     includeFollowRuleFacts: boolean,
+    includeMachineTargets: boolean,
 ): SharedProjectionStateIdentity {
     return {
         isDataReady: state.isDataReady,
@@ -99,6 +131,11 @@ function readSharedProjectionStateIdentity(
         sessionListRenderableDelta: state.sessionListRenderableDelta,
         projectAccountRows: state.projectAccountRows,
         profileScope: state.profileScope,
+        ...(includeMachineTargets ? { machineTargets: {
+            machines: state.machines,
+            machineListByServerId: state.machineListByServerId,
+            machineListStatusByServerId: state.machineListStatusByServerId,
+        } } : {}),
         ...(includeSessionMessages ? { sessionMessages: state.sessionMessages } : {}),
         ...(includeFollowRuleFacts ? {
             sessionOrganizationTagAssignmentsBySessionKey: state.sessionOrganizationTagAssignmentsBySessionKey,
@@ -140,6 +177,7 @@ function createSharedProjection<T extends Projected>(inputs: Inputs, createProje
     });
     const sourceDetail = inputs.detail ?? { audienceScopes: inputs.audienceScopes };
     let projector = createProjector();
+    const machineTargetServerId = projector.machineTargetServerId;
     let previousStateIdentity: SharedProjectionStateIdentity | undefined;
     let previousSelected: ActivityAttentionSource | undefined;
     let source: MountedActivityAttentionSource | undefined;
@@ -155,14 +193,22 @@ function createSharedProjection<T extends Projected>(inputs: Inputs, createProje
             // wraps each consumer read in a fresh root Proxy, so identity comparison on `state`
             // missed across mounted consumers while reading the slice fields here keeps every
             // consumer's Proxy key tracking intact.
-            const stateIdentity = readSharedProjectionStateIdentity(state, includeSessionMessages, includeFollowRuleFacts);
-            if (published && !expired && previousStateIdentity
-                && isSameSharedProjectionStateIdentity(previousStateIdentity, stateIdentity, includeSessionMessages, includeFollowRuleFacts)) {
+            const stateIdentity = readSharedProjectionStateIdentity(
+                state, includeSessionMessages, includeFollowRuleFacts, machineTargetServerId !== undefined,
+            );
+            const lastStateIdentity = previousStateIdentity;
+            previousStateIdentity = stateIdentity;
+            const machineTargetsChanged = machineTargetServerId !== undefined
+                && lastStateIdentity?.machineTargets !== undefined && stateIdentity.machineTargets !== undefined
+                && haveMachineTargetInputsChanged(
+                    lastStateIdentity.machineTargets, stateIdentity.machineTargets, machineTargetServerId, inputs.activeServer.serverId,
+                );
+            if (published && !expired && !machineTargetsChanged && lastStateIdentity
+                && isSameSharedProjectionStateIdentity(lastStateIdentity, stateIdentity, includeSessionMessages, includeFollowRuleFacts)) {
                 return published;
             }
-            previousStateIdentity = stateIdentity;
             const selected = selectSource(state);
-            if (expired) {
+            if (expired || machineTargetsChanged) {
                 expired = false;
                 projector = createProjector();
             } else if (published && previousSelected === selected) {

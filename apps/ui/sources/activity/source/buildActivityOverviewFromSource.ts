@@ -25,6 +25,7 @@ import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacing
 import {
     createSessionListPresentationSource,
     readSessionListPresentationOwnerMetadata,
+    readSessionListPresentationRuntime,
     readSessionListRenderableOwnerMetadataView,
     type SessionPresentationRecord,
     type SessionListPresentationSource,
@@ -36,6 +37,7 @@ import {
 } from '@/activity/actions/activitySurfaceTargets';
 import { isVoiceConversationCustodySessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { projectUiSessionRuntimeAwareness, readSessionRuntimePresentationFreshnessExpirations } from '@/sync/domains/session/attention/runtimePresentation';
 import { readSessionPersonalAttentionExpirationsForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
 import { classifyInboxSessionCandidate } from '@/activity/presentation/buildInboxSessionPresentation';
 import { resolveInboxItemAttentionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -609,17 +611,44 @@ export type ActivitySummaryFacts = Readonly<{
     nextAttentionBoundaryMs: number | null;
 }>;
 
-/** The expiry of this candidate's attention as decided from the same admitted inputs. */
-export function readActivitySummaryCandidateNextBoundaryMs(
-    { entry, messages }: ActivitySummaryCandidate,
+type ActivityBoundaryCandidate = Pick<SessionActivityAttention, 'reasons' | 'session' | 'presentationSource'>;
+
+/** When this candidate stops counting as working without a further signal. */
+export function readActivityCandidateWorkingBoundaryMs(candidate: ActivityBoundaryCandidate, nowMs: number): number | null {
+    if (!candidate.reasons.isThinking) return null;
+    const runtime = candidate.presentationSource
+        ? readSessionListPresentationRuntime(candidate.presentationSource)
+        : candidate.session;
+    let nextMs: number | null = null;
+    for (const expiresAtMs of readSessionRuntimePresentationFreshnessExpirations(runtime, nowMs)) {
+        if (expiresAtMs <= nowMs || (nextMs !== null && expiresAtMs >= nextMs)) continue;
+        // A running turn keeps the Session working after its last signal expires; that expiry changes no count.
+        if (projectUiSessionRuntimeAwareness({ ...runtime, nowMs: expiresAtMs }).operational.primary !== 'working') nextMs = expiresAtMs;
+    }
+    return nextMs;
+}
+
+/** The soonest expiry of this candidate's work or attention, from the same admitted inputs. */
+export function readActivityCandidateNextBoundaryMs(
+    candidate: ActivityBoundaryCandidate,
+    messages: readonly Message[] | undefined,
     nowMs: number,
 ): number | null {
-    let nextAttentionBoundaryMs: number | null = null;
-    for (const expiresAtMs of readSessionPersonalAttentionExpirationsForViewer(entry.session, nowMs, messages, entry.presentationSource)) {
+    let nextMs = readActivityCandidateWorkingBoundaryMs(candidate, nowMs);
+    for (const expiresAtMs of readSessionPersonalAttentionExpirationsForViewer(
+        candidate.session, nowMs, messages, candidate.presentationSource,
+    )) {
         if (expiresAtMs <= nowMs) continue;
-        if (nextAttentionBoundaryMs === null || expiresAtMs < nextAttentionBoundaryMs) nextAttentionBoundaryMs = expiresAtMs;
+        if (nextMs === null || expiresAtMs < nextMs) nextMs = expiresAtMs;
     }
-    return nextAttentionBoundaryMs;
+    return nextMs;
+}
+
+export function readActivitySummaryCandidateNextBoundaryMs(
+    { candidate, messages }: ActivitySummaryCandidate,
+    nowMs: number,
+): number | null {
+    return readActivityCandidateNextBoundaryMs(candidate, messages, nowMs);
 }
 
 /** The summary's one reading of a candidate; the complete and the changed-address summaries share it. */

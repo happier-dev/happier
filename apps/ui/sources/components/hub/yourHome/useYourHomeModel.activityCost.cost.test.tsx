@@ -14,6 +14,8 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import * as sessionAttention from '@/activity/attention/buildSessionActivityAttention';
 import * as inboxPresentation from '@/activity/presentation/buildInboxSessionPresentation';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { buildMachineCollection } from '@/components/settings/machines/collection/machineCollectionModel';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import type { YourHomeModel } from './yourHomeModel';
 
 const network = await installSessionOpsNetworkBoundary();
@@ -23,6 +25,10 @@ const { clearMachineRequestReachabilityForTest } = await import(
     '@/sync/domains/machines/reachability/machineReachability'
 );
 const { useYourHomeModel } = await import('./useYourHomeModel');
+
+const { MachineWorkingCountsProvider, useMachineWorkingCount, useMachineRosterWorkingTotal } = await import(
+    '@/components/machines/work/machineWorkingCounts'
+);
 
 const NOW_MS = 1_700_000_000_000;
 const STALE_SIGNAL_MS = 120_000;
@@ -154,6 +160,59 @@ describe('useYourHomeModel activity projection cost contract', () => {
         expect(inboxSpy).toHaveBeenCalledTimes(0);
 
         await hook.unmount();
+    });
+
+    it('moves working Sessions across Machine counts when the replacement link is published', async () => {
+        const home = await network.addHome('https://your-home-replacement.test', 'account-home');
+        setActiveServerId(home.id);
+        const scope = { serverId: home.id, accountId: 'account-home' };
+        const original = createMachineFixture({ id: 'original', active: true, activeAt: NOW_MS });
+        const replacement = createMachineFixture({ id: 'replacement', active: true, activeAt: NOW_MS });
+        await publishMachineInventoryForTest(scope, [original, replacement]);
+        storage.setState({ isDataReady: true });
+        publishServerRows(home.id, Array.from({ length: 1_000 }, (_, index) =>
+            makeSession(`work-${index}`, home.id, original.id, { thinking: index === 0 })));
+
+        const roster = buildMachineCollection({
+            groupedByHome: false,
+            groups: [{ serverId: home.id, serverName: 'Home', status: 'idle', machines: [replacement] }],
+            managedByServerId: {},
+        }).sections;
+        let homeModel: YourHomeModel | undefined;
+        function Probe() {
+            const oldCount = useMachineWorkingCount({ serverId: home.id, machineId: original.id });
+            const newCount = useMachineWorkingCount({ serverId: home.id, machineId: replacement.id });
+            const rosterCount = useMachineRosterWorkingTotal(roster);
+            homeModel = useYourHomeModel();
+            return React.createElement('Counts', { testID: 'counts', oldCount, newCount, rosterCount });
+        }
+        const screen = await renderScreen(<MachineWorkingCountsProvider><Probe /></MachineWorkingCountsProvider>);
+        const read = () => ({
+            machine: screen.findByTestId('counts')?.props.oldCount,
+            replacement: screen.findByTestId('counts')?.props.newCount,
+            roster: screen.findByTestId('counts')?.props.rosterCount,
+            home: homeModel?.machines.find(row => row.id === replacement.id)?.working,
+            homeTotal: homeModel?.working,
+        });
+        expect(read()).toEqual({ machine: 1, replacement: 0, roster: 0, home: 0, homeTotal: 1 });
+
+        const attention = vi.spyOn(sessionAttention, 'buildSessionActivityAttention');
+        const initial = homeModel;
+        const publishOriginal = (change: Partial<typeof original>) => {
+            storage.setState(state => ({
+                machines: { ...state.machines, [original.id]: { ...state.machines[original.id]!, ...change } },
+                machineListByServerId: { ...state.machineListByServerId,
+                    [home.id]: state.machineListByServerId[home.id]!.map(row =>
+                        row.id === original.id ? { ...row, ...change } : row),
+                },
+            }));
+        };
+        await act(async () => publishOriginal({ metadata: { ...original.metadata!, platform: 'linux-alt' } }));
+        expect(homeModel).toBe(initial);
+        expect(attention).toHaveBeenCalledTimes(0);
+
+        await act(async () => publishOriginal({ replacedByMachineId: replacement.id }));
+        expect(read()).toEqual({ machine: 0, replacement: 1, roster: 1, home: 1, homeTotal: 1 });
     });
 
     it('suspends live projection work while hidden and catches up on re-presentation', async () => {

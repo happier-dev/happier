@@ -3,13 +3,12 @@ import * as React from 'react';
 
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
 import { createActivitySourceAddressTable } from '@/activity/source/activitySourceSessionAddresses';
-import { forEachActivitySummaryCandidate } from '@/activity/source/buildActivityOverviewFromSource';
+import { forEachActivitySummaryCandidate, readActivityCandidateWorkingBoundaryMs } from '@/activity/source/buildActivityOverviewFromSource';
 import {
     useSharedActivitySourceProjection,
     type ActivitySourceProjector,
 } from '@/activity/source/sharedActivitySourceProjection';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { readSessionRuntimePresentationFreshnessExpirations } from '@/sync/domains/session/attention/runtimePresentation';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import {
     resolveDisplayMachineIdForSessionFromState,
@@ -140,15 +139,6 @@ type ProjectedMachineWorkingCounts = MachineWorkingCounts & Readonly<{
     nextAttentionBoundaryMs: number | null;
 }>;
 
-function readNextWorkingFreshnessExpiryMs(session: Parameters<typeof readSessionRuntimePresentationFreshnessExpirations>[0], nowMs: number): number | null {
-    let earliest: number | null = null;
-    for (const expiresAtMs of readSessionRuntimePresentationFreshnessExpirations(session, nowMs)) {
-        if (expiresAtMs <= nowMs) continue;
-        if (earliest === null || expiresAtMs < earliest) earliest = expiresAtMs;
-    }
-    return earliest;
-}
-
 function areWorkingSessionFactsEqual(left: WorkingSessionFact, right: WorkingSessionFact): boolean {
     return left.machineKey === right.machineKey && left.nextExpiryAtMs === right.nextExpiryAtMs;
 }
@@ -200,7 +190,7 @@ function createMachineWorkingCountsProjector(): ActivitySourceProjector<Projecte
                     if (!machineId) return;
                     facts.set(sessionAddressKey(entry.address), {
                         machineKey: machineWorkingKey({ serverId: entry.address.serverId, machineId }),
-                        nextExpiryAtMs: readNextWorkingFreshnessExpiryMs(entry.session, nowMs),
+                        nextExpiryAtMs: readActivityCandidateWorkingBoundaryMs(candidate, nowMs),
                     });
                 },
             );
@@ -231,6 +221,7 @@ function createMachineWorkingCountsProjector(): ActivitySourceProjector<Projecte
     });
     let published: ProjectedMachineWorkingCounts | undefined;
     return {
+        machineTargetServerId: null,
         project: ({ source, nowMs: projectedAtMs, state }) => {
             nowMs = projectedAtMs;
             currentState = state as SessionMachineTargetState;

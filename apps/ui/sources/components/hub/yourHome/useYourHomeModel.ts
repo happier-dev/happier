@@ -19,9 +19,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import {
-  areSessionMachineTargetInputsEqual,
   resolveDisplayMachineIdForSessionFromState,
-  resolveSessionMachinesForServerId,
   type SessionMachineTargetState,
 } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -129,7 +127,6 @@ function createYourHomeActivityProjector(
   let boundaryStale = false;
   let nowMs = Date.now();
   let state: ActivitySourceProjectionInput['state'];
-  let machines: ReturnType<typeof resolveSessionMachinesForServerId>;
   const createTable = () => createActivitySourceAddressTable<YourHomeSessionFact>({
     includeWarmSourceWhenNotReady: true,
     classify: (source, addresses) => {
@@ -191,10 +188,9 @@ function createYourHomeActivityProjector(
   let table = createTable();
   let published: YourHomeActivity | undefined;
   return {
+    machineTargetServerId: serverId,
     project: next => {
-      const nextMachines = resolveSessionMachinesForServerId(next.state, serverId);
-      if (published && (state.projectAccountRows !== next.state.projectAccountRows
-        || !areSessionMachineTargetInputsEqual(machines, nextMachines))) {
+      if (published && state.projectAccountRows !== next.state.projectAccountRows) {
         table = createTable();
         byMachine.clear();
         dirtyMachines.clear();
@@ -203,7 +199,6 @@ function createYourHomeActivityProjector(
         published = undefined;
       }
       state = next.state;
-      machines = nextMachines;
       nowMs = next.nowMs;
       const changed = table.update(next.source, state);
       if (boundaryStale) {
