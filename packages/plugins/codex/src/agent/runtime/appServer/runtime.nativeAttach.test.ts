@@ -60,6 +60,64 @@ vi.mock('node:os', async (importOriginal) => {
 });
 
 describe('native Codex attachment preparation', () => {
+  it('uses the launch environment for the native fork MCP startup timeout', async () => {
+    await withFixture(async ({ openConfiguredSession, requests }) => {
+      const session = await openConfiguredSession();
+      try {
+        expect(requests.find(({ method }) => method === 'thread/fork')?.params).toMatchObject({
+          threadId: 'source-thread',
+          config: { 'mcp_servers.happier.startup_timeout_sec': 90 },
+        });
+      } finally {
+        await session.dispose();
+      }
+    }, {
+      processEnv: { HAPPIER_CODEX_APP_SERVER_STARTUP_RPC_TIMEOUT_MS: '90000' },
+      mcpServers: { happier: { command: 'happier-mcp' } },
+      sessionFactory: {
+        open(request, context) {
+          return openCodexNativeAppServerConversation({
+            ...request,
+            kind: 'fork',
+            source: { sessionId: 'parent-session', providerSessionId: 'source-thread' },
+          }, context);
+        },
+      },
+    });
+  });
+
+  it('delivers a detached Run quota failure while the native limits endpoint is unresponsive', async () => {
+    let releaseRead!: (value: object) => void;
+    const pendingRead = new Promise<object>(resolve => { releaseRead = resolve; });
+    await withFixture(async ({ openConfiguredRun, requests, emitNotification }) => {
+      const run = await openConfiguredRun();
+      const events: AgentExecutionRunConversationEventV1[] = [];
+      run.watch(event => events.push(event));
+      try {
+        await expect(run.send({
+          inputIds: ['quota-input'],
+          input: { text: 'Reply OK.' },
+          delivery: { kind: 'newTurn', turnId: 'quota-turn' },
+        })).resolves.toMatchObject({ status: 'admitted' });
+        emitNotification('turn/completed', {
+          threadId: 'fresh-thread',
+          turn: {
+            id: 'provider-turn-1', status: 'failed',
+            error: { codexErrorInfo: 'usageLimitExceeded', message: "You've hit your usage limit." },
+          },
+        });
+        await vi.waitFor(() => expect(events.find(event => event.kind === 'turn-failed')).toMatchObject({
+          turnId: 'quota-turn',
+          diagnostic: { details: { source: 'usage_limit' } },
+        }));
+        expect(requests.some(({ method }) => method === 'account/rateLimits/read')).toBe(false);
+      } finally {
+        releaseRead({});
+        await run.dispose();
+      }
+    }, { rateLimitsRead: () => pendingRead });
+  });
+
   it('reopens the linked conversation on the same server after stopping it', async () => {
     let descriptor: AgentSessionRuntime['runtimeDescriptorV1'];
     let serverClosed = false;

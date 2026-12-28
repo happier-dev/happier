@@ -152,7 +152,7 @@ import { readCodexAppServerErrorPayload } from './turns/errorPayload.js';
 import { createCodexAppServerAssistantReasoningProjector } from './projection/assistantReasoning.js';
 import {
   hasCodexAppServerCollaborationMode,
-  readCodexAppServerSessionControls,
+  readCodexAppServerModels,
   resolveCodexAppServerCollaborationModeSelection,
 } from './state/controls.js';
 import { createCodexNativeChildObserver, type NativeChildProjectionContext } from './nativeChildren.js';
@@ -1630,8 +1630,7 @@ export function createCodexAppServerRuntime(
     }
   };
 
-  const publishImmediateProviderAccountUsageSnapshotForQuotaFailure = async (error: Error): Promise<void> => {
-    if (apiKeyOperationIdentity || !isCodexRuntimeAuthQuotaFailure(error)) return;
+  const publishImmediateProviderAccountUsageSnapshot = async (): Promise<void> => {
     try {
       const appServerClient = await ensureClient();
       const operationIdentity = latestConnectedServiceRuntimeIdentity;
@@ -2368,8 +2367,8 @@ export function createCodexAppServerRuntime(
     // The host's accepted-turn lifecycle owns recovery. Retain the failed native
     // turn until its quota evidence settles, before either native failure surface
     // can let that host dispose the provider or adopt another account.
-    if (isCodexRuntimeAuthQuotaFailure(failure)) {
-      void publishImmediateProviderAccountUsageSnapshotForQuotaFailure(failure).then(settleFailure);
+    if (params.host.accountUsage && !apiKeyOperationIdentity && isCodexRuntimeAuthQuotaFailure(failure)) {
+      void publishImmediateProviderAccountUsageSnapshot().then(settleFailure);
     } else {
       settleFailure();
     }
@@ -2979,10 +2978,12 @@ export function createCodexAppServerRuntime(
           throw new Error('Codex app-server runtime has been disposed.');
         }
         client = createdClient;
-        const operationIdentity = latestConnectedServiceRuntimeIdentity;
-        void readCodexRuntimeRateLimitsSnapshot(createdClient)
-          .then((result) => recordProviderAccountUsageSnapshot(result.rawSnapshot, { operationIdentity }))
-          .catch(() => undefined);
+        if (params.host.accountUsage) {
+          const operationIdentity = latestConnectedServiceRuntimeIdentity;
+          void readCodexRuntimeRateLimitsSnapshot(createdClient)
+            .then((result) => recordProviderAccountUsageSnapshot(result.rawSnapshot, { operationIdentity }))
+            .catch(() => undefined);
+        }
         return createdClient;
       }).catch((error: unknown) => {
         clientPromise = null;
@@ -3364,8 +3365,8 @@ export function createCodexAppServerRuntime(
       publishCurrentModel(observedModelId);
     } else if (modelsBinding) {
       const modelForControls = observedModelId ?? trimStringValue(commonFields.model);
-      const controls = await readCodexAppServerSessionControls({ client: appServerClient,
-        currentModelId: modelForControls, currentModeId: currentCollaborationModeId,
+      const controls = await readCodexAppServerModels({ client: appServerClient,
+        currentModelId: modelForControls,
         currentReasoningEffort, currentServiceTier });
       if (!disposed && client === appServerClient) {
         if (controls.modelsObserved) {
@@ -3513,7 +3514,7 @@ export function createCodexAppServerRuntime(
     try {
       if (ownDefaultModelRequested) {
         ownDefaultModelRequested = false;
-        const controls = await readCodexAppServerSessionControls({ client: appServerClient, configuredModelCwd: params.directory });
+        const controls = await readCodexAppServerModels({ client: appServerClient, configuredModelCwd: params.directory });
         currentModelId = controls.configuredModelId ?? controls.currentModelId;
       }
       if (currentCollaborationModeId && !currentCollaborationModePayload) {

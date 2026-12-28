@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type {
@@ -306,8 +306,34 @@ describe('CODEX_PREFLIGHT_SESSION_CONTROLS', () => {
       ],
     }]);
     expect(fixture.requests.map(({ method }) => method).sort())
-      .toEqual(['collaborationMode/list', 'initialize', 'model/list']);
+      .toEqual(['initialize', 'model/list']);
     expect(fixture.notifications).toEqual([{ method: 'initialized', params: undefined }]);
+  });
+
+  it.each([
+    { stalled: 'collaborationMode/list', probe: 'probeModels', expected: [{ id: 'default' }, { id: 'fixture-model' }] },
+    { stalled: 'model/list', probe: 'probeModes', expected: [{ id: 'default' }] },
+  ] as const)('settles $probe while $stalled is unresponsive', async ({ stalled, probe, expected }) => {
+    let release!: (response: JsonValue) => void;
+    const pending = new Promise<JsonValue>(resolve => { release = resolve; });
+    const fixture = createPreflightContext({ request: async method => {
+      if (method === 'initialize') return {};
+      if (method === stalled) return pending;
+      if (method === 'model/list') return { data: [{ id: 'fixture-model' }] };
+      if (method === 'collaborationMode/list') return { data: [{ id: 'default', mode: 'default', name: 'Default' }] };
+      throw new Error(`Unexpected request: ${method}`);
+    } });
+    let result: Awaited<ReturnType<typeof CODEX_PREFLIGHT_SESSION_CONTROLS[typeof probe]>> | undefined;
+    const task = CODEX_PREFLIGHT_SESSION_CONTROLS[probe](fixture.context).then(value => { result = value; });
+    try {
+      await vi.waitFor(() => expect(result).toMatchObject(expected));
+      expect(fixture.requests.map(({ method }) => method)).toEqual([
+        'initialize', probe === 'probeModels' ? 'model/list' : 'collaborationMode/list',
+      ]);
+    } finally {
+      release([]);
+      await task;
+    }
   });
 
   it('checks passive realtime eligibility in the same bounded app-server scope', async () => {

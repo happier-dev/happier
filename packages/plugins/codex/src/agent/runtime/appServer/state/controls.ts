@@ -43,15 +43,12 @@ type SessionModelOption = SessionControlOption & Pick<AgentSessionModel, 'capabi
     costTier?: CodexModelCostTier;
 }>;
 
-export type CodexAppServerSessionControlsSnapshot = Readonly<{
-    availableModes: SessionControlOption[];
-    currentModeId: string | null;
+type CodexAppServerModelsSnapshot = Readonly<{
     availableModels: SessionModelOption[];
     modelsObserved: boolean;
     configuredModelId?: string;
     modelFailureCause?: ReturnType<typeof projectActionFailureCauseV1> | ReturnType<typeof SessionRuntimeFailureCauseV1Schema.parse>;
     currentModelId: string | null;
-    configOptions: SessionConfigOption[];
 }>;
 
 type CollaborationModeSelection = Readonly<{
@@ -336,7 +333,6 @@ export function hasCodexAppServerCollaborationMode(value: unknown, modeId: strin
 function resolveCurrentId(
     value: unknown,
     options: readonly SessionControlOption[],
-    params?: Readonly<{ fallbackToFirst?: boolean }>,
 ): string | null {
     for (const entry of readList(value)?.entries ?? []) {
         const record = asRecord(entry);
@@ -347,19 +343,7 @@ function resolveCurrentId(
             return id;
         }
     }
-    return params?.fallbackToFirst === true ? options[0]?.id ?? null : null;
-}
-
-function resolveCodexCurrentCollaborationModeId(
-    modesResponse: unknown,
-    availableModes: readonly SessionControlOption[],
-): string | null {
-    if (availableModes.length === 0) return null;
-    const explicit = resolveCurrentId(modesResponse, availableModes);
-    if (explicit) return explicit;
-    const defaultEntry = availableModes.find((entry) => entry.id === 'default');
-    if (defaultEntry) return defaultEntry.id;
-    return availableModes[0]?.id ?? null;
+    return options[0]?.id ?? null;
 }
 
 export function resolveCodexAppServerCollaborationModeSelection(params: Readonly<{
@@ -379,7 +363,7 @@ export function resolveCodexAppServerCollaborationModeSelection(params: Readonly
         currentReasoningEffort: params.currentReasoningEffort,
     });
     const fallbackModelId = modelMasks.find((entry) => entry.isDefault)?.id
-        ?? resolveCurrentId(params.modelsResponse, modelMasks, { fallbackToFirst: true });
+        ?? resolveCurrentId(params.modelsResponse, modelMasks);
     const model = match.model ?? params.currentModelId ?? fallbackModelId;
     if (!model) return null;
     return {
@@ -395,33 +379,28 @@ export function resolveCodexAppServerCollaborationModeSelection(params: Readonly
     };
 }
 
-export async function readCodexAppServerSessionControls(params: Readonly<{
-    client: JsonRpcClient;
-    authMethod?: string | null;
-    configuredModelCwd?: string;
-    currentModeId?: string | null;
-    currentModelId?: string | null;
-    currentReasoningEffort?: string | null;
-    currentServiceTier?: string | null;
-}>): Promise<CodexAppServerSessionControlsSnapshot> {
-    const [modesSettled, modelsSettled, configSettled] = await Promise.allSettled([
-        params.client.request('collaborationMode/list', {}),
-        params.client.request('model/list', {}),
-        params.configuredModelCwd === undefined ? undefined
-            : params.client.request('config/read', { cwd: params.configuredModelCwd, includeLayers: false }),
-    ]);
-    const modesResponse = modesSettled.status === 'fulfilled' ? modesSettled.value : null;
-    const modelsResponse = modelsSettled.status === 'fulfilled' ? modelsSettled.value : null;
-
-    const availableModesWithMasks = normalizeCollaborationModeMasks(modesResponse);
-    const availableModes = availableModesWithMasks.map(({ id, name, description }) => ({
+export async function readCodexAppServerModes(client: JsonRpcClient): Promise<SessionControlOption[]> {
+    const response = await client.request('collaborationMode/list', {}).catch(() => null);
+    return normalizeCollaborationModeMasks(response).map(({ id, name, description }) => ({
         id,
         name,
         ...(description ? { description } : {}),
     }));
-    const currentModeId = availableModes.some((entry) => entry.id === params.currentModeId)
-        ? params.currentModeId ?? null
-        : resolveCodexCurrentCollaborationModeId(modesResponse, availableModes);
+}
+
+export async function readCodexAppServerModels(params: Readonly<{
+    client: JsonRpcClient;
+    configuredModelCwd?: string;
+    currentModelId?: string | null;
+    currentReasoningEffort?: string | null;
+    currentServiceTier?: string | null;
+}>): Promise<CodexAppServerModelsSnapshot> {
+    const [modelsSettled, configSettled] = await Promise.allSettled([
+        params.client.request('model/list', {}),
+        params.configuredModelCwd === undefined ? undefined
+            : params.client.request('config/read', { cwd: params.configuredModelCwd, includeLayers: false }),
+    ]);
+    const modelsResponse = modelsSettled.status === 'fulfilled' ? modelsSettled.value : null;
     const availableModels = normalizeSessionModelMasks({
         value: modelsResponse,
         currentModelId: params.currentModelId ?? null,
@@ -430,7 +409,7 @@ export async function readCodexAppServerSessionControls(params: Readonly<{
     }).map(({ isDefault, ...entry }) => entry);
     const currentModelId = availableModels.some((entry) => entry.id === params.currentModelId)
         ? params.currentModelId ?? null
-        : resolveCurrentId(modelsResponse, availableModels, { fallbackToFirst: true });
+        : resolveCurrentId(modelsResponse, availableModels);
 
     const modelList = readList(modelsResponse);
     const modelsObserved = modelList !== null && (modelList.entries.length === 0 || availableModels.length > 0);
@@ -438,7 +417,7 @@ export async function readCodexAppServerSessionControls(params: Readonly<{
     const configuredModelId = modelsObserved && !modelList.hasNextPage
         ? normalizeString(asRecord(configResponse?.config)?.model) : null;
     const modelError = modelsSettled.status === 'rejected' ? modelsSettled.reason : undefined;
-    let modelFailureCause: CodexAppServerSessionControlsSnapshot['modelFailureCause'];
+    let modelFailureCause: CodexAppServerModelsSnapshot['modelFailureCause'];
     if (!modelsObserved) {
         const actionCause = projectActionFailureCauseV1(modelError ?? new TypeError('Invalid Codex model/list response'),
             'codex.models.list', { allowUnknownErrorCode: false });
@@ -448,13 +427,10 @@ export async function readCodexAppServerSessionControls(params: Readonly<{
     }
 
     return {
-        availableModes,
-        currentModeId,
         availableModels,
         modelsObserved,
         ...(configuredModelId ? { configuredModelId } : {}),
         ...(modelFailureCause ? { modelFailureCause } : {}),
         currentModelId,
-        configOptions: [],
     };
 }

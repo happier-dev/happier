@@ -1084,7 +1084,10 @@ export async function openCodexNativeAppServerConversation(
       throw new PluginError({ code: 'agent_session_fork_unavailable', retryable: false,
         message: 'Codex point fork requires a native turn identifier.' });
     }
-    const { processOverrides, mcpConfig } = buildCodexAppServerConfigOverrides(request.mcpServers ?? {}, { ...request.configuration, ...codeModePreference, skills: request.skills, mcpToolPolicy: request.mcpToolPolicy, promptProfile: session?.request.promptProfile });
+    const { processOverrides, mcpConfig } = buildCodexAppServerConfigOverrides(request.mcpServers ?? {}, {
+      ...request.configuration, ...codeModePreference, processEnv, skills: request.skills,
+      mcpToolPolicy: request.mcpToolPolicy, promptProfile: session?.request.promptProfile,
+    });
     const forkClient = await createCodexNativeAppServerClient({
       exec: context.services.exec,
       logger: context.services.logger,

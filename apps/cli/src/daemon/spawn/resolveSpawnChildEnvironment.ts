@@ -767,11 +767,15 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   if (shouldResolvePluginPrerequisites) {
     const pluginSpawnDecision = await readPluginSpawnDecision();
     if (!pluginSpawnDecision.allowed) {
+      const { errorCode, errorMessage, errorDetail } = projectSpawnValidationFailure(
+        'plugin_spawn_prerequisite_denied',
+        pluginSpawnDecision.errorMessage ?? 'Plugin spawn prerequisite hook denied daemon spawn.',
+      );
       return {
         ok: false,
-        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-        errorMessage: pluginSpawnDecision.errorMessage ?? 'Plugin spawn prerequisite hook denied daemon spawn.',
-        errorDetail: projectSpawnValidationFailure('plugin_spawn_prerequisite_denied').errorDetail,
+        errorCode,
+        errorMessage,
+        errorDetail,
         cleanupOnFailure,
         cleanupOnExit,
         ...(materializationDiagnostics ? { materializationDiagnostics } : {}),

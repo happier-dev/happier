@@ -162,13 +162,13 @@ describe('resolveCodexDaemonSpawnPrerequisites', () => {
       tools: {
         resolveManagedInstallable: async () => ({
           ok: false as const,
-          errorMessage: 'codex-acp managed install unavailable',
+          errorMessage: 'Configured Codex ACP executable /tmp/CodexTools/CodexACP is missing.',
         }),
       },
     })).resolves.toMatchObject({
       decision: 'deny',
       reasonCode: 'codex_acp_unavailable',
-      errorMessage: expect.stringContaining('codex-acp managed install unavailable'),
+      errorMessage: 'Configured Codex ACP executable /tmp/CodexTools/CodexACP is missing.',
     });
   });
 

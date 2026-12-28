@@ -590,6 +590,11 @@ describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
         ok: false,
         errorCode: 'SPAWN_VALIDATION_FAILED',
         errorMessage: 'fixture spawn denied',
+        errorDetail: {
+          kind: 'launch_error',
+          code: 'plugin_spawn_prerequisite_denied',
+          message: 'fixture spawn denied',
+        },
       });
 
       const records = await readMarkerRecords(markerPath);
