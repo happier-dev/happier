@@ -890,7 +890,11 @@ The most important example is **Codex**:
 
 In 0.3 development builds, materialized Codex homes with shared state
 use one native session database across your connected accounts on that machine
-and keep the full native history linked. Sharing also includes pending inputs,
+and keep the full native history linked. The shared database follows `sqlite_home`
+in the machine's Codex `config.toml`, then `CODEX_SQLITE_HOME`, then the native
+Codex home. Paths beginning with `~/` use the machine user's home directory. Other
+relative paths in `config.toml` are resolved from that file's directory.
+Sharing also includes pending inputs,
 generated memories and local
 diagnostic entries that can contain account identifiers. A pool switch can
 continue a thread's pending input using the next account. Authentication

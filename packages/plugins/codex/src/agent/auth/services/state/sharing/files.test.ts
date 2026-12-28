@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import {
   resolveCodexConfiguredSqliteHome,
   resolveCodexRuntimeHomeEnvironment,
+  resolveCodexRuntimeStore,
 } from './files.js';
 
 describe('Codex state sharing files', () => {
@@ -31,6 +32,21 @@ describe('Codex state sharing files', () => {
         env: { CODEX_SQLITE_HOME: 'custom' }, codexHome, home: 'connectedService', cwd: root, expandHomePath: path => path,
       })).CODEX_SQLITE_HOME).toBe(codexHome);
     } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('expands a user home in the native SQLite config before selecting the runtime store', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-codex-sqlite-config-'));
+    try {
+      const codexHome = join(home, 'native');
+      const cwd = join(home, 'project');
+      await mkdir(codexHome);
+      await mkdir(cwd);
+      await writeFile(join(codexHome, 'config.toml'), 'sqlite_home = "~/sqlite"\n');
+      const store = await resolveCodexRuntimeStore({
+        env: { HOME: home, USERPROFILE: home, CODEX_HOME: codexHome, CODEX_SQLITE_HOME: 'unused' }, cwd,
+      });
+      expect(store.sqliteHome).toBe(join(home, 'sqlite'));
+    } finally { await rm(home, { recursive: true, force: true }); }
   });
 
   it('resolves configured SQLite state homes without owning generic env expansion', () => {

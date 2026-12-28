@@ -1640,8 +1640,13 @@ behind, so that two servers never write one conversation.
 
 Codex's descriptor declares `CODEX_SQLITE_HOME` as its state-root environment
 key for materialized homes. The canonical descriptor application selects
-the native source's configured SQLite root in shared mode, falling back
-to its native `CODEX_HOME`. Isolated, probe and degraded launches select their
+the native source's SQLite root in shared mode. It uses `sqlite_home` in the
+source `config.toml` before `CODEX_SQLITE_HOME` and then the native `CODEX_HOME`.
+The `~/` prefix resolves from the native user's home. Other relative config paths
+start at the source config directory, and relative environment paths start at the
+Session's working directory. Copied profile
+config leaves SQLite location to the selected root. Isolated, probe and degraded
+launches select their
 own materialized home. When launching under a selected native UID, the daemon's
 materialization owner binds the descriptor-declared state-root environment key
 to that UID's selected native home, alongside its credential-home environment

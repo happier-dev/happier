@@ -5,6 +5,7 @@ import { canonicalAbsolutePathsEqual, expandHomePath, readConnectedAccountNative
 import { parse as parseToml, type TomlTable } from 'smol-toml';
 import { CODEX_NATIVE_HOME } from '../../../../nativeHome.js';
 import { isCodexAuthFileKnownUnmanaged } from '../../runtime/auth/accountId.js';
+import { codexStateSharingDescriptor } from './descriptor.js';
 
 export function resolveCodexConfiguredSqliteHome(params: Readonly<{
   codexSqliteHome: string | null | undefined;
@@ -78,7 +79,11 @@ async function hasUnresolvedProjectConfig(cwd: string, codexHome: string): Promi
   }
 }
 
-async function resolveNativeSqliteHome(params: CodexRuntimeHomeInput, environment: CodexRuntimeHomeEnvironment, pin: string | null, override: string | undefined): Promise<string | null> {
+async function resolveNativeSqliteHome(
+  params: CodexRuntimeHomeInput,
+  { environment, pin, expandPath }: Awaited<ReturnType<typeof projectCodexRuntimeHome>>,
+  override: string | undefined,
+): Promise<string | null> {
   const codexHome = environment.CODEX_HOME;
   const cwd = resolve(params.cwd);
   try {
@@ -106,8 +111,9 @@ async function resolveNativeSqliteHome(params: CodexRuntimeHomeInput, environmen
       return typeof value === 'string' ? resolve(cwd, value) : null;
     }
     if (pin) return pin;
-    if (userConfig.sqlite_home !== undefined) {
-      return typeof userConfig.sqlite_home === 'string' ? resolve(codexHome, userConfig.sqlite_home) : null;
+    const configuredRoot = userConfig[codexStateSharingDescriptor.state.rootConfig.key];
+    if (configuredRoot !== undefined) {
+      return typeof configuredRoot === 'string' ? resolve(codexHome, expandPath(configuredRoot)) : null;
     }
     return environment.CODEX_SQLITE_HOME ?? codexHome;
   } catch {
@@ -139,11 +145,12 @@ async function projectCodexRuntimeHome(params: CodexRuntimeHomeInput) {
     }) : undefined;
   const environment = Object.freeze({ CODEX_HOME: codexHome, ...(environmentRoot ? { CODEX_SQLITE_HOME: environmentRoot } : {}) });
   const pin = connectedHome ? environmentRoot ?? null : null;
-  return { environment, pin };
+  return { environment, pin, expandPath };
 }
 
 export async function resolveCodexRuntimeStore(params: CodexRuntimeHomeInput): Promise<CodexRuntimeStore> {
-  const { environment, pin } = await projectCodexRuntimeHome(params);
+  const home = await projectCodexRuntimeHome(params);
+  const { environment, pin } = home;
   const overrides = params.configOverrides ?? [];
   let override: string | undefined;
   for (let index = overrides.length - 1; index >= 0; index--) {
@@ -156,7 +163,7 @@ export async function resolveCodexRuntimeStore(params: CodexRuntimeHomeInput): P
   return Object.freeze({
     cwd: resolve(params.cwd),
     environment,
-    sqliteHome: await resolveNativeSqliteHome(params, environment, pin, override),
+    sqliteHome: await resolveNativeSqliteHome(params, home, override),
     sqliteHomeOverride: pin && !override ? `sqlite_home=${JSON.stringify(pin)}` : null,
     sqliteHomeWhenUnconfigured: environment.CODEX_SQLITE_HOME ?? environment.CODEX_HOME,
   });

@@ -1368,7 +1368,7 @@ describe('materializeConnectedServicesForSpawn', () => {
     }
   });
 
-  it.each([false, true])('shares native Codex SQLite across pool homes while isolating credentials (explicit SQLite root: %s)', async explicitSqliteRoot => {
+  it.each(['default', 'environment', 'config', 'config over environment', 'config with home expansion'] as const)('shares native Codex SQLite across pool homes while isolating credentials (%s)', async source => {
     const root = await mkdtemp(join(tmpdir(), 'happier-codex-shared-sqlite-'));
     const materialized: Array<NonNullable<Awaited<ReturnType<typeof materializeConnectedServicesForSpawn>>>> = [];
     const leases: Array<{ dispose(): void }> = [];
@@ -1378,8 +1378,12 @@ describe('materializeConnectedServicesForSpawn', () => {
       });
       if (!descriptor) throw new Error('Admitted Codex runner descriptor unavailable');
       const nativeHome = join(root, 'native');
-      const sqliteHome = explicitSqliteRoot ? join(root, 'native-sqlite') : nativeHome;
-      const sourceEnvironment = { CODEX_HOME: nativeHome, ...(explicitSqliteRoot ? { CODEX_SQLITE_HOME: 'native-sqlite' } : {}) };
+      const configured = source !== 'default' && source !== 'environment';
+      const sqliteHome = source === 'default' ? nativeHome : join(root, 'native-sqlite');
+      const sourceEnvironment = { CODEX_HOME: nativeHome, HOME: root, USERPROFILE: root,
+        ...(source === 'environment' ? { CODEX_SQLITE_HOME: 'native-sqlite' } : {}),
+        ...(source === 'config over environment' ? { CODEX_SQLITE_HOME: 'unused-env-store' } : {}),
+      };
       const reopen = async (codexHome: string) => await resolveCodexRuntimeHomeEnvironment({
         env: sourceEnvironment, codexHome, cwd: root, expandHomePath: path => path,
       });
@@ -1389,6 +1393,11 @@ describe('materializeConnectedServicesForSpawn', () => {
         await writeFile(join(nativeHome, entry, 'rollout.jsonl'), `${entry}-history`);
       }
       await writeFile(join(nativeHome, 'auth.json'), 'native-account-credential');
+      if (configured) {
+        const path = source === 'config' ? sqliteHome
+          : source === 'config with home expansion' ? '~/native-sqlite' : '../native-sqlite';
+        await writeFile(join(nativeHome, 'config.toml'), `sqlite_home = ${JSON.stringify(path)}\n`);
+      }
       const databases = ['state_5.sqlite', 'logs_2.sqlite', 'queue_1.sqlite'];
       for (const database of databases) {
         for (const suffix of ['', '-wal', '-shm']) await writeFile(join(sqliteHome, `${database}${suffix}`), 'native-db');
