@@ -1,9 +1,8 @@
 import { resolveHappierDropChooserSections, type HappierDropChooserSection } from '@happier-dev/plugin-ui/presentation';
-import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 
 import { describeSessionListDropReason } from '@/components/sessions/shell/dropPreview/sessionListDropPresentation';
 import { readSessionBotFaceFacts, type SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
-import { readSessionPresentationRecord, readSessionPresentationInputDisplay, readSessionPresentationInputRelations,
+import { readSessionPresentationRecord, readSessionPresentationInputDisplay,
     readSessionPresentationInputSource, type SessionRelationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { SessionManagerEligibilitySnapshot } from '@/sync/ops/relations/sessionManagerEligibility';
 import { t } from '@/text';
@@ -33,7 +32,7 @@ export function buildPutUnderChooserSections(input: Readonly<{
 }>): readonly PutUnderChooserSection[] {
     const self = input.sessions[input.sessionId];
     if (!self) return [];
-    const currentLeadId = readSessionManagerSessionIdV1(readSessionPresentationInputRelations(self));
+    const currentLeadId = input.facts?.currentManagerSessionId;
     const candidates = listPutUnderCandidateOptions(input.sessions, { id: readSessionPresentationRecord(self).id, serverId: self.serverId }, input.facts)
         .map(({ candidate, input: source, eligibility }) => {
             const display = readSessionPresentationInputDisplay(source);

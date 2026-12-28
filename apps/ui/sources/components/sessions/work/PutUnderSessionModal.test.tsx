@@ -50,15 +50,19 @@ describe('PutUnderSessionModal captured scope', () => {
     let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
     let previous: ReturnType<ReturnType<typeof getStorage>['getState']>;
     const relationWrites: string[] = [];
+    const relationRequests: unknown[] = [];
     const sessionContentReads: string[] = [];
     const notes: unknown[] = [];
     let conflict: boolean;
+    let currentManagerSessionId: string | null;
     let settleManager: Promise<void> | undefined;
     beforeEach(async () => {
         await loadSyncSingletonForTests();
         previous = getStorage().getState();
         retireActiveServerAccountScopeLifetime();
         relationWrites.length = 0;
+        relationRequests.length = 0;
+        currentManagerSessionId = 'lead';
         sessionContentReads.length = 0;
         notes.length = 0;
         conflict = false;
@@ -81,13 +85,17 @@ describe('PutUnderSessionModal captured scope', () => {
             if (path === '/v1/artifacts') return Response.json([]);
             if (path.endsWith('/manager/options')) {
                 const input = JSON.parse(String(init?.body)) as { candidateSessionIds: string[] };
-                return Response.json({ sessionId: 'worker', currentManagerSessionId: 'lead', candidates: input.candidateSessionIds.map(sessionId => ({ sessionId, allowed: true })) });
+                return Response.json({ sessionId: 'worker', currentManagerSessionId, candidates: input.candidateSessionIds.map(sessionId => ({ sessionId, allowed: true })) });
             }
             if (path === '/v1/sessions/worker/manager') {
                 relationWrites.push(path);
                 await settleManager;
-                if (conflict) return Response.json({ ok: false, error: 'manager_cas_conflict' }, { status: 409 });
                 const input = JSON.parse(String(init?.body));
+                relationRequests.push(input);
+                if (conflict || input.expectedManagerSessionId !== currentManagerSessionId) {
+                    return Response.json({ ok: false, error: 'manager_cas_conflict' }, { status: 409 });
+                }
+                currentManagerSessionId = input.managerSessionId;
                 return Response.json({ ok: true, sessionId: 'worker', managerSessionId: input.managerSessionId,
                     attachedAt: input.managerSessionId ? 1 : null });
             }
@@ -204,6 +212,34 @@ describe('PutUnderSessionModal captured scope', () => {
         expect(notes).toEqual(scenario.sends ? [expect.objectContaining({ t: 'plain',
             v: expect.objectContaining({ content: { type: 'text', text: scenario.note } }),
         })] : []);
+    });
+
+    it('follows a remote detach and refuses only if the Home changes the manager again', async () => {
+        currentManagerSessionId = null;
+        const state = getStorage().getState();
+        getStorage().setState({ sessions: { ...state.sessions,
+            'next-lead': createSessionFixture({ id: 'next-lead', serverId: account.home.id, accessLevel: 'edit' }),
+        } });
+        const onClose = vi.fn();
+        const renderChooser = () => renderScreen(<PutUnderSessionModal sessionId="worker" serverId={account.home.id} onClose={onClose} />);
+        const screen = await renderChooser();
+        expect((await captureDisplayedChoice(screen, 'next-lead')).option.disabled).toBe(false);
+        const shownSelection = screen.root.findByType<typeof SelectionList>(SelectionList).props.selectedOptionId;
+        await screen.pressByTestIdAsync('session-put-under-option-next-lead');
+        await vi.waitFor(() => expect(relationRequests).toEqual([
+            expect.objectContaining({ managerSessionId: 'next-lead', expectedManagerSessionId: null }),
+        ]));
+        expect(shownSelection).toBe(PUT_UNDER_TOP_LEVEL_OPTION_ID);
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        await screen.unmount();
+
+        const reopened = await renderChooser();
+        const choice = await captureDisplayedChoice(reopened, PUT_UNDER_TOP_LEVEL_OPTION_ID);
+        currentManagerSessionId = 'lead';
+        await act(async () => choice.onSelect(choice.option.id, choice.option));
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain('sessionWork.putUnder.errors.changed'));
+        expect(relationRequests[1]).toMatchObject({ managerSessionId: null, expectedManagerSessionId: 'next-lead' });
+        expect(onClose).toHaveBeenCalledOnce();
     });
 
     it('refuses a captured top-level choice after the source Session leaves the current store', async () => {

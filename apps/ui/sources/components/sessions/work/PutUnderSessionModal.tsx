@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { readSessionManagerSessionIdV1, SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -29,7 +29,7 @@ import type { PutUnderCandidatePresentation } from './putUnderPresentation';
 import { resolvePutUnderEligibility } from './putUnderCandidates';
 import { describeSessionListDropReason } from '@/components/sessions/shell/dropPreview/sessionListDropPresentation';
 import { selectSessionRelationRecords } from './reportSubtree';
-import { readSessionPresentationRecord, readSessionPresentationServerId, readSessionPresentationInputDisplay, readSessionPresentationInputRelations } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { readSessionPresentationRecord, readSessionPresentationServerId, readSessionPresentationInputDisplay } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 /**
@@ -75,13 +75,11 @@ export function PutUnderSessionModal(props: PutUnderSessionModalProps) {
     // The lead being asked for, shown pending on its own row until the Home answers.
     const [pendingId, setPendingId] = React.useState<string | null>(null);
     const busy = pendingId !== null;
-    // A snapshot taken when the sheet opens: the choice is made against what the person saw.
+    // Keep the candidate rows and Home lifetime from when the sheet opens.
     const [snapshot] = React.useState(() => {
         const state = getStorage().getState();
         const sessions = selectSessionRelationRecords(state.sessions, props.serverId, state.sessionListRowsByServerId);
-        const self = sessions[props.sessionId] ?? null;
-        return { sessions, currentLeadId: readSessionManagerSessionIdV1(self ? readSessionPresentationInputRelations(self) : null),
-            sessionId: props.sessionId, serverId: props.serverId,
+        return { sessions, sessionId: props.sessionId, serverId: props.serverId,
             lifetime: captureActiveServerAccountScopeLifetime() };
     });
     React.useEffect(() => {
@@ -178,8 +176,7 @@ export function PutUnderSessionModal(props: PutUnderSessionModalProps) {
             return;
         }
         if (!facts?.isCurrent() || facts.serverId !== snapshot.serverId || facts.accountId !== snapshot.lifetime.scope.accountId
-            || facts.sessionId !== snapshot.sessionId || facts.currentManagerSessionId !== snapshot.currentLeadId
-            || readSessionManagerSessionIdV1(readSessionPresentationInputRelations(selfInput)) !== snapshot.currentLeadId) {
+            || facts.sessionId !== snapshot.sessionId) {
             setError(describeSessionListDropReason('unavailable').message);
             return;
         }
@@ -197,7 +194,7 @@ export function PutUnderSessionModal(props: PutUnderSessionModalProps) {
             setError(describeSessionListDropReason('unavailable').message);
             return;
         }
-        if (managerSessionId === snapshot.currentLeadId) {
+        if (managerSessionId === facts.currentManagerSessionId) {
             onClose();
             return;
         }
@@ -208,7 +205,7 @@ export function PutUnderSessionModal(props: PutUnderSessionModalProps) {
         void setSessionManager({
             sessionId: props.sessionId,
             managerSessionId,
-            expectedManagerSessionId: snapshot.currentLeadId,
+            expectedManagerSessionId: facts.currentManagerSessionId,
             serverId: props.serverId,
             expectedAccountId: accountId,
         }).then(async (result) => {
@@ -277,7 +274,7 @@ export function PutUnderSessionModal(props: PutUnderSessionModalProps) {
                 listAccessibilityLabel={title}
                 searchPlaceholder={t('sessionWork.putUnder.search')}
                 emptyStateLabel={t('transcript.selection.sendTo.noResults')}
-                selectedOptionId={snapshot.currentLeadId ?? undefined}
+                selectedOptionId={facts ? (facts.currentManagerSessionId ?? PUT_UNDER_TOP_LEVEL_OPTION_ID) : undefined}
                 layout="fill"
                 pendingOptionId={pendingId}
                 onSelectSession={({ sessionId }) => onSelect(sessionId)}
