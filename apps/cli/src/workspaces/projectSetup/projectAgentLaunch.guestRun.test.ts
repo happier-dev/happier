@@ -1,4 +1,6 @@
+import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { currentWorkspaceSource, runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { openProjectRequestSetupsV1, readsProjectRequestRowsV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
@@ -33,8 +35,14 @@ it.each(['a folder of its own', 'a folder they set up themselves', 'a folder who
       requesterHttpProjection: { ...requester, serverIdentityId: 'home-identity', serverHttpBaseUrl: 'https://home.example',
         createRequestHeaders: async () => ({}) } } satisfies ExternalActionExecutionAuthorizationV1;
 
-    const prepared = await prepareProjectAgentLaunch({ cwd: rootPath, machineId: 'machine-a', serverId: 'home-a', successHomeDir: rootPath,
-      serverHttpBaseUrl: 'https://home.example', account: { authorization, effectActionId: actionId }, configEnvironment: { REGION: 'eu' } });
+    const source = currentWorkspaceSource();
+    const manifestReads: string[] = [];
+    const prepared = await runWithWorkspaceSource({ ...source, readFile: path => {
+      if (path.endsWith(join('.happier', 'project.json'))) manifestReads.push(path);
+      return source.readFile(path);
+    } }, () => prepareProjectAgentLaunch({ cwd: rootPath, machineId: 'machine-a', serverId: 'home-a', successHomeDir: rootPath,
+      serverHttpBaseUrl: 'https://home.example', account: { authorization, effectActionId: actionId }, configEnvironment: { REGION: 'eu' } }));
+    if (prepared.kind === 'prepared') expect.soft(manifestReads).toHaveLength(1);
 
     // What the guest saved for their Project holds here too, and a setup that didn't come along starts nothing.
     expect(prepared).toMatchObject(folder === 'a folder they set up themselves'

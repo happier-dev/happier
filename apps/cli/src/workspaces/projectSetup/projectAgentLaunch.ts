@@ -122,7 +122,7 @@ export async function prepareProjectAgentLaunch(input: ProjectAgentLaunchPrepara
                 ...(input.signal ? { signal: input.signal } : {}),
             };
             input.onPhase?.('setup_preparation');
-            const outcome = await prepareProjectSetup(preparation, presentation);
+            const outcome = await prepareProjectSetup({ ...preparation, repositorySnapshot: definition.snapshot }, presentation);
             return outcome.kind === 'refused' ? outcome : { kind: 'prepared', preparation, outcome };
         };
         return await (input.withProjectWorkspaceSource?.(association.workspace, prepare) ?? prepare());

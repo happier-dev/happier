@@ -52,6 +52,7 @@ import { materializeProjectCheckout } from './materializeProjectCheckout';
 import { prepareProjectSetup, type ProjectSetupPreparationInput } from '@/workspaces/projectSetup/projectSetupPreparation';
 import { projectNativeSystemIo } from '@/workspaces/projectSetup/projectNativeSystemIo';
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
+import { readProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
 import { isProjectSecretRequirement } from '@/settings/secrets/secretReferenceOverlay';
 import { resolveProjectRequesterSecretInputs, type ProjectRequesterSecretRuntime } from '@/workspaces/projectSetup/projectSetupRequesterInputs';
 import { admitProjectSourceSelectionV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -870,14 +871,18 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         const association = { workspace: acceptedRef, project: { serverId: projected.serverId, projectId: projected.projectKey } };
         // A declared secret is bound from the requester's own saved Secrets, as setup readiness binds it.
         // An unreadable definition is left to the preparation owner, which reports its own refusal.
-        const definition = await readProjectEffectiveDefinition({ root: association.workspace.rootPath, account: requester.rows,
-          project: association.project, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal: context.signal }).catch(() => undefined);
+        const repositoryRead = readProjectManifest({ root: association.workspace.rootPath });
+        const [repositorySnapshot, definition] = await Promise.all([
+          repositoryRead.catch(() => undefined),
+          readProjectEffectiveDefinition({ root: association.workspace.rootPath, account: requester.rows, repositorySnapshot: repositoryRead,
+            project: association.project, serverHttpBaseUrl: runtime.serverHttpBaseUrl, signal: context.signal }).catch(() => undefined),
+        ]);
         const requirements = definition?.effectiveDefinition.effectiveManifest?.environmentVariables ?? [];
         const projectRuntime = requirements.some(isProjectSecretRequirement)
           ? await runtime.resolveProjectRuntime?.(context) : undefined;
         const secrets = projectRuntime ? await resolveProjectRequesterSecretInputs(projectRuntime,
           { project: association.project, requirements }, context.signal) : undefined;
-        const prepared = await prepareProjectSetup({ ...runtime.setupPreparation,
+        const prepared = await prepareProjectSetup({ ...runtime.setupPreparation, repositorySnapshot,
           ...(definition ? { acceptedSetup: definition.acceptedSetup } : {}),
           ...(secrets?.environmentBindings ? { environmentBindings: secrets.environmentBindings } : {}),
           ...(secrets?.secretEnvironment ? { secretEnvironment: secrets.secretEnvironment } : {}),

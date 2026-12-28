@@ -3377,13 +3377,13 @@ export class ApiMachineClient {
                 const runtime = captured?.runtime ?? await this.resolveProjectFiniteRuntime(ingress);
                 if (!runtime) throw Object.assign(new Error('project_setup_runtime_unavailable'), { code: 'project_setup_runtime_unavailable' });
                 return await readProjectEffectiveDefinitionFromRuntime({ runtime, ingress, workspace, context, repositorySnapshot, reviewSharedSetup });
-            }, inspectSetup: async ({ workspace, context, reviewSetupConsent }) => {
+            }, inspectSetup: async ({ workspace, context, reviewSetupConsent, repositorySnapshot, observation }) => {
                 const startedAt = performance.now();
                 const runtime = captured?.runtime ?? await this.resolveProjectFiniteRuntime(ingress);
                 logger.debug('[ProjectSetup] inspection phase', { phase: 'runtime',
                     requestId: context.actionRequestId ?? ingress.transportRequestId,
                     durationMs: Math.round(performance.now() - startedAt), status: runtime ? 'completed' : 'refused' });
-                return runtime ? inspectProjectSetupFromRuntime({ runtime, ingress, workspace, context, reviewSetupConsent })
+                return runtime ? inspectProjectSetupFromRuntime({ runtime, ingress, workspace, context, reviewSetupConsent, repositorySnapshot, observation })
                     : { setupReadiness: { kind: 'unknown' as const, code: 'project_setup_runtime_unavailable' } };
             } } : {}),
         });

@@ -101,6 +101,7 @@ import { updateProjectOrganizationV1 } from '@happier-dev/protocol/projects/proj
 import { ProjectAccountRowListResponseV1Schema, ProjectAccountRowReadResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { currentWorkspaceSource, runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { inspectProjectSetupFromRuntime } from './projectSetupReadiness';
 import { readPublishedProjectSetup } from './projectAcceptedSetup';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -1736,7 +1737,8 @@ describe('authenticated finite Project Action owner', () => {
             services: { web: { source: { kind: 'command', command: 'echo web' }, runtime: { primary: true } } } } : undefined);
         h.workspaceRefs[0] = { ...h.workspaceRefs[0]!, source: { sourceId: 'source', revision: 1 } };
         const manifest = { version: 1 as const, scripts: { shared: { source: { kind: 'command' as const, command: 'echo private-command' } } },
-            ...(conflicting ? { services: { api: { source: { kind: 'command', command: 'echo api' }, runtime: { portSlot: 0 } } } } : {}) };
+            ...(conflicting ? { services: { api: { source: { kind: 'command', command: 'echo api' }, runtime: { portSlot: 0 } } } }
+                : { workspace: { setup: [{ kind: 'command' as const, command: 'echo proposed setup' }] } }) };
         const artifact = { id: 'setup', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
             header: encodePlainArtifactStoredContent({ kind: 'project_setup.v1' }),
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'project_setup.v1', manifest }) }),
@@ -1775,19 +1777,26 @@ describe('authenticated finite Project Action owner', () => {
             expect(result.effectiveDefinition).toMatchObject({ pendingSharedSetup: {
                 source: { id: 'source', name: 'Shared setup' },
                 setup: { sourceId: 'source', contentRevision: { headerVersion: 1, bodyVersion: 2 } },
-                summary: conflicting ? [] : [{ kind: 'scripts', count: 1 }],
+                summary: conflicting ? [] : [{ kind: 'workspaceSetup', count: 1 }, { kind: 'scripts', count: 1 }],
             } });
             expect(result.effectiveDefinition?.effectiveManifest?.scripts).toEqual(conflicting ? scripts : undefined);
             expect(JSON.stringify(result.effectiveDefinition?.pendingSharedSetup ?? null)).not.toContain('private-command');
             expect(sourceHttp).toHaveBeenCalledTimes(request);
             expect(artifactReads()).toBe(request);
         }
-        const reviewed = ProjectDefinitionInspectOutputSchema.parse(await action({ actionId: 'projects.inspect',
+        const filesystem = currentWorkspaceSource();
+        const manifestReads: string[] = [];
+        const reviewed = ProjectDefinitionInspectOutputSchema.parse(await runWithWorkspaceSource({ ...filesystem, readFile: path => {
+            if (path.endsWith(join('.happier', 'project.json'))) manifestReads.push(path);
+            return filesystem.readFile(path);
+        } }, () => action({ actionId: 'projects.inspect',
             input: { workspace: h.address, read: { kind: 'scripts' }, reviewSharedSetup: { sourceId: 'source' } },
-            context: { serverId: 'home' } }));
+            context: { serverId: 'home' } })));
+        expect(reviewed.setupReadiness).toMatchObject({ kind: 'notRequired' });
         expect(reviewed.sharedSetupChange).toMatchObject(conflicting
             ? { kind: 'upstreamUnavailable', code: 'invalid_manifest' }
-            : { kind: 'changed' });
+            : { kind: 'changed', setupReadiness: { kind: 'unprepared' } });
+        expect.soft(manifestReads).toHaveLength(1);
         expect(reviewed.effectiveDefinition?.pendingSharedSetup?.source.id).toBe('source');
         expect(sourceHttp).toHaveBeenCalledTimes(3);
         expect(artifactReads()).toBe(3);
@@ -1836,12 +1845,20 @@ describe('authenticated finite Project Action owner', () => {
             }) }],
         });
         const action = Reflect.apply(client.createProjectDefinitionAction, client, ['home', ingress]);
-        const inspect = () => action({ actionId: 'projects.inspect', input: { workspace: h.address }, context: { serverId: 'home' } });
+        const source = currentWorkspaceSource();
+        const manifestReads: string[] = [];
+        const inspect = () => runWithWorkspaceSource({ ...source, readFile: path => {
+            if (path.endsWith(join('.happier', 'project.json'))) manifestReads.push(path);
+            return source.readFile(path);
+        } }, () => action({ actionId: 'projects.inspect', input: { workspace: h.address }, context: { serverId: 'home' } }));
         expect(await inspect()).toMatchObject({ setupReadiness: { kind: 'notRequired' } });
+        expect.soft(manifestReads).toHaveLength(1);
+        manifestReads.length = 0;
         await mkdir(join(h.root, '.happier'));
         const save = (manifest: unknown) => writeFile(join(h.root, '.happier/project.json'), JSON.stringify(manifest));
         await save({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
         expect(await inspect()).toMatchObject({ setupReadiness: { kind: 'unprepared' } });
+        expect.soft(manifestReads).toHaveLength(1);
         const workspace = h.workspaceRefs[0]!;
         if (workspace.machineId === undefined) throw new Error('Expected a Machine Workspace');
         const reviewed = await reviewProjectSetupEffect({ workspace, projectAssociation: { workspace, project: { serverId: 'home', projectId: 'project' } },

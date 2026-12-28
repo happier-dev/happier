@@ -7,7 +7,7 @@ import { WorkspaceRefV1Schema, type MachineWorkspaceRefV1 } from '@happier-dev/p
 import type { ProjectCommandSourceV1, ProjectToolchainSelectionV1, ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { ProjectManifestFileSnapshot } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestDocument';
 import { QualifiedProjectTrustProjectV1Schema, type QualifiedProjectTrustProjectV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
-import type { ProjectSetupReadinessV1, ProjectDefinitionInspectOutput } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
+import type { ProjectSetupReadinessV1, ProjectDefinitionInspectOutput, ProjectManifestInspectionSnapshot } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { ProjectSetupReviewV1Schema, type ProjectSetupReviewV1 } from '@happier-dev/protocol/actions/projectSetupConsentFailure';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -282,8 +282,13 @@ export async function readProjectSetupNamespaceRefusal(input: Pick<ProjectSetupP
         ? refuse('child_required') : null;
 }
 
+type ProjectSetupReviewInput = ProjectSetupPreparationInput & Readonly<{
+    /** Repository bytes observed by the containing request, kept out of retained preparation inputs. */
+    repositorySnapshot?: ProjectManifestInspectionSnapshot;
+}>;
+
 /** Current-byte review with registered read-only SCM metadata; no environment evaluation, native effects, installation or grant. */
-export async function reviewProjectSetupEffect(input: ProjectSetupPreparationInput,
+export async function reviewProjectSetupEffect(input: ProjectSetupReviewInput,
     presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>): Promise<ProjectSetupPreparationRefusal | Readonly<{ kind: 'reviewed'; plan: PreparedProjectSetupPlan }>> {
     return reviewProjectEffect(input, presentation, !input.withoutSetup);
 }
@@ -295,7 +300,7 @@ export async function reviewProjectExecutionEnvironment(input: Omit<ProjectSetup
     }, false);
 }
 
-async function reviewProjectEffect(input: ProjectSetupPreparationInput,
+async function reviewProjectEffect(input: ProjectSetupReviewInput,
     presentation: Pick<ProjectSetupReviewPresentation, 'provenance'> | undefined,
     includeSetupEffects: boolean): Promise<ProjectSetupPreparationRefusal | Readonly<{ kind: 'reviewed'; plan: PreparedProjectSetupPlan }>> {
     if (!associationMatches(input)) return refuse('project_workspace_association_mismatch');
@@ -309,7 +314,8 @@ async function reviewProjectEffect(input: ProjectSetupPreparationInput,
         if (!account) return refuse('project_requester_credentials_unavailable');
         const { snapshot, effectiveDefinition } = await readProjectEffectiveDefinition({ root, account,
             project: input.projectAssociation.project, serverHttpBaseUrl: requester.serverHttpBaseUrl,
-            signal: input.signal, ...(input.acceptedSetup ? { acceptedSetup: input.acceptedSetup } : {}) });
+            signal: input.signal, repositorySnapshot: input.repositorySnapshot,
+            ...(input.acceptedSetup ? { acceptedSetup: input.acceptedSetup } : {}) });
         const manifest = effectiveDefinition.effectiveManifest;
         const namespaceRefusal = input.withoutSetup ? null : await readProjectSetupNamespaceRefusal(input, manifest);
         if (namespaceRefusal) return namespaceRefusal;
@@ -549,7 +555,7 @@ export type ProjectSetupInspection = Readonly<{ setupReadiness: ProjectSetupRead
     setupConsent?: ProjectDefinitionInspectOutput['setupConsent'] }>;
 
 /** One passive review supplies readiness and approval facts without producing native effects. */
-export async function inspectProjectSetup(input: ProjectSetupPreparationInput, options?: Readonly<{ reviewConsent: true }>): Promise<ProjectSetupInspection> {
+export async function inspectProjectSetup(input: ProjectSetupReviewInput, options?: Readonly<{ reviewConsent: true }>): Promise<ProjectSetupInspection> {
     if (input.purpose !== 'setup') return { setupReadiness: { kind: 'unknown', code: 'project_setup_review_unavailable' } };
     const reviewed = await reviewProjectSetupEffect(input);
     if (reviewed.kind === 'refused') return { setupReadiness: { kind: 'needsReview', code: reviewed.code } };
@@ -621,7 +627,7 @@ export function readProjectActionApprovalSettings(input: Pick<ProjectSetupPrepar
 }
 
 /** Produces an execution plan and consent facts. It never launches or records completion. */
-export async function prepareProjectSetup(input: ProjectSetupPreparationInput & Readonly<{ expectedEffectDigest?: string; skipForInvocation?: boolean }>,
+export async function prepareProjectSetup(input: ProjectSetupReviewInput & Readonly<{ expectedEffectDigest?: string; skipForInvocation?: boolean }>,
     presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>,
     admittedConsent?: Extract<ProjectSetupPreparationOutcome, { kind: 'prepared' }>['consent']): Promise<ProjectSetupPreparationOutcome> {
     const startedAt = performance.now();
