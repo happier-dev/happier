@@ -1,3 +1,4 @@
+import { CLAUDE_TEAM_SEND_MESSAGE_TOOL } from './agent/transcripts/toolUseNames.js';
 import { CLAUDE_SESSION_RETENTION_SETTING_ID } from './protocol/sessionRetention.js';
 import { applyClaudeAccountSettings } from './agent/settings/applyAccountSettings.js';
 import { CLAUDE_ACCOUNT_USAGE_PROVIDER_ID } from './agent/auth/services/usage/identity.js';
@@ -459,6 +460,7 @@ export const CLAUDE_PLUGIN = definePlugin({
               source: 'goals',
             },
             runtimeActivitySnapshots: true,
+            agentTeamMessageTool: CLAUDE_TEAM_SEND_MESSAGE_TOOL,
             workStateSources: [{ id: 'goals', itemKinds: ['goal'] }, { id: 'todos', itemKinds: ['todo'] }],
           },
         }),

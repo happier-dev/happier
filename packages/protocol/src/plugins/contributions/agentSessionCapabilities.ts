@@ -110,6 +110,8 @@ export const PluginAgentSessionCapabilitiesV2Schema = lazyZodSchema(() => z.stri
   continuationVerification: z.optional(z.strictObject({ intents: z.array(z.enum(['resume', 'fork'])).check(z.minLength(1), z.refine((values) => new Set(values).size === values.length, 'Entries must be unique.')), requirement: z.enum(['required', 'advisory']) })),
   workStateSources: z.optional(z.array(z.strictObject({ id: asProtocolZod(PluginContributionLocalIdSchema), itemKinds: z.array(z.enum(['goal', 'task', 'todo'])).check(z.minLength(1), z.refine((values) => new Set(values).size === values.length, 'Entries must be unique.')) })).check(z.maxLength(32), z.refine((values) => new Set(values.map((value) => value.id)).size === values.length, 'Work-state source ids must be unique.'))),
   runtimeActivitySnapshots: z.optional(z.literal(true)),
+  /** Native tool the lead can use to forward a teammate or Broadcast message. */
+  agentTeamMessageTool: z.optional(z.string().check(z.trim(), z.minLength(1))),
   startupInstructions: z.optional(z.strictObject({
     versions: z.tuple([z.literal(1)]),
     /** Omission means native resume cannot be used to apply changed instructions. */

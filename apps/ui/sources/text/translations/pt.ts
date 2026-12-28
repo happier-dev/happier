@@ -10786,6 +10786,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
           broadcast: ({ teamId }: { teamId: string }) => `Transmissão: ${teamId}`,
           executionRun: ({ runId }: { runId: string }) => `Execução ${runId}`,
           cardTo: ({ label }: { label: string }) => `Para: ${label}`,
+          teamForwarding: 'É pedido a Claude que encaminhe esta mensagem.',
           unsupportedAttachmentsOrReviewComments: 'Enviar para um destinatário ainda não suporta anexos nem comentários de revisão.',
           talk: {
             title: 'Falar com outras sessões',

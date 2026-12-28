@@ -11434,6 +11434,7 @@ const enSession = {
     broadcast: ({ teamId }: { teamId: string }) => `Broadcast: ${teamId}`,
     executionRun: ({ runId }: { runId: string }) => `Run ${runId}`,
     cardTo: ({ label }: { label: string }) => `To: ${label}`,
+    teamForwarding: 'Claude is asked to forward this message.',
     unsupportedAttachmentsOrReviewComments:
       'Sending to a recipient currently doesn’t support attachments or review comments.',
     talk: {

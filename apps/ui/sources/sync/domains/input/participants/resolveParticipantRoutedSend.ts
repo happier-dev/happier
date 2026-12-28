@@ -62,6 +62,6 @@ export function resolveParticipantRoutedSend(params: Readonly<{
         ...(params.displayText !== undefined ? { displayText: params.displayText } : {}),
         recipient,
         ...(params.requestedAction ? { requestedAction: params.requestedAction } : {}),
-        metaOverrides: withParticipantRecipientV1(params.metaOverrides ?? {}, recipient),
+        metaOverrides: withParticipantRecipientV1(params.metaOverrides ?? {}, params.recipient),
     };
 }

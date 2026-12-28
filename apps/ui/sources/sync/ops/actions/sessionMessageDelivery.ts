@@ -1,11 +1,12 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { supportsSessionMessageInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { hasUnsupportedParticipantTeamMessageContentV1, readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { buildTrustedHostSessionInputAdmissionV1, buildUnavailableSessionInputTargetFailureV1, rejectUnavailableSessionInputV1, supportsAccountPendingForSessionInput } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isApprovalResultRouteAwayV1 } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { isHostApprovalResultInputV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -157,6 +158,14 @@ export function createSessionMessageDelivery(params: Readonly<{
       const authoredInput = args.displayText !== undefined && 'message' in args.authoredInput
         ? { ...args.authoredInput, messageMeta: { ...args.authoredInput.messageMeta, displayText: args.displayText } }
         : args.authoredInput;
+      const participantRecipient = args.recipient ?? readParticipantRecipientRoutingIdentityV1(args.messageMeta, 'stored');
+      if (participantRecipient && participantRecipient.kind !== 'execution_run' && (
+        composerSubmission?.legacyAttachments
+        || hasUnsupportedParticipantTeamMessageContentV1(args.messageMeta)
+        || 'message' in authoredInput && hasUnsupportedParticipantTeamMessageContentV1({
+          [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: authoredInput.structuredInput,
+        })
+      )) return buildUnavailableSessionInputTargetFailureV1();
       if (target.archived) return { ok: false, errorCode: 'session_input_archived', error: 'session_input_archived', effectAttempted: false };
       if (target.runtimePlacement?.kind === 'home') {
         if (args.sessionInputSource || composerSubmission?.legacyAttachments) {
@@ -194,7 +203,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       // Ordinary Send can use the transport's exact Machine read. Input with a target-schema or upload step
       // still needs to know whether the Home shows the Machine before contacting it.
       const requiresTargetInputSchema = requiresReplyCustody || !('message' in authoredInput)
-        || authoredInput.structuredInput !== undefined || authoredInput.recipient !== undefined
+        || authoredInput.structuredInput !== undefined || authoredInput.recipient?.kind === 'execution_run'
         || authoredInput.idempotencyKey !== undefined || authoredInput.forgeEvidence !== undefined
         || args.actionCaller?.kind === 'plugin' || args.sessionInputSource !== undefined
         || args.context.authority === 'account_automation' || composerSubmission?.legacyAttachments !== undefined;

@@ -683,7 +683,10 @@ describe('StructuredMessageBlock', () => {
         expect(serialized).toContain('src/a.ts');
     });
 
-    it('renders participant message card for valid payload', async () => {
+    it.each([
+        { recipient: { kind: 'agent_team_member', teamId: 'team_1', memberId: 'beta' }, label: 'beta' },
+        { recipient: { kind: 'agent_team_broadcast', teamId: 'team_1' }, label: 'Broadcast: team_1' },
+    ])('shows the original teammate message and its recipient ($label)', async ({ recipient, label }) => {
         let tree: renderer.ReactTestRenderer | null = null;
         tree = (await renderScreen(<StructuredMessageBlock
                     message={{
@@ -691,17 +694,12 @@ describe('StructuredMessageBlock', () => {
                         id: 'm1',
                         localId: null,
                         createdAt: 1,
-                        text: 'hello there',
+                        text: '/clear',
                         meta: {
                             happier: {
                                 kind: 'participant_message.v1',
                                 payload: {
-                                    recipient: {
-                                        kind: 'agent_team_member',
-                                        teamId: 'team_1',
-                                        memberId: 'agent_1',
-                                        memberLabel: 'Alice',
-                                    },
+                                    recipient,
                                 },
                             },
                         },
@@ -712,12 +710,13 @@ describe('StructuredMessageBlock', () => {
 
         const serialized = JSON.stringify(tree!.toJSON());
         expect(serialized).toContain('To:');
-        expect(serialized).toContain('Alice');
-        expect(serialized).toContain('hello there');
+        expect(serialized).toContain(label);
+        expect(serialized).toContain('/clear');
 
         const findTextNode = (text: string) =>
             tree!.findAll((n: any) => n.type === 'Text' && n.props?.children === text)[0]!;
-        expect(findTextNode('hello there').props.selectable).toBe(true);
+        expect(findTextNode('/clear').props.selectable).toBe(true);
+        expect(findTextNode('Claude is asked to forward this message.')).toBeDefined();
     });
 
     it('renders subagent launch card for valid payload', async () => {

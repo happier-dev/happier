@@ -1,4 +1,5 @@
 import { deriveSessionInputActionRequestAttributionV1, isFromAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { FILE_REVIEW_NOTE_KIND } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
 import { readSessionInputAuthority, readSessionMessageProvenance, readSessionPermissionSourceAuthorityV1, SESSION_MESSAGE_PROVENANCE_META_KEY,
   SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -49,7 +50,11 @@ export function readTypedSender(input: StoredInput, ownAccountId: string | null)
   if (other && isSentByAnotherPerson(input.inputAdmissionReceipt, ownAccountId)) return { person: other };
   if (isContinuationLocalId(input.localId)) return null;
   const participant = readRecordProperty(readRecordProperty(input.meta, 'happier'), 'kind');
-  if (participant === 'participant_message.v1' || participant === FILE_REVIEW_NOTE_KIND) return null;
+  if (participant === FILE_REVIEW_NOTE_KIND) return null;
+  if (participant === 'participant_message.v1') {
+    const recipient = readParticipantRecipientRoutingIdentityV1(input.meta, 'stored');
+    if (!recipient || recipient.kind === 'execution_run') return null;
+  }
   const authority = readSessionInputAuthority(input.meta, 'stored');
   if (authority && (authority.v !== 1 || authority.followDeliveryV1 || authority.sourceSession || authority.automation || authority.returnedAnswer)) return null;
   const provenance = readSessionMessageProvenance(input.meta, 'stored');

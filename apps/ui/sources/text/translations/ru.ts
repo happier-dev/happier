@@ -11233,6 +11233,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           broadcast: ({ teamId }: { teamId: string }) => `Рассылка: ${teamId}`,
           executionRun: ({ runId }: { runId: string }) => `Запуск ${runId}`,
           cardTo: ({ label }: { label: string }) => `Кому: ${label}`,
+          teamForwarding: 'Claude получает просьбу переслать это сообщение.',
           unsupportedAttachmentsOrReviewComments: 'Отправка получателю пока не поддерживает вложения или комментарии ревью.',
           talk: {
             title: 'Говорить с другими сессиями',

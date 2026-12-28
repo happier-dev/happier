@@ -35,13 +35,14 @@ function describeParticipantRecipient(payload: ParticipantMessageV1, messages: r
 }
 
 export function projectParticipantMessageFindText(payload: ParticipantMessageV1, messageText: string, messages?: readonly Message[]): readonly StructuredFindTextBlock[] {
-    return participantMessageBlocks(messageText, describeParticipantRecipient(payload, messages));
+    return participantMessageBlocks(messageText, describeParticipantRecipient(payload, messages), payload.recipient.kind !== 'execution_run');
 }
 
-function participantMessageBlocks(messageText: string, recipientLabel: string): readonly StructuredFindTextBlock[] {
+function participantMessageBlocks(messageText: string, recipientLabel: string, teamMessage: boolean): readonly StructuredFindTextBlock[] {
     return [
         { id: 'structured-participant-recipient', text: t('session.participants.cardTo', { label: recipientLabel }) },
         { id: 'structured-participant-body', text: messageText },
+        ...(teamMessage ? [{ id: 'structured-participant-forwarding', text: t('session.participants.teamForwarding') }] : []),
     ];
 }
 
@@ -84,12 +85,15 @@ function useParticipantRecipientLabel(payload: ParticipantMessageV1): string {
 }
 
 export function ParticipantMessageCard(props: Readonly<{ payload: ParticipantMessageV1; messageText: string }>) {
-    const blocks = participantMessageBlocks(props.messageText, useParticipantRecipientLabel(props.payload));
+    const [recipient, body, forwarding] = participantMessageBlocks(
+        props.messageText, useParticipantRecipientLabel(props.payload), props.payload.recipient.kind !== 'execution_run',
+    );
 
     return (
         <View style={styles.container}>
-            <StructuredFindText selectable style={styles.toText} blockId={blocks[0]!.id} text={blocks[0]!.text} />
-            <StructuredFindText selectable style={styles.bodyText} blockId={blocks[1]!.id} text={blocks[1]!.text} />
+            {recipient && <StructuredFindText selectable style={styles.toText} blockId={recipient.id} text={recipient.text} />}
+            {body && <StructuredFindText selectable style={styles.bodyText} blockId={body.id} text={body.text} />}
+            {forwarding && <StructuredFindText selectable style={styles.forwardingText} blockId={forwarding.id} text={forwarding.text} />}
         </View>
     );
 }
@@ -106,6 +110,10 @@ const styles = StyleSheet.create((theme) => ({
     toText: {
         color: theme.colors.text.secondary,
         ...Typography.variant('meta', 'semiBold'),
+    },
+    forwardingText: {
+        color: theme.colors.text.secondary,
+        ...Typography.variant('meta'),
     },
     bodyText: {
         color: theme.colors.text.primary,

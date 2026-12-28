@@ -732,14 +732,14 @@ export function supportsAccountPendingForSessionInput(input: Readonly<{
   // Somebody else's Session takes no other route, whoever asks for the answer.
   const observesReply = usesCliAccountPending
     && input.request?.v === 1 && (input.request.producer === 'cli' || input.cliSession?.role === 'recipient');
-  // Home can admit input queued for an exact conversation in the Session.
-  const targetsExecutionRun = input.recipient !== undefined
-    && (!input.cliSession || input.cliSession.role === 'owner')
-    && ParticipantRecipientV1Schema.safeParse(input.recipient).data?.kind === 'execution_run';
+  const recipient = input.recipient === undefined ? undefined : ParticipantRecipientV1Schema.safeParse(input.recipient).data;
+  // Team recipients travel as Session message metadata. Only exact Run input changes the Pending target.
+  const supportsRecipient = input.recipient === undefined || (recipient !== undefined
+    && (recipient.kind !== 'execution_run' || !input.cliSession || input.cliSession.role === 'owner'));
   return (!input.cliSession || usesCliAccountPending)
     && (input.reply === undefined || input.reply === 'none' || observesReply && input.reply === 'wait')
     && input.wait !== true
-    && (input.recipient === undefined || targetsExecutionRun)
+    && supportsRecipient
     && input.attachments === undefined
     && input.source === undefined
     && input.idempotencyKey === undefined

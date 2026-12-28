@@ -10531,6 +10531,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
             broadcast: ({ teamId }: { teamId: string }) => `Diffusion : ${teamId}`,
             executionRun: ({ runId }: { runId: string }) => `Exécuter ${runId}`,
             cardTo: ({ label }: { label: string }) => `À : ${label}`,
+            teamForwarding: 'Claude est invité à transmettre ce message.',
             unsupportedAttachmentsOrReviewComments: 'L’envoi à un destinataire ne prend pas encore en charge les pièces jointes ni les commentaires de review.',
             talk: {
               title: 'Parler à d’autres sessions',

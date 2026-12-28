@@ -336,11 +336,13 @@ export async function createProtectedFirstInputHomeHarness() {
                 actorAccountId?: string;
                 narrower?: 'read-only';
                 automation?: true;
+                messageMeta?: Record<string, unknown>;
+                requestedAction?: PendingRequestedActionV1;
             }) => {
                 const actorUserId = options?.actorAccountId ?? account.id;
-                const requestedAction = { v: 1, kind: 'enqueue' } as const;
+                const requestedAction = options?.requestedAction ?? { v: 1, kind: 'enqueue' };
                 const content = { t: 'plain', v: { role: 'user', content: { type: 'text', text: inputText }, meta: {
-                    sentFrom: 'ui', [SESSION_INPUT_REQUEST_META_KEY]: options?.narrower
+                    ...options?.messageMeta, sentFrom: 'ui', [SESSION_INPUT_REQUEST_META_KEY]: options?.narrower
                         ? { ...admission.request, permission: { requestedPermissionCeiling: options.narrower } } : admission.request,
                     [SESSION_MESSAGE_PROVENANCE_META_KEY]: admission.provenance,
                 } } } as const;
@@ -540,9 +542,9 @@ export async function createProtectedFirstInputHomeHarness() {
                     await enqueue();
                     await publishPendingChanged();
                 },
-                async enqueueOwnerInput(inputText: string, narrower?: 'read-only') {
+                async enqueueOwnerInput(inputText: string, narrower?: 'read-only', messageMeta?: Record<string, unknown>, requestedAction?: PendingRequestedActionV1) {
                     const inputId = randomUUID();
-                    await enqueue(inputId, inputText, { narrower });
+                    await enqueue(inputId, inputText, { narrower, messageMeta, requestedAction });
                     await publishPendingChanged();
                     return inputId;
                 },

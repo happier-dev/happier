@@ -177,6 +177,17 @@ it.each(['guest', 'visitor', 'Channel\u2019s sender'])('leaves a turn without a 
   expect(read).not.toHaveBeenCalled();
 });
 
+it('leaves a turn without a known cause to nobody after another person sends a file review note', async () => {
+  const session = openSession(undefined, true);
+  expect(await session.withoutCause('before')).not.toBeNull();
+  session.send('review-note', {
+    actionRequestAttributionV1: askedBy('guest', 'review-note'),
+    inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine', nextTurnNote: 'file_review_note.v1' },
+    meta: { happier: { kind: 'file_review_note.v1', payload: { action: 'discard', paths: ['src/app.ts'] } } },
+  });
+  expect(await session.withoutCause('after')).toBeNull();
+});
+
 it('leaves a turn without a known cause to nobody once a goal was set, which anybody with access may do without a message', async () => {
   const session = openSession(undefined, true);
   expect(await session.withoutCause('before')).not.toBeNull();

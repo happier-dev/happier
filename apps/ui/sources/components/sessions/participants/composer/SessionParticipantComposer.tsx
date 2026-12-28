@@ -1,3 +1,4 @@
+import { hasUnsupportedParticipantTeamMessageContentV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { COMPOSER_HOST_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import type {
     ComposerAttachmentDraftV1} from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
@@ -768,6 +769,12 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 composerAttachmentDraftToView(attachment, { entriesById: participantComposerAttachmentEntriesById })
             )),
         } : currentSnapshot;
+        if (props.recipient && props.recipient.kind !== 'execution_run'
+            && (snapshot.attachments.length > 0 || !preserveDraft && transferDraftManager.hasSendableAttachments
+                || hasUnsupportedParticipantTeamMessageContentV1(sendOptions?.structuredInputMetaOverrides))) {
+            Modal.alert(t('common.error'), t('session.participants.unsupportedAttachmentsOrReviewComments'));
+            return;
+        }
         const submittedCurrentness = preserveDraft ? null : participantComposerDocumentOwner.captureCurrentness();
         const releaseAttachmentDrafts = preserveDraft ? undefined : transferDraftManager.retainDraftsForSubmit();
         // A detached Run has no Session upload drafts. Hold its captured text before yielding to another send.

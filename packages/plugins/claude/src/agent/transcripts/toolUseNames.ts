@@ -3,6 +3,8 @@ import { isRecord } from '@happier-dev/plugin-sdk';
 import type { RawJSONLines } from './rawJsonLines.js';
 import { CLAUDE_CODE_MODE_TOOL } from '../runtime/codeModeEligibility.js';
 
+export const CLAUDE_TEAM_SEND_MESSAGE_TOOL = 'SendMessage';
+
 /** Preserve provider-supplied parents and infer prefixed inner calls from an open REPL. */
 export function correlateClaudeCodeModeTranscriptRow<T>(row: T, activeReplId?: string): {
     row: T;
@@ -46,7 +48,7 @@ export function normalizeClaudeToolNameToCanonicalToolNameV2(rawName: string): s
             return 'AgentTeamDelete';
         case 'Agent':
             return 'SubAgent';
-        case 'SendMessage':
+        case CLAUDE_TEAM_SEND_MESSAGE_TOOL:
         case 'sendMessage':
             return 'AgentTeamSendMessage';
         default:

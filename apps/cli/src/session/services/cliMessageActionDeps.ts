@@ -1,3 +1,4 @@
+import { hasUnsupportedParticipantTeamMessageContentV1, readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { ObservedEarlierBlockedPendingMessage } from '@/session/services/sendSessionMessage';
 import { openSessionInputWaitDeadline } from './sessionInputWaitDeadline';
@@ -398,6 +399,11 @@ export function createCliMessageActionDeps(
         return execution;
       }
 
+      const teamRecipient = recipient ?? readParticipantRecipientRoutingIdentityV1(messageMeta, 'stored');
+      if (teamRecipient && teamRecipient.kind !== 'execution_run'
+        && (attachments?.length || hasUnsupportedParticipantTeamMessageContentV1(messageMeta))) {
+        return { status: 'rejected' as const, code: 'session_input_target_unavailable' as const };
+      }
       const authoredMessageText = String(message ?? '');
 
       // Declared attachments reach the canonical structured-input admission

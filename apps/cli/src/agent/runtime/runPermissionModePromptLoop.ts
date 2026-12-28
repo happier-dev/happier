@@ -1302,7 +1302,7 @@ export async function runPermissionModePromptLoop(opts: {
       continue;
     }
     if (!message.mode.suppressUserEcho && !message.userEchoPublished) {
-      opts.messageBuffer.addMessage(message.message.text, 'user');
+      opts.messageBuffer.addMessage(message.message.displayText ?? message.message.text, 'user');
       message.userEchoPublished = true;
     }
 

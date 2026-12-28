@@ -55,7 +55,6 @@ import { runSessionLoopLifecycle, type SessionLoopLifecycleParams } from '@/agen
 import type { RunnerTerminationEvent } from '@/agent/runtime/lifecycle/runnerTerminationOutcome';
 import { registerKillSessionHandler } from '@/rpc/handlers/killSession';
 import { createLifecycleParams } from '@/agent/runtime/session/loop/lifecycle.testkit';
-import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { snapshotActivatedPluginRuntimeAuthority } from '@/plugins/runtime/lifecycle/activation/runtimeAuthority';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -366,7 +365,7 @@ export async function openSession(
   answerNativeChoice(choiceId: string): Promise<void>;
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
 }> {
-  const { agent, pluginId, backend } = readAgent(engine);
+  const { agent, pluginId, backend, contributions } = readAgent(engine);
   const resume = stored ? readProviderSessionIdSessionState(stored).value : null;
   // After a change of Agent there is no conversation with the new vendor yet; the hand-over is stored instead.
   if (stored && !resume && !readReplaySeedV1FromMetadata(stored)) throw new Error('The vendor conversation was not stored with the Session');
@@ -513,7 +512,7 @@ export async function openSession(
   });
   const restoreHttp = homeSession ? () => undefined : installEmptyProjectAccountRowsHttpBoundary();
   const registry = await pluginReloadController.acquireRuntimeRegistry({
-    resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({ contributes: getResolvedContributionRegistry(), pluginIds: [] }),
+    resolveRuntimeRegistry: async () => resolveExecutablePluginRuntimeRegistry({ contributes: contributions, pluginIds: [] }),
   });
   const base = createLifecycleParams({ policyAgentId: agent.id, runPermissionModePromptLoopFn: runPermissionModePromptLoop });
   let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;

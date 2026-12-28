@@ -10525,6 +10525,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
           broadcast: ({ teamId }: { teamId: string }) => `Do wszystkich: ${teamId}`,
           executionRun: ({ runId }: { runId: string }) => `Uruchomienie ${runId}`,
           cardTo: ({ label }: { label: string }) => `Do: ${label}`,
+          teamForwarding: 'Claude otrzymuje prośbę o przekazanie tej wiadomości.',
           unsupportedAttachmentsOrReviewComments: 'Wysyłanie do odbiorcy nie obsługuje jeszcze załączników ani komentarzy do przeglądu.',
           talk: {
             title: 'Rozmowa z innymi sesjami',

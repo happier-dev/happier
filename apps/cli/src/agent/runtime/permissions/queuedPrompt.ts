@@ -67,6 +67,8 @@ export type PermissionModeQueuedPrompt = Readonly<{
   /** A schedule, a followed Session, an Automation, another Session's Agent or an answer brought it (`turnRequester.ts`). */
   nobodyTyped?: true;
   text: string;
+  /** Original user text when the Agent receives a rendered prompt. */
+  displayText?: string;
   localId: string | null;
   localIds?: readonly string[];
   structuredInput?: HappierStructuredInputV1;
@@ -172,6 +174,8 @@ export function combinePermissionModeQueuedPrompts(
   return {
     ...(first?.discussionAddressing ? { discussionAddressing: first.discussionAddressing } : {}),
     text: prompts.map((prompt) => prompt.text).join('\n'),
+    ...(prompts.some(prompt => prompt.displayText !== undefined)
+      ? { displayText: prompts.map(prompt => prompt.displayText ?? prompt.text).join('\n') } : {}),
     localId: first?.localId ?? null,
     ...(first?.actionRequestAttributionV1 ? { actionRequestAttributionV1: first.actionRequestAttributionV1 } : {}),
     ...(prompts.length > 0 && prompts.every(prompt => prompt.nobodyTyped) ? { nobodyTyped: true as const } : {}),

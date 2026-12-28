@@ -10070,6 +10070,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                     broadcast: ({ teamId }: { teamId: string }) => `Difusió: ${teamId}`,
                     executionRun: ({ runId }: { runId: string }) => `Execució ${runId}`,
                     cardTo: ({ label }: { label: string }) => `A: ${label}`,
+                    teamForwarding: 'Es demana a Claude que reenviï aquest missatge.',
                     unsupportedAttachmentsOrReviewComments: 'L’enviament a un destinatari encara no admet adjunts ni comentaris de revisió.',
                     talk: {
                         title: 'Parla amb altres sessions',

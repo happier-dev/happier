@@ -50,15 +50,15 @@ describe('resolveParticipantRoutedSend', () => {
         });
     });
 
-    it('routes agent team recipients to a session message with participant_message.v1 meta', () => {
-        const outbound = resolveParticipantRoutedSend({
+    it('keeps the teammate name in the outbound participant metadata', () => {
+        const recipient = { kind: 'agent_team_member', teamId: 'probe', memberId: 'alpha@probe', memberLabel: 'alpha' } as const;
+        const outbound = resolveParticipantRoutedSend({ text: 'hello', recipient });
+        expect(outbound).toMatchObject({
+            type: 'session_message',
             text: 'hello',
-            recipient: { kind: 'agent_team_member', teamId: 'probe', memberId: 'alpha@probe' },
+            metaOverrides: { happier: { kind: 'participant_message.v1', payload: { recipient } } },
         });
-        expect(outbound.type).toBe('session_message');
-        expect((outbound as any).text).toBe('hello');
-        expect((outbound as any).metaOverrides?.happier?.kind).toBe('participant_message.v1');
-        expect((outbound as any).metaOverrides?.happier?.payload?.recipient?.kind).toBe('agent_team_member');
+        expect(outbound.recipient).toEqual({ kind: 'agent_team_member', teamId: 'probe', memberId: 'alpha@probe' });
     });
 
     it('routes execution runs through the same Session submission with a normalized recipient', () => {

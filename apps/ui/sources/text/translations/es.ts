@@ -10688,6 +10688,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
             broadcast: ({ teamId }: { teamId: string }) => `Difusión: ${teamId}`,
             executionRun: ({ runId }: { runId: string }) => `Ejecución ${runId}`,
             cardTo: ({ label }: { label: string }) => `A: ${label}`,
+            teamForwarding: 'Se le pide a Claude que reenvíe este mensaje.',
             unsupportedAttachmentsOrReviewComments: 'Enviar a un destinatario aún no admite adjuntos ni comentarios de revisión.',
             talk: {
               title: 'Hablar con otras sesiones',

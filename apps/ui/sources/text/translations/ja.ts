@@ -10999,6 +10999,7 @@ localTailscale: {
           broadcast: ({ teamId }: { teamId: string }) => `ブロードキャスト: ${teamId}`,
           executionRun: ({ runId }: { runId: string }) => `実行 ${runId}`,
           cardTo: ({ label }: { label: string }) => `宛先: ${label}`,
+          teamForwarding: 'Claude にこのメッセージの転送を依頼します。',
           unsupportedAttachmentsOrReviewComments: '宛先指定での送信は現在、添付ファイルやレビューコメントに対応していません。',
           talk: {
             title: '他のセッションと話す',

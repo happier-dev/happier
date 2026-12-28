@@ -114,6 +114,7 @@ import {
   readSessionPresentationContentFromMaterial,
   sealSessionStoredContent,
   resolveSessionTransportContextFromMaterial,
+  readSessionMetadataViews,
   type SessionStoredContentCryptoContext,
   type SessionTransportEncryptionMaterial,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -131,6 +132,7 @@ import {
     scanAssistantTurnAfterCurrentUserTurn, type AssistantTurnFailure, type AssistantTurnOutcome, type AssistantTurnTranscriptReader,
 } from '@happier-dev/session-core/transcript';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+import { readParticipantTeamMessage, readParticipantTeamMessageTool } from './participantTeamMessage';
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget, type ResolveSessionTransportContextResult } from './resolveSessionTransportContext';
 import { isOwnHomeMcpSessionSendV1, rejectMissingOrArchivedSessionInputV1, requiresMachineAdmissionForSessionInput, readAgentRequestToSharedSession, resolveSessionInputTargetMachineId, supportsAccountPendingForCliSessionInput } from './sessionInputAdmissionIdentity';
 import { MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
@@ -1855,19 +1857,6 @@ export async function sendSessionMessage(
       return { ok: false, code: 'unsupported', message: 'File review notes require current Pending input support' };
     }
   }
-  const participantMeta = params.messageMeta?.happier;
-  if (!executionRunRecipient && (recipient !== undefined || participantMeta !== null
-    && typeof participantMeta === 'object' && 'kind' in participantMeta
-    && participantMeta.kind === 'participant_message.v1')) {
-    // Native Session input has no team-recipient transport. Metadata cannot
-    // turn that route into primary input; exact Run input uses its own Pending target.
-    return {
-      ok: false,
-      code: 'unsupported',
-      message: 'This runtime does not support the selected native recipient',
-      admissionResult: rejectedProtectedInputBeforeAdmission('unsupported'),
-    };
-  }
   if (executionRunRecipient) {
     if (params.pendingAdmissionMode) {
       return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_invalid' } };
@@ -1886,6 +1875,22 @@ export async function sendSessionMessage(
     accountEncryptionMode: accountEncryptionCurrentness?.mode ?? sessionTarget.mode,
     ...(sessionTarget.ctx ? { ctx: sessionTarget.ctx } : {}),
   });
+  if (!executionRunRecipient) {
+    const teamMessage = readParticipantTeamMessage(params.messageMeta, recipient?.kind === 'execution_run' ? undefined : recipient);
+    if (teamMessage.kind !== 'ordinary' && (teamMessage.kind === 'unavailable'
+      || !readParticipantTeamMessageTool(decryptedMetadata ?? readSessionMetadataViews({
+        credentials: params.credentials,
+        accountEncryptionMode: accountEncryptionCurrentness?.mode ?? sessionTarget.mode,
+        rawSession: sessionTarget.rawSession,
+        ...(sessionTarget.ctx ? { ctx: sessionTarget.ctx } : {}),
+      }).presentation.metadata))) {
+      return {
+        ok: false,
+        code: 'unsupported',
+        admissionResult: { status: 'rejected', code: 'session_input_target_unavailable' },
+      };
+    }
+  }
   // A conversation begun outside Happier receives Agent-visible input only after
   // External Sessions takeover. This is the canonical pre-admission refusal for every
   // caller — plugin `sessions.current.send`, `session.message.send`, CLI/MCP
@@ -1936,13 +1941,13 @@ export async function sendSessionMessage(
     protectedAdmission = { ...admission, request: { ...admission.request,
       ...(agentRequest.replyIntent ? { replyIntent: agentRequest.replyIntent } : {}) } };
   }
-  const waitsAtHome = params.waitsAtHome || (sessionRole === 'recipient' && recipient === undefined
+  const waitsAtHome = params.waitsAtHome || (sessionRole === 'recipient' && executionRunRecipient === undefined
     && isOwnHomeMcpSessionSendV1(params.callerInputAuthorization?.binding));
   const usesAccountPending = protectedAdmission?.request.v === 1 && protectedAdmission.request.caller?.kind === 'host'
     && (waitsAtHome || !params.targetMachineId
       && (agentRequest !== null || params.executionAuthority !== 'account_automation' && !params.callerInputAuthorization))
     && supportsAccountPendingForCliSessionInput({
-      request: protectedAdmission.request, wait: params.wait, recipient,
+      request: protectedAdmission.request, wait: params.wait, recipient: executionRunRecipient,
       ...(waitsAtHome ? {}
         : { cliSession: { role: sessionRole, pairedTerminal: sessionRole === 'owner' && isMachineCliSignIn(params.credentials) } }),
       structuredInput: params.messageMeta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1],

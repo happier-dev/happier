@@ -10920,6 +10920,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
             broadcast: ({ teamId }: { teamId: string }) => `Trasmissione: ${teamId}`,
             executionRun: ({ runId }: { runId: string }) => `Esecuzione ${runId}`,
             cardTo: ({ label }: { label: string }) => `A: ${label}`,
+            teamForwarding: 'A Claude viene chiesto di inoltrare questo messaggio.',
             unsupportedAttachmentsOrReviewComments: 'L’invio a un destinatario non supporta ancora allegati o commenti di revisione.',
             talk: {
               title: 'Parla con altre sessioni',

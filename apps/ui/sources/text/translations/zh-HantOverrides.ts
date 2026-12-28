@@ -9111,6 +9111,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 broadcast: ({ teamId }: { teamId: string }) => `廣播：${teamId}`,
                 executionRun: ({ runId }: { runId: string }) => `執行 ${runId}`,
                 cardTo: ({ label }: { label: string }) => `傳送給：${label}`,
+                teamForwarding: '會請 Claude 轉傳這則訊息。',
                 unsupportedAttachmentsOrReviewComments: '傳送給指定對象目前不支援附件或審查評論。',
                 talk: {
                     title: '與其他工作階段交談',

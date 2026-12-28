@@ -10376,6 +10376,7 @@ export const zhHans: TranslationStructure = {
         broadcast: ({ teamId }: { teamId: string }) => `广播：${teamId}`,
         executionRun: ({ runId }: { runId: string }) => `运行 ${runId}`,
         cardTo: ({ label }: { label: string }) => `发送给：${label}`,
+        teamForwarding: '会请 Claude 转发这条消息。',
         unsupportedAttachmentsOrReviewComments: '发送给指定对象目前不支持附件或评审评论。',
         talk: {
           title: '与其他会话交谈',

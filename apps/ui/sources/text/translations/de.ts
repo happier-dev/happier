@@ -10736,6 +10736,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             broadcast: ({ teamId }: { teamId: string }) => `An alle: ${teamId}`,
             executionRun: ({ runId }: { runId: string }) => `Lauf ${runId}`,
             cardTo: ({ label }: { label: string }) => `An: ${label}`,
+            teamForwarding: 'Claude wird gebeten, diese Nachricht weiterzuleiten.',
             unsupportedAttachmentsOrReviewComments: 'Das Senden an eine Empfängerin oder einen Empfänger unterstützt derzeit keine Anhänge oder Review-Kommentare.',
             talk: {
                 title: 'Mit anderen Sessions sprechen',

@@ -36,6 +36,7 @@ import type {
   UnsettledReplaySeedRetirement,
 } from '@/agent/runtime/replaySeed/unsettledReplaySeedRetirement';
 import { isNonSteerablePromptPayload, parseSpecialCommand } from '@/cli/parsers/specialCommands';
+import { formatParticipantTeamPrompt, readParticipantTeamMessage, readParticipantTeamMessageTool } from '@/session/services/participantTeamMessage';
 import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 
 import { readSessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
@@ -231,8 +232,22 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       const seq = session.getCommittedUserMessageSeq(localId);
       return typeof seq === 'number' && Number.isFinite(seq) ? seq : null;
     })();
+    const rejectCallerInput = (reason: PreDispatchInputRejectionCodeV1): void => {
+      opts.inFlightSteer?.rejectPromptBeforeProvider?.({
+        localIds, userMessageSeq,
+        ...(userMessageSeq === null ? {} : { userMessageSeqs: [userMessageSeq] }),
+        reason,
+      });
+    };
+    const teamMessage = readParticipantTeamMessage(message.meta);
+    const teamMessageTool = teamMessage.kind === 'team'
+      ? readParticipantTeamMessageTool(session.getMetadataSnapshot?.())
+      : undefined;
+    if (teamMessage.kind !== 'ordinary' && !teamMessageTool) {
+      rejectCallerInput('session_input_target_unavailable');
+      return true;
+    }
     const nobodyTyped = opts.turnRequester?.observe(message) === false;
-
     const participantMeta = message.meta?.happier;
     const receipt = SessionInputAdmissionReceiptV1Schema.safeParse(message.inputAdmissionReceipt);
     const admittedFileReviewNote = receipt.success && receipt.data.nextTurnNote === FILE_REVIEW_NOTE_KIND;
@@ -249,25 +264,6 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         { permissionMode: opts.getCurrentPermissionMode() ?? 'default' });
       return true;
     }
-    if (participantMeta !== null && typeof participantMeta === 'object'
-      && 'kind' in participantMeta && participantMeta.kind === 'participant_message.v1') {
-      // Retained native input cannot fall through to primary batching or steer.
-      // Exact Run inputs are consumed separately by their Pending target owner.
-      opts.inFlightSteer?.rejectPromptBeforeProvider?.({
-        localIds, userMessageSeq,
-        ...(userMessageSeq === null ? {} : { userMessageSeqs: [userMessageSeq] }),
-        reason: 'unsupported_action',
-      });
-      return true;
-    }
-
-    const rejectCallerInput = (reason: PreDispatchInputRejectionCodeV1): void => {
-      opts.inFlightSteer?.rejectPromptBeforeProvider?.({
-        localIds, userMessageSeq,
-        ...(userMessageSeq === null ? {} : { userMessageSeqs: [userMessageSeq] }),
-        reason,
-      });
-    };
     const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored',
       receipt.success ? receipt.data : undefined);
     const retryMode = message.sentAgainAfterRefusal && receipt.success && opts.getCurrentPermissionModeUpdatedAt
@@ -306,7 +302,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     }
 
     const wake = readAdmittedSessionReactionWakeV1(message.meta, receipt.success ? receipt.data : undefined);
-    const text = wake ? renderSessionReactionWakeV1(wake.reaction, wake) : message.content.text;
+    const text = teamMessage.kind === 'team' && teamMessageTool
+      ? formatParticipantTeamPrompt(teamMessageTool, teamMessage, message.content.text)
+      : wake ? renderSessionReactionWakeV1(wake.reaction, wake) : message.content.text;
     // The queue consumes the canonical envelope Message admission persisted.
     // It must not rerun ingress local-path trust; alias-only legacy metadata is
     // the sole path that still reaches the compatibility reader below.
@@ -465,6 +463,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
       ...(message.meta?.sealedGitIdentityV1 ? { sealedGitIdentityV1: message.meta.sealedGitIdentityV1 } : {}),
       text: followDelivery ? '' : text,
+      ...(teamMessage.kind === 'team' ? { displayText: message.content.text } : {}),
       localId,
       ...(nobodyTyped ? { nobodyTyped: true as const } : {}),
       ...(causalPermissionAuthority && message[nativePendingVerifiedPresentOwner] === true
