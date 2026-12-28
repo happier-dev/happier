@@ -2306,6 +2306,8 @@ jobs:
       - name: Run the plugin fixtures written outside this repository's tree
         if: ${{ !cancelled() && matrix.part == 1 }}
         run: |
+          # The fixtures use the packages as authors do: built.
+          node scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs @happier-dev/plugin-sdk @happier-dev/triage-protocol @happier-dev/channels-protocol
           failed=0
           pnpm --filter @happier-dev/tests run test:plugin-platform:out-of-tree-triage-source || failed=1
           pnpm --filter @happier-dev/tests run test:plugin-platform:out-of-tree-channel-socket-provider || failed=1
