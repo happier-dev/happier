@@ -7,6 +7,7 @@ import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sess
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { readSessionAutoResumeRefusalV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { core } from 'zod/mini';
 
 import { getPendingQueueWakeResumeOptions } from '@/sync/domains/pending/pendingQueueWake';
@@ -118,7 +119,9 @@ function getSubmitSendFailure(error: unknown, fallback: string): Pick<SubmitSess
     // Keep validation failures typed; the caller owns translated send-failure copy.
     if (error instanceof core.$ZodError) return { errorCode: 'invalid_parameters' };
     const errorCode = getErrorCode(error) ?? readServerUnreachableFetchCode(error);
-    const { details, failureCause: carriedCause, requestId } = error instanceof HappyError ? error : {};
+    const { failureCause: carriedCause, requestId } = error instanceof HappyError ? error : {};
+    const details = error instanceof HappyError || error instanceof AccountModeDowngradeUnverifiedError
+        ? error.details : undefined;
     // An untyped answer keeps its HTTP status: a Home that is down behind its proxy reads differently from a refusal.
     const projectedCause = carriedCause || errorCode ? null : projectActionFailureCauseV1(error, 'session.message.send');
     const failureCause = carriedCause ?? (projectedCause?.httpStatus != null ? projectedCause : undefined);

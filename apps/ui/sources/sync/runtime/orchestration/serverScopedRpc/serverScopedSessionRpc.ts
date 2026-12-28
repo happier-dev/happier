@@ -89,6 +89,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
       sessionId: params.sessionId,
       timeoutMs: params.context.timeoutMs,
       readTransport: params.context.readTransport,
+      encryption: params.context.encryption,
       ...(params.networkMode === 'background-task' ? { explicitRetry: true } : {}),
       signal: params.signal,
       ...(params.context.encryption

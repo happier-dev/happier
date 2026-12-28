@@ -1,7 +1,7 @@
 import { GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS, GUEST_CLI_LIBATOMIC_MISSING, formatGuestCliLibatomicFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { describeProviderRefusalV1, describeUnreadableConnectionKeyV1 } from '@happier-dev/protocol/providers/refusalTextV1';
-import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, AccountModeDowngradeUnverifiedError, admitReportedSessionMode } from '@happier-dev/sync-client';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -275,6 +275,21 @@ describe('Action failure presentation', () => {
         expect(failure.errorCode).toBe('account_mode_downgrade_unverified');
         expect(resolveActionExecutionFailureMessage({ ok: false, ...failure }, 'fallback'))
             .toBe(t('server.homes.accountModeDowngradeUnverifiedTitle'));
+    });
+    it('uses the locked Session copy for a Session mode refusal', () => {
+        let refusal: unknown;
+        try {
+            admitReportedSessionMode({ reported: 'plain', dataEncryptionKey: null, admittedE2ee: true });
+        } catch (error) {
+            refusal = error;
+        }
+        expect(refusal).toBeInstanceOf(AccountModeDowngradeUnverifiedError);
+        const failure = normalizeActionExecutorThrownError(refusal);
+        expect(failure.errorCode).toBe(ACCOUNT_MODE_DOWNGRADE_UNVERIFIED);
+        expect(resolveActionExecutionFailureMessage({ ok: false, ...failure }, 'fallback'))
+            .toBe(t('session.access.unavailable'));
+        expect(resolveActionExecutionErrorMessage(refusal, 'fallback', { closedCodesOnly: true }))
+            .toBe(t('session.access.unavailable'));
     });
     it('names the command when a computer, not this device, waits for the encryption change to be confirmed', () => {
         const failure = projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse({

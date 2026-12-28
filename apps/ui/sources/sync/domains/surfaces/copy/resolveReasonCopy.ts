@@ -1,3 +1,4 @@
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/sync-client';
 import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { BrowserSurfaceUnavailableReason } from '@/components/browser/surfaces/BrowserSurfaceFallback';
 import type { BrowserAdapterUnavailableReasonCode } from '@/sync/domains/browser/adapters/availability';
@@ -430,6 +431,7 @@ const SIMULATOR_PREVIEW_KEYS = {
 } as const satisfies Record<string, SimulatorPreviewMessageKey>;
 
 const STREAM_PLAYER_KEYS = {
+    [ACCOUNT_MODE_DOWNGRADE_UNVERIFIED]: 'session.access.unavailable',
     permission_expired: 'streamPlayer.status.permissionExpired',
     lease_expired: 'streamPlayer.status.leaseExpired',
     low_bandwidth: 'streamPlayer.status.lowBandwidth',
@@ -653,7 +655,8 @@ type StreamPlayerMessageKey =
     | 'streamPlayer.status.permissionExpired'
     | 'streamPlayer.status.leaseExpired'
     | 'streamPlayer.status.lowBandwidth'
-    | 'streamPlayer.status.decoderUnavailable';
+    | 'streamPlayer.status.decoderUnavailable'
+    | 'session.access.unavailable';
 
 type PluginRuntimeMessageKey =
     | 'errors.dataViewQueryFailed'

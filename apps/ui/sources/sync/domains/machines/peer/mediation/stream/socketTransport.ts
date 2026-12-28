@@ -1,3 +1,4 @@
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { MachineLiveStreamDecodedEnvelopeV1Schema, MachineLiveStreamRelayEnvelopeV1Schema, type MachineLiveStreamRelayEnvelopeV1, type MachineLiveStreamWireEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { MachineLiveStreamPayloadErrorV1, openMachineLiveStreamEnvelopeV1, sealMachineLiveStreamEnvelopeV1, type MachineLiveStreamContentV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
 
@@ -51,13 +52,13 @@ export function createMachineLiveStreamSocketTransport(input: Readonly<{
     deliver: (decoded: MachineLiveStreamRelayEnvelopeV1) => void;
     resolveContent: (sourceMachineId: string) => Promise<ResolvedMachineLiveStreamContent>;
     isCurrent: () => boolean;
-    onError: (error: MachineLiveStreamPayloadErrorV1) => void;
+    onError: (error: MachineLiveStreamPayloadErrorV1 | AccountModeDowngradeUnverifiedError) => void;
 }>) {
     let receiving: Promise<void> | null = null;
     let sending: Promise<void> | null = null;
     function reject(error: unknown, route?: SensitiveEnvelopeRoute) {
         if (!input.isCurrent()) return;
-        const typed = error instanceof MachineLiveStreamPayloadErrorV1
+        const typed = error instanceof MachineLiveStreamPayloadErrorV1 || error instanceof AccountModeDowngradeUnverifiedError
             ? error : new MachineLiveStreamPayloadErrorV1('stream_encryption_mode_unavailable');
         input.onError(typed);
         if (!route) return;

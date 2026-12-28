@@ -398,6 +398,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         return t('settingsAccount.encryptionUpdateRequired');
     }
     if (isAccountModeDowngradeUnverifiedError({ code })) {
+        if (asRecord(record.details)?.resourceKind === 'session') return t('session.access.unavailable');
         // A computer refused the work before it started; without that fact it is this device that asks.
         return record.effectAttempted === false
             ? `${t('machineDetailPage.recovery.enrollmentRequired')}. ${t('machineDetailPage.recovery.enrollmentOwner', { command: KEEP_ENCRYPTION_KEYS_COMMAND })}`

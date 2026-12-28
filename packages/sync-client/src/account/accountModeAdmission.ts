@@ -15,7 +15,10 @@ export class AccountModeDowngradeUnverifiedError extends Error {
     readonly canTryAgain = false;
     readonly retryable = false;
 
-    constructor(message = 'The Home reports this Account as unencrypted while this device holds its active encryption keys') {
+    constructor(
+        message = 'The Home reports this Account as unencrypted while this device holds its active encryption keys',
+        readonly details?: Readonly<{ resourceKind: 'session' }>,
+    ) {
         super(message);
         this.name = 'AccountModeDowngradeUnverifiedError';
     }
@@ -60,7 +63,9 @@ export function admitReportedSessionMode<Mode extends 'plain' | 'e2ee'>(input: R
 }>): Mode {
     if (input.reported === 'plain' && (input.admittedE2ee
         || (typeof input.dataEncryptionKey === 'string' && input.dataEncryptionKey.length > 0))) {
-        throw new AccountModeDowngradeUnverifiedError('The Home reports this end-to-end encrypted Session as unencrypted');
+        throw new AccountModeDowngradeUnverifiedError(
+            'The Home reports this end-to-end encrypted Session as unencrypted', { resourceKind: 'session' },
+        );
     }
     return input.reported;
 }

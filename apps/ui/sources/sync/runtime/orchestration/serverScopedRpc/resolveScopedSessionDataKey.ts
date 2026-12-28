@@ -1,6 +1,6 @@
 import { readOpenedSessionKeyAuthorship } from '@/sync/encryption/readTransferableSessionDataKey';
 import { type V2SessionByIdResponse, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
-import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
+import { AccountModeDowngradeUnverifiedError, admitReportedSessionMode, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
@@ -20,6 +20,10 @@ import { readSessionAccessRole } from '@/sync/engine/sessions/normalizeSessionAc
 import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
 import { readSessionByIdHttp } from '@/sync/engine/sessions/sessionByIdHttp';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { isSessionTeamAuthenticationRefusalCode } from '@/sync/domains/session/sessionRouteHydrationState';
+import { readSessionDetailRefusal } from '@/sync/engine/sessions/sessionHttpCompat';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import type { Encryption } from '@/sync/encryption/encryption';
 import { resolveSessionContentReader, type SessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
@@ -29,7 +33,8 @@ import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryp
 import { createServerRequestForExplicitServerScope } from './createServerRequestWithServerScope';
 import type { CapturedServerReadTransport } from './capturedServerReadTransport';
 import type { ResolvedServerAccountRequestContext } from './resolveServerAccountRequestContext';
-import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from './serverScopedRpcTypes';
+import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS, type ScopedRpcSessionEncryptionContext } from './serverScopedRpcTypes';
+import { SessionSnapshotReadError } from './readSessionSnapshotForAuthority';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
 function normalizeId(raw: unknown): string {
@@ -120,6 +125,7 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
   certificateEndpoint?: PreparedHomeCertificateEndpoint;
   token: string;
   credentials?: AuthCredentials;
+  encryption?: Pick<ScopedRpcSessionEncryptionContext, 'getSessionEncryption'> | null;
   decryptEncryptionKey?: ScopedSessionEnvelopeOpener;
   timeoutMs: number;
   explicitRetry?: true;
@@ -140,6 +146,11 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
       readTransport: params.readTransport, accessProjectionVersion: readSessionDetailAccessProjectionVersion(params.serverId),
       timeoutMs: params.timeoutMs, signal: params.signal, retry: params.explicitRetry ? 'none' : undefined });
     if (!response.ok) {
+      const refusal = readSessionDetailRefusal(response.status, response.body);
+      if (refusal && isSessionTeamAuthenticationRefusalCode(refusal.errorCode)) {
+        const signInTeamId = 'signInTeamId' in refusal ? refusal.signInTeamId : undefined;
+        throw new SessionSnapshotReadError(refusal.errorCode, response.status, signInTeamId);
+      }
       if (isAuthenticationResponseStatus(response.status)) {
         throw createNotAuthenticatedError(response.status);
       }
@@ -154,7 +165,17 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
     if (!session) return { encryptionMode: 'unknown', sessionDataKey: null };
     if (normalizeId(session.id) !== params.sessionId) return { encryptionMode: 'unknown', sessionDataKey: null };
 
-    const crypto = await hydrateScopedSessionCryptoContext({ sessionId: session.id, encryptionMode: session.encryptionMode,
+    const encryptionMode = admitReportedSessionMode({
+      reported: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+      dataEncryptionKey: session.dataEncryptionKey,
+      admittedE2ee: session.encryptionMode === 'plain' && (
+        params.encryption?.getSessionEncryption(params.sessionId) != null
+        || readSessionListRowForServerId(
+          readRegisteredStorageState()?.sessionListRowsByServerId, params.serverId, params.sessionId,
+        )?.encryptionMode === 'e2ee'
+      ),
+    });
+    const crypto = await hydrateScopedSessionCryptoContext({ sessionId: session.id, encryptionMode,
       dataEncryptionKey: session.dataEncryptionKey,
       viewerRole: readSessionAccessRole(session, { allowLegacy: true }) === 'owner' ? 'owner' : 'recipient',
       credentials: params.credentials, decryptEncryptionKey: params.decryptEncryptionKey,
@@ -163,8 +184,8 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
       metadataLayoutVersion: session.metadataLayoutVersion, authoredBy: readOpenedSessionKeyAuthorship(session.dataEncryptionKey) }
       : crypto;
   } catch (error) {
-    // A shipped phone without its required native worker keeps that typed cause.
-    if (isTerminalAuthError(error) || error instanceof NativeCryptoWorkerUnavailableError) {
+    if (isTerminalAuthError(error) || error instanceof NativeCryptoWorkerUnavailableError
+      || error instanceof AccountModeDowngradeUnverifiedError || error instanceof SessionSnapshotReadError) {
       throw error;
     }
     return { encryptionMode: 'unknown', sessionDataKey: null };
@@ -179,6 +200,7 @@ export async function resolveScopedSessionCryptoContext(params: Readonly<Session
   token: string;
   /** The exact scope's stored credentials; the bearer `token` identifies the in-flight operation. */
   credentials?: AuthCredentials;
+  encryption?: Pick<ScopedRpcSessionEncryptionContext, 'getSessionEncryption'> | null;
   decryptEncryptionKey?: ScopedSessionEnvelopeOpener;
   timeoutMs?: number;
   explicitRetry?: true;
@@ -200,6 +222,7 @@ export async function resolveScopedSessionCryptoContext(params: Readonly<Session
       token,
       ...(params.credentials ? { credentials: params.credentials } : {}),
       sessionId,
+      encryption: params.encryption,
       decryptEncryptionKey: params.decryptEncryptionKey,
       timeoutMs,
       ...(params.explicitRetry ? { explicitRetry: true } : {}),
@@ -274,6 +297,7 @@ async function resolveScopedSessionContentReader(
     sessionId,
     timeoutMs: context.timeoutMs,
     readTransport: context.readTransport,
+    encryption,
     decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value, {
       ...scope, serverId: context.targetServerId,
     }),

@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { encodeBase64 } from '@/encryption/base64';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
+import { storage } from '@/sync/domains/state/storage';
+import { createMachineLiveStreamSocketTransport } from '@/sync/domains/machines/peer/mediation/stream/socketTransport';
 import { Encryption } from '@/sync/encryption/encryption';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
 import { resetSessionByIdHttpReadsForTests } from '@/sync/engine/sessions/sessionByIdHttp';
@@ -20,10 +24,75 @@ vi.mock('@/utils/system/runtimeFetch', () => {
     return mocked;
 });
 
-afterEach(() => { fetchBoundary.mockReset(); resetSessionByIdHttpReadsForTests(); });
+const initialStorageState = storage.getState();
+afterEach(() => {
+    fetchBoundary.mockReset();
+    resetSessionByIdHttpReadsForTests();
+    storage.setState(initialStorageState, true);
+});
 const requestUrl = (input: unknown) => input instanceof Request ? input.url : String(input);
 
 describe('Session Browser live-stream content', () => {
+    it.each(['stored Session', 'installed reader', 'row envelope', 'another Home', 'new Session'] as const)(
+        'admits a plain Session report with evidence from $0',
+        async evidence => {
+            const sessionId = 'mode-session';
+            const serverId = 'mode-home';
+            const secret = new Uint8Array(32).fill(13);
+            const encryption = await Encryption.create(secret);
+            if (evidence === 'stored Session' || evidence === 'another Home') {
+                storage.getState().applySessions([createSessionFixture({
+                    id: sessionId, serverId: evidence === 'stored Session' ? serverId : 'other-home', encryptionMode: 'e2ee',
+                })]);
+            }
+            if (evidence === 'installed reader') {
+                await encryption.initializeSessions(new Map([[sessionId, new Uint8Array(32).fill(25)]]), { serverId });
+            }
+            const response = createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId }));
+            fetchBoundary.mockImplementation(async () => Response.json({
+                ...response, session: { ...response.session, dataEncryptionKey: evidence === 'row envelope'
+                    ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+                        suite: 'self', purpose: 'session', contentRoot: deriveAccountContentRootV2(secret),
+                        dataKey: new Uint8Array(32).fill(25), randomBytes: length => new Uint8Array(length).fill(7),
+                    }), 'base64') : null },
+            }));
+            const resolveContent = () => resolveMachineLiveStreamContent({
+                machineId: 'owner-machine', targetServerId: serverId, targetServerUrl: 'https://mode-home.test',
+                token: 'token', credentials: { token: 'token', secret: encodeBase64(secret, 'base64') }, encryption,
+            }, sessionId);
+            if (evidence === 'another Home' || evidence === 'new Session') {
+                await expect(resolveContent()).resolves.toEqual({ mode: 'plain' });
+                return;
+            }
+
+            const admitted = resolveContent();
+            const outcome = admitted.catch(error => error);
+            if (evidence === 'stored Session') {
+                const emit = vi.fn();
+                const deliver = vi.fn();
+                const onError = vi.fn();
+                const transport = createMachineLiveStreamSocketTransport({
+                    emit, deliver, resolveContent: () => admitted, isCurrent: () => true, onError,
+                });
+                transport.send({
+                    v: 1, sourceMachineId: 'owner-machine', targetMachineId: 'owner-machine', viewerSocketId: 'tab',
+                    message: { kind: 'sideband_control', control: {
+                        v: 1, streamId: 'stream', sourceId: 'viewer', eventId: 'event', kind: 'keyboard_text', text: 'sample input',
+                    } },
+                });
+                await vi.waitFor(() => expect(emit).toHaveBeenCalled());
+                expect(emit.mock.calls.map(([wire]) => wire.message.kind)).toEqual(['control']);
+                expect(emit).toHaveBeenCalledWith(expect.objectContaining({
+                    message: { kind: 'control', control: expect.objectContaining({
+                        kind: 'stop', reasonCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED,
+                    }) },
+                }));
+                expect(onError).toHaveBeenCalledWith(await outcome);
+            }
+            expect(await outcome).toBeInstanceOf(AccountModeDowngradeUnverifiedError);
+        },
+    );
+
     it('reads the Session through the certificate its Home requires', async () => {
         const sessionId = 'session-protected';
         const response = createPlainSessionByIdResponseFixture(createSessionFixture({ id: sessionId,

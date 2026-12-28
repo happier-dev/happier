@@ -23,7 +23,7 @@ export async function resolveMachineLiveStreamContent(
         const encryption = context.encryption;
         const crypto = await resolveScopedSessionCryptoContext({ sessionId, serverId: context.targetServerId,
             serverUrl: context.targetServerUrl, ...homeTransportFields(context),
-            token: context.token, credentials, timeoutMs: context.timeoutMs, readTransport: context.readTransport,
+            token: context.token, credentials, encryption, timeoutMs: context.timeoutMs, readTransport: context.readTransport,
             ...(encryption ? { decryptEncryptionKey: (value, scope) => encryption.decryptEncryptionKey(value,
                 { ...scope, serverId: context.targetServerId }) } : {}) });
         if (crypto.encryptionMode === 'plain') return { mode: 'plain' };

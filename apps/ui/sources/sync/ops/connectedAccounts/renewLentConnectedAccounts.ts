@@ -3,6 +3,7 @@ import { maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/se
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { REQUESTER_SIGN_IN_RENEWALS_PATH_V1, RequesterSignInRenewalsResponseV1Schema, SessionLentAccountsResponseV1Schema, type MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readRestrictedSpawnConnectedServiceSelectionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -106,7 +107,7 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
         if (!recipient) return null;
         if (!encryption) return null;
         const crypto = await resolveScopedSessionCryptoContext({ sessionId, serverId, serverUrl: account.endpointUrl, token: credentials.token,
-            credentials, readTransport: account.readTransport, signal, decryptEncryptionKey: async (value, scope) =>
+            credentials, encryption, readTransport: account.readTransport, signal, decryptEncryptionKey: async (value, scope) =>
                 readEncryptedDataKeyEnvelopeV1Base64Tag(value) === ENCRYPTED_DATA_KEY_SELF_TAG
                     ? await encryption.decryptEncryptionKey(value, { ...scope, serverId, accountId, signal }) : null });
         if (crypto.encryptionMode !== 'e2ee') return null;
@@ -147,13 +148,14 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
  * A Session on another person's Machine has this person's AI accounts only for as long as their sign-ins last, and their
  * Project and their saved secrets as they were. Before its next start this device reads what the first one brought again and seals it for the Session anew,
  * also their Happier sign-in when the one from the start has ended there.
- * The start itself says what is missing, so a renewal that fails doesn't hold it up.
+ * Ordinary renewal failures leave it to the start to say what is missing.
  */
 export async function renewLentConnectedAccountsInContext(account: LazyActionAccountContext, session: StoppedSession, signal?: AbortSignal): Promise<void> {
     if (account.credentialAuthorityKind !== 'account') return;
     try {
         await withActionAccountRequestSignal(account, signal, ended => renew(account, session, ended));
-    } catch {
+    } catch (error) {
+        if (error instanceof AccountModeDowngradeUnverifiedError) throw error;
         throwIfAborted(signal);
         account.assertCurrent();
     }

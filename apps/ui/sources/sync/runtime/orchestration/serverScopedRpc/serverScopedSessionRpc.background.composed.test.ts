@@ -79,6 +79,68 @@ it('reuses the connected Home for the exact Account and resolves Session detail 
     expect(network!.socketBoundaries.map(({ serverUrl }) => serverUrl)).toEqual([other.serverUrl]);
 });
 
+it('stops a scoped Session call when the stored Session mode differs from the Home report', async () => {
+    network = await installSessionOpsNetworkBoundary();
+    const { AccountModeDowngradeUnverifiedError, readRpcRequestDisposition } = await import('@happier-dev/sync-client');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { createSessionSystemRecordHttpFixture } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+    const { sessionRpcWithServerAccountScope } = await import('./serverScopedSessionRpc');
+    const accountId = 'scoped-encrypted-account';
+    const credentials = { token: createAccountTokenForTests(accountId), secret: Buffer.alloc(32, 29).toString('base64url') };
+    const home = await network.addHome('https://scoped-encrypted.example.test', accountId, {
+        encryptionMode: 'e2ee', credentials,
+    });
+    const sessionId = 'scoped-encrypted-session';
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: home.id, encryptionMode: 'e2ee' })]);
+    const detail = createSessionSystemRecordHttpFixture({ sessionId, records: [], encryptionMode: 'plain' });
+    network.setHttpResponder(async (input, init) => new URL(String(input)).pathname === `/v2/sessions/${sessionId}`
+        ? await detail.request(input, init) : null);
+    network.setRpcResponder(async () => ({ accepted: true }));
+
+    const call = sessionRpcWithServerAccountScope({
+        sessionId, scope: { serverId: home.id, accountId }, method: 'method-test', payload: {},
+    });
+    await expect(call).rejects.toBeInstanceOf(AccountModeDowngradeUnverifiedError);
+    expect(readRpcRequestDisposition(await call.catch(error => error))).toBe('notSent');
+    expect(network.requests).toEqual([]);
+});
+
+it.each([
+    [403, { error: 'team_authentication_required', signInTeamId: 'session-team' }, 'team_authentication_required'],
+    [503, { error: 'team_authentication_unavailable', signInTeamId: 'session-team' }, 'team_authentication_unavailable'],
+    [401, { error: 'unauthorized' }, 'not_authenticated'],
+    [404, { error: 'session_not_found' }, 'session_not_found'],
+] as const)('preserves the scoped Compact refusal for HTTP %s', async (status, body, code) => {
+    network = await installSessionOpsNetworkBoundary();
+    const { SESSION_RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    const { normalizeActionExecutorThrownError } = await import('@happier-dev/protocol/actions/executor/normalizeActionExecutorThrownError');
+    const { readRpcRequestDisposition } = await import('@happier-dev/sync-client');
+    const { SessionSnapshotReadError } = await import('./readSessionSnapshotForAuthority');
+    const { sessionRpcWithServerAccountScope } = await import('./serverScopedSessionRpc');
+    const home = await network.addHome('https://compact-team.example.test', 'compact-account');
+    const sessionId = 'compact-session';
+    network.setHttpResponder(async input => new URL(String(input)).pathname === `/v2/sessions/${sessionId}`
+        ? Response.json(body, { status }) : null);
+
+    const error = await sessionRpcWithServerAccountScope({
+        sessionId, scope: { serverId: home.id, accountId: home.accountId },
+        method: SESSION_RPC_METHODS.SESSION_COMPACT, payload: {},
+    }).catch((failure: unknown) => failure);
+
+    if ('signInTeamId' in body) {
+        expect(error).toBeInstanceOf(SessionSnapshotReadError);
+        expect(error).toMatchObject({ httpStatus: status });
+        expect(normalizeActionExecutorThrownError(error)).toMatchObject({
+            errorCode: code, details: { signInTeamId: body.signInTeamId },
+        });
+    } else {
+        expect(error).toMatchObject(status === 401 ? { code, kind: 'auth' } : { rpcErrorCode: code });
+    }
+    expect(readRpcRequestDisposition(error)).toBe('notSent');
+    expect(network.requests).toEqual([]);
+});
+
 it('falls back to the scoped carrier when the focused credential retires before borrowing', async () => {
     const active = await focusPlainHome();
     const sessionId = 'retired-credential-session';

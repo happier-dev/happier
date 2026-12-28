@@ -3,6 +3,7 @@ import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind'
 import { SessionFollowSourceKeyPrepareResponseV1Schema, buildSessionFollowSourceKeyPrepareRequestV1, resolveSessionFollowSourceKeyPreparationFailureV1, type SessionFollowSourceKeyPrepareAuthorizationV1, type SessionFollowSourceKeyPrepareRequestV1, type SessionFollowSourceKeyPreparationResultV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
 import { supportsMachineSessionFollowContextV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 
 import { encodeBase64 } from '@/encryption/base64';
 import { sessionDataKeyAgreesWithServedOwnerMetadata } from '@/sync/api/session/refreshOwnSessionDataKey';
@@ -87,6 +88,7 @@ const defaultDeps: PrepareSessionFollowSourceKeyDeps = {
                     sessionId,
                     timeoutMs: context.timeoutMs,
                     readTransport: context.readTransport,
+                    encryption,
                     ...(options?.signal ? { signal: options.signal } : {}),
                     ...(options?.intent === 'retry' ? { explicitRetry: true } : {}),
                     ...(encryption ? {
@@ -168,7 +170,13 @@ export async function prepareSessionFollowSourceKey(
 
     try {
         input.signal?.throwIfAborted();
-        const sourceCrypto = await context.resolveSourceCrypto(input.sourceSessionId);
+        let sourceCrypto: SourceCryptoContext;
+        try {
+            sourceCrypto = await context.resolveSourceCrypto(input.sourceSessionId);
+        } catch (error) {
+            if (error instanceof AccountModeDowngradeUnverifiedError) return { kind: 'waiting', reason: 'source_key_unavailable' };
+            throw error;
+        }
         input.signal?.throwIfAborted();
         if (sourceCrypto.encryptionMode === 'plain') return { kind: 'not_needed' };
 

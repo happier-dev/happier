@@ -124,7 +124,9 @@ function classifyActionExecutorThrownError(
     return { errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
   }
   if (errorRecord.code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED) {
-    return withClassifiedCause({ errorCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, error: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED });
+    const resourceKind = readRecord(errorRecord.details).resourceKind;
+    return withClassifiedCause({ errorCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, error: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED,
+      ...(resourceKind === 'session' ? { details: { resourceKind } } : {}) });
   }
   const authorityFailure = readHomeAuthorityMismatchFailure(errorRecord.code, errorRecord.message);
   if (authorityFailure) return withClassifiedCause({ errorCode: authorityFailure.code, error: authorityFailure.message,
