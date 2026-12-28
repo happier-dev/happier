@@ -5,7 +5,10 @@ import {
 } from '@happier-dev/protocol/tools/happierToolsShellBridge';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
+import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
 import type { ScriptToolInputV2, ScriptToolResultV2 } from '@happier-dev/protocol/tools/v2';
+
+import { extractStdStreams } from './stdStreams.js';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -43,7 +46,13 @@ function projectScriptRunnerReceipt(output: unknown): Pick<ScriptToolResultV2, '
     };
 }
 
-export function projectHappierToolsRunForRendering(input: unknown, result: unknown): {
+/** Stored history keeps a native command item as text. Any other text is the script's own output. */
+function readShellResult(result: unknown): unknown {
+    const item = asRecord(maybeParseJson(result));
+    return item?.type === 'commandExecution' ? { ...item, ...extractStdStreams(item) } : result;
+}
+
+export function projectHappierToolsRunForRendering(input: unknown, rawResult: unknown): {
     input: ScriptToolInputV2;
     result: ScriptToolResultV2 | null | undefined;
 } | null {
@@ -51,6 +60,7 @@ export function projectHappierToolsRunForRendering(input: unknown, result: unkno
     const script = command ? parseHappierToolsRunCommand(command) : null;
     if (!script) return null;
 
+    const result = readShellResult(rawResult);
     const record = asRecord(result);
     const stdout = typeof record?.stdout === 'string' ? record.stdout : typeof result === 'string' ? result : undefined;
     const stderr = typeof record?.stderr === 'string' ? record.stderr : undefined;
