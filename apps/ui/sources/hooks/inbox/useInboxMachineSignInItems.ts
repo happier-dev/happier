@@ -116,7 +116,7 @@ function startOccurrenceObservation(
         invalidated = true;
         if (reading || controller.signal.aborted) return;
         reading = true;
-        publish(observation.snapshot.items, 'reading');
+        if (observation.snapshot.phase !== 'current') publish(observation.snapshot.items, 'reading');
         fireAndForget((async () => {
             try {
                 while (invalidated && !controller.signal.aborted) {

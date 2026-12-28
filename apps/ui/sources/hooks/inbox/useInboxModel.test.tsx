@@ -519,8 +519,9 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             readManagedSignInOccurrences = readAfterLegacy;
             await act(async () => wake());
             await vi.waitFor(() => expect(readAfterLegacy).toHaveBeenCalled());
-            expect.soft(model!.isLoading).toBe(true);
-            expect.soft(screen.findByTestId('inbox.empty')).toBeNull();
+            // A refresh of a known answer keeps what the person sees until the new one is there.
+            expect.soft(model!.isLoading).toBe(false);
+            expect.soft(screen.findByTestId('inbox.empty')).not.toBeNull();
             await act(async () => refresh.resolve());
             await vi.waitFor(() => expect(model!.items.find(item => item.source.kind === 'managed_machine_sign_in'))
                 .toMatchObject({ sourceLabel: 'Guest box' }));
