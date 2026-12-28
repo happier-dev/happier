@@ -17,6 +17,7 @@ import { projectToolFileDiffDisplayText } from './toolDiffDisplayText';
 import { toolTextBlock, type ToolDisplayTextProjector } from '../core/toolDisplayTextTypes';
 import { ToolFindText } from '../core/ToolFindText';
 import { resolveToolErrorDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
+import { resolveToolStatusIndicatorKind } from '@/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -112,10 +113,6 @@ function isDeleteChange(change: unknown): boolean {
     return type === 'delete' || record.delete != null;
 }
 
-function hasAppliedResult(result: unknown): boolean {
-    return asRecord(result)?.applied === true;
-}
-
 function patchFileName(file: string, metadata: ToolViewProps['metadata']) {
     const filePath = resolvePath(file, metadata);
     return filePath.split('/').pop() || filePath;
@@ -123,8 +120,12 @@ function patchFileName(file: string, metadata: ToolViewProps['metadata']) {
 
 function patchStatus(tool: ToolViewProps['tool']) {
     const changes = asRecord(tool.input)?.changes;
-    const allDeletes = Boolean(changes && typeof changes === 'object' && extractFilePaths(tool.input).length > 0 && Object.values(changes).every(isDeleteChange));
-    return { allDeletes, applied: hasAppliedResult(tool.result), errorMessage: tool.state === 'error' ? extractErrorMessage(tool.result) : null };
+    const completed = resolveToolStatusIndicatorKind(tool) === 'completed';
+    const appliedFlag = asRecord(tool.result)?.applied;
+    const allDeletes = completed && appliedFlag !== false && Boolean(
+        changes && typeof changes === 'object' && extractFilePaths(tool.input).length > 0 && Object.values(changes).every(isDeleteChange),
+    );
+    return { allDeletes, applied: completed && appliedFlag === true, errorMessage: tool.state === 'error' ? extractErrorMessage(tool.result) : null };
 }
 
 export const projectPatchDisplayText: ToolDisplayTextProjector = (tool, metadata) => {

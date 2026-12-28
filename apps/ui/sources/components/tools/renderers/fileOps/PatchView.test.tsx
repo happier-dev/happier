@@ -133,6 +133,32 @@ describe('PatchView', () => {
         expect(renderedText).toContain('Deleted');
     });
 
+    it.each<{ scenario: string; outcome: Partial<ToolCall>; deleted: boolean }>([
+        { scenario: 'awaiting approval', outcome: { state: 'running', permission: { id: 'approval-1', status: 'pending' } }, deleted: false },
+        { scenario: 'denied', outcome: { permission: { id: 'approval-1', status: 'denied' }, result: { applied: true } }, deleted: false },
+        { scenario: 'failed', outcome: { state: 'error', result: { applied: true, error: 'Could not apply patch' } }, deleted: false },
+        { scenario: 'completed without applying', outcome: { result: { applied: false } }, deleted: false },
+        { scenario: 'completed without an applied flag', outcome: { result: { type: 'fileChange', status: 'completed' } }, deleted: true },
+    ])('only reports an executed deletion when $scenario', async ({ outcome, deleted }) => {
+        const tool = {
+            ...makeCompletedTool('Patch', {
+                changes: { 'file.txt': { type: 'delete', delete: { content: 'old text' } } },
+            }, null),
+            ...outcome,
+        };
+        const { projectPatchDisplayText } = await import('./PatchView');
+
+        for (const detailLevel of ['summary', 'full'] as const) {
+            const screen = await renderView(tool, detailLevel);
+            const renderedText = normalizedHostText(screen.tree);
+            expect.soft(renderedText.includes('Deleted'), detailLevel).toBe(deleted);
+            expect.soft(renderedText).not.toContain('Applied');
+        }
+        const projectedIds = projectPatchDisplayText(tool, null).map((block) => block.id);
+        expect(projectedIds.includes('tool-patch-deleted')).toBe(deleted);
+        expect(projectedIds).not.toContain('tool-patch-applied');
+    });
+
     it('renders a compact diff list from Codex fileChange diffs in summary mode', async () => {
         codeLinesSpy.mockClear();
         syntaxHookSpy.mockClear();
