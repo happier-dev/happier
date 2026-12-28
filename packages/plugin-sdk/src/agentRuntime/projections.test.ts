@@ -345,6 +345,7 @@ const SETTLED_ADDITIONAL_PROJECTION_EXPORTS = [
   'readNonBlankOpaqueIdentifier',
   'sessionRuntimeScheduledWakesEqual',
   'tailLiveToolOutput',
+  'trimUtf8TextHeadToMaxBytes',
   'AgentAccountSettingsContributionV1',
   'AgentSessionCloudLaunchV1',
   'AgentSessionCompactionCapability',
