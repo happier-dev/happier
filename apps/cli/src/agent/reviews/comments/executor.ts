@@ -28,7 +28,6 @@ import { type StoredCredentials } from '@/persistence';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 import { createCredentialedAccountArtifactStore, projectRequesterReviewArtifactKey, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import type { RequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ReviewCommentResourceCryptoV1 } from '@happier-dev/protocol/reviews/comments/content';
 
 export type ReviewCommentActionExecutionOptions = Readonly<{
@@ -350,7 +349,7 @@ export function createCliReviewCommentActionExecutorFromCredentials(
         resolveAccountId?: (token: string) => string;
         resolveAccountStorage?: (options: Readonly<{ usage: 'identity' | 'fresh-authority'; signal?: AbortSignal }>) => Promise<ReviewCommentAccountStorage>;
         /** The one Discussion's key, for a person whose Account key isn't on this computer. */
-        reviewKey?: RequesterReviewKey;
+        reviewKey?: NonNullable<Parameters<typeof createCredentialedAccountArtifactStore>[1]>['reviewKey'];
     }>,
 ): ReviewCommentActionExecutor {
     const resolveAccountId = () => (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token);
