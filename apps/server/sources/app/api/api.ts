@@ -289,7 +289,10 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     registerCommunityIndexRoutes(typed);
     homeGovernanceRoutes(typed);
     registerHomeIdentityRoutes(typed);
-    registerHomeSettingsRoutes(typed, { authEmailDelivery: authEmail.delivery });
+    registerHomeSettingsRoutes(typed, {
+        authEmailDelivery: authEmail.delivery,
+        homeConnectionDescriptorContinuityStore: params.homeConnectionDescriptorContinuityStore,
+    });
     registerHomePlanEditorRoutes(typed);
     registerHomeComputeRoutes(typed);
     registerHomeRetentionRoutes(typed);

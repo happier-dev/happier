@@ -6,6 +6,9 @@ import { validateHomeSettingsWrite } from '@happier-dev/protocol/serverConfig/ho
 import { type ServerConfigEntry, type ServerConfigRegistry, type ServerConfigValue } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 import { readServerConfigRaw, type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
+import type { HomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
+import { readHomeConnectionDescriptor } from "@/app/features/homeConnectionDescriptorPublication";
+import { log } from "@/utils/logging/log";
 import { resolveFeatureDecisionsFromEnv } from "@/app/features/registry";
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from "@/app/api/utils/apiRateLimitDefaults";
 import {
@@ -396,7 +399,7 @@ function isPlansConfigSettingKey(key: string): boolean {
 export type HomeSettingsSetResult =
     | Readonly<{ status: "mtls_mapping_review"; review: HomeMtlsMappingReviewV1 }>
     | Readonly<{ status: "refused"; code: "account_would_lose_all_login_routes" }>
-    | Readonly<{ status: "applied"; projection: HomeSettingsProjectionV1 }>
+    | Readonly<{ status: "applied"; projection: HomeSettingsProjectionV1; publicAddressChanged?: true }>
     | Readonly<{ status: "forbidden" }>
     | Readonly<{ status: "revision_conflict" }>
     | Readonly<{ status: "invalid" } & Omit<HomeSettingsInvalidErrorV1, "error">>
@@ -728,6 +731,12 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
     const projection = await projectRecordInTx(tx, nextRecord, registry, authorization.authority.manageHomeSettings);
     await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
     afterTx(tx, () => applyCommittedDiagnosticsFlags(resolveHomeDiagnosticsFlags(nextRecord)));
+    if (changes.some(({ key }) => key === SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL.key)) {
+        const origin = { base: readRuntimeHomeBaseEnv() ?? process.env, policyValues: {}, openedSecrets: {} };
+        const previousAddress = resolveConfiguredPublicServerUrl(composeLiveHomeConfigEnv({ ...origin, settingsValues: current.values }, registry));
+        const nextAddress = resolveConfiguredPublicServerUrl(composeLiveHomeConfigEnv({ ...origin, settingsValues: nextRecord.values }, registry));
+        if (previousAddress !== nextAddress) return { status: "applied", projection, publicAddressChanged: true };
+    }
     return { status: "applied", projection };
 }
 
@@ -737,7 +746,12 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
  * settled by rereading the winning revision in a fresh transaction for the normal CAS conflict.
  */
 export async function setHomeSettings(
-    input: Readonly<{ actorAccountId: string; write: HomeSettingsSetInputV1; registry?: ServerConfigRegistry }>,
+    input: Readonly<{
+        actorAccountId: string;
+        write: HomeSettingsSetInputV1;
+        registry?: ServerConfigRegistry;
+        homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore | null;
+    }>,
 ): Promise<HomeSettingsSetResult> {
     const writesMapping = Object.keys(input.write.values).some(isMtlsMappingSetting);
     const startup = input.write.discardPendingRestart ? readStartupHomeEnv() : null;
@@ -775,15 +789,23 @@ export async function setHomeSettings(
             throw error;
         }
     }, { isolationLevel: writesMapping || mayDiscardMapping ? "Serializable" : "ReadCommitted" });
-    try {
-        return await attempt();
-    } catch (error) {
+    const outcome = await attempt().catch(async (error: unknown) => {
         if (error instanceof HomeSettingsMappingConflictError || error instanceof MtlsIdentitySnapshotStaleError
-            || error instanceof ProviderAlreadyLinkedError) return { status: "revision_conflict" };
+            || error instanceof ProviderAlreadyLinkedError) return { status: "revision_conflict" } as const;
         if (!(error instanceof HomeSettingsMutationAbortError) || error.status !== "revision_conflict") throw error;
-        if (writesMapping || mayDiscardMapping) return { status: "revision_conflict" };
+        if (writesMapping || mayDiscardMapping) return { status: "revision_conflict" } as const;
         return await attempt();
+    });
+    if (outcome.status === "applied" && outcome.publicAddressChanged && input.homeConnectionDescriptorContinuityStore) {
+        await readHomeConnectionDescriptor({
+            resolveEnv: readHomeConfigEnv,
+            continuityStore: input.homeConnectionDescriptorContinuityStore,
+            visibility: "authenticated",
+        }).catch((error: unknown) => {
+            log({ module: "iroh", level: "warn" }, "Home connection descriptor publication after saving the public address failed", error);
+        });
     }
+    return outcome;
 }
 
 class HomeSettingsMappingConflictError extends Error {

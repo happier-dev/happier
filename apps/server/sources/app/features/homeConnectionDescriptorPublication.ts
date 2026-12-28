@@ -417,8 +417,10 @@ function projectMatchingCommittedDescriptor(
     continuity: HomeConnectionDescriptorContinuity,
     identity: string,
     canonicalServerUrl: string,
+    httpsUrl: string | undefined,
 ): HomeConnectionDescriptorV1 | undefined {
     if (!committedDescriptor
+        || committedDescriptor.endpoints.find((endpoint) => endpoint.kind === "https")?.url !== httpsUrl
         || committedDescriptor.revision !== continuity.revision
         || committedDescriptor.homeServerIdentityId !== identity
         || createHomeConnectionDescriptorContentKey({
@@ -470,13 +472,14 @@ export async function readCommittedHomeConnectionDescriptor(params: Readonly<{
     const identity = readCachedServerIdentityIdForHotPath(env);
     const canonicalServerUrl = resolveConfiguredCanonicalServerUrl(env);
     if (!identity || !canonicalServerUrl) return undefined;
-    const cachedProjection = projectMatchingCommittedDescriptor(continuity, identity, canonicalServerUrl);
+    const https = httpsEndpointFromIngress(resolveConfiguredPublicServerUrl(env) ?? null);
+    const httpsUrl = https?.kind === "https" ? https.url : undefined;
+    const cachedProjection = projectMatchingCommittedDescriptor(continuity, identity, canonicalServerUrl, httpsUrl);
     if (cachedProjection) return cachedProjection;
 
     const iroh = await (params.resolveIrohEndpointState ? params.resolveIrohEndpointState() : getHomeIrohEndpointState());
     const activeIroh = iroh.status === "active" && iroh.snapshot ? iroh.snapshot : null;
     const endpoints: HomeConnectionEndpointV1[] = [];
-    const https = httpsEndpointFromIngress(resolveConfiguredPublicServerUrl(env) ?? null);
     if (https) endpoints.push(https);
     if (activeIroh) endpoints.push({ kind: "iroh", ...activeIroh.endpoint });
     if (endpoints.length === 0) return undefined;
@@ -504,6 +507,7 @@ export async function readCommittedHomeConnectionDescriptor(params: Readonly<{
                         refreshedContinuity,
                         identity,
                         canonicalServerUrl,
+                        httpsUrl,
                     );
                     if (refreshedProjection) return refreshedProjection;
                     continuity = refreshedContinuity;

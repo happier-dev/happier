@@ -13,6 +13,9 @@ import { join } from 'node:path';
 import { io as connectSocket } from 'socket.io-client';
 
 import { auth } from "@/app/auth/auth";
+import { createFileHomeConnectionDescriptorContinuityStore, type HomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
+import { resetHomeConnectionDescriptorRevisionOwnerForTests } from "@/app/features/homeConnectionDescriptorPublication";
+import { featuresRoutes } from "../features/featuresRoutes";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import type { AuthEmailMessage } from "@/app/auth/email/authEmailDelivery";
 import { registerSignInPolicyEviction } from "@/app/auth/signInPolicyEviction";
@@ -64,14 +67,19 @@ const sent: Array<Readonly<{ kind: AuthEmailMessage["kind"]; to: string; passwor
  * The composed per-send delivery over the Home overlay, with only the SMTP socket replaced: the
  * transport records the configuration it was built from for the message it sends.
  */
-function createTestApp(ingress: "ordinary" | "certificate_gateway" = "ordinary") {
+function createTestApp(
+    ingress: "ordinary" | "certificate_gateway" = "ordinary",
+    homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore,
+) {
     const app = ingress === "certificate_gateway" ? createApiServer() : Fastify({ logger: false });
     // Both apps satisfy the route's base logger contract. Fastify's concrete logger generic is invariant.
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as HomeApi;
     enableSchemaValidation(typed);
     enableAuthentication(typed);
     homeGovernanceRoutes(typed);
+    if (homeConnectionDescriptorContinuityStore) featuresRoutes(typed, { homeConnectionDescriptorContinuityStore });
     registerHomeSettingsRoutes(typed, {
+        homeConnectionDescriptorContinuityStore,
         authEmailDelivery: createPerSendAuthEmailDelivery({
             readEnv: readHomeConfigEnv,
             createSmtpTransport: (config) => ({
@@ -149,6 +157,70 @@ afterEach(async () => {
 });
 
 describe("Home settings routes", () => {
+    it.each(["commits", "fails"] as const)("projects the saved public address when descriptor publication %s", async (publication) => {
+        vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", "srv_testHomePublicAddress");
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "https://identity.example.test");
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "");
+        resetHomeConnectionDescriptorRevisionOwnerForTests();
+        try {
+            const addressA = "https://old.example.test";
+            const addressB = "https://new.example.test";
+            const owner = await createAccount("owner");
+            await db.homeSettings.create({ data: { id: "home", revision: 1, values: { HAPPIER_PUBLIC_SERVER_URL: addressA } } });
+            const durable = createFileHomeConnectionDescriptorContinuityStore(join(harness.baseDir, `descriptor-${publication}.json`));
+            const store = { read: durable.read, write: vi.fn(durable.write) };
+            const app = createTestApp("ordinary", store);
+            const primed = await app.inject({
+                method: "GET", url: "/v1/features/authenticated", headers: { authorization: `Bearer ${owner.token}` },
+            });
+            expect(primed.statusCode).toBe(200);
+            const first = primed.json().homeConnectionDescriptor;
+            expect(first.endpoints).toEqual([{ kind: "https", url: addressA }]);
+            expect(await durable.read()).toMatchObject({ revision: first.revision });
+            expect(store.write).toHaveBeenCalledTimes(1);
+
+            const save = (expectedRevision: number, publicUrl: string) => post(
+                app, homeDomainActionPathForMethod("home.settings.set", "POST"), owner.token,
+                { expectedRevision, values: { HAPPIER_PUBLIC_SERVER_URL: publicUrl } },
+            );
+            const equivalentSave = await save(1, addressA + "/");
+            expect(equivalentSave.statusCode).toBe(200);
+            expect(store.write).toHaveBeenCalledTimes(1);
+            if (publication === "fails") store.write.mockRejectedValueOnce(new Error("descriptor store unavailable"));
+            const applied = await save(equivalentSave.json().revision, addressB);
+            expect(applied.statusCode).toBe(200);
+            const publicFeatures = await app.inject({ method: "GET", url: "/v1/features" });
+            expect(publicFeatures.statusCode).toBe(200);
+            if (publication === "fails") {
+                expect(publicFeatures.json()).not.toHaveProperty("homeConnectionDescriptor");
+                expect(await durable.read()).toMatchObject({ revision: first.revision });
+                expect(store.write).toHaveBeenCalledTimes(2);
+                return;
+            }
+
+            const current = publicFeatures.json().homeConnectionDescriptor;
+            expect(current).toMatchObject({
+                canonicalServerUrl: "https://identity.example.test",
+                endpoints: [{ kind: "https", url: addressB }],
+            });
+            expect(current.revision).toBeGreaterThan(first.revision);
+            expect(await durable.read()).toMatchObject({ revision: current.revision });
+            const equal = await save(applied.json().revision, addressB);
+            expect(equal.statusCode).toBe(200);
+            expect(equal.json().revision).toBe(applied.json().revision);
+
+            await closeTrackedApps();
+            resetHomeConnectionDescriptorRevisionOwnerForTests();
+            const restarted = createTestApp("ordinary", store);
+            const afterRestart = await restarted.inject({ method: "GET", url: "/v1/features" });
+            expect(afterRestart.statusCode).toBe(200);
+            expect(afterRestart.json().homeConnectionDescriptor).toEqual(current);
+            expect(store.write).toHaveBeenCalledTimes(2);
+        } finally {
+            resetHomeConnectionDescriptorRevisionOwnerForTests();
+        }
+    });
+
     it('applies socket producer tracing to a connected client and reloads the saved setting at startup', async () => {
         const key = 'HAPPIER_WEB_LATENCY_TRACE';
         const owner = await createAccount('owner');
