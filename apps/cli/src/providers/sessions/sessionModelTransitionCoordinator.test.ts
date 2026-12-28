@@ -2796,6 +2796,23 @@ describe('createSessionModelTransitionCoordinator', () => {
     });
   });
 
+  it('launches the terminal after the closed runtime cleared its model', async () => {
+    let reportModel: ((modelId?: string | null) => void) | undefined;
+    const harness = createHarness({
+      readRuntimeModelId: () => null,
+      subscribeRuntimeModelChanges: (handler) => {
+        reportModel = handler;
+        return () => undefined;
+      },
+    });
+    reportModel?.(null);
+
+    await expect(harness.coordinator.runWithStableActiveTarget(
+      async (target) => target.selection,
+    )).resolves.toEqual({ status: 'completed', value: provider('pc_work', 'old') });
+    await harness.coordinator.dispose();
+  });
+
   it('releases a queued transition when a stable active-target effect fails', async () => {
     const harness = createHarness();
     const effectStarted = deferred<void>();

@@ -2326,6 +2326,12 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     await pumpPromise;
   };
 
+  // Closing a runtime starts a readback of its cleared model. It changes no selection, so what
+  // comes next, a successor or the terminal, follows it.
+  const followRuntimeReadback = async (): Promise<void> => {
+    while (pumpPromise && current === null && pending === null) await pumpPromise;
+  };
+
   const runWithStableActiveTarget = async <T>(
     effect: (
       target: AuthorizedSessionModelTransitionTarget,
@@ -2340,6 +2346,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     | Readonly<{ status: 'completed'; value: T }>
     | Readonly<{ status: 'blocked'; failureCause?: SessionRuntimeIssueV1['failureCause'] }>
   > => {
+    await followRuntimeReadback();
     if (
       !accepting
       || !isCurrent()
@@ -2382,9 +2389,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       runtimeReplacement.target = target;
       return;
     }
-    // Closing the previous runtime starts a readback of its cleared model. It changes no
-    // selection, so the successor follows it.
-    while (pumpPromise && current === null && pending === null) await pumpPromise;
+    await followRuntimeReadback();
     if (
       !accepting
       || !isCurrent()
