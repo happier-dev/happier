@@ -8,7 +8,6 @@ import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationFocus, useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useDestinationFocusSignal, useDestinationInstance, type DestinationInstanceContextValue } from '@/components/appShell/workspace/destinationInstanceContext';
-import type { PluginUiDestinationReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
 import {
     useSessionCockpitChromeRegister,
@@ -33,11 +32,12 @@ import {
     PluginSurfaceDestinationNavigationBindingProvider,
     PluginSurfacePaneLaunchScope,
     stagePluginSurfacePaneLaunch,
-    usePluginSurfacePaneLaunch,
+    useAppPluginSurfacePaneLaunchScope,
     usePluginSurfacePaneLaunchScope,
     usePluginSurfaceDestinationNavigationBinding,
     usePluginSurfaceDestinationNavigationBindingForScope,
     useRegisterPluginSurfaceDestinationNavigationOwner,
+    useRightSidebarTabPaneLaunch,
 } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import type { PluginSurfaceScopedLaunchFacts } from '@/components/plugins/surfaces/pluginSurfaceLaunchAuthority';
 import { PluginReactNativeUnavailable } from '@/components/plugins/reactNative/PluginReactNativeUnavailable';
@@ -139,11 +139,6 @@ export type SessionCockpitSurfaceScreenProps = Readonly<{
     openWorkStateRequestKey?: number | null;
     onRequestOpenWorkState?: () => void;
 }>;
-
-const EMPTY_PLUGIN_DESTINATION: PluginUiDestinationReferenceV1 = Object.freeze({
-    pluginId: '',
-    localId: '',
-});
 
 /**
  * The tab navigator supplies one cockpit-wide handoff owner. Keep the
@@ -343,14 +338,13 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         && pluginMobileTab !== null
         && selectedRightPluginDestination.destination.pluginId === pluginMobileTab.placement.binding.destination.pluginId
         && selectedRightPluginDestination.destination.localId === pluginMobileTab.placement.binding.destination.localId;
-    const activePaneLaunch = usePluginSurfacePaneLaunch({
+    const appLaunchStore = useAppPluginSurfacePaneLaunchScope()?.store;
+    const activePaneLaunch = useRightSidebarTabPaneLaunch({
         store: paneLaunchStore,
-        placement: pluginMobileTab?.placement ?? null,
+        placement: isFocused && hasSelectedPluginMobileTab ? pluginMobileTab.placement : null,
         targetKind: 'session',
-        container: 'rightSidebarTab',
         accountLifetime,
         scopedLaunchFacts,
-        destination: pluginMobileTab?.placement.binding.destination ?? EMPTY_PLUGIN_DESTINATION,
         ...(activeInstanceKey === undefined ? {} : { instanceKey: activeInstanceKey }),
     });
     const openPluginMobileTab = React.useCallback((resolution: Parameters<typeof stagePluginSurfacePaneLaunch>[0]['resolution']) => {
@@ -637,6 +631,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
             // a current `openSurface` selection just after it supplied the
             // exact multiple-instance identity needed by the AppPane mount.
             if (!hasSelectedPluginMobileTab) {
+                appLaunchStore?.retire();
                 selectRightDestination({
                     kind: 'plugin',
                     destination: pluginMobileTab.placement.binding.destination,
@@ -654,6 +649,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
         }
     }, [
         isFocused,
+        appLaunchStore,
         hasSelectedPluginMobileTab,
         openRight,
         pluginMobileTab,
@@ -1013,6 +1009,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                                     executionTarget={pluginProjection.serverId && pluginProjection.machineId
                                         ? { serverId: pluginProjection.serverId, machineId: pluginProjection.machineId } : null}
                                     binding={enclosingNavigation ? { openSurface: enclosingNavigation.openSurface } : undefined}
+                                    launchInput={activePaneLaunch?.input}
                                     mountInstanceKey={activeInstanceKey}
                                 />
                             ) : (

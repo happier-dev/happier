@@ -620,6 +620,7 @@ export function createPluginSurfacePaneLaunchStore(): PluginSurfacePaneLaunchSto
 type PluginSurfacePaneLaunchScopeValue = Readonly<{
     accountLifetime: ActiveServerAccountScopeLifetime | null;
     store: PluginSurfacePaneLaunchStore;
+    appScope: PluginSurfacePaneLaunchScopeValue | null;
 }>;
 
 const PluginSurfacePaneLaunchScopeContext = React.createContext<PluginSurfacePaneLaunchScopeValue | null>(null);
@@ -638,6 +639,8 @@ export function PluginSurfacePaneLaunchScope(props: Readonly<{
     /** Exact Session/Project scopes borrow their producer's lifetime, including unavailable `null`. */
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>): React.ReactElement {
+    const parent = React.useContext(PluginSurfacePaneLaunchScopeContext);
+    const appScope = parent?.appScope ?? parent;
     const [store] = React.useState(createPluginSurfacePaneLaunchStore);
     const accountLifetime = props.accountLifetime === undefined
         ? captureActiveServerAccountScopeLifetime()
@@ -657,8 +660,8 @@ export function PluginSurfacePaneLaunchScope(props: Readonly<{
     React.useEffect(() => () => { store.retire(); }, [store]);
 
     const value = React.useMemo(
-        () => Object.freeze({ accountLifetime, store }),
-        [accountLifetime, store],
+        () => Object.freeze({ accountLifetime, store, appScope }),
+        [accountLifetime, appScope, store],
     );
     return React.createElement(
         PluginSurfacePaneLaunchScopeContext.Provider,
@@ -674,6 +677,12 @@ export function PluginSurfacePaneLaunchScope(props: Readonly<{
  */
 export function usePluginSurfacePaneLaunchScope(): PluginSurfacePaneLaunchScopeValue | null {
     return React.useContext(PluginSurfacePaneLaunchScopeContext);
+}
+
+/** App sidebar opens use the enclosing App handoff even inside a Session or Project scope. */
+export function useAppPluginSurfacePaneLaunchScope(): PluginSurfacePaneLaunchScopeValue | null {
+    const scope = usePluginSurfacePaneLaunchScope();
+    return scope?.appScope ?? scope;
 }
 
 function hasExactInstanceShape(
@@ -803,4 +812,21 @@ export function usePluginSurfacePaneLaunch(input: Readonly<{
     }, [delivered, deliveredIsCurrent]);
 
     return staged ?? (deliveredIsCurrent ? delivered : null);
+}
+
+const EMPTY_PLUGIN_DESTINATION: PluginUiDestinationReferenceV1 = Object.freeze({ pluginId: '', localId: '' });
+
+/** An embedded App selection consumes the same App-scoped handoff as its standalone sidebar. */
+export function useRightSidebarTabPaneLaunch(input: Omit<Parameters<typeof usePluginSurfacePaneLaunch>[0], 'container' | 'destination'>) {
+    const appScope = useAppPluginSurfacePaneLaunchScope();
+    const app = input.placement?.binding.targetKind === 'app';
+    return usePluginSurfacePaneLaunch({
+        ...input,
+        store: app ? appScope?.store ?? input.store : input.store,
+        accountLifetime: app && appScope ? appScope.accountLifetime : input.accountLifetime,
+        targetKind: app ? 'app' : input.targetKind,
+        scopedLaunchFacts: app ? undefined : input.scopedLaunchFacts,
+        container: 'rightSidebarTab',
+        destination: input.placement?.binding.destination ?? EMPTY_PLUGIN_DESTINATION,
+    });
 }

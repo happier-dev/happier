@@ -22,7 +22,6 @@ import { Platform, View } from 'react-native';
 import { PopoverScope } from '@/components/ui/popover';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
-import type { PluginUiDestinationReferenceV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
@@ -60,7 +59,8 @@ import {
     usePluginSurfaceDestinationNavigationBinding,
     usePluginSurfaceDestinationNavigationBindingForScope,
     useRegisterPluginSurfaceDestinationNavigationOwner,
-    usePluginSurfacePaneLaunch,
+    useRightSidebarTabPaneLaunch,
+    useAppPluginSurfacePaneLaunchScope,
     usePluginSurfacePaneLaunchScope,
 } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { PluginReactNativeUnavailable } from '@/components/plugins/reactNative/PluginReactNativeUnavailable';
@@ -137,11 +137,6 @@ export type SessionRightPanelProps = Readonly<{
 
 
 type RightTabId = string;
-
-const EMPTY_PLUGIN_DESTINATION: PluginUiDestinationReferenceV1 = Object.freeze({
-    pluginId: '',
-    localId: '',
-});
 
 const stylesheet = StyleSheet.create((theme) => ({
     container: {
@@ -407,14 +402,13 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         pluginRuntime.machineId,
         pluginRuntime.serverId,
     ]);
-    const activePaneLaunch = usePluginSurfacePaneLaunch({
+    const appLaunchStore = useAppPluginSurfacePaneLaunchScope()?.store;
+    const activePaneLaunch = useRightSidebarTabPaneLaunch({
         store: paneLaunchStore,
         placement: activePluginPlacement,
         targetKind: 'session',
-        container: 'rightSidebarTab',
         accountLifetime,
         scopedLaunchFacts,
-        destination: activePluginPlacement?.binding.destination ?? EMPTY_PLUGIN_DESTINATION,
         ...(activeInstanceKey === undefined ? {} : { instanceKey: activeInstanceKey }),
     });
 
@@ -431,6 +425,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
             }
             return;
         }
+        appLaunchStore?.retire();
         if (tab.id === 'review') { toggleSessionReview(pane, pane.scopeState?.reviewActive === true); return; }
         if (tab.id === 'terminal') { terminal.onPress(); return; }
         if (tab.id === 'browser') { openEmbeddedToolInDockLocation({ pane, tool: 'browser' }); return; }
@@ -445,7 +440,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         }
         openRightSidebarBuiltinTab(pane, tab, placementContext, showMain, placement);
         paneLaunchStore.retire();
-    }, [pane, paneLaunchStore, placementContext, rightPanelTabs, showMain, terminal.onPress, computer]);
+    }, [appLaunchStore, pane, paneLaunchStore, placementContext, rightPanelTabs, showMain, terminal.onPress, computer]);
 
     const openRightSidebarTab = React.useCallback((resolution: Parameters<typeof stagePluginSurfacePaneLaunch>[0]['resolution']) => {
         if (!stagePluginSurfacePaneLaunch({ store: paneLaunchStore, resolution })) {
@@ -1046,6 +1041,7 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
                                                 executionTarget={pluginRuntime.serverId && pluginRuntime.machineId
                                                     ? { serverId: pluginRuntime.serverId, machineId: pluginRuntime.machineId } : null}
                                                 binding={activeTab === tab.id ? pluginBinding : undefined}
+                                                launchInput={activeTab === tab.id ? activePaneLaunch?.input : undefined}
                                                 mountInstanceKey={activeTab === tab.id ? activeInstanceKey : undefined}
                                             />
                                         ) : <PluginSurfacePlacementHost
@@ -1159,7 +1155,7 @@ const SessionActionRailView = React.memo(function SessionActionRailView(props: R
                 interactionEnabled: model.pluginRuntime.phase === 'current' && model.pluginRuntime.interactionEnabled === true,
             }, sessionId: model.sessionId, ...(tab.placement.binding.targetKind === 'session' && sessionTarget ? { target: sessionTarget } : {}),
                 mountInstanceKey: model.activeTab === tab.id ? model.activeInstanceKey : undefined,
-                launchInput: model.activeTab === tab.id && tab.placement.binding.targetKind !== 'app' ? model.activePaneLaunch?.input : undefined,
+                launchInput: model.activeTab === tab.id ? model.activePaneLaunch?.input : undefined,
             } : undefined,
             hasContent: active ? true : tab.owner === 'builtin' ? tab.readContent?.(contentFacts) : null,
             badgeCount,

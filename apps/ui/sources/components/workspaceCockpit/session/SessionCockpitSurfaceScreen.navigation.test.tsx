@@ -865,6 +865,82 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         expect(cockpitNavigatorState.activeSurface).toBe('chat');
     });
 
+    it('delivers successive App launches to the cockpit and clears them on manual return', async () => {
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+        const { createAppScopeRightSidebarDestinationHandler } = await import('@/components/appShell/rightSidebar/appScopeRightSidebarNavigation');
+        const { createPluginSurfaceDestinationNavigationBinding, PluginSurfaceDestinationNavigationBindingProvider,
+            PluginSurfacePaneLaunchScope, usePluginSurfacePaneLaunchScope, useRegisterPluginSurfaceDestinationNavigationOwner } =
+            await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
+        const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
+        const { SessionCockpitShell } = await import('./SessionCockpitShell');
+        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const connection = await restoreServerAccountForTest({ serverUrl: 'https://cockpit-app.test', serverIdentityId: 'srv_cockpit_app' });
+        try {
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected the signed-in Cockpit fixture');
+            const { prepareLocalSessionDraftScope } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+            await prepareLocalSessionDraftScope(accountLifetime.scope);
+            const scopeId = 'session:session-1';
+            const serverId = 'srv_cockpit_app';
+            const original = createCockpitPluginProjection();
+            const source = Object.values(original.surfacePlacementsById)[0]!;
+            const binding = normalizePluginUiDestinationBindingV1({ pluginId: REVIEW_PLUGIN_ID, destinationId: 'review-panel',
+                rendererId: 'review-panel', container: 'rightSidebarTab', target: { kind: 'app' } });
+            if (!binding) throw new Error('App panel fixture must be admitted');
+            const placement = { ...source, binding, target: binding.target, headerActions: [],
+                hostOrigin: { ...source.hostOrigin, serverId,
+                    executionOrigin: { ...source.hostOrigin.executionOrigin, serverIdentityId: serverId } } };
+            const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, ...original, surfacePlacementsById: { [placement.id]: placement } };
+            const appBinding = createPluginSurfaceDestinationNavigationBinding({ placements: [placement], targetKind: 'app', accountLifetime });
+            let selectPane: import('@/components/appShell/panes/hooks/useAppPaneScope').AppPaneScopeApi['selectRightDestination'] | undefined;
+            function AppSidebarOwner() {
+                const store = usePluginSurfacePaneLaunchScope()?.store ?? null;
+                const handler = React.useMemo(() => createAppScopeRightSidebarDestinationHandler({ store,
+                    open: (destination) => { selectPane?.({ kind: 'plugin', destination }); },
+                }), [store]);
+                useRegisterPluginSurfaceDestinationNavigationOwner(React.useMemo(() => ({ container: 'rightSidebarTab' as const, handler }), [handler]), appBinding);
+                return null;
+            }
+            const screen = await renderScreen(
+                <AppShellPluginUiProjectionValueProvider value={{ pluginUiProjection: projection, pluginBrowserProjection: null,
+                    phase: 'current', interactionEnabled: true, machineId: null, serverId: null, platform: 'web', accountLifetime,
+                    reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {} }}>
+                    <AppPaneProvider><PluginSurfacePaneLaunchScope accountLifetime={accountLifetime}>
+                        <PluginSurfaceDestinationNavigationBindingProvider binding={appBinding}>
+                            <AppSidebarOwner />
+                            <SessionCockpitChromeRegistryProvider>
+                                <SessionCockpitShell experience="cockpit" surface="chat" routeServerId={serverId}
+                                    scopeId={scopeId} sessionId="session-1" terminalTabAvailable={false} />
+                            </SessionCockpitChromeRegistryProvider>
+                        </PluginSurfaceDestinationNavigationBindingProvider>
+                    </PluginSurfacePaneLaunchScope></AppPaneProvider>
+                </AppShellPluginUiProjectionValueProvider>,
+            );
+            try {
+                const pane = screen.tree.findAllByType('SessionView' as never)[0]!.props.pane;
+                selectPane = pane.selectRightDestination;
+                for (const itemId of ['first', 'second']) {
+                    await act(async () => {
+                        await expect(appBinding.openSurface({ destination: binding.destination, input: { itemId } })).resolves.toEqual({ ok: true });
+                    });
+                    expect(cockpitNavigatorState.activeSurface).toBe(REVIEW_PLUGIN_SURFACE);
+                    expect(screen.tree.findByType('PluginSurfacePlacementHost' as never).props.launchInput).toEqual({ itemId });
+                }
+                await act(async () => pane.openRight({ tabId: 'git' }));
+                await act(async () => pane.selectRightDestination({ kind: 'plugin', destination: binding.destination }));
+                expect(cockpitNavigatorState.activeSurface).toBe(REVIEW_PLUGIN_SURFACE);
+                expect(screen.tree.findByType('PluginSurfacePlacementHost' as never).props.launchInput).toBeUndefined();
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            await connection.dispose();
+        }
+    });
+ 
     it('presents an App panel beside the Session on phone with that Session\'s exact machine default', async () => {
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
         const { AppShellPluginUiProjectionValueProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
