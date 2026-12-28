@@ -1224,6 +1224,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             ...(params.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
             cwd: probeParams.cwd,
             environment,
+            hostProcessEnv: process.env,
             systemTools: params.systemTools,
             agentId: params.agentId,
             runtimeSpec: params.runtimeSpec,
@@ -1357,6 +1358,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
         const resolveDeclaredSystemTool: AgentPreflightSessionControlsProbeContextV1['resolveDeclaredSystemTool'] = async (request) => {
             if (!declaredSystemToolIds.has(request.toolId)) throw new Error('Agent preflight system tool is not declared');
             assertCurrent();
+            const { exec } = await acquireNativeContext();
             const resolved = await exec.systemTools.resolve({ toolId: request.toolId, purpose: `Probe ${params.agentId} Session controls`, cwd: probeParams.cwd, signal });
             assertCurrent();
             return Object.freeze({ executablePath: resolved.executablePath });
@@ -1817,6 +1819,7 @@ function createProviderScopedStableExecService(params: Readonly<{
     cwd: string;
     environment: Readonly<Record<string, string>>;
     additionalAllowedEnvironmentKeys?: readonly string[];
+    hostProcessEnv?: NodeJS.ProcessEnv;
     systemTools: readonly PluginSystemToolContributionV1[];
     agentId?: CatalogAgentId;
     runtimeSpec?: AgentCliRuntimeDescriptor | null;
@@ -1896,6 +1899,7 @@ function createProviderScopedStableExecService(params: Readonly<{
 
 function createProviderScopedSystemToolResolver(params: Readonly<{
     environment: Readonly<Record<string, string>>;
+    hostProcessEnv?: NodeJS.ProcessEnv;
     systemTools: readonly PluginSystemToolContributionV1[];
     agentId?: CatalogAgentId;
     runtimeSpec?: AgentCliRuntimeDescriptor | null;
@@ -1918,6 +1922,7 @@ function createProviderScopedSystemToolResolver(params: Readonly<{
             binding: params.agentCliSystemTool,
             definitions,
             processEnv: { ...params.environment },
+            hostProcessEnv: params.hostProcessEnv,
             delegate: unboundSystemTools,
         })
         : unboundSystemTools;

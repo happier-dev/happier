@@ -277,7 +277,13 @@ function readBoundAgentCliLaunchSpec(value: unknown): BoundAgentCliLaunchSpec | 
     }
     return bindAgentCliLaunchSpec({
         localAgentId,
-        spec: { source, resolvedPath, command, args },
+        spec: {
+            source,
+            resolvedPath,
+            command,
+            args,
+            ...(value.spec.selectedByLaunchEnvironment === true ? { selectedByLaunchEnvironment: true } : {}),
+        },
     });
 }
 

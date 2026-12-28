@@ -150,6 +150,8 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
   processEnv: NodeJS.ProcessEnv;
   happyHomeDir?: string;
   profileEnvironmentVariables?: Readonly<Record<string, string>>;
+  /** Baseline for a caller that has already expanded and merged the Preset environment. */
+  hostProcessEnv?: NodeJS.ProcessEnv;
   savedSecretEnvironmentNames?: readonly string[];
   allowNativeAccountCredentials?: boolean;
   pluginRuntimeRegistry?: ResolvedExecutablePluginRuntimeRegistry;
@@ -191,6 +193,7 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
     }) : await resolveAgentCliLaunchSpecForSession(input.agentId, {
       ...resolutionOptions, options: input.options, savedSecretOperationContext: input.savedSecretOperationContext,
       suppliedDefinition: input.suppliedDefinition, signal: input.signal,
+      hostProcessEnv: input.hostProcessEnv ?? (input.profileEnvironmentVariables ? input.processEnv : undefined),
     });
   } catch (error) {
     if (!isPluginError(error)) throw error;
@@ -679,6 +682,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
 
   function validateAgentCliLaunch(agentId: string, processEnv: NodeJS.ProcessEnv) {
     return validateSpawnAgentCliLaunch({ agentId, processEnv, options: params.options,
+      ...(Object.keys(expandedProfileEnv).length ? { hostProcessEnv: params.processEnv } : {}),
       memberAgentCliLaunch: params.memberAgentCliLaunch, signal: params.signal,
       pluginRuntimeRegistry: params.pluginRuntimeRegistry,
       savedSecretOperationContext: params.savedSecretOperationContext });

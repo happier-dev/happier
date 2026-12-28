@@ -1,12 +1,14 @@
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { afterEach, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { PLUGIN_MANIFEST as OPENCODE_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
 import { resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents/resolution';
 import { projectNativeAgentCliRuntimeDescriptor } from '@/plugins/projection/registry/agentCliMetadata';
-import { buildAgentCliLaunchSpecFromResolution } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
+import { bindAgentCliLaunchSpec, buildAgentCliLaunchSpecFromResolution } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import { configuration } from '@/configuration';
+import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
+import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { createDaemonControlApp, type startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority';
@@ -25,7 +27,7 @@ import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecret
 import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { projectManagedServiceSpawnEnvironmentKeys } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { buildOpenCodeManagedServerSpawnSpec } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/spawnSpec';
-import { OPEN_CODE_SYSTEM_TOOL_ID, OPEN_CODE_V2_SYSTEM_TOOL_ID } from '../../../../../packages/plugins/opencode/src/agent/systemTool';
+import { resolveOpenCodeSystemToolId, OPEN_CODE_SYSTEM_TOOL_ID, OPEN_CODE_V2_SYSTEM_TOOL_ID } from '../../../../../packages/plugins/opencode/src/agent/systemTool';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
 import { PluginConnectedAccountAuthenticationV2Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
@@ -95,6 +97,58 @@ it('resolves an OpenCode child Run CLI independently of its Codex carrier launch
     await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(runId) }, snapshotId);
     await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
   }
+});
+
+it.skipIf(process.platform === 'win32').each([
+  { name: 'V2 from the Preset alone', generation: 'v2', daemon: false, preset: 'path', expected: 'preset' },
+  { name: 'Auto from the Preset ahead of the installed stable program', generation: 'auto', daemon: true, preset: 'path', expected: 'preset' },
+  { name: 'V2 from the Preset program override', generation: 'v2', daemon: true, preset: 'program', expected: 'preset' },
+  { name: 'Stable from the Preset program override', generation: 'stable', daemon: true, preset: 'program', expected: 'preset' },
+  { name: 'V2 without a Preset', generation: 'v2', daemon: true, preset: null, expected: 'daemon-v2' },
+  { name: 'V2 with an unrelated Preset', generation: 'v2', daemon: true, preset: 'unrelated', expected: 'daemon-v2' },
+] as const)('authorizes the OpenCode Session launch for $name', async ({ generation, daemon, preset, expected }) => {
+  const home = await mkdtemp(join(tmpdir(), 'happier-opencode-preset-cli-'));
+  onTestFinished(() => rm(home, { recursive: true, force: true }));
+  const daemonBin = join(home, 'daemon');
+  const presetBin = join(home, 'preset');
+  await Promise.all([mkdir(daemonBin), mkdir(presetBin)]);
+  const presetProgram = writeExecutableShimSync({ dir: presetBin,
+    fileName: preset === 'program' ? 'chosen-opencode' : 'opencode',
+    contents: '#!/bin/sh\nprintf "2.6.7\\n"\n' });
+  if (daemon) {
+    writeExecutableShimSync({ dir: daemonBin, fileName: 'opencode', contents: '#!/bin/sh\nprintf "1.19.0\\n"\n' });
+    writeExecutableShimSync({ dir: daemonBin, fileName: 'opencode2', contents: '#!/bin/sh\nprintf "2.6.0\\n"\n' });
+  }
+  const processEnv = { PATH: daemonBin, HOME: home };
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'opencode', false,
+    undefined, createPluginReloadController(), {
+      processEnv, resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_session_home', machineId: 'machine' }),
+      agentIsolation: { managedHappierBinaryPath: process.execPath,
+        read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+    });
+  const profileEnvironmentVariables = preset === 'path' ? { PATH: [presetBin, daemonBin].join(delimiter) }
+    : preset === 'program' ? { HAPPIER_OPENCODE_PATH: presetProgram }
+    : preset === 'unrelated' ? { PATH: [join(home, 'other'), daemonBin].join(delimiter) }
+    : {};
+  const child = await resolveSpawnChildEnvironment({
+    options: { directory: h.cwd, backendTarget: { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' } },
+    happyHomeDir: h.f.directory, pluginRuntimeRegistry: h.plugin.registry, profileEnvironmentVariables, daemonSpawnHooks: null, processEnv,
+    logDebug() {}, logInfo() {}, logWarn() {},
+  });
+  if (!child.ok || !child.agentCliLaunchSpec) throw new Error(`OpenCode admission failed: ${JSON.stringify(child)}`);
+  h.tracked.runnerAgentInvocationContext = { ...h.tracked.runnerAgentInvocationContext!,
+    agentCliLaunch: bindAgentCliLaunchSpec({ localAgentId: 'opencode', spec: child.agentCliLaunchSpec }) };
+  const operationClaimId = 'opencode-preset-session';
+  expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase(operationClaimId) })).toMatchObject({ ok: true });
+  const spec = buildOpenCodeManagedServerSpawnSpec({ id: 'opencode-server',
+    dialect: generation === 'stable' ? 'v1' : 'v2', systemToolId: resolveOpenCodeSystemToolId(generation) });
+  if (spec.mode.kind !== 'spawn') throw new Error('Expected managed server launch');
+  const authorized = await h.dispatch({ kind: 'managed_server.supervision.authorize', requestId: operationClaimId,
+    operationClaimId, contributionId: 'happier.agent.opencode/agents/opencode', serverId: spec.id,
+    executable: spec.mode.launch.executable, environmentKeys: projectManagedServiceSpawnEnvironmentKeys(spec),
+  });
+  expect(authorized, JSON.stringify(authorized)).toMatchObject({ ok: true, result: { kind: 'managed_server.supervision', status: 'authorized',
+    launch: { kind: 'daemonResolved', value: { command: expected === 'preset' ? presetProgram : join(daemonBin, 'opencode2') } } } });
 });
 
 const accountAuthentication = PluginConnectedAccountAuthenticationV2Schema.parse({ defaultModeId: 'token', modes: [{

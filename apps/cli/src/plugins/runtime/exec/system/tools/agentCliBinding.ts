@@ -1,4 +1,5 @@
 import { readAgentCliOverrideForRuntime, resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { resolveExecutableCommand, resolveExecutableSearchPath } from '@happier-dev/cli-common/process';
 import { access, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { basename, isAbsolute } from 'node:path';
@@ -39,6 +40,8 @@ export function createDeclaredAgentCliSystemToolService<T extends ExecSystemTool
     agentCliLaunch?: BoundAgentCliLaunchSpec;
     definitions: readonly PluginExecSystemToolDefinition[];
     processEnv: NodeJS.ProcessEnv;
+    /** Machine environment before a host-owned probe applied the launch environment. */
+    hostProcessEnv?: NodeJS.ProcessEnv;
     /** Read at the Agent CLI launch, never at services construction: settings-only
      * daemon reads on a member Machine have no Session member to launch as. */
     readMemberLaunch?: () => MemberAgentCliLaunchContext | undefined;
@@ -94,24 +97,42 @@ export function createDeclaredAgentCliSystemToolService<T extends ExecSystemTool
             ...(restrict ? { primaryOnly: true } : {}),
         });
     };
-    if (!readMemberLaunch || admitted) {
-        const primaryService = createService(definition);
-        if (!primaryOnly) return primaryService;
-        const primaryOnlyService = createService(primaryOnly);
-        return Object.freeze({
-            resolve(request: SystemToolResolveRequestV1) {
-                return (request.toolId === primaryOnly.toolId ? primaryOnlyService : primaryService).resolve(request);
-            },
-        });
+    const useCurrentMember = readMemberLaunch && !admitted;
+    const primaryService = useCurrentMember ? undefined : createService(definition);
+    const primaryOnlyService = !useCurrentMember && primaryOnly ? createService(primaryOnly) : undefined;
+    if (primaryService && !primaryOnly && !admitted?.selectedByLaunchEnvironment && (admitted || !params.hostProcessEnv)) {
+        return primaryService;
     }
-    return Object.freeze({
-        async resolve(request: SystemToolResolveRequestV1): Promise<SystemToolLaunchGrantV1> {
-            const selected = request.toolId === binding.toolId ? definition
-                : request.toolId === primaryOnly?.toolId ? primaryOnly : undefined;
-            if (!selected) return await delegate.resolve(request);
-            return await createService(selected, readMemberLaunch()).resolve(request);
-        },
-    });
+    const resolveForAgent = async (request: SystemToolResolveRequestV1): Promise<SystemToolLaunchGrantV1> => {
+        const selected = request.toolId === binding.toolId ? definition
+            : request.toolId === primaryOnly?.toolId ? primaryOnly : undefined;
+        if (selected) {
+            const service = selected === definition ? primaryService : primaryOnlyService;
+            return await (service ?? createService(selected, readMemberLaunch?.())).resolve(request);
+        }
+
+        // A declared alias subset or reordering can consume the primary tool's
+        // admitted program. Other tools keep their own executable resolution.
+        if (admitted?.selectedByLaunchEnvironment || (!admitted && !readMemberLaunch && params.hostProcessEnv)) {
+            const variant = params.definitions.find(candidate => candidate.toolId === request.toolId
+                && !candidate.readiness && !candidate.executablePath && candidate.lookupNames?.length
+                && candidate.lookupNames.every(name => definition.lookupNames?.includes(name)));
+            if (variant) {
+                const launch = admitted ?? (runtimeSpec && await resolveDeclaredAgentCliLaunch({
+                    runtimeSpec, definition, processEnv: params.processEnv, hostProcessEnv: params.hostProcessEnv,
+                    cwd: request.cwd, signal: request.signal,
+                }));
+                if (launch?.selectedByLaunchEnvironment) {
+                    return await createRetainedAgentCliSystemToolService({
+                        agentId: params.agentId, binding: { toolId: variant.toolId }, definition: variant, launch,
+                        usesGithubCliFallback: runtimeSpec?.usesGithubCliFallback, delegate,
+                    }).resolve(request);
+                }
+            }
+        }
+        return await delegate.resolve(request);
+    };
+    return Object.freeze({ resolve: resolveForAgent });
 }
 
 /** An admitted system search records the executable name used, including a symlink alias. */
@@ -202,11 +223,30 @@ function createBoundAgentCliSystemToolService(params: Readonly<{
     });
 }
 
-/** Selects a new launch through the Agent's declared tool when it requires readiness. */
+function selectedByLaunchEnvironment(
+    runtimeSpec: AgentCliRuntimeDescriptor,
+    launch: AgentCliLaunchSpec,
+    environment: NodeJS.ProcessEnv,
+    hostEnvironment: NodeJS.ProcessEnv,
+    cwd: string,
+): boolean {
+    if (launch.source === 'override') {
+        return readAgentCliOverrideForRuntime(runtimeSpec, environment) !== readAgentCliOverrideForRuntime(runtimeSpec, hostEnvironment);
+    }
+    if (launch.source !== 'system' || resolveExecutableSearchPath(environment) === resolveExecutableSearchPath(hostEnvironment)) {
+        return false;
+    }
+    const name = basename(launch.resolvedPath);
+    return resolveExecutableCommand(name, { env: environment, cwd }) === launch.resolvedPath
+        && resolveExecutableCommand(name, { env: hostEnvironment, cwd }) !== launch.resolvedPath;
+}
+
+/** Selects a new launch through the Agent's declared tool, honoring any required readiness. */
 export async function resolveDeclaredAgentCliLaunch(params: Readonly<{
     runtimeSpec: AgentCliRuntimeDescriptor;
     definition?: PluginExecSystemToolDefinition;
     processEnv?: NodeJS.ProcessEnv;
+    hostProcessEnv?: NodeJS.ProcessEnv;
     preferredPath?: string | null;
     cwd?: string;
     signal?: AbortSignal;
@@ -216,7 +256,10 @@ export async function resolveDeclaredAgentCliLaunch(params: Readonly<{
         ...baseEnv, [resolveAgentCliOverrideEnvKey(params.runtimeSpec.id)]: params.preferredPath,
     } : baseEnv;
     const cwd = params.cwd ?? sessionWorkingDirectory();
-    const launch = resolveAgentCliLaunchSpecForRuntime(params.runtimeSpec, { processEnv, cwd });
+    const resolved = resolveAgentCliLaunchSpecForRuntime(params.runtimeSpec, { processEnv, cwd });
+    const launch = resolved && params.hostProcessEnv && selectedByLaunchEnvironment(
+        params.runtimeSpec, resolved, processEnv, params.hostProcessEnv, cwd,
+    ) ? { ...resolved, selectedByLaunchEnvironment: true as const } : resolved;
     const definition = params.definition;
     if (!definition?.readiness) return launch;
 

@@ -28,6 +28,10 @@ import { runPreflightSessionControlsProbe } from '@/capabilities/probes/runPrefl
 import { CODEX_PREFLIGHT_SESSION_CONTROLS } from '../../../../../../packages/plugins/codex/src/agent/lifecycle/preflight/sessionControls';
 import { readAgentRuntimeMaxInputUnicodeCharacters } from '@/capabilities/probes/agentRuntimeInputCapacity';
 import { logger } from '@/ui/logger';
+import { PLUGIN_MANIFEST as OPENCODE_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
+import { projectNativeAgentCliRuntimeDescriptor } from './agentCliMetadata';
+import { OPEN_CODE_V2_SYSTEM_TOOL_ID } from '../../../../../../packages/plugins/opencode/src/agent/systemTool';
+
 
 import {
   createCliSessionCommandHandler,
@@ -904,6 +908,56 @@ describe('Agent registration catalog projections', () => {
       await expect(access(path)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally { controller.abort(); await rm(toolRoot, { recursive: true, force: true }); }
   }, 15_000);
+
+  it.skipIf(process.platform === 'win32')('runs generation-specific model preflight with the Preset program override', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-opencode-preflight-'));
+    try {
+      writeExecutableShimSync({ dir: root, fileName: 'opencode2', contents: '#!/bin/sh\nprintf "1.19.0\\n"\n' });
+      const chosen = writeExecutableShimSync({ dir: root, fileName: 'chosen-opencode', contents: '#!/bin/sh\nprintf "2.6.7\\n"\n' });
+      const agent = OPENCODE_MANIFEST.contributes.agents[0]!;
+      const projected = projectAgentPreflightSessionControlsCatalogEntry({
+        agentId: 'opencode', agentCliSystemTool: agent.catalog!.agentCliSystemTool,
+        runtimeSpec: projectNativeAgentCliRuntimeDescriptor({ agentId: 'opencode', pluginId: OPENCODE_MANIFEST.id, title: agent.title, cli: agent.cli! }),
+        preflightSessionControls: { models: {
+          command: { toolId: OPEN_CODE_V2_SYSTEM_TOOL_ID, args: ['--version'] },
+          parseOutput: ({ stdout }) => stdout.trim(),
+        } },
+        systemTools: OPENCODE_MANIFEST.contributes.systemTools, retirementSignal: new AbortController().signal, isCurrent: () => true,
+      });
+      const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
+      await expect(adapter?.probeModelsRaw?.({ cwd: root, timeoutMs: 5_000,
+        env: { HOME: root, PATH: root, HAPPIER_OPENCODE_PATH: chosen },
+      })).resolves.toBe('2.6.7');
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.skipIf(process.platform === 'win32')('resolves model preflight tools from the lazily acquired Preset PATH', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-opencode-preflight-'));
+    try {
+      const presetBin = join(root, 'preset');
+      await mkdir(presetBin);
+      const chosen = writeExecutableShimSync({ dir: presetBin, fileName: 'opencode', contents: '#!/bin/sh\nprintf "2.6.7\\n"\n' });
+      const agent = OPENCODE_MANIFEST.contributes.agents[0]!;
+      const command = { toolId: OPEN_CODE_V2_SYSTEM_TOOL_ID, args: ['--version'] };
+      const projected = projectAgentPreflightSessionControlsCatalogEntry({
+        agentId: 'opencode', agentCliSystemTool: agent.catalog!.agentCliSystemTool,
+        runtimeSpec: projectNativeAgentCliRuntimeDescriptor({ agentId: 'opencode', pluginId: OPENCODE_MANIFEST.id, title: agent.title, cli: agent.cli! }),
+        preflightSessionControls: { managedServiceCommands: [command],
+          async probeModels(context) {
+            const { executablePath } = await context.resolveDeclaredSystemTool({ toolId: command.toolId });
+            const version = await context.runDeclaredSystemToolCommand(command);
+            return { executablePath, version: version.stdout.trim() };
+          },
+        },
+        systemTools: OPENCODE_MANIFEST.contributes.systemTools, retirementSignal: new AbortController().signal, isCurrent: () => true,
+      });
+      const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
+      await expect(adapter?.probeModelsRaw?.({ cwd: root, timeoutMs: 5_000,
+        env: { HOME: root, PATH: root },
+        acquireEnvironment: async () => ({ HOME: root, PATH: presetBin }),
+      })).resolves.toEqual({ executablePath: chosen, version: '2.6.7' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
 
   it('runs a declared preflight command through host environment policy', async () => {
     const toolRoot = await mkdtemp(join(tmpdir(), 'happier-agent-preflight-'));

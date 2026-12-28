@@ -17,6 +17,8 @@ export type AgentCliLaunchSpec = Readonly<{
   resolvedPath: string;
   command: string;
   args: readonly string[];
+  /** A launch environment selected this executable separately from the Machine default. */
+  selectedByLaunchEnvironment?: true;
   /** The builder launches the provider in this process rather than a shell-shim child. */
   providerExitOwnership?: 'direct';
   /** GitHub CLI selected inside the admitted member's OS process. */
@@ -49,6 +51,7 @@ export function bindAgentCliLaunchSpec(params: Readonly<{
       resolvedPath: params.spec.resolvedPath,
       command: params.spec.command,
       args: Object.freeze([...params.spec.args]),
+      ...(params.spec.selectedByLaunchEnvironment ? { selectedByLaunchEnvironment: true } : {}),
       ...(params.spec.memberGithubCliExecutable ? { memberGithubCliExecutable: params.spec.memberGithubCliExecutable } : {}),
       ...(params.spec.providerExitOwnership ? { providerExitOwnership: params.spec.providerExitOwnership } : {}),
     }),

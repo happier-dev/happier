@@ -27,6 +27,7 @@ export async function resolveAgentCliLaunchSpecForSession(agentId: string, opts:
   savedSecretOperationContext?: SavedSecretOperationContextV1;
   suppliedDefinition?: SessionSuppliedAcpDefinition;
   signal?: AbortSignal;
+  hostProcessEnv?: NodeJS.ProcessEnv;
 }>): Promise<AgentCliLaunchSpec | null> {
   const { resolveAccountConfiguredAcpLaunchForAgent } = await import('@/agent/runtime/registry/engineRegistry/accountConfiguredAcp');
   const catalogSnapshot = opts.catalogSnapshot ?? readAgentCatalogSnapshot({ agentId });
@@ -42,7 +43,7 @@ export async function resolveAgentCliLaunchSpecForSession(agentId: string, opts:
     const tool = identity && toolId ? catalogSnapshot.systemToolsById?.get(buildQualifiedPluginContributionKey(
       createPluginContributionIdentity({ pluginId: identity.pluginId, localId: toolId }),
     ))?.definition : undefined;
-    if (!tool?.readiness) return resolveAgentCliLaunchSpec(agentId, launchOptions);
+    if (!tool) return resolveAgentCliLaunchSpec(agentId, launchOptions);
     const [definition] = projectPluginSystemToolContributions([tool]);
     return await resolveDeclaredAgentCliLaunch({ ...launchOptions, runtimeSpec: declaration.runtimeSpec, definition });
   }
