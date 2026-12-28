@@ -291,6 +291,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_build_dependencies_incompatible: "檢查建置相依套件",
   restore_destination_not_running: "開啟服務日誌",
   service_not_stopped: "開啟服務日誌",
+  service_not_stopped_named: "開啟服務日誌",
   deployment_operation_not_started: "重試",
   restore_in_copy: "還原到副本",
   restore_snapshot_not_confirmed: "檢查恢復",

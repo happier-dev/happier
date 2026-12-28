@@ -291,6 +291,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_build_dependencies_incompatible: "Проверить зависимости сборки",
   restore_destination_not_running: "Открыть журналы службы",
   service_not_stopped: "Открыть журналы службы",
+  service_not_stopped_named: "Открыть журналы службы",
   deployment_operation_not_started: "Повторить попытку",
   restore_in_copy: "Восстановить в копию",
   restore_snapshot_not_confirmed: "Проверить восстановление",
