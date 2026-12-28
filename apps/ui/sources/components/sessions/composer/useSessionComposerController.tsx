@@ -5135,7 +5135,7 @@ export function useSessionComposerController({
     // A send that could not resume a stopped Session keeps the row queued behind
     // "Stopped by you"; the banner cannot say why, so the true reason is presented here.
     const presentSubmitWakeFailure = React.useCallback((result: Readonly<{
-        errorCode?: string; errorMessage?: string; errorDetail?: unknown; stopHoldResumeFailed?: true;
+        errorCode?: string; errorMessage?: string; errorDetail?: unknown; details?: unknown; stopHoldResumeFailed?: true;
     }>) => {
         if (showCloudConsent(result.errorCode, result.errorMessage)) return;
         const presentation = resolveResumeFailurePresentation(result, t('session.resumeFailed'));
@@ -5144,7 +5144,8 @@ export function useSessionComposerController({
             if (resumeFailureNeedsOwner(presentation) || result.stopHoldResumeFailed) Modal.alert(t('session.embedded.nobodyCanAnswer'));
             return;
         }
-        if (presentResumeFailureRecovery(presentation) || !result.stopHoldResumeFailed
+        if (presentResumeFailureRecovery(presentation, false, undefined, undefined, undefined, undefined,
+            readResumeReplacementContinuation(result.details)) || !result.stopHoldResumeFailed
             || presentation.kind !== 'alert' || readSessionAutoResumeRefusalV1(result.errorDetail) === 'held_by_person') return;
         alertActionFailure({ ...resumeFailureTitle(presentation.message, null), reason: presentation.message, code: null });
     }, [presentResumeFailureRecovery, showCloudConsent]);

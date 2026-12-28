@@ -28,6 +28,8 @@ import { createMachineFixture, createPlainMachineRowFixture, createMachineReadBa
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import type { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import type { Session, PendingMessage } from '@/sync/domains/state/storageTypes';
+import type { ChatListProps } from '@/components/sessions/transcript/chatListTypes';
+import type { PendingMessagesDragReorderListProps } from '@/components/sessions/pending/PendingMessagesDragReorderList';
 import type { ResumeSessionResult } from '@/sync/ops/sessions';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -216,14 +218,32 @@ vi.doUnmock('@/agents/registry/registryUiBehavior');
 
 vi.mock('@/components/sessions/transcript/AgentContentView', () => ({
     AgentContentView: (props: React.ComponentProps<typeof import('@/components/sessions/transcript/AgentContentView').AgentContentView>) =>
-        React.createElement('AgentContentView', props, queueComputerOffline ? props.content : null, props.input ?? null),
+        React.createElement('AgentContentView', props, queueComputerOffline || showQueueTranscript ? props.content : null, props.input ?? null),
 }));
 vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
     SessionPaneHeader: () => null,
 }));
-vi.mock('@/components/sessions/transcript/ChatList', () => ({
-    ChatList: (props: Pick<React.ComponentProps<typeof import('@/components/sessions/transcript/ChatList').ChatList>, 'onEditPendingMessage'>) =>
-        React.createElement('QueueTestTranscript', props),
+vi.mock('@/components/sessions/transcript/ChatList', async () => {
+    const { PendingMessagesTranscriptBlock } = await import('@/components/sessions/pending/PendingMessagesTranscriptBlock');
+    const { useSessionPendingMessages } = await import('@/sync/store/hooks');
+    function PendingTranscript({ session, onEditPendingMessage }: ChatListProps) {
+        const { messages, discarded } = useSessionPendingMessages(session.id);
+        return <PendingMessagesTranscriptBlock sessionId={session.id} serverId={runtime.serverId}
+            pendingMessages={messages} discardedMessages={discarded} onEditPendingMessage={onEditPendingMessage} />;
+    }
+    return {
+        ChatList: (props: ChatListProps) => showQueueTranscript
+            ? <PendingTranscript {...props} /> : React.createElement('QueueTestTranscript', props),
+    };
+});
+// Render the real pending rows without depending on the native list's layout measurements.
+vi.mock('@/components/sessions/pending/PendingMessagesDragReorderList', () => ({
+    PendingMessagesDragReorderList: ({ messages, footer, renderItem }: PendingMessagesDragReorderListProps) => <>
+        {messages.map((message, index) => <React.Fragment key={message.id}>{renderItem({
+            message, index, isDragging: false, isOrganizing: false, renderDragHandle: () => null,
+        })}</React.Fragment>)}
+        {footer}
+    </>,
 }));
 vi.mock('@/components/ui/empty/EmptyMessages', () => ({
     EmptyMessages: () => null,
@@ -272,6 +292,7 @@ type HomeSendResult = SessionMessageSendResultV1 | ActionExecuteFailure;
 let homeShowsMachine = true;
 let replacementAgentInstalled = true;
 let queueComputerOffline = false;
+let showQueueTranscript = false;
 let focusedSocket: Socket | undefined;
 let homeSendResult: (localId: string) => HomeSendResult | Promise<HomeSendResult>;
 let resumeResponse: (call: RpcCall) => Promise<ResumeSessionResult>;
@@ -722,6 +743,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         httpWrites.length = 0;
         pendingReads.length = 0;
         queueComputerOffline = false;
+        showQueueTranscript = false;
         rpcCalls.length = 0;
         providerBindingAnswer = null;
         sessionOpenDisabled = false;
@@ -3280,9 +3302,20 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('keeps the first Send draft and opens Agent setup on the replacement then resends after the replacement Agent is installed', async () => {
+    it.each(['install then resume', 'close setup then resume', 'take out and send again'] as const)(
+        'keeps one first Send at Home when the replacement Agent is missing (%s)', async recovery => {
         await stoppedSession();
-        const draft = 'Keep this refused draft while I restore the Agent';
+        showQueueTranscript = true;
+        const text = 'Keep this input while I restore the Agent';
+        const { createSessionPendingHttpBoundary } = await import('@/dev/testkit/harness/sessionPendingHttpBoundary');
+        const { sync } = await import('@/sync/sync');
+        const homePending = createSessionPendingHttpBoundary('s1');
+        const admittedIds: string[] = [];
+        const delivered: Array<{ localId: string; content: unknown }> = [];
+        const readPending = () => [...homePending.enqueued.values()].map((message, position) => ({
+            ...message, messageRole: 'user', authorAccountId: 'account-a',
+            status: 'queued', deliveryStatus: { status: 'queued' }, position, createdAt: 200, updatedAt: 200,
+        }));
         const continuation = { status: 'resume' as const, predecessorMachineId: 'm-target',
             machineId: 'rebuilt-machine', installationId: 'rebuilt-installation' };
         const replacementSendHome = await createExternalActionAccountHttpBoundary({
@@ -3312,7 +3345,23 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                     id => id === machine.id ? successor : id === predecessor.id ? predecessor : null);
             }
             if (url.pathname === `/v1/machines/${machine.id}`) return Response.json({ machine: successor });
-            if (url.pathname !== '/v2/sessions/s1') return replacementSendHome.handle(url, init);
+            if (url.pathname === '/v2/sessions/s1/pending' && init?.method !== 'POST') {
+                return Response.json({ pending: readPending() });
+            }
+            if (url.pathname !== '/v2/sessions/s1') {
+                const pending = homePending.handle(url, init);
+                if (pending) {
+                    const { pending: admitted } = await pending.clone().json();
+                    admittedIds.push(admitted.localId);
+                    return pending;
+                }
+                const withdrawal = /^\/v2\/sessions\/s1\/pending\/([^/]+)\/withdraw$/.exec(url.pathname);
+                if (withdrawal && init?.method === 'POST') {
+                    const removed = homePending.enqueued.delete(decodeURIComponent(withdrawal[1]!));
+                    return Response.json({ ok: true, outcome: removed ? 'removed' : 'delivery_unknown' });
+                }
+                return replacementSendHome.handle(url, init);
+            }
             const { session } = createPlainSessionByIdResponseFixture(currentSession());
             return Response.json({ session: session.active ? session : { ...session, replacementContinuation: continuation } });
         } };
@@ -3328,6 +3377,12 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             if (!replacementAgentInstalled) return {
                 type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING, errorMessage: 'Agent executable is missing',
             };
+            // The replacement daemon is the process boundary. A ready runner consumes
+            // exactly the input admitted through the Home double, never a fixture row.
+            for (const { localId, content } of readPending()) {
+                delivered.push({ localId, content });
+                homePending.enqueued.delete(localId);
+            }
             const current = currentSession();
             updateSession({ active: true, presence: 'online',
                 ownerMetadataView: { ...readSessionOwnerMetadataView(current)!, machineId: machine.id },
@@ -3336,12 +3391,29 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         };
         const screen = await renderSessionView();
         try {
-            await changeText(screen, draft);
+            const reloadPending = async () => {
+                await act(async () => { await sync.fetchPendingMessages('s1', scope(), undefined, { invalidateSnapshot: true }); });
+            };
+            await changeText(screen, text);
             await send(screen);
             await waitForSubmittedDraft(screen);
             expect(resumeCalls().map(call => call.targetId)).toEqual([machine.id]);
             expect(homeSends).toHaveLength(0);
-            expect(readComposerText(findAgentInput(screen))).toBe(draft);
+            const [original] = readPending();
+            expect(original).toMatchObject({ content: { t: 'plain', v: { content: { text } } } });
+            const localId = original!.localId;
+            expect(resumeCalls()[0]?.payload).toMatchObject({
+                executionAuthorization: { provenance: 'user_request', requestId: localId },
+            });
+            expect(readPending()).toHaveLength(1);
+            expect(delivered).toEqual([]);
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            await reloadPending();
+            expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId, text, source: 'server_pending' }]);
+            const rowId = storage.getState().sessionPending.s1.messages[0]!.id;
+            const rowTestId = `pendingMessages.row:${rowId}`;
+            await vi.waitFor(() => expect(screen.findByTestId(rowTestId)).toBeTruthy());
+            expect(screen.findAllByTestId(rowTestId)).toHaveLength(1);
             const alert = modalMockState.current?.spies.alert.mock.calls.at(-1);
             expect(alert?.[0]).toBe('machineAgents.spawnCliMissing');
             const setup = alert?.[2]?.find(button => button.text === 'machineAgents.setUp');
@@ -3355,11 +3427,58 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
                     agent: expect.objectContaining({ agentId: 'codex', installed: false }),
                 }) },
             })));
-            // The executable now exists at the external Machine boundary after the existing setup flow.
+            if (recovery === 'close setup then resume') {
+                const config = modalMockState.current?.spies.show.mock.calls.at(-1)?.[0];
+                if (!config) throw new Error('Expected the Agent setup sheet');
+                const onClose = vi.fn();
+                const sheet = await renderScreen(<config.component {...config.props} onClose={onClose} />, { wrapper: runtime.Wrapper });
+                try {
+                    await sheet.pressByTestIdAsync('agent-setup-sheet.close');
+                    expect(onClose).toHaveBeenCalledOnce();
+                } finally { await sheet.unmount(); }
+                expect(readPending().map(row => row.localId)).toEqual([localId]);
+                expect(delivered).toEqual([]);
+            }
             replacementAgentInstalled = true;
-            await send(screen);
-            await waitForSubmittedDraft(screen);
-            expect(homeSends).toMatchObject([{ machineId: machine.id, input: { sessionId: 's1', message: draft } }]);
+            await flushHookEffects();
+            expect(delivered).toEqual([]);
+            if (recovery === 'take out and send again') {
+                const messageTestId = `pendingMessages.message:${rowId}`;
+                // Carry the displayed text across the clipboard/paste boundary in the renderer.
+                const copied = screen.findByTestId(messageTestId)?.props.accessibilityLabel;
+                expect(copied).toBe(text);
+                await screen.pressByTestIdAsync(messageTestId);
+                const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+                const rowMenu = screen.findAllByType(DropdownMenu).find(node =>
+                    node.props.items.some((item: { testID?: string }) => item.testID === `pendingMessages.menu.copy:${rowId}`));
+                expect(rowMenu?.props.items ?? []).toContainEqual(expect.objectContaining({ id: 'remove' }));
+                await act(async () => { await rowMenu!.props.onSelect('remove'); });
+                await vi.waitFor(() => expect(readPending()).toEqual([]));
+                await reloadPending();
+                expect(storage.getState().sessionPending.s1.messages).toEqual([]);
+                await changeText(screen, copied);
+                await send(screen);
+                await waitForSubmittedDraft(screen);
+            } else {
+                await pressQueueLineAction(screen, 'session.pendingActivation.actions.resume');
+            }
+            await vi.waitFor(() => expect(delivered).toMatchObject([{
+                ...(recovery !== 'take out and send again' ? { localId } : {}),
+                content: { t: 'plain', v: { content: { text } } },
+            }]));
+            expect(resumeCalls().map(call => call.targetId)).toEqual([machine.id, machine.id]);
+            expect(admittedIds).toEqual(recovery === 'take out and send again'
+                ? [localId, delivered[0]!.localId] : [localId]);
+            if (recovery === 'take out and send again') {
+                expect(delivered[0]!.localId).not.toBe(localId);
+                expect(resumeCalls()[1]?.payload).toMatchObject({
+                    executionAuthorization: { provenance: 'user_request', requestId: delivered[0]!.localId },
+                });
+            }
+            await reloadPending();
+            expect(readPending()).toEqual([]);
+            expect(storage.getState().sessionPending.s1.messages).toEqual([]);
+            expect(homeSends).toEqual([]);
             expect(readComposerText(findAgentInput(screen))).toBe('');
         } finally { await screen.unmount(); }
     });

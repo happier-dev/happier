@@ -1,6 +1,6 @@
 import { createFrontDoorActionExecute, requireActionSuccess } from './frontDoorRuntimeActionExecutor';
 import { completeActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildExistingSessionMessageActionInput } from '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs';
 import { readSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
@@ -24,7 +24,7 @@ export function isWaitingForPersonRefusal(result: Readonly<{ failureCause?: unkn
 
 /** The admitted domain submit owner chooses mode/interrupt; Home owns every resulting delivery effect. */
 function createHomeDeliverySubmitPort(port: SessionSubmitPort, args: Parameters<SessionMessageDelivery>[0],
-    delivery: SessionMessageDelivery): SessionSubmitPort {
+    delivery: SessionMessageDelivery, onAdmittedStartRefusal: (refusal: ActionExecuteFailure) => void): SessionSubmitPort {
     const send = async (sessionId: string, text: string, displayText: string | undefined,
         messageMeta: Record<string, unknown> | undefined,
         requestedAction: Parameters<SessionMessageDelivery>[0]['requestedAction'], localId?: string | null,
@@ -35,7 +35,7 @@ function createHomeDeliverySubmitPort(port: SessionSubmitPort, args: Parameters<
             authoredInput: { ...args.authoredInput, sessionId, message: text,
                 messageMeta: withoutComputerHeldModelNote({ ...args.authoredInput.messageMeta, ...messageMeta }), requestedAction,
                 ...(localId ? { localId } : {}) },
-        }, homeResume)));
+        }, homeResume, onAdmittedStartRefusal)));
         if (sent.status === 'outcomeUnknown') {
             // The Home was away, but this device kept the message and sends it again by itself. A failure here
             // would leave the text in the composer beside its waiting row.
@@ -120,12 +120,19 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
         },
         sessionSendMessage: async (args, delivery) => {
             const { permissionModeOverride, context } = args;
-            const submitPort = delivery ? createHomeDeliverySubmitPort(port, args, delivery) : port;
+            let startRefusalDetails: unknown;
+            // The Action receipt carries custody. The local composer also needs the actual start target for recovery.
+            const submitPort = delivery ? createHomeDeliverySubmitPort(port, args, delivery, refusal => {
+                startRefusalDetails = refusal.details;
+            }) : port;
             submitted = await submitSessionUserMessage(submitPort, { ...options, actionContext: context,
                 metaOverrides: permissionModeOverride
                     ? { ...options.metaOverrides, permissionMode: permissionModeOverride }
                     : options.metaOverrides,
             });
+            if (submitted.type === 'wake_failed' && startRefusalDetails !== undefined) {
+                submitted = { ...submitted, details: startRefusalDetails };
+            }
             if (submitted.wakeFailureReceipt) return submitted.wakeFailureReceipt;
             if (submitted.type === 'send_failed' || submitted.type === 'wake_failed' || submitted.type === 'rejected') {
                 throw new HappyError(submitted.errorMessage ?? submitted.type, false, {

@@ -50,6 +50,7 @@ import { observeSessionAtHome } from './openSessionAtHome';
 export type SessionMessageDelivery = (
   args: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0],
   homeResume?: HomeResumeIntent,
+  onAdmittedStartRefusal?: (refusal: ActionExecuteFailure) => void,
 ) => ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>;
 
 export function projectSessionMessageTarget({ session, target }: Awaited<ReturnType<typeof readMachineControlTargetForSessionAuthority>>) {
@@ -131,7 +132,7 @@ export function createSessionMessageDelivery(params: Readonly<{
   const composerSubmission = params.composerSubmission;
   const readAccountSessionControlTarget = params.readTarget;
   const assertExpectedActionAccount = params.assertExpectedAccount;
-  return async (args, homeResume) => {
+  return async (args, homeResume, onAdmittedStartRefusal) => {
     const { sessionId, serverId, localId, signal } = args;
     const requiresReplyCustody = args.reply === 'wait' || args.reply === 'return';
     if (composerSubmission && (!composerSubmission.isCurrent() || signal?.aborted)) {
@@ -362,6 +363,7 @@ export function createSessionMessageDelivery(params: Readonly<{
           if (!('status' in waiting) || waiting.status !== 'accepted' && waiting.status !== 'alreadyAccepted') return waiting;
           const refused = await startReplacement(waiting.localId);
           if (!refused) return waiting;
+          onAdmittedStartRefusal?.(refused);
           const errorDetail = normalizeSpawnSessionErrorDetail(
             refused.details && typeof refused.details === 'object' && 'errorDetail' in refused.details
               ? refused.details.errorDetail : undefined,
