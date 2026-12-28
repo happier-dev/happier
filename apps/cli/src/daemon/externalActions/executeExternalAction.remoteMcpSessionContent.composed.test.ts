@@ -29,7 +29,7 @@ import { buildEmbedParentGrantV1, EmbedConfigV1Schema, type EmbedConfigV1, type 
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createSessionOwnerMetadataV1, encodeSessionOwnerMetadataEnvelopeV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { deriveApiTokenPermissionPublicKeyV1, readUnverifiedEmbedSessionRecipientBindingV2, signEmbedSessionRecipientBindingV2, type EmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { sealSessionEmbedRecipientEnvelopeV1 } from '@happier-dev/protocol/sessions/encryption/prepareSessionDataKeyEnvelopeItemV1';
@@ -245,17 +245,18 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   recordBackgroundRuns: () => unknown[];
   /** `expected` is what this computer answers when Home asks it to start the Session for this message. */
   activateWaitingInput: (localId: string, expected?: object) => Promise<void>;
-  /**
-   * The Session's process ends. With `byPerson`, its person stopped it and expects it to stay stopped. With `named`, the
-   * Account's part of the metadata names the Session, as every start writes it.
-   */
-  endSession: (byPerson?: true, named?: true) => Promise<void>;
-  finishSessionInput: (localId: string) => Promise<void>;
+  /** The Session's process ends. With `byPerson`, its person stopped it and expects it to stay stopped. */
+  endSession: (byPerson?: true) => Promise<void>;
+  finishSessionInput: (localId: string, waitsForReply?: boolean) => Promise<void>;
   readSessionActive: () => Promise<boolean | undefined>;
   /** Calls Home's Action route with a bearer, as an API token caller does. */
   callHome: (bearer: string, actionId: string, input: object) => Promise<string>;
   readReview: (reviewId: string) => Promise<ReturnType<typeof openReviewArtifactV1>>;
-}>) => Promise<void>, { reviewWorkspace, startsSessions }: Readonly<{ reviewWorkspace?: string; startsSessions?: true }> = {}) {
+}>) => Promise<void>, { reviewWorkspace, startsSessions, anonymousSessionKey }: Readonly<{
+  reviewWorkspace?: string;
+  startsSessions?: true;
+  anonymousSessionKey?: true;
+}> = {}) {
   const serverIdentityId = 'srv_mcp_session';
   const sqlite = await createLightSqliteHarness({ tempDirPrefix: 'mcp-session-', initAuth: true, initEncrypt: true,
     env: { HAPPIER_SERVER_IDENTITY_ID: serverIdentityId, HAPPIER_PUBLIC_SERVER_URL: 'https://home.happier.example',
@@ -312,16 +313,21 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     const owner = createSessionOwnerMetadataV1({ metadata });
     if (!owner.ok) throw new Error('Canonical owner metadata fixture refused');
     const sessionKey = new Uint8Array(32).fill(24);
-    const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+    const sessionId = randomUUID();
+    const ownerMetadataIdentity = nameSessionInOwnerMetadataV1(sessionId, sessionKey);
+    const session = await db.session.create({ data: { id: sessionId, accountId: account.id, tag: randomUUID(), encryptionMode: 'e2ee', metadataLayoutVersion: 1,
       metadata: encodeBase64(encrypt(sessionKey, 'dataKey', projectSessionSharedMetadataV1({ metadata }))),
       ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: { type: 'dataKey', machineKey: account.encryption.machineKey },
-        ownerMetadata: owner.ownerMetadata, randomBytes: tweetnacl.randomBytes })),
+        ownerMetadata: { ...owner.ownerMetadata, ...ownerMetadataIdentity }, randomBytes: tweetnacl.randomBytes })),
       seq: 1, active: true, lastActiveAt: new Date() } });
-    await db.sessionDataKeyEnvelope.create({ data: { sessionId: session.id, recipientAccountId: account.id,
-      encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'self', dataKey: sessionKey,
-        contentRoot: account.encryption.contentRoot, randomBytes: tweetnacl.randomBytes }) } });
+    const encryptedDataKey = anonymousSessionKey
+      ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
+        recipientPublicKey: account.encryption.publicKey, randomBytes: tweetnacl.randomBytes })
+      : sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'self', dataKey: sessionKey,
+        contentRoot: account.encryption.contentRoot, randomBytes: tweetnacl.randomBytes });
+    await db.sessionDataKeyEnvelope.create({ data: { sessionId: session.id, recipientAccountId: account.id, encryptedDataKey } });
     await db.accessKey.create({ data: { accountId: account.id, machineId, sessionId: session.id, data: 'opaque' } });
     await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, messageRole: 'agent',
       content: sealSessionMessageContent({ mode: 'e2ee', ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' },
@@ -747,7 +753,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         return runs;
       },
       readSessionActive: async () => (await db.session.findUnique({ where: { id: session.id }, select: { active: true } }))?.active,
-      endSession: async (byPerson, named) => {
+      endSession: async byPerson => {
         const stopped = createSessionOwnerMetadataV1({ metadata: { ...metadata, ...(byPerson ? {
           sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 1 } } : {}) } });
         if (!stopped.ok) throw new Error('Canonical owner metadata fixture refused');
@@ -755,7 +761,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
           ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             material: { type: 'dataKey', machineKey: account.encryption.machineKey },
-            ownerMetadata: { ...stopped.ownerMetadata, ...(named ? { sessionId: session.id } : {}) }, randomBytes: tweetnacl.randomBytes })) } });
+            ownerMetadata: { ...stopped.ownerMetadata, ...ownerMetadataIdentity }, randomBytes: tweetnacl.randomBytes })) } });
       },
       activateWaitingInput: async (localId, expected = { status: 'activated' }) => {
         const row = await db.session.findUniqueOrThrow({ where: { id: session.id },
@@ -768,7 +774,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         }));
         expect(result, JSON.stringify(result)).toMatchObject(expected);
       },
-      finishSessionInput: async localId => {
+      finishSessionInput: async (localId, waitsForReply = true) => {
         // Model the runner taking the exact admitted input and publishing a terminal result.
         const key = { sessionId: session.id, localId };
         const pending = await vi.waitFor(async () => {
@@ -783,7 +789,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
           deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: true });
         const content = SessionStoredMessageContentSchema.parse(pending.content);
         expect(await settlePendingInputAdmission({ ...context, decision: { kind: 'admit', finalContent: content,
-          validation: { reply: { mode: 'wait' } } } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+          ...(waitsForReply ? { validation: { reply: { mode: 'wait' } } } : {}) } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
         const message = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: key } });
         const turnId = randomUUID();
         expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: {
@@ -792,6 +798,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         } })).toMatchObject({ ok: true });
         expect(await resolveAcceptedPendingDelivery({ ...context, acceptedDelivery: content,
           acceptedTurn: { kind: 'newTurn', turnId } })).toMatchObject({ ok: true, didResolve: true });
+        if (!waitsForReply) return;
         expect(await inTx(tx => mutateSessionMessageReplyInTx(tx, {
           accountId: account.id, authentication, publisherAuthority,
           mutation: { v: 1, sessionId: session.id, requestSessionId: session.id, requestLocalId: localId,
@@ -927,30 +934,19 @@ it('sends encrypted SDK input and wakes the same Session after Stop', async () =
 
 // Before the cases that load the Claude plugin: they unload it at their end, and a wake needs the Session's Agent.
 it("wakes an idle Session for a limited token's message, and leaves one its person stopped", async () => {
-  await withRemoteAssistantHome(async ({ permittedSdk, sessionId, mountSessionRunner, endSession, activateWaitingInput, readSessionActive }) => {
+  await withRemoteAssistantHome(async ({ permittedSdk, sessionId, mountSessionRunner, endSession, activateWaitingInput, finishSessionInput, readSessionActive }) => {
     await mountSessionRunner({ acceptInput: true });
     const client = await permittedSdk();
     try {
       const session = client.sessions.get(sessionId);
-      const send = async (message: string) => {
-        const sent = await session.send(message);
-        expect(sent, JSON.stringify(sent)).toMatchObject({ status: 'accepted' });
-        if (sent.status !== 'accepted') throw new Error('Input was not accepted');
-        return { sessionId_localId: { sessionId, localId: sent.localId } };
-      };
       await endSession();
-      const first = await send('Wake up');
-      await activateWaitingInput(first.sessionId_localId.localId);
+      const first = await session.send('Wake up');
+      expect(first, JSON.stringify(first)).toMatchObject({ status: 'accepted' });
+      if (first.status !== 'accepted') throw new Error('Input was not accepted');
+      await activateWaitingInput(first.localId);
       expect(await readSessionActive()).toBe(true);
 
-      // Home puts the earlier message in the place of a new one. That message was signed for its own id.
-      await endSession();
-      const second = await send('Wake up again');
-      const { content } = await db.sessionPendingMessage.findUniqueOrThrow({ where: first, select: { content: true } });
-      await db.sessionPendingMessage.update({ where: second, data: { content: content! } });
-      await activateWaitingInput(second.sessionId_localId.localId, { status: 'rejected' });
-      expect(await readSessionActive()).toBe(false);
-
+      await finishSessionInput(first.localId, false);
       await endSession(true);
       const held = await session.send('Are you there?').then(value => JSON.stringify(value), error => String(error));
       expect.soft(held).toContain('held_by_person');
@@ -964,6 +960,35 @@ it("wakes an idle Session for a limited token's message, and leaves one its pers
   });
 }, 90_000);
 
+it('rejects a pending wake proof copied to a different message in a Session with an anonymous key', async () => {
+  await withRemoteAssistantHome(async ({ sdk, sessionId, mountSessionRunner, endSession, activateWaitingInput, readSessionActive }) => {
+    await mountSessionRunner({ acceptInput: true });
+    const client = await sdk('encrypted');
+    try {
+      const session = client.sessions.get(sessionId);
+      const send = async (message: string) => {
+        const sent = await session.send(message);
+        expect(sent, JSON.stringify(sent)).toMatchObject({ status: 'accepted' });
+        if (sent.status !== 'accepted') throw new Error('Input was not accepted');
+        return { sessionId_localId: { sessionId, localId: sent.localId } };
+      };
+      await endSession();
+      const first = await send('Wake up');
+      await activateWaitingInput(first.sessionId_localId.localId);
+      expect(await readSessionActive()).toBe(true);
+
+      await endSession();
+      const second = await send('Wake up again');
+      const { content } = await db.sessionPendingMessage.findUniqueOrThrow({ where: first, select: { content: true } });
+      await db.sessionPendingMessage.update({ where: second, data: { content: content! } });
+      await activateWaitingInput(second.sessionId_localId.localId, { status: 'rejected' });
+      expect(await readSessionActive()).toBe(false);
+    } finally {
+      await client.close();
+    }
+  }, { anonymousSessionKey: true });
+}, 90_000);
+
 it("wakes an idle chat for a visitor's message, and leaves one its person stopped", async () => {
   await withRemoteAssistantHome(async ({ permittedSdk, openPage, askForStart, sessionId, mountSessionRunner, endSession, activateWaitingInput, readSessionActive }) => {
     await mountSessionRunner({ acceptInput: true });
@@ -973,13 +998,13 @@ it("wakes an idle chat for a visitor's message, and leaves one its person stoppe
     try {
       const page = openPage();
       const credential = await client.embed.createCredential({ sessionId, embedPublicKey: page.embedPublicKey, expiresInSeconds: 900 });
-      await endSession(undefined, true);
+      await endSession();
       const sent = await page.send(credential, 'Anybody there?');
       expect(sent.status, sent.body).toBe(200);
       await activateWaitingInput(sent.localId);
       expect(await readSessionActive()).toBe(true);
 
-      await endSession(true, true);
+      await endSession(true);
       const late = await page.send(credential, 'Are you still there?');
       expect(await page.readHold(credential, late.localId)).toBeUndefined();
       await activateWaitingInput(late.localId, { status: 'not-needed', reason: 'held' });
