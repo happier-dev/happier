@@ -312,7 +312,10 @@ function buildClaudeLaunchSettingsOverlayArgs(
     }
   }
 
-  const mergedSettings: Record<string, unknown> = { ...baseSettings, ...launchSettings };
+  const mergedSettings: Record<string, unknown> = { ...baseSettings, ...launchSettings,
+    // Command questions in plan mode come to Happier. The mode can change while Claude runs,
+    // so every start with a chosen mode carries this.
+    ...(input.permissionMode === null ? {} : { useAutoModeDuringPlan: false }) };
   if (input.nativeSandbox !== undefined) {
     const sandbox = mergedSettings.sandbox;
     mergedSettings.sandbox = {
@@ -326,7 +329,7 @@ function buildClaudeLaunchSettingsOverlayArgs(
   // Memory inference alone must never convert the user's explicit settings file to inline JSON.
   const sharedNativeMemory = !existingSettingsIsFile && mergedSettings.autoMemoryDirectory === undefined
     ? memoryDirectory : undefined;
-  if (input.interactionKind !== 'interactive_terminal' && input.workspaceWrites !== 'deny'
+  if (input.interactionKind !== 'interactive_terminal' && input.permissionMode === null && input.workspaceWrites !== 'deny'
     && input.nativeSandbox === undefined
     && input.providerSettingsEnv === undefined && input.unlistedTools !== 'deny'
     && Object.keys(input.skillOverrides ?? {}).length === 0 && mcpPolicies.length === 0

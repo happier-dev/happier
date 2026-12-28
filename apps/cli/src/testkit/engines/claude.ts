@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, vi } from 'vitest';
@@ -163,7 +164,14 @@ export const withClaudeEngine = (
     });
     return answer.response?.response ?? {};
   };
-  const askPermission = async (name: string, input: unknown, options?: { toolUseId?: string; agentId?: string; decisionReason?: EditDecisionReason }) => {
+  /** Claude 2.1.358 in plan mode asks the host about commands only with this setting. */
+  const settlesPlanCommands = () => {
+    const settings = flag(args, '--settings');
+    return readEffectivePermissionMode() === 'plan' && !(settings !== null
+      && JSON.parse(settings.startsWith('{') ? settings : readFileSync(settings, 'utf8')).useAutoModeDuringPlan === false);
+  };
+  const askPermission = async (name: string, input: unknown, options?: { toolUseId?: string; agentId?: string; decisionReason?: EditDecisionReason }): ReturnType<typeof readPermissionAnswer> => {
+    if (name === 'Bash' && settlesPlanCommands()) return { behavior: 'allow' };
     const id = randomUUID();
     await sdk.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: options?.toolUseId ?? `tool-${id}`, input,
       ...(options?.agentId ? { agent_id: options.agentId } : {}),

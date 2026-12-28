@@ -691,6 +691,7 @@ describe('Claude plugin SDK query', () => {
         expect(readSettingsArg(args)).toEqual({
             ultracode: true,
             sandbox: { enabled: true },
+            useAutoModeDuringPlan: false,
         });
         expect(args).not.toContain('canonical prompt replaced by the released advanced override');
     });

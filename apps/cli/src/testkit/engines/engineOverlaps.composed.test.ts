@@ -593,6 +593,12 @@ describe.each(['background Run', 'Run in a Session'] as const)('%s permission mo
         })),
     );
 
+    if (surface === 'Run in a Session') {
+        it('asks for Claude’s own command under a shared editor’s read-only ceiling', { timeout: 60_000 }, () =>
+            withClaudeEngine(engine => exercise(engine, 'Claude', 'workspace_write', false, async () =>
+                (await engine.vendor.readToolApproval('Bash', { command })).behavior === 'allow', true)));
+    }
+
     function codex(mode: RunPermissionMode, allowed: boolean, sharedEditor?: true) {
         return withCodexEngine(engine => exercise(engine, 'Codex', mode, allowed, async () =>
             await engine.vendor.requestCommandApproval({
