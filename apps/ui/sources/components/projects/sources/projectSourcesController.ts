@@ -59,6 +59,7 @@ export type ProjectSourcesState = Readonly<{
     mutation: 'idle' | 'saving' | 'deleting';
     issue: string | null;
     moveFailure?: ActionExecuteFailure;
+    moveDocumentRecipients?: readonly (string | null)[];
     uncertainCreate: boolean;
     addressResolution: ProjectSourceAddressResolution;
     addressSaveDisabledReason: ProjectSourceSaveDisabledReason | null;
@@ -168,6 +169,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
     const publish = (patch: Partial<ProjectSourcesState>) => {
         if (disposed) return;
         if ('issue' in patch && !('moveFailure' in patch) && state.moveFailure) patch = { ...patch, moveFailure: undefined };
+        if ('issue' in patch && !('moveDocumentRecipients' in patch) && state.moveDocumentRecipients) patch = { ...patch, moveDocumentRecipients: undefined };
         if (Object.entries(patch).every(([key, value]) => Object.is(state[key as keyof ProjectSourcesState], value))) return;
         state = { ...state, ...patch };
         listeners.forEach((listener) => listener());
@@ -635,6 +637,9 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                         publish({ issue: 'outcome_unknown' });
                     } else if (result.kind !== 'completed') {
                         publish({ issue: result.kind === 'partial' ? 'move_partial' : 'move_failed', moveFailure: result.failure });
+                    } else if (state.selectedId === current.id && result.documentRecipientsAwaitingSignIn?.length) {
+                        publish({ issue: 'move_documents_awaiting_sign_in',
+                            moveDocumentRecipients: result.documentRecipientsAwaitingSignIn.map(recipient => recipient.displayName) });
                     }
                 } else domainFailure(result, current.id);
                 publish({ mutation: 'idle' });

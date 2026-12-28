@@ -2,6 +2,7 @@ import type { ProjectSourceMoveContinuityFailureV1 } from '@happier-dev/protocol
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 
 const moveContinuityMessages = {
   source_move_computers_unavailable: 'projects.sources.moveComputersUnavailable',
@@ -16,6 +17,7 @@ export function presentProjectSourceIssue(
   issue: string | null,
   homeName: string,
   moveFailure?: ActionExecuteFailure,
+  moveDocumentRecipients?: readonly (string | null)[],
 ): Readonly<{
   title: string;
   description?: string;
@@ -25,6 +27,10 @@ export function presentProjectSourceIssue(
   switch (issue) {
     case null:
       return null;
+    case 'move_documents_awaiting_sign_in':
+      return moveDocumentRecipients?.length ? { tone: 'neutral', title: t('projects.sources.moveDocumentsAwaitingSignIn', {
+        names: joinList(moveDocumentRecipients.map(name => name ?? t('teams.entry.unnamedAccount'))),
+      }) } : null;
     case 'move_partial':
     case 'move_failed': {
       const title = issue === 'move_partial' ? t('projects.sources.moveIncomplete') : t('projects.sources.moveFailed');

@@ -103,6 +103,16 @@ The deployment provider must have access to the repository. If your private
 repository uses a Happier Broker connection, choose its saved Project Source
 before starting the deployment.
 
+## Move a deployed app to a Team
+
+In unreleased 0.3 development, open the app’s Source and choose **Move** and
+the destination Team. The move can finish while the Computer’s custodian still
+owes keys to Team members. If a member already has a receiving key but still
+needs a copy of a deployment document key, the move waits. If a member needs to
+sign in for the first time, the move can finish and names them in the result.
+After they sign in, someone who can already open the documents can deliver the
+keys through their Happier app.
+
 ## Connect Vercel for deployments
 
 In unreleased 0.3 development source, connect Vercel by signing in through a

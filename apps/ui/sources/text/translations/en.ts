@@ -25590,6 +25590,7 @@ const enProjects = {
     moveIncomplete: "The move didn’t finish. Some changes were saved.",
     moveComputersUnavailable: "The Team needs access to the computers this app uses.",
     moveDocumentsUnavailable: "The Team couldn’t open the documents this app needs.",
+    moveDocumentsAwaitingSignIn: ({ names }: { names: string }) => `${names} can open the deployment documents after signing in.`,
     moveSecretsUnavailable: "The Team couldn’t use the saved secrets this app needs.",
     moveFailed: "Couldn’t move this source.",
     addedByYou: 'Added by you',

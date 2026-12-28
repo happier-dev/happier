@@ -22791,6 +22791,7 @@ settingsSession: {
         moveIncomplete: "移动未完成。部分更改已保存。",
         moveComputersUnavailable: "团队需要访问此应用使用的计算机。",
         moveDocumentsUnavailable: "团队无法打开此应用所需的文档。",
+        moveDocumentsAwaitingSignIn: ({ names }: { names: string }) => `${names} 登录后即可打开部署文档。`,
         moveSecretsUnavailable: "团队无法使用此应用所需的已保存密钥。",
         moveFailed: "无法移动此源。",
         addedByYou: "由你添加",

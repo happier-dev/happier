@@ -17544,6 +17544,7 @@ settingsSession: {
             moveIncomplete: "移動未完成。部分變更已儲存。",
             moveComputersUnavailable: "團隊需要存取此應用程式使用的電腦。",
             moveDocumentsUnavailable: "團隊無法開啟此應用程式所需的文件。",
+            moveDocumentsAwaitingSignIn: ({ names }: { names: string }) => `${names} 登入後即可開啟部署文件。`,
             moveSecretsUnavailable: "團隊無法使用此應用程式所需的已儲存密鑰。",
             moveFailed: "無法移動此來源。",
             addedByYou: "由你新增",

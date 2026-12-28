@@ -23044,6 +23044,7 @@ settingsSession: {
         moveIncomplete: "Le transfert n’a pas abouti. Certaines modifications ont été enregistrées.",
         moveComputersUnavailable: "L’équipe doit avoir accès aux ordinateurs utilisés par cette application.",
         moveDocumentsUnavailable: "L’équipe n’a pas pu ouvrir les documents dont cette application a besoin.",
+        moveDocumentsAwaitingSignIn: ({ names }: { names: string }) => `Les documents du déploiement seront accessibles à ${names} après connexion.`,
         moveSecretsUnavailable: "L’équipe n’a pas pu utiliser les secrets enregistrés dont cette application a besoin.",
         moveFailed: "Impossible de déplacer cette source.",
         addedByYou: "Ajoutée par toi",

@@ -182,7 +182,8 @@ async function openMoveScenario(options: Readonly<{ failure?: 'move-documents-un
         }
         source = ProjectSourceV1Schema.parse({ ...source, ...input.patch, revision: source.revision + 1 });
         detail.environment.owner = source.owner!;
-        return { body: { ok: true, source, canManage: true, canManageOwner: true, canManageSessionDefaults: true } };
+        return { body: { ok: true, source, canManage: true, canManageOwner: true, canManageSessionDefaults: true,
+            ...(encryptedMove && input.patch.owner ? { documentRecipientsAwaitingSignIn: [{ accountId: 'late-recipient', displayName: 'Alex' }] } : {}) } };
     } });
     answerMoveDefaults(serverId, source.id, source.revision);
     homes.answer(serverId, '/v1/deployments/environments', { select: (_raw, request) => {
@@ -722,7 +723,8 @@ describe('Source admission through the default Account Action host', () => {
             kind: result.ok && typeof result.result === 'object' && result.result !== null && 'kind' in result.result ? result.result.kind : null,
             effects: scenario.effects })).toBe(1);
         if (mode === 'e2ee') expect(result, JSON.stringify({ result, effects: scenario.effects })).toMatchObject({
-            ok: true, result: { resourceEffects: { machineGrants: [{ readiness: 'refused' }] } },
+            ok: true, result: { documentRecipientsAwaitingSignIn: [{ accountId: 'late-recipient', displayName: 'Alex' }],
+                resourceEffects: { machineGrants: [{ readiness: 'refused' }] } },
         });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'completed', source: { owner: { kind: 'team', teamId: 'team' } },
             resourceEffects: { machineGrants: [{ machineId: 'machine-a', principal: { kind: 'team', teamId: 'team' }, readiness: mode === 'e2ee' ? 'refused' : 'ready' }],

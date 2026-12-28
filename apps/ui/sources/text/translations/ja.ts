@@ -23080,6 +23080,7 @@ settingsSession: {
         moveIncomplete: "移動は完了しませんでした。一部の変更は保存されました。",
         moveComputersUnavailable: "チームには、このアプリが使用するコンピューターへのアクセスが必要です。",
         moveDocumentsUnavailable: "チームは、このアプリに必要なドキュメントを開けませんでした。",
+        moveDocumentsAwaitingSignIn: ({ names }: { names: string }) => `${names} は、サインインするとデプロイのドキュメントを開けるようになります。`,
         moveSecretsUnavailable: "チームは、このアプリに必要な保存済みシークレットを使用できませんでした。",
         moveFailed: "このソースを移動できませんでした。",
         addedByYou: "あなたが追加",

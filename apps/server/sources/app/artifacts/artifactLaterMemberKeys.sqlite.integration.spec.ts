@@ -27,12 +27,15 @@ import { inTx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
-import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
+import { DeploymentEnvironmentContentStoredReadV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentV1';
 import {
   DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
   DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
@@ -196,6 +199,114 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       expect((await db.artifactKeyEnvelope.findMany({ where: { artifactId: artifact.id } })).map(row => row.recipientAccountId)).toEqual([chosen.id]);
     });
   });
+
+  it.each(['joins after the move', 'is already on the Team'] as const)(
+    'opens a moved Environment and its variables after an Admin first signs in when the Admin %s',
+    async scenario => {
+      const owner = await e2eeAccount();
+      const member = await currentRecipientAccount();
+      const recoverySecret = tweetnacl.randomBytes(32);
+      const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+      const admin = await db.account.create({ data: {
+        publicKey: Buffer.from(signing.publicKey).toString('hex'), encryptionMode: 'e2ee', name: 'Alex',
+      } });
+      const team = await db.team.create({ data: { name: 'Deployment Team' } });
+      const addAdmin = () => db.teamMembership.create({ data: { teamId: team.id, accountId: admin.id, role: 'admin' } });
+      await db.teamMembership.createMany({ data: [
+        { teamId: team.id, accountId: owner.id, role: 'owner' },
+        { teamId: team.id, accountId: member.id, role: 'member' },
+      ] });
+      const ownerPrincipal = { kind: 'account', accountId: owner.id } as const;
+      const teamPrincipal = { kind: 'team', teamId: team.id } as const;
+      const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: crypto.randomUUID(), name: 'App',
+        repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+          repository: { nameWithOwner: 'acme/app', cloneUrl: 'https://github.com/acme/app.git', visibility: 'private' }, protocol: 'https' },
+        owner: ownerPrincipal, audience: [{ principal: ownerPrincipal, level: 'view' }] }));
+      assert(created.ok);
+      const { source } = created;
+      const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+        installationId: crypto.randomUUID(), metadata: '{}' } });
+      await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'team', teamId: team.id,
+        accessLevel: 'admin', createdByAccountId: owner.id } });
+
+      await withAuthenticatedTestApp(app => { artifactsRoutes(app); registerDeploymentRoutes(app); projectSourceRoutes(app); }, async app => {
+        const headers = { 'x-test-user-id': owner.id, ...protocolHeaders };
+        const artifactId = crypto.randomUUID();
+        const environmentId = crypto.randomUUID();
+        const dataKey = tweetnacl.randomBytes(32);
+        const variable = { purpose: 'variable', name: 'APP_REGION', phase: 'runtime', source: { kind: 'value', value: 'test-region' } };
+        const content = DeploymentEnvironmentContentStoredReadV1Schema.parse({ name: 'Production', retainPreviousDeployments: 1,
+          definition: { kind: 'repository', ref: 'main' }, bindings: [variable] });
+        const sealedHeader = await sealSessionDataKeyBundleV0(sealArtifactHeaderForV1(nameArtifactProjectSourceV1({
+          kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environmentId,
+        }, source.id, ownerPrincipal, owner.id), { artifactId, ownerAccountId: owner.id }), dataKey);
+        const artifact = await app.inject({ method: 'POST', url: '/v1/artifacts', headers,
+          payload: { id: artifactId, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+            header: privacyKit.encodeBase64(sealedHeader),
+            body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(content, dataKey)),
+            dataEncryptionKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy',
+              dataKey, recipientPublicKey: owner.publicKey, randomBytes: tweetnacl.randomBytes })) } });
+        expect(artifact.statusCode).toBe(200);
+        const { headerVersion, bodyVersion } = artifact.json();
+        await db.deploymentEnvironment.create({ data: { id: environmentId, projectSourceId: source.id, createdByAccountId: owner.id,
+          protection: 'nonProduction', purpose: 'standard', deployerMode: 'members', controllerMachineId: machine.id, referencedSavedSecretRevisions: [],
+          contentArtifactId: artifactId, contentHeaderVersion: headerVersion, contentBodyVersion: bodyVersion } });
+        const grantsUrl = `/v1/artifacts/${artifactId}/access/grants`;
+        await db.artifactGrant.create({ data: { artifactId, principalKind: 'account', accountId: owner.id,
+          accessLevel: 'admin', createdByAccountId: owner.id } });
+        const share = await app.inject({ method: 'PUT', url: grantsUrl, headers,
+          payload: { artifactId, principal: teamPrincipal, accessLevel: 'admin' } });
+        expect(share.statusCode, share.body).toBe(200);
+        const teamAccounts = new Set([owner.id, member.id]);
+        const wake = createWake(app, owner, undefined, census => admitArtifactRecipientsV1(census, {
+          accountId: owner.id,
+          readRecorded: async () => address => address.artifactId === artifactId ? id => teamAccounts.has(id) : () => false,
+          readOpenedItem: async () => {
+            if (census.artifactId !== artifactId) return null;
+            const opened = await openSessionDataKeyBundleV0(sealedHeader, dataKey);
+            const header = opened?.status === 'authenticated' ? openArtifactSealedHeaderV1(opened.value, artifactId) : null;
+            return header && { ...header, privateDetails: null };
+          },
+        }));
+        const sourceUrl = `/v1/projects/sources/${source.id}`;
+        const patchSource = (expectedRevision: number, patch: Parameters<typeof updateProjectSourceInTx>[2]['patch']) =>
+          app.inject({ method: 'PATCH', url: sourceUrl, headers,
+            payload: { serverId, sourceId: source.id, expectedRevision, patch } });
+        const memberWaiting = await patchSource(source.revision, { owner: teamPrincipal });
+        expect(memberWaiting.json()).toMatchObject({ ok: false, error: 'source_move_documents_unavailable' });
+        await wake.run();
+        if (scenario === 'is already on the Team') await addAdmin();
+        const moved = await patchSource(source.revision, { owner: teamPrincipal });
+        expect(moved.statusCode, moved.body).toBe(200);
+        expect(moved.json()).toMatchObject({ ok: true, source: { owner: teamPrincipal },
+          ...(scenario === 'is already on the Team' ? { documentRecipientsAwaitingSignIn: [{ accountId: admin.id, displayName: 'Alex' }] } : {}) });
+        if (scenario === 'joins after the move') expect(moved.json()).not.toHaveProperty('documentRecipientsAwaitingSignIn');
+        const withdrawn = await app.inject({ method: 'DELETE', url: grantsUrl, headers, payload: { artifactId, principal: ownerPrincipal } });
+        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+        expect(withdrawn.json().grants).toEqual([expect.objectContaining({ principal: teamPrincipal })]);
+        const sourceWithdrawn = await patchSource(moved.json().source.revision, { audience: [] });
+        expect(sourceWithdrawn.json()).toMatchObject({ ok: true, source: { owner: teamPrincipal, audience: [] } });
+        if (scenario === 'joins after the move') await addAdmin();
+        teamAccounts.add(admin.id);
+        await db.account.update({ where: { id: admin.id }, data: createSignedAccountContentBinding(tweetnacl.box.keyPair().publicKey, signing) });
+        await enrollE2eeFixtureAccount(admin.id, recoverySecret);
+        const adminHeaders = { ...protocolHeaders, 'x-test-user-id': admin.id };
+        const read = () => app.inject({ method: 'GET', url: `/v1/deployments/environments/${environmentId}?serverId=${serverId}`, headers: adminHeaders });
+        expect((await read()).statusCode).toBe(409);
+        await wake.run();
+        const environment = await read();
+        expect(environment.statusCode, environment.body).toBe(200);
+        expect(environment.json()).toMatchObject({ ok: true, environment: { contentArtifactId: artifactId } });
+        const document = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}?projectSourceId=${source.id}`, headers: adminHeaders });
+        expect(document.statusCode).toBe(200);
+        const openedKey = openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(document.json().dataEncryptionKey),
+          recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret))),
+          purpose: 'artifact', kem: await loadXWingDraft11() });
+        assert(openedKey);
+        expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(document.json().body), openedKey))
+          .toEqual({ status: 'authenticated', value: content });
+      });
+    });
 
   it('gives a later Team member the keys of a Project’s current setup and telemetry collector pins, never of replaced pins', async () => {
     const publisher = await e2eeAccount();

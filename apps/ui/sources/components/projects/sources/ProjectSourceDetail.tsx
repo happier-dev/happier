@@ -521,7 +521,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
           : []),
       ]
     : [];
-  const banner = presentProjectSourceIssue(state.issue, props.homeName, state.moveFailure);
+  const banner = presentProjectSourceIssue(state.issue, props.homeName, state.moveFailure, state.moveDocumentRecipients);
   const dashboards = (current?.attachments ?? []).filter(
     (
       attachment,

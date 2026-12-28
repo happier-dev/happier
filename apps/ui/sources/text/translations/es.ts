@@ -23162,6 +23162,7 @@ settingsSession: {
         moveIncomplete: "El traslado no se completó. Se guardaron algunos cambios.",
         moveComputersUnavailable: "El equipo necesita acceso a los ordenadores que usa esta aplicación.",
         moveDocumentsUnavailable: "El equipo no pudo abrir los documentos que necesita esta aplicación.",
+        moveDocumentsAwaitingSignIn: ({ names }: { names: string }) => `Después de iniciar sesión, ${names} tendrá acceso a los documentos del despliegue.`,
         moveSecretsUnavailable: "El equipo no pudo usar los secretos guardados que necesita esta aplicación.",
         moveFailed: "No se pudo mover esta fuente.",
         addedByYou: "Añadida por ti",

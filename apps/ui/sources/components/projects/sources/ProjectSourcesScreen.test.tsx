@@ -39,6 +39,7 @@ const shared = vi.hoisted(() => ({
   createOutcomes: [] as Array<'unknown'>,
   createGate: null as null | Promise<void>,
   moveRefusal: null as 'recipient_encryption_incompatible' | 'source_move_documents_unavailable' | 'deployment_conflict' | 'deployment_content_unavailable' | null,
+  moveAwaitingSignIn: false,
   /** The Machine cannot answer address checks while set. */
   addressUnavailable: false,
   artifacts: {} as Record<string, unknown>,
@@ -123,7 +124,10 @@ async function installSourceHostPorts() {
         failure: { ok: false, errorCode: shared.moveRefusal, error: shared.moveRefusal } };
       const moved = { ...current, revision: current.revision + 1, owner: { kind: 'team', teamId: input.teamId } };
       shared.sources = shared.sources.map((row: any) => (row.id === input.sourceId ? moved : row));
-      return { kind: 'completed', source: moved, childOperations: [] };
+      return { kind: 'completed', source: moved, childOperations: [],
+        ...(shared.moveAwaitingSignIn ? { documentRecipientsAwaitingSignIn: [
+          { accountId: 'recipient-1', displayName: 'Alex' }, { accountId: 'recipient-2', displayName: 'Jamie' },
+        ] } : {}) };
     }
     throw new Error(`Unexpected Source host request: ${actionId}`);
   };
@@ -198,7 +202,8 @@ vi.mock('@/modal', async () => {
 
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-  return createTextModuleMock({ translate: (key: string) => key });
+  return createTextModuleMock({ translate: (key, params) => key === 'projects.sources.moveDocumentsAwaitingSignIn'
+    ? `${key} ${String(params?.names)}` : key });
 });
 
 // Window size is an environment adapter; the page, its header and its Back are production code.
@@ -234,6 +239,7 @@ afterEach(() => {
   shared.createOutcomes = [];
   shared.createGate = null;
   shared.moveRefusal = null;
+  shared.moveAwaitingSignIn = false;
   shared.addressUnavailable = false;
   shared.readGate = null;
   shared.confirm.mockClear();
@@ -1261,9 +1267,10 @@ describe('Projects › Sources', () => {
     } finally { releaseFirstRead.resolve(); await homes.dispose(); }
   });
 
-  it.each(['completed', 'recipient_encryption_incompatible', 'source_move_documents_unavailable', 'deployment_conflict', 'deployment_content_unavailable'] as const)('shows the outcome of the registered Move Action from the detail menu (%s)', async (outcome) => {
+  it.each(['completed', 'awaiting_sign_in', 'recipient_encryption_incompatible', 'source_move_documents_unavailable', 'deployment_conflict', 'deployment_content_unavailable'] as const)('shows the outcome of the registered Move Action from the detail menu (%s)', async (outcome) => {
     signIn();
-    shared.moveRefusal = outcome === 'completed' ? null : outcome;
+    shared.moveAwaitingSignIn = outcome === 'awaiting_sign_in';
+    shared.moveRefusal = outcome === 'completed' || outcome === 'awaiting_sign_in' ? null : outcome;
     shared.sources = [{
       id: 'personal-source', revision: 2, name: 'Billing API',
       owner: { kind: 'account', accountId: 'account-1' },
@@ -1320,7 +1327,7 @@ describe('Projects › Sources', () => {
         },
       },
     ]);
-    if (outcome !== 'completed') {
+    if (outcome !== 'completed' && outcome !== 'awaiting_sign_in') {
       expect(controller.getSnapshot().current).toMatchObject({ owner: { kind: 'account', accountId: 'account-1' } });
       await screen.update(renderDetail());
       expect(screen.getTextContent()).toContain(t(outcome === 'recipient_encryption_incompatible'
@@ -1336,6 +1343,9 @@ describe('Projects › Sources', () => {
     });
     // The Team has it now: running the move again finishes what was left, it doesn't move it a second time.
     await screen.update(renderDetail());
+    if (outcome === 'awaiting_sign_in') {
+      expect(screen.getTextContent()).toMatch(/projects\.sources\.moveDocumentsAwaitingSignIn.*Alex.*Jamie/);
+    }
     const settled = screen.findAllByType(PageHeaderMenu as never).find(node => node.props.testID === 'projects.sources.detail.menu');
     expect(settled!.props.actions.find((action: { id: string }) => action.id === 'moveToTeam')).toMatchObject({
       title: t('projects.sources.finishMove'), subtitle: 'Platform',

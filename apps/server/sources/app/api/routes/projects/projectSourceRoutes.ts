@@ -142,7 +142,7 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
         return reply.code(resultStatus(result)).send(result);
     });
     app.patch('/v1/projects/sources/:id', { preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true, schema: {
-        params, body: ProjectSourcesUpdateInputV1Schema, response: { ...readResponse, 409: ProjectSourcesUpdateOutputV1Schema, 503: ProjectSourcesUpdateOutputV1Schema },
+        params, body: ProjectSourcesUpdateInputV1Schema, response: { ...readResponse, 200: ProjectSourcesUpdateOutputV1Schema, 409: ProjectSourcesUpdateOutputV1Schema, 503: ProjectSourcesUpdateOutputV1Schema },
     } }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ ok: false, error: 'source_invalid' });
         if (request.body.sourceId !== request.params.id) return reply.code(400).send({ ok: false, error: 'source_invalid' });

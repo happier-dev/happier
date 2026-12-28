@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { readProjectSourceOwnerContinuityFailureInTx } from './projectSourceOwnerContinuity';
+import { readProjectSourceOwnerContinuityInTx } from './projectSourceOwnerContinuity';
 import { createHash } from 'node:crypto';
 import { z } from 'zod/mini';
 import * as privacyKit from 'privacy-kit';
@@ -12,7 +12,7 @@ import {
     projectProjectSourceSelectionSemanticInputV1,
     type ProjectSourceV1, type ProjectSourceListItemV1, type ProjectSourceOwnerV1, type ProjectSourceGrantV1, type SourceAttachmentV1,
     type ProjectSourceAttachmentIntentV1, type ProjectSourcesFailureV1,
-    type ProjectSourcesReadOutputV1, type ProjectSourcesListOutputV1, type ProjectSourcesDeleteOutputV1,
+    type ProjectSourcesReadOutputV1, type ProjectSourcesListOutputV1, type ProjectSourcesDeleteOutputV1, type ProjectSourcesUpdateOutputV1,
     type ProjectSourcePublicationPatchV1, type ProjectSourceRowChangeHintV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { isProjectSourceAttachmentKindV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
@@ -795,7 +795,7 @@ export function sameProjectSourceRepositorySelection(left: ProjectSourceV1['repo
 
 /** Revision CAS protects metadata and exact attachment intents, never document rights or bytes. */
 export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, input: unknown, authentication: Authentication = {},
-    presetPoolSelectionsByAccount?: DeploymentPreviewRetirementPoolSelections): Promise<ProjectSourcesReadOutputV1> {
+    presetPoolSelectionsByAccount?: DeploymentPreviewRetirementPoolSelections): Promise<ProjectSourcesUpdateOutputV1> {
     const parsed = ProjectSourcesUpdateInputV1Schema.safeParse(input);
     if (!parsed.success) return invalid();
     const loaded = await resolveProjectSourceAccessInTx(tx, actorAccountId, parsed.data.sourceId, authentication);
@@ -855,10 +855,8 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     }
     const nextOwner = sourceOwner(next);
     const ownerChanged = !isDeepStrictEqual(loaded.owner, nextOwner);
-    if (ownerChanged) {
-        const failure = await readProjectSourceOwnerContinuityFailureInTx(tx, actorAccountId, { source: next, owner: nextOwner });
-        if (failure) return { ok: false, error: failure, current: source };
-    }
+    const continuity = ownerChanged ? await readProjectSourceOwnerContinuityInTx(tx, actorAccountId, { source: next, owner: nextOwner }) : null;
+    if (typeof continuity === 'string') return { ok: false, error: continuity, current: source };
     const result = await tx.projectSource.updateMany({ where: { id: source.id, revision: source.revision }, data: {
         name: next.name, repository: next.repository === undefined ? prismaRuntime.DbNull : json(next.repository),
         owner: json(nextOwner), defaultRef: next.defaultRef ?? null,
@@ -886,7 +884,7 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     if (defaults?.ok && defaults.write) await defaults.write();
     const leaf = defaults?.ok ? { ok: true as const, sessionDefaults: defaults.sessionDefaults }
         : previousDefaults!;
-    return { ...leaf, source: next, canManage: publication.canManage, canManageOwner: publication.canManageOwner, canManageSessionDefaults: publication.canManageOwner };
+    return { ...leaf, ...continuity, source: next, canManage: publication.canManage, canManageOwner: publication.canManageOwner, canManageSessionDefaults: publication.canManageOwner };
 }
 
 /** Tombstone metadata uniformly; retained Environment and receipt references keep their identity. */

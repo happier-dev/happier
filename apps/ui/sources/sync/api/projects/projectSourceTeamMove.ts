@@ -60,6 +60,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
     return { prepareHostReviewedChildren, buildApprovalPreview,
         projectSourcesMoveToTeam: async (input, context): Promise<ProjectSourcesMoveToTeamOutputV1 | ActionExecuteFailure> => {
             let source: ProjectSourceV1 | undefined;
+            let documentRecipientsAwaitingSignIn: Extract<ProjectSourcesMoveToTeamOutputV1, { kind: 'completed' }>['documentRecipientsAwaitingSignIn'];
             let changed = false;
             const childOperations: Extract<ProjectSourcesMoveToTeamOutputV1, { kind: 'completed' }>['childOperations'] = [];
             const resourceEffects: ProjectSourceMoveResourceEffectsV1 = {
@@ -191,6 +192,7 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     }
                     changed = true;
                     source = owner.source;
+                    documentRecipientsAwaitingSignIn = owner.documentRecipientsAwaitingSignIn;
                 }
                 if (inventory.ciTokens.length > 0) {
                     if (!ports.revealApiToken || (ports.canRevealApiToken && !await ports.canRevealApiToken(context))) {
@@ -324,7 +326,8 @@ export function createProjectSourceTeamMoveDeps(account: LazyActionAccountContex
                     source = removed.source;
                 }
                 if (source.owner?.kind !== 'team' || source.owner.teamId !== input.teamId) throw new MoveStopped('held');
-                return { kind: 'completed', source: { ...source, owner: source.owner }, childOperations, resourceEffects };
+                return { kind: 'completed', source: { ...source, owner: source.owner }, childOperations, resourceEffects,
+                    ...(documentRecipientsAwaitingSignIn ? { documentRecipientsAwaitingSignIn } : {}) };
             } catch (error) {
                 if (error instanceof ProjectSourceTeamMoveReadFailure) return error.result;
                 if (error instanceof MoveStopped) {
