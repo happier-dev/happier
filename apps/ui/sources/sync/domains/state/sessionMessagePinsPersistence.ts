@@ -1,4 +1,5 @@
-import { getPersistenceStorage } from './persistenceStorage';
+import { getPersistenceStorage, usesVolatileBrowserStorage } from './persistenceStorage';
+import { getPersistenceStorageWebKey } from './persistenceStorageKeys';
 import { scopedSessionLocalStateKey } from './sessionLocalStateKeys';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -22,6 +23,7 @@ type SessionMessagePinsChangeListener = () => void;
 
 const sessionMessagePinsChangeListeners = new Set<SessionMessagePinsChangeListener>();
 let sessionMessagePinsRevision = 0;
+let stopObservingWebPinChanges: (() => void) | undefined;
 
 function emitSessionMessagePinsChange(): void {
     sessionMessagePinsRevision += 1;
@@ -115,8 +117,24 @@ export function readSessionMessagePinsRevision(): number {
 
 export function subscribeSessionMessagePinsChanges(listener: SessionMessagePinsChangeListener): () => void {
     sessionMessagePinsChangeListeners.add(listener);
+    if (!stopObservingWebPinChanges && typeof window !== 'undefined' && typeof document !== 'undefined'
+        && !usesVolatileBrowserStorage()) {
+        const browser = window;
+        const browserKey = getPersistenceStorageWebKey(SESSION_MESSAGE_PINS_STORAGE_BASE_KEY);
+        const onStorage = (event: StorageEvent) => {
+            if (event.key !== browserKey && !event.key?.startsWith(`${browserKey}:`)) return;
+            if (event.storageArea !== browser.localStorage) return;
+            emitSessionMessagePinsChange();
+        };
+        browser.addEventListener('storage', onStorage);
+        stopObservingWebPinChanges = () => browser.removeEventListener('storage', onStorage);
+    }
     return () => {
         sessionMessagePinsChangeListeners.delete(listener);
+        if (sessionMessagePinsChangeListeners.size === 0) {
+            stopObservingWebPinChanges?.();
+            stopObservingWebPinChanges = undefined;
+        }
     };
 }
 
