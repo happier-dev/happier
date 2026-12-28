@@ -521,6 +521,21 @@ it('composes recorded Software into Installed without native reads or confusing 
     await act(async () => { publish([machine, updatedSecond, third]); });
     expect(hook.getCurrent().families.software.rows).toHaveLength(3);
     expect(hook.getCurrent().families.software.rows.filter(row => row.subject === 'recipe')).toHaveLength(2);
+    const preset = { kind: 'bundledPreset' as const, ref: { pluginId: ref.pluginId, localId: 'exact-packages', revision: '1' },
+        setup: { items: [{ kind: 'softwareRecipe' as const, selection }] } };
+    const withPreset = (record: Machine, excluded: boolean): Machine => ({
+        ...record, metadataVersion: record.metadataVersion + 3, metadata: { ...record.metadata!,
+            setup: { version: 1, revision: 3,
+                sources: [{ kind: 'direct', setup: { toolchain: { adapterId: 'mise', config: '[tools]\nnode = "22"\n' } } }, preset],
+                exclusions: excluded ? [{ ref, reason: 'not_selected' }] : [] },
+        },
+    });
+    await act(async () => { publish([withPreset(machine, true), withPreset(second, false)]); });
+    expect(hook.getCurrent().families.software.rows.find(row => row.subject === 'recipe'))
+        .toMatchObject({ native: selection, installations: [{ machineId: 'machine-1', observation: null }] });
+    expect(hook.getCurrent().families.software.rows.find(row => row.subject === 'toolchain')).toMatchObject({
+        installations: [{ machineId: 'machine-0' }, { machineId: 'machine-1' }],
+    });
     expect(softwareReads()).toHaveLength(0);
     query = { ...query, scope: { ...target.scope!, accountId: 'retired-account' } };
     await hook.rerender();
