@@ -61,6 +61,27 @@ async function connectExtension(sessionNames: Readonly<Record<string, string>> =
 }
 
 describe('browser extension tab groups', () => {
+  it('keeps the previous activity when Chrome refuses a navigation', async () => {
+    const ext = await connectExtension();
+    try {
+      const handle = await ext.open();
+      const navigate = (url: string) => ext.bridge.dispatchPageCommand({
+        ...handle, method: 'Page.navigate', params: { url }, requester: ext.requester,
+      });
+      await navigate('https://first.test/');
+      const lastStep = (await ext.daemonGroups())![0]!.lastStep;
+      ext.mock.chrome.debugger.sendCommand.mockRejectedValueOnce(new Error('Navigation refused'));
+      await expect(navigate('https://refused.test/')).rejects.toMatchObject({ code: 'bridge_command_failed' });
+      expect((await ext.daemonGroups())![0]!.lastStep).toEqual(lastStep);
+      expect((await ext.popup()).groups[0]!.activity).toBe('opened first.test');
+      ext.mock.chrome.debugger.sendCommand.mockResolvedValueOnce({ errorText: 'net::ERR_ABORTED' });
+      await expect(navigate('https://aborted.test/')).rejects.toMatchObject({ code: 'bridge_command_failed' });
+      expect((await ext.daemonGroups())![0]!.lastStep).toEqual(lastStep);
+      await navigate('https://third.test/');
+      expect((await ext.popup()).groups[0]!.activity).toBe('opened third.test');
+    } finally { ext.dispose(); }
+  });
+
   it('BR1 typing publication recovers colour once per published transition', async () => {
     const ext = await connectExtension();
     const clock = vi.spyOn(Date, 'now');
@@ -203,6 +224,56 @@ describe('browser extension tab groups', () => {
       await vi.waitFor(() => expect(ext.mock.postedNativeMessages).toContainEqual(
         expect.objectContaining({ kind: 'tab_lifecycle', event: 'detached', reason })));
     } finally { ext.dispose(); }
+  });
+
+  it('does not send waiting input to Chrome after the person drags a tab out', async () => {
+    const ext = await connectExtension();
+    const finishDrawing = Promise.withResolvers<void>();
+    const finishClearing = Promise.withResolvers<void>();
+    try {
+      const first = await ext.open();
+      const neighbor = await ext.open('https://example.test/neighbor');
+      const tabId = [...ext.mock.tabs.keys()][0]!;
+      const neighborId = [...ext.mock.tabs.keys()][1]!;
+      const drawing = Promise.withResolvers<void>();
+      const clearing = Promise.withResolvers<void>();
+      const send = ext.mock.chrome.debugger.sendCommand.getMockImplementation()!;
+      ext.mock.chrome.debugger.sendCommand.mockImplementation(async (...[target, method, params]: [{ tabId: number }, string, { expression?: string }?]) => {
+        if (target.tabId === tabId && method === 'Runtime.evaluate') {
+          if (params?.expression?.includes('renderHappierAgentPointerInPage')) {
+            drawing.resolve();
+            await finishDrawing.promise;
+          } else if (params?.expression?.includes('removeHappierAgentPointerInPage')) {
+            clearing.resolve();
+            await finishClearing.promise;
+          }
+        }
+        return send(target, method);
+      });
+      const params = { type: 'mousePressed', x: 10, y: 20 };
+      const dragOutcome = ext.bridge.dispatchPageCommand({
+        ...first, method: 'Input.dispatchMouseEvent', params, requester: ext.requester,
+      });
+      const settled = expect(dragOutcome).rejects.toMatchObject({ code: 'debugger_detached' });
+      await drawing.promise;
+      ext.mock.tabs.get(tabId)!.groupId = -1;
+      ext.mock.emitTabUpdated(tabId, { groupId: -1 });
+      await clearing.promise;
+      await settled;
+      const replies = () => ext.mock.postedNativeMessages.filter(message =>
+        message !== null && typeof message === 'object' && 'kind' in message && message.kind === 'bridge_reply').length;
+      const previous = replies();
+      finishDrawing.resolve();
+      await vi.waitFor(() => expect(replies()).toBe(previous + 1));
+      await ext.bridge.dispatchPageCommand({ ...neighbor, method: 'Input.dispatchMouseEvent', params, requester: ext.requester });
+      expect(ext.mock.chrome.debugger.sendCommand.mock.calls.filter(call => call[1] === 'Input.dispatchMouseEvent'))
+        .toEqual([[{ tabId: neighborId }, 'Input.dispatchMouseEvent', params]]);
+      expect(ext.mock.tabs.has(tabId)).toBe(true);
+    } finally {
+      finishDrawing.resolve();
+      finishClearing.resolve();
+      ext.dispose();
+    }
   });
 
   it('shows the last step as recent activity, then shows its age', async () => {

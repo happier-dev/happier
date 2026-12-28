@@ -1025,13 +1025,13 @@ export function createExtensionController(chromeApi) {
         }
         const mouse = message.method === 'Input.dispatchMouseEvent' ? message.params : undefined;
         const point = mouse ?? (message.method === 'Input.insertText' ? message.agentPointer : undefined);
+        let clickTarget;
         if (Number.isFinite(point?.x) && Number.isFinite(point?.y)) {
           const pressed = mouse?.type === 'mousePressed';
           const overlayResult = agentPointerVisible
             ? await showPointerOverlay(cdpTarget.tabId, point.x, point.y, pressed)
             : { ok: true };
-          if (pressed) recordStep(cdpTarget, 'click', overlayResult.target);
-          else if (mouse?.type === 'mouseWheel') recordStep(cdpTarget, 'scroll');
+          clickTarget = overlayResult.target;
           if (!overlayResult.ok) {
             if (isPendingDebuggerDetach(cdpTarget, overlayResult.error)) return;
             postToNativeHost({
@@ -1043,14 +1043,25 @@ export function createExtensionController(chromeApi) {
             });
           }
         }
-        if (message.method === 'Input.insertText'
-          || (message.method === 'Input.dispatchKeyEvent' && message.params?.type !== 'keyUp')) recordStep(cdpTarget, 'type');
-        else if (message.method === 'Page.navigate') recordStep(cdpTarget, 'open', new URL(message.params.url).host);
+        if (attachedTabs.get(cdpTarget.tabId) !== cdpTarget) {
+          replyError('debugger_detached', 'Target tab is not attached.');
+          return;
+        }
         const result = await chromeApi.debugger.sendCommand(
           { tabId: cdpTarget.tabId },
           message.method,
           message.params || {},
         );
+        if (message.method === 'Page.navigate') {
+          if (result?.errorText) {
+            replyError('bridge_command_failed', result.errorText);
+            return;
+          }
+          recordStep(cdpTarget, 'open', new URL(message.params.url).host);
+        } else if (mouse?.type === 'mousePressed') recordStep(cdpTarget, 'click', clickTarget);
+        else if (mouse?.type === 'mouseWheel') recordStep(cdpTarget, 'scroll');
+        else if (message.method === 'Input.insertText'
+          || (message.method === 'Input.dispatchKeyEvent' && message.params?.type !== 'keyUp')) recordStep(cdpTarget, 'type');
         replyOk(result ?? {});
         return;
       }
