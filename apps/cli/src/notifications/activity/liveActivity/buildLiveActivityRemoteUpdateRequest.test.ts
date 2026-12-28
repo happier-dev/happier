@@ -114,7 +114,7 @@ describe('Live Activity request content budget', () => {
     const finished = build({ topic: 'ready', sessionId: 'one', sessionTitle: 'Review', waitingForCommandLabel: 'Agent',
       assistantPreviewText: `The new key is ${token} and works` }, 'ready');
     const asked = build({ topic: 'permission_request', sessionId: 'one', sessionTitle: 'Review', requestId: 'ask', toolName: 'Bash',
-      liveActivityRequest: { toolInput: { command: `curl -H "Authorization: Bearer ${token}" example.test` } } }, 'permission_request');
+      liveActivityRequest: { sinceMs: nowMs, turnStartedAtMs: null, toolInput: { command: `curl -H "Authorization: Bearer ${token}" example.test` } } }, 'permission_request');
     expect(finished?.contentState?.previewText).toMatch(/^The new key is .*redacted.* and works$/i);
     expect(asked?.contentState?.ask?.summary).toMatch(/^curl .*redacted/i);
     expect(JSON.stringify([finished, asked])).not.toContain(token);
