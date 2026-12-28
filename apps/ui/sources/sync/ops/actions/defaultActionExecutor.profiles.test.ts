@@ -993,7 +993,15 @@ describe('UI Profile Action front door', () => {
         expect(f.profileRows().filter(row => row.id === 'editable')).toEqual([{ id: 'editable', revision: 5, content: { t: 'plain', v: ProfileRecordV1Schema.parse({
             v: 1, id: 'editable', definition: { kind: 'artifact', artifactId: reference.artifactId }, ...attachments,
         }) } }]);
-        expect(f.profileMutations).toMatchObject([{ id: 'editable', operation: 'update', expectedRevision: 4 }]);
+        expect(f.profileMutations).toMatchObject([{ id: 'editable', operation: 'update', expectedRevision: 4,
+            artifactRevision: { artifactId: reference.artifactId, headerVersion: artifact!.headerVersion, bodyVersion: artifact!.bodyVersion },
+        }]);
+        const create = f.requests.indexOf('POST /v1/artifacts');
+        const write = f.requests.indexOf(`POST ${PROFILE_RECORDS_ROUTE_V1}`, create + 1);
+        expect(create).toBeGreaterThanOrEqual(0);
+        expect(write).toBeGreaterThan(create);
+        expect(f.requests.slice(create + 1, write).filter(request =>
+            request === 'POST /v1/artifacts/read' || request.startsWith('GET /v1/artifacts/'))).toHaveLength(0);
         await expect(f.executor.execute('launch_profiles.publish', { profileId: 'editable' }, publicationContext))
             .resolves.toEqual({ ok: true, result: reference });
         expect(f.artifacts().size).toBe(1);

@@ -227,6 +227,7 @@ import { refreshMachineAgentsAfterLaunchRefusal } from '@/agents/machineAgents/u
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { createLaunchProfilePublisherV1 } from '@happier-dev/protocol/launchProfiles/publishLaunchProfile';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { readProfileCatalogProjectionInContext, writeProfileRecordInContext } from '@/sync/api/account/apiProfileCatalog';
 import { readAuthoringMemoryLastUsedProfileInContext } from '@/sync/api/account/apiAuthoringMemory';
 import { AcpCatalogOperationError, readAcpCatalogInContext, readAcpCatalogRowInContext, updateAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
@@ -3103,6 +3104,7 @@ function deferActionPort<T>(create: () => T): () => T {
     ...(accountContext ? { launchProfilePublish: async (input, context) => {
       throwIfAborted(context?.signal);
       let capturedRow: Readonly<{ record: ProfileRecordV1; revision: number }> | null = null;
+      let acknowledgedDefinition: ArtifactSharingResourceV1 | undefined;
       return await createLaunchProfilePublisherV1({
         profileStore: {
           read: async (profileId, signal) => {
@@ -3126,7 +3128,7 @@ function deferActionPort<T>(create: () => T): () => T {
             }
             const result = await writeProfileRecordInContext(accountContext, {
               record: { ...capturedRow.record, definition: { kind: 'artifact', artifactId } },
-              expectedRevision, operation: 'update',
+              expectedRevision, operation: 'update', acknowledgedDefinition,
             }, signal);
             if (result.status !== 'updated') {
               throw Object.assign(new Error(`profile_row_${result.status}`), { code: `profile_row_${result.status}` });
@@ -3135,9 +3137,9 @@ function deferActionPort<T>(create: () => T): () => T {
         },
         artifactStore: { read: (artifactId, signal) => accountContext.workflowArtifacts.read(artifactId, { signal }),
           create: async ({ header, body, signal, savedBy }) => {
-            const created = await accountContext.createArtifactDocument({ header, body, signal,
-              savedBy });
-            return { artifactId: created.artifactId };
+            const { artifactId, artifact, revision } = await accountContext.createArtifactDocument({ header, body, signal, savedBy });
+            acknowledgedDefinition = { artifactId, header, body: artifact.body, revision };
+            return { artifactId };
           } },
       }).publish(input, { ...context, ...(context?.context ? { context: { ...context.context,
         runtimeAccountId: accountContext.accountId } } : {}) });
