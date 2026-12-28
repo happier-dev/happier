@@ -66,7 +66,7 @@ it('opens an anchored PostgreSQL username for backup only with a grant sealed fo
     });
     const readUsername = (grant: Awaited<ReturnType<typeof makeGrant>>) => {
         const preparation = { ...scope, installationXWingSeed: xWingSeed, grants: [grant], bindings: [binding],
-            requiredGrantAnchor, async assertCurrent() {}, useRecordedRuntimeVariables: true };
+            requiredGrantAnchor, async assertCurrent() {}, useRecordedRuntimeVariables: true as const };
         return createOwnServerDatabaseUsernameReaderForHost({ preparation,
             data: [{ engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1', username: 'DB_USER' } }] })('db');
     };
