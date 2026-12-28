@@ -53,8 +53,9 @@ export function ExecutableParticipantPickerBody(props: ExecutableParticipantPick
       ? current.filter(entry => !sameParticipant(entry, selection)) : [...current, selection]);
   }, [multiple, onResolve]);
   const onReplace = React.useCallback((previous: AuthoredExecutableParticipantSelectionV1, next: AuthoredExecutableParticipantSelectionV1) => {
+    if (!multiple) { onResolve(next); return; }
     setChosen(current => current.map(entry => sameParticipant(entry, previous) ? next : entry));
-  }, []);
+  }, [multiple, onResolve]);
   const source = useContextualStartParticipantSource({ accountLifetime, enabled: true,
     preferredMachineId: props.machineId, sessionsContext: t('workflows.start.participantSession'),
     selected: chosen, onChoose, onReplace, startAs: WORKFLOW_START_AS, question: '', onQuestionChange: noChange,

@@ -244,10 +244,15 @@ describe('Workflow inputs through real Action option resolution', () => {
         return { composer, serverId, homeFixtureId };
     }
 
-    it.each(['session', 'model', 'own worktree'] as const)('keeps participant Browse inline and commits the %s input port result after Back', async (kind) => {
-        const fieldName = kind === 'model' ? 'participants' : kind === 'session' ? 'answerer' : 'first';
+    it.each([
+        { kind: 'session', fieldName: 'answerer', workflow: 'builtin:answer-and-review', edit: false },
+        { kind: 'model', fieldName: 'participants', workflow: 'builtin:debate', edit: false },
+        { kind: 'own worktree', fieldName: 'first', workflow: 'builtin:parallel-implementations', edit: false },
+        { kind: 'edit answerer', fieldName: 'answerer', workflow: 'builtin:answer-and-review', edit: true },
+        { kind: 'edit reviewer', fieldName: 'reviewer', workflow: 'builtin:answer-and-review', edit: true },
+        { kind: 'edit participants', fieldName: 'participants', workflow: 'builtin:debate', edit: true },
+    ] as const)('keeps participant Browse inline and commits the $kind input port result', async ({ kind, fieldName, workflow, edit }) => {
         const { getBuiltinWorkflowCatalogV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
-        const workflow = kind === 'model' ? 'builtin:debate' : kind === 'session' ? 'builtin:answer-and-review' : 'builtin:parallel-implementations';
         const definition = getBuiltinWorkflowCatalogV1().find(entry => entry.id === workflow)!.definition;
         const { act } = await import('react-test-renderer');
         const { WorkflowAccountLifetimeProvider } = await import('@/components/workflows/workflowAccountScope');
@@ -282,15 +287,32 @@ describe('Workflow inputs through real Action option resolution', () => {
         harness.answer(homeFixtureId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
         const lifetime = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
         await waitForHomeGovernance(() => expect(lifetime.getCurrent().binding?.isCurrent()).toBe(true));
-        const values = {};
-        const fields = projectWorkflowRunInputFields({ definition, inputs: definition.inputs!.filter(input => input.name === fieldName),
-            values, rawTextValues: {} });
+        const { SessionServerStartSpawnDraftV1Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+        const { projectDiscussionModelParticipantLaunchV1 } = await import('@happier-dev/protocol/discussions/participants');
+        const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends');
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const recipe = (modelId: string) => SessionServerStartSpawnDraftV1Schema.parse({
+            executionTarget: { serverId, machineId: machine.id }, directory: { kind: 'path', path: '/work' },
+            agentTarget, modelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', modelId,
+                agentTargetKey: buildBackendTargetKeyV2(agentTarget) } },
+        });
+        const multiple = fieldName === 'participants';
+        const beforeEdit = { kind: 'model', launch: projectDiscussionModelParticipantLaunchV1(recipe('gpt-5.4')) };
         const change = vi.fn();
-        const screen = await renderScreen(<WorkflowAccountLifetimeProvider value={lifetime.getCurrent().binding}>
-            <WorkflowRunInputs fields={fields} values={values} rawTextValues={{}} onChangeText={() => undefined}
-                onChangeValue={change} pending={false} machineId={machine.id} serverId={serverId} prefix="workflow-participant"
-                optionsConsumer={{ kind: 'workflow', workflow }} />
-        </WorkflowAccountLifetimeProvider>);
+        function Host() {
+            const [values, setValues] = React.useState<Record<string, JsonValue | undefined>>(
+                edit ? { [fieldName]: multiple ? [beforeEdit] : beforeEdit } : {},
+            );
+            const fields = projectWorkflowRunInputFields({ definition, inputs: definition.inputs!.filter(input => input.name === fieldName),
+                values, rawTextValues: {} });
+            return <WorkflowAccountLifetimeProvider value={lifetime.getCurrent().binding}>
+                <WorkflowRunInputs fields={fields} values={values} rawTextValues={{}} onChangeText={() => undefined}
+                    onChangeValue={(field, value) => { change(field, value); setValues(current => ({ ...current, [field]: value })); }}
+                    pending={false} machineId={machine.id} serverId={serverId} prefix="workflow-participant"
+                    optionsConsumer={{ kind: 'workflow', workflow }} />
+            </WorkflowAccountLifetimeProvider>;
+        }
+        const screen = await renderScreen(<Host />);
         await vi.waitFor(() => {
             const control = screen.findHostByTestId(`workflow-participant-${fieldName}-picker`);
             expect(control, screen.getTextContent()).not.toBeNull();
@@ -315,7 +337,31 @@ describe('Workflow inputs through real Action option resolution', () => {
         expect(change).not.toHaveBeenCalled();
         await act(async () => { screen.pressByTestId(`workflow-participant-${fieldName}-picker`); });
         await waitForHomeGovernance(() => expect(screen.findByTestId('second-opinion.reviewer:workflow-reviewer')).not.toBeNull());
-        if (kind === 'session') {
+        if (edit) {
+            const { SessionServerStartDraftRecipeEditor } = await import('@/components/sessions/new/SessionServerStartDraftRecipeEditor');
+            const reopenRecipe = async () => {
+                await screen.pressByTestIdAsync('second-opinion.change-model');
+                return screen.findByType(SessionServerStartDraftRecipeEditor);
+            };
+            const editor = await reopenRecipe();
+            expect(editor.props.seed.existingDraft.modelSelection.ref.modelId).toBe('gpt-5.4');
+            const next = recipe('gpt-5.5');
+            await act(async () => editor.props.onResolve(next));
+            if (multiple) {
+                expect(change).not.toHaveBeenCalled();
+                expect(screen.findByTestId('executable-participant-picker')).not.toBeNull();
+                await screen.pressByTestIdAsync('executable-participant-picker-done');
+            }
+            const expected = { kind: 'model', launch: projectDiscussionModelParticipantLaunchV1(next) };
+            await waitForHomeGovernance(() => expect(change).toHaveBeenLastCalledWith(fieldName, multiple ? [expected] : expected));
+            expect(screen.findByTestId('executable-participant-picker')).toBeNull();
+
+            await screen.pressByTestIdAsync(`workflow-participant-${fieldName}-picker`);
+            const reopened = await reopenRecipe();
+            expect(reopened.props.seed.existingDraft.modelSelection.ref.modelId).toBe('gpt-5.5');
+            await screen.pressByTestIdAsync('participant-recipe-cancel');
+            await screen.pressByTestIdAsync('executable-participant-picker-back');
+        } else if (kind === 'session') {
             await screen.pressByTestIdAsync('second-opinion.reviewer:workflow-reviewer');
             await waitForHomeGovernance(() => expect(change).toHaveBeenCalledWith(fieldName, {
                 kind: 'session', session: { serverId, sessionId: session.id },
