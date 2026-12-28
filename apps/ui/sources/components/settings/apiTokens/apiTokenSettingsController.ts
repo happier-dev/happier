@@ -132,6 +132,7 @@ export type ApiTokenSettingsState = Readonly<{
         acknowledged: boolean;
     }> | null;
     operation: 'revoke' | 'revokeAll' | null;
+    /** The token targeted by the current revocation or its error. */
     operationTokenId: string | null;
     operationError: ApiTokenSettingsErrorCode | null;
     operationNotice: 'revoked' | 'revokedAll' | null;
@@ -916,7 +917,7 @@ export function createApiTokenSettingsController(
             });
             if (result.error === 'scope_retired' || retired) return false;
             if (!result.value?.revoked) {
-                publish({ ...state, operation: null, operationTokenId: null, operationError: result.error ?? 'not_revoked' });
+                publish({ ...state, operation: null, operationTokenId: tokenId, operationError: result.error ?? 'not_revoked' });
                 return false;
             }
             publish({
@@ -1017,7 +1018,7 @@ export function createApiTokenSettingsController(
             publish({ ...state, accessEdit: null });
         },
         clearOperationFeedback() {
-            publish({ ...state, operationError: null, operationNotice: null });
+            publish({ ...state, operationTokenId: state.operation ? state.operationTokenId : null, operationError: null, operationNotice: null });
         },
         retire() {
             if (retired) return;

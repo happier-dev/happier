@@ -16,7 +16,7 @@ import {
     readApiTokenCreateResume,
 } from '@/components/settings/apiTokens/apiTokenCreateResume';
 import { ApiTokenExpiryChoiceItem } from '@/components/settings/apiTokens/ApiTokenExpiryChoiceItem';
-import { resolveApiTokenOperationErrorMessageKey } from '@/components/settings/apiTokens/apiTokenSettingsPresentation';
+import { resolveApiTokenListPresentation, resolveApiTokenOperationErrorMessageKey } from '@/components/settings/apiTokens/apiTokenSettingsPresentation';
 import { useApiTokenSettingsScopeController } from '@/components/settings/apiTokens/collection/ApiTokenSettingsScope';
 import { useApiTokenSettingsControllerState } from '@/components/settings/apiTokens/useApiTokenSettingsControllerState';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
@@ -202,11 +202,13 @@ export const EmbedCreateScreen = React.memo(function EmbedCreateScreen() {
 export const EmbedEditScreen = React.memo(function EmbedEditScreen() {
     const params = useLocalSearchParams<{ tokenId?: RouteParam }>();
     const tokenId = String(Array.isArray(params.tokenId) ? params.tokenId[0] ?? '' : params.tokenId ?? '');
-    const state = useApiTokenSettingsControllerState(useApiTokenSettingsScopeController());
+    const controller = useApiTokenSettingsScopeController();
+    const state = useApiTokenSettingsControllerState(controller);
     const router = useRouter();
     const token = state.tokens.find((candidate) => candidate.tokenId === tokenId && isEmbedToken(candidate)) ?? null;
     if (token) return <EmbedDetail key={token.tokenId} token={token} />;
-    if ((state.phase === 'idle' || state.phase === 'loading') && state.tokens.length === 0) {
+    const presentation = resolveApiTokenListPresentation(state);
+    if (presentation === 'skeleton' || state.isRefreshing) {
         return (
             <ItemList>
                 <SettingsPageHeader />
@@ -215,6 +217,17 @@ export const EmbedEditScreen = React.memo(function EmbedEditScreen() {
                         accessibilityLabel={t('settingsEmbeds.title')} />
                 </ItemGroup>
             </ItemList>
+        );
+    }
+    if (presentation === 'error' || presentation === 'listWithRetry' || presentation === 'emptyWithRetry') {
+        return (
+            <SurfaceStateCard replacesContent
+                testID="settings-embed-detail-error"
+                kind="error"
+                title={t('settingsEmbeds.listError')}
+                diagnosticCode={state.listError}
+                action={{ label: t('common.retry'), testID: 'settings-embed-detail-retry', onPress: () => void controller.refresh() }}
+            />
         );
     }
     return (
@@ -327,6 +340,10 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
         const token = props.token;
         if (await controller.revokeToken(token.tokenId)) navigate(router, EMBEDS_COLLECTION_ROOT, 'EmbedDetail.deleted');
     }, [controller, props.token, router]);
+
+    const deleteError = props.token && state.operationTokenId === props.token.tokenId
+        ? state.operationError
+        : null;
 
     const serverUrl = getServerUrl();
     // Stable while what the snippets say is unchanged, so typing a name never rebuilds them.
@@ -471,6 +488,11 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
                     <EmbedSnippetsSection input={snippetsInput} scoped={props.token?.grant.targets != null} />
                     <ItemGroup surface="none">
                         <View style={styles.danger}>
+                            {deleteError ? (
+                                <Text testID="settings-embed-delete-error" style={styles.error} accessibilityRole="alert" accessibilityLiveRegion="assertive">
+                                    {t(resolveApiTokenOperationErrorMessageKey(deleteError))}
+                                </Text>
+                            ) : null}
                             <RoundButton testID="settings-embed-delete" size="normal" display="destructive" title={t('settingsEmbeds.delete.button')} onPress={() => void remove()} />
                         </View>
                     </ItemGroup>

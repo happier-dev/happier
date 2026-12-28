@@ -14,6 +14,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 
 import {
+    apiTokenReadWireFixture,
     createApiTokenSettingsControllerHarness,
     disposeApiTokenSettingsControllerHarnesses,
     type ApiTokenSettingsControllerHarnessRequest,
@@ -133,6 +134,16 @@ function daysFromNow(expiresAt: unknown): number {
     return Math.round((Date.parse(String(expiresAt)) - Date.now()) / DAY_MS);
 }
 
+async function embedRow(tokenId: string, label: string) {
+    const { buildEmbedGrant, DEFAULT_EMBED_DRAFT } = await import('./embedDraft');
+    return apiTokenReadWireFixture({
+        tokenId, label, displayPrefix: 'hap_v1_33333333', createdAt: new Date().toISOString(),
+        lastUsedAt: null, expiresAt: null, hasEncryptionAccess: false, hasUnattendedTeamAccess: false,
+        grant: buildEmbedGrant(DEFAULT_EMBED_DRAFT), parentTokenId: null, activeChildCount: 0,
+        embedConfig: DEFAULT_EMBED_DRAFT.config,
+    });
+}
+
 describe('Settings → Embeds detail (create, real token controller)', () => {
     it.each([false, true])('offers a producer-created Account section and retains placement across creation changes (creation=%s)', async (creation) => {
         const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain' });
@@ -198,6 +209,70 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
             expect(picker().props.selectedId).toBe('leads');
         }
     }, 180_000);
+    it('retries a failed first read at the same Embed address and reports a confirmed omission', async () => {
+        const tokenId = '11111111-1111-4111-8111-111111111111';
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [await embedRow(tokenId, 'Test Embed')] });
+        harness.setListAvailable(false);
+        runtime.routeParams = { tokenId };
+        const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
+        const { EmbedEditScreen } = await import('./EmbedDetailScreen');
+        const screen = await renderScreen(<ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen /></ApiTokenSettingsScope>);
+        await until(() => expect(harness.controller.getState().listError).not.toBeNull());
+        expect(screen.findByTestId('settings-embed-detail-missing')).toBeNull();
+        expect(screen.findByTestId('settings-embed-detail-retry')).toBeTruthy();
+
+        const draft = await renderCreate(harness);
+        expect(draft.findByTestId('settings-embed-name')).toBeTruthy();
+        await draft.unmount();
+
+        harness.setListAvailable(true);
+        await screen.pressByTestIdAsync('settings-embed-detail-retry');
+        await until(() => expect(screen.findByTestId('settings-embed-delete')).toBeTruthy());
+        expect(runtime.replace).not.toHaveBeenCalled();
+
+        harness.setListAvailable(false);
+        await act(async () => { await harness.controller.refresh(); });
+        expect(screen.findByTestId('settings-embed-delete')).toBeTruthy();
+
+        harness.setListAvailable(true);
+        harness.removeRow(tokenId);
+        await act(async () => { await harness.controller.refresh(); });
+        expect(screen.findByTestId('settings-embed-detail-missing')).toBeTruthy();
+    }, 180_000);
+
+    it('reports a refused deletion on the addressed Embed and lets the person retry', async () => {
+        const target = '11111111-1111-4111-8111-111111111111';
+        const other = '22222222-2222-4222-8222-222222222222';
+        const harness = await createApiTokenSettingsControllerHarness({
+            mode: 'plain', revokeFailure: 'not-revoked',
+            rows: [await embedRow(target, 'First Embed'), await embedRow(other, 'Other Embed')],
+        });
+        const { Modal } = await import('@/modal');
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
+        const { EmbedEditScreen } = await import('./EmbedDetailScreen');
+        const renderEdit = () => <ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen key={runtime.routeParams.tokenId} /></ApiTokenSettingsScope>;
+        runtime.routeParams = { tokenId: target };
+        const screen = await renderScreen(renderEdit());
+        await until(() => expect(screen.findByTestId('settings-embed-delete')).toBeTruthy());
+        await screen.pressByTestIdAsync('settings-embed-delete');
+        await until(() => expect(harness.controller.getState().operationError).toBe('not_revoked'));
+        expect(runtime.replace).not.toHaveBeenCalled();
+        expect(harness.controller.getState().tokens.map(token => token.tokenId)).toContain(target);
+        expect(screen.findByTestId('settings-embed-delete-error')?.props.accessibilityLiveRegion).toBe('assertive');
+
+        runtime.routeParams = { tokenId: other };
+        await screen.update(renderEdit());
+        expect(screen.findByTestId('settings-embed-delete-error')).toBeNull();
+
+        runtime.routeParams = { tokenId: target };
+        await screen.update(renderEdit());
+        harness.setRevokeFailure(undefined);
+        await screen.pressByTestIdAsync('settings-embed-delete');
+        await until(() => expect(runtime.replace).toHaveBeenCalledWith('/settings/embeds'));
+        expect(harness.controller.getState().tokens.map(token => token.tokenId)).toEqual([other]);
+    }, 180_000);
+
     it('leaves token revocation confirmation to the Action executor', async () => {
         const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain' });
         const { Modal } = await import('@/modal');
