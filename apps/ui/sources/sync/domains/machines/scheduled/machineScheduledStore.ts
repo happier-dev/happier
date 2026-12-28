@@ -28,7 +28,7 @@ export function createMachineScheduledStore(request: MachineScheduledClient = cl
     const next = retainDeep(state.snapshot, snapshot);
     return state.status === 'ready' && next === state.snapshot ? state : { status: 'ready', snapshot: next };
   };
-  const keyFor = (input: MachineScheduledKey) => JSON.stringify([input.serverId, input.accountId, input.credentialKey, input.machineId, input.offset ?? 0, input.pageSize]);
+  const keyFor = (input: MachineScheduledKey) => JSON.stringify([input.serverId, input.accountId, input.credentialKey, input.machineId, input.offset ?? 0]);
   const rescanRequested = new Set<string>();
   const store = createSharedSubscriptionStore<MachineScheduledKey, MachineScheduledState, Snapshot, MachineScheduledClient, MachineScheduledClient>({
     emptyState: EMPTY, createState: () => EMPTY, normalizeInput: input => input,
