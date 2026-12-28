@@ -29,7 +29,6 @@ function props(
     filters,
     onFiltersChange: vi.fn(),
     view: growthView(REPORT, { filters, baseUrl: 'https://fathom.dev/' }),
-    hasKeywordMetrics: false,
     queries: [],
     searchPages: [],
     crawledPages: [],
@@ -142,13 +141,22 @@ describe('Growth opportunities', () => {
     });
   });
 
+  it('keeps Volume and Difficulty in the queries as a dash until DataForSEO answers', async () => {
+    mounted = await mountSeo(() => (
+      <SeoGrowthTab {...props({ tab: 'queries', queries: [{ query: 'garden soil', position: '4.2', impressions: '1,000', clicks: '40' }] })} />
+    ));
+    const text = mounted.text();
+    expect(text).toContain('Volume');
+    expect(text).toContain('Difficulty');
+    expect(text.split('—')).toHaveLength(3);
+  });
+
   it('adds volume, difficulty and the Difficulty token when metrics are available', async () => {
     const filters = { minImpressions: 1_000, maxDifficulty: 40 };
     mounted = await mountSeo(() => (
       <SeoGrowthTab
         {...props(
           {
-            hasKeywordMetrics: true,
             view: growthView(REPORT, { filters, keywordMetrics: METRICS }),
           },
           filters,

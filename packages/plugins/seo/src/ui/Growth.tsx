@@ -74,7 +74,6 @@ export type SeoGrowthProps = Readonly<{
   view: SeoGrowth | null;
   reportFeedback?: React.ReactNode;
   /** The plugin that supplies search volume and difficulty, when one is enabled ("DataForSEO"). */
-  hasKeywordMetrics: boolean;
   onReadKeyword?: (query: string) => void;
   keywordBusy?: boolean;
   keywordFeedback?: React.ReactNode;
@@ -623,14 +622,16 @@ export function SeoGrowthTab(props: SeoGrowthProps) {
             { label: text('plugins.seo.ui.position', 'Position') },
             { label: text('plugins.seo.ui.impressions', 'Impressions') },
             { label: text('plugins.seo.ui.clicks', 'Clicks'), priority: 'secondary' },
-            ...(props.hasKeywordMetrics ? [{ label: text('plugins.seo.ui.volume', 'Volume'), priority: 'secondary' as const }, { label: text('plugins.seo.ui.difficulty', 'Difficulty'), priority: 'secondary' as const }] : []),
+            { label: text('plugins.seo.ui.volume', 'Volume'), priority: 'secondary' },
+            { label: text('plugins.seo.ui.difficulty', 'Difficulty'), priority: 'secondary' },
           ]}
           rows={props.queries.map((row) => [
             row.query,
             row.position,
             row.impressions,
             row.clicks,
-            ...(props.hasKeywordMetrics ? [row.volume ?? '—', row.difficulty ?? '—'] : []),
+            row.volume ?? '—',
+            row.difficulty ?? '—',
           ])}
         />}
       </Tabs.Item>

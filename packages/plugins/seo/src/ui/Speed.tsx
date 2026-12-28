@@ -22,6 +22,7 @@ import {
   Select,
   StackedSeriesChart,
   Stack,
+  SurfaceState,
   Text,
   usePluginTheme,
   type HappierSeries,
@@ -577,7 +578,15 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
         title={text('plugins.seo.ui.coreWebVitals', 'Core Web Vitals')}
         description={text('plugins.seo.ui.realUsersChromeUsersAnd', 'Real users, Chrome users and lab runs stay apart; each lane keeps its source.')}
       >
-        {props.lanes.map((lane) => (
+        {props.lanes.map((lane) => lane.id === 'rum' && lane.unavailable ? (
+          <SurfaceState
+            key={lane.id}
+            kind="unavailable"
+            size="line"
+            title={lane.unavailable.line}
+            action={{ label: lane.unavailable.action, onPress: () => props.onLaneAction(lane.id) }}
+          />
+        ) : (
           <Row
             key={lane.id}
             gap="medium"

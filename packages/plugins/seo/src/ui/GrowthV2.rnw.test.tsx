@@ -112,7 +112,7 @@ describe('Speed tab', () => {
     expect(onFix).toHaveBeenCalledWith(LAB_RUN);
   });
 
-  it('says what Analytics would add instead of a zero when it is not installed', async () => {
+  it('hides the real-user chart when Analytics is absent and keeps setup available', async () => {
     const lanes = speedLanes({
       metric: 'inp',
       rum: {
@@ -128,8 +128,9 @@ describe('Speed tab', () => {
     mounted = await mountSeo(() => (
       <SeoSpeedTab {...speedProps({ lanes, onLaneAction: onLane })} />
     ));
-    const rum = mounted.byTestId('seo-speed-lane-label-rum')!.textContent ?? '';
-    expect(rum).not.toMatch(/\b0 ms\b/u);
+    expect(mounted.byTestId('seo-speed-lane-row-rum')).toBeNull();
+    expect(mounted.byTestId('seo-speed-lane-row-crux')).not.toBeNull();
+    expect(mounted.byTestId('seo-speed-lane-row-lab')).not.toBeNull();
     await mounted.pressByName('Add Analytics with agent');
     expect(onLane).toHaveBeenCalledWith('rum');
     expect(mounted.text()).toContain('240 ms');

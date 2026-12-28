@@ -826,7 +826,6 @@ export function SeoSiteSurface(
             view={report ? growthView(report, { filters, baseUrl: site.baseUrl, keywordMetrics }, words) : null}
             reportFeedback={reportRead.kind === 'failed' ? <Action.Failure layout="centered" execution={reportRead.failure} title={text('plugins.seo.ui.searchHistoryCouldNotBe', 'Search history could not be read')} onRetry={retryReport} /> : report ? null
               : <LoadingState title={text('plugins.seo.ui.readingSearchConsole', 'Reading Search Console')} rows={6} />}
-            hasKeywordMetrics={Boolean(keywordMetrics)}
             {...(checks.kind === 'ready' && checks.value.keywordMetric ? { onReadKeyword: readKeyword } : {})}
             keywordBusy={keyword.execution.status === 'pending'}
             keywordFeedback={keyword.execution.status === 'error' || keyword.execution.status === 'outcomeUnknown'
