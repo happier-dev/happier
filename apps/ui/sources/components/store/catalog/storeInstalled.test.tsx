@@ -7,7 +7,7 @@ import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/serv
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
     ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability';
+import { PluginPortableReleaseManifestV1Schema, type PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability';
 import type { StoreInstalledInput } from './storeKinds';
 import { createInstalledPluginCapabilityFixture } from '@/dev/testkit/fixtures/pluginCapabilityFixtures';
 
@@ -317,36 +317,34 @@ it.each(['account', 'machine', 'project'] as const)('reads Git plugin titles onl
     rpc.intercept('capabilities.detect', request => ({ protocolVersion: 1, results: { 'tool.plugins': { ok: true, checkedAt: 1,
         data: { installedPlugins: request.machineId === 'git-computer' ? [plugin] : [] } } } }));
     const scope = storage.getState().settingsScope!;
-    let input: StoreInstalledInput = { scope,
+    const input: StoreInstalledInput = { scope,
         machine: view === 'machine' ? { serverIdentityId, machineId: 'git-computer' } : null,
         projectKey: view === 'project' ? 'project-git' : null,
     };
     const hook = await renderHook(() => storeKinds.plugin.useInstalled(input, { presented: true }, useInstalledScope(input)));
     await vi.waitFor(() => expect(hook.getCurrent().coverage).toBe('available'));
-    const publish = (availabilityCursor: number, holders: readonly string[]) =>
+    const declaredManifest = PluginPortableReleaseManifestV1Schema.parse({
+        schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Recorded Git title',
+        engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: {},
+    });
+    const publish = (availabilityCursor: number, holders: readonly string[], withDeclaration = false) =>
         replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor, intentReads: [],
             materializations: holders.map(machineId => ({
                 serverIdentityId, machineId, materializationId: machineId, pluginId, version: '1.0.0',
                 sourceClass: 'gitRepository', portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1,
+                ...(withDeclaration && machineId === 'other' ? { declaredManifest } : {}),
             })), snapshots: [], inventoryComplete: true } });
-    await act(async () => publish(2, view === 'account' ? ['git-computer'] : ['git-computer', 'other']));
+    await act(async () => publish(2, ['git-computer', 'other']));
     const { presentInventoryRow } = await import('../inventory/inventoryRows');
     const title = () => presentInventoryRow(hook.getCurrent().rows[0]!, input).facts.title;
     if (view === 'project') expect(hook.getCurrent().rows).toEqual([]);
-    else await vi.waitFor(() => expect(title()).toBe('Git plugin title'));
-    await flushHookEffects();
-    expect(rpc.state.requests.map(request => request.machineId)).toEqual(view === 'project' ? [] : ['git-computer']);
+    else await vi.waitFor(() => expect(title()).toBe(view === 'machine' ? 'Git plugin title' : pluginId));
     if (view === 'account') {
-        input = { ...input, projectKey: 'project-git' };
-        await hook.rerender();
-        expect(hook.getCurrent().rows).toEqual([]);
-        await act(async () => publish(3, ['other']));
-        input = { ...input, projectKey: null };
-        await hook.rerender();
-        await vi.waitFor(() => expect(rpc.state.requests.map(request => request.machineId)).toEqual(['git-computer', 'other']));
-        await flushHookEffects();
-        expect(title()).toBe(pluginId);
+        await act(async () => publish(3, ['git-computer', 'other'], true));
+        await vi.waitFor(() => expect(title()).toBe('Recorded Git title'));
     }
+    await flushHookEffects();
+    expect(rpc.state.requests.map(request => request.machineId)).toEqual(view === 'machine' ? ['git-computer'] : []);
     await hook.unmount();
 });
 

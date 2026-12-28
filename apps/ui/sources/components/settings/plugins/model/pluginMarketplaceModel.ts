@@ -128,12 +128,9 @@ export function readAccountInstalledPluginDeclaration(
     return plugin?.installations.find(installation => installation.declaration)?.declaration ?? null;
 }
 
-/**
- * The same recorded installation presentation for cross-kind inventory and Plugins management.
- * The Home records no declaration for a plugin a computer installed from Git, so its computer's `liveDisplayName` names it.
- */
+/** The same recorded installation presentation for cross-kind inventory and Plugins management. */
 export function projectAccountInstalledPlugin(
-    plugin: Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'][number], liveDisplayName?: string,
+    plugin: Extract<PluginAccountInstalledPluginsAdmission, { kind: 'available' }>['plugins'][number],
 ): InstalledPluginEntry {
         const first = plugin.installations[0]!;
         const declaration = readAccountInstalledPluginDeclaration(plugin);
@@ -145,7 +142,7 @@ export function projectAccountInstalledPlugin(
             : undefined;
         return Object.freeze({
             pluginId: plugin.pluginId,
-            title: resolvePluginSettingsTitle(plugin.pluginId, declaration?.displayName, liveDisplayName || plugin.pluginId),
+            title: resolvePluginSettingsTitle(plugin.pluginId, declaration?.displayName),
             description: resolvePluginLocalizedText({ projection: null, pluginId: plugin.pluginId, value: presentation?.description }) || null,
             version: versions.length === 1 ? versions[0]! : '',
             enabled: plugin.installations.some((installation) => installation.materialization.enabled),

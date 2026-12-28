@@ -308,7 +308,7 @@ function presentInventoryRowInternal(
             break;
         }
         case 'plugin': {
-            const native = row.detail ?? projectAccountInstalledPlugin(row.native, row.liveDisplayName);
+            const native = row.detail ?? projectAccountInstalledPlugin(row.native);
             title = native.title; context = native.description;
             included = isPluginIncludedWithHappier({ installed: native });
             machines = row.installations.map(installation => ({ serverIdentityId: installation.materialization.serverIdentityId,

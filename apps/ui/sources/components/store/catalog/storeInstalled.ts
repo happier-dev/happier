@@ -21,7 +21,7 @@ import { readMachineInventoryStatus, type ServerMachineInventorySnapshotV1 } fro
 import { readMachineInventoryRowReadiness, resolvePortableMachineAdministrationTarget, type PortableMachineAdministrationTargetResolution } from '@/sync/domains/machines/resolveServerScopedMachines';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { serverAccountScopedResourceKey, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useMachineAgentsByMachine } from '@/agents/machineAgents/useMachineAgents';
 import { readInstalledMachineAgentInventory } from '@/sync/domains/capabilities/reach/installedMachineAgents';
 import { projectReachOnMachines, type ReachMachine, type ReachMachineProjection } from '@/sync/domains/capabilities/reach/useReachProjection';
@@ -30,9 +30,8 @@ import { useProjectAccountRows, type ProjectAccountRowsSnapshot } from '@/sync/d
 import { getAcpCatalogSnapshot, subscribeAcpCatalogSnapshots } from '@/sync/store/settings/acpCatalogSnapshot';
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { useAccountProviderDeclarationContext } from '@/providers/hooks/useAccountProviderDeclarationContext';
-import { MARKETPLACE_CAPABILITY_REQUEST, usePluginMachineDetails } from '@/components/settings/plugins/model/usePluginMachineDetails';
-import { readInstalledPlugins, type InstalledPluginEntry } from '@/components/settings/plugins/model/pluginMarketplaceModel';
-import { getMachineCapabilitiesCacheState, prefetchMachineCapabilitiesIfStale } from '@/hooks/server/useMachineCapabilitiesCache';
+import { usePluginMachineDetails } from '@/components/settings/plugins/model/usePluginMachineDetails';
+import type { InstalledPluginEntry } from '@/components/settings/plugins/model/pluginMarketplaceModel';
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/executionTarget';
 
 import type { InstalledFamilyResult, StoreDemand, StoreInstalledInput } from './storeKinds';
@@ -72,8 +71,6 @@ export type InstalledPluginRow = InstalledIdentity & Readonly<{
     installations: AvailablePlugins['plugins'][number]['installations'];
     /** Native daemon facts exist only for the explicitly demanded Machine. */
     detail?: InstalledPluginEntry;
-    /** What a connected computer calls it, for installs the Home records without a declaration. */
-    liveDisplayName?: string;
 }>;
 export type InstalledRow = InstalledAppRow | InstalledAssetRow | InstalledThemeRow | InstalledMcpServerRow | InstalledSkillRow | InstalledAgentRow | InstalledProviderRow | InstalledPluginRow | InstalledSoftwareRow | InstalledBrowserExtensionRow;
 export type InstalledMcpServersResult = InstalledFamilyResult<InstalledMcpServerRow,
@@ -323,44 +320,6 @@ export function useInstalledProviders(input: StoreInstalledInput, demand: StoreD
     }, [admitted.scope, admitted.coverage, declarationContext, held.failure, input.machine, input.projectKey, snapshot]);
 }
 
-const NO_NAMES: ReadonlyMap<string, string> = new Map();
-
-/**
- * The Home records no declaration for a plugin a computer installed from Git, and its id can be a generated hash.
- * The All Computers view asks each holder for these names. A selected computer uses its own detail read.
- */
-function useGitPluginNames(native: PluginAccountInstalledPluginsAdmission | null, scope: ServerAccountScope | null,
-    presented: boolean, reachability: unknown): ReadonlyMap<string, string> {
-    const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : null;
-    const [held, setHeld] = React.useState(() => ({ scopeKey, names: NO_NAMES }));
-    if (held.scopeKey !== scopeKey) setHeld({ scopeKey, names: NO_NAMES });
-    const targets = React.useMemo(() => [...new Map((native?.kind === 'available' ? native.plugins : [])
-        .filter(plugin => plugin.installations.every(installation => !installation.declaration
-            && installation.materialization.sourceClass === 'gitRepository'))
-        .flatMap(plugin => plugin.installations.map(({ materialization: { serverIdentityId, machineId } }) =>
-            [machineId, { serverIdentityId, machineId }] as const))).values()], [native]);
-    React.useEffect(() => {
-        if (!presented || !scope || targets.length === 0) return;
-        const stop = new AbortController();
-        for (const target of targets) {
-            const execution = resolveFreshMachineAdministrationExecutionTarget(target, { accountScope: scope });
-            if (!execution) continue;
-            const cacheKeySalt = `${execution.machine.daemonStateVersion}:0`;
-            void prefetchMachineCapabilitiesIfStale({ machineId: target.machineId, serverId: execution.serverId, cacheKeySalt,
-                request: MARKETPLACE_CAPABILITY_REQUEST, staleMs: Number.POSITIVE_INFINITY, signal: stop.signal }).then(() => {
-                const state = getMachineCapabilitiesCacheState(target.machineId, execution.serverId, cacheKeySalt);
-                if (stop.signal.aborted || !state) return;
-                const answered = readInstalledPlugins(state);
-                if (answered.length) setHeld(held => held.scopeKey === scopeKey
-                    ? { scopeKey, names: new Map([...held.names, ...answered.map(plugin => [plugin.pluginId, plugin.title] as const)]) }
-                    : held);
-            });
-        }
-        return () => stop.abort();
-    }, [presented, scope, scopeKey, targets, reachability]);
-    return held.scopeKey === scopeKey ? held.names : NO_NAMES;
-}
-
 export function useInstalledPlugins(input: StoreInstalledInput, demand: StoreDemand, admitted: InstalledScopeAdmission): InstalledPluginsResult {
     const reader = usePluginAccountAvailabilityReader(admitted.scope, undefined, { enabled: demand.presented && admitted.scope !== null });
     const native = React.useMemo(() => reader?.readInstalledPlugins() ?? null, [reader]);
@@ -370,8 +329,6 @@ export function useInstalledPlugins(input: StoreInstalledInput, demand: StoreDem
         ? resolveFreshMachineAdministrationExecutionTarget(selectedTarget, { accountScope: admitted.scope }) : null,
     [selectedTarget, demand.presented, admitted.scope, held.snapshot]);
     const details = usePluginMachineDetails({ selectedTarget, executionTarget, enabled: demand.presented });
-    const needsFleetNames = input.machine === null && input.projectKey === null;
-    const gitPluginNames = useGitPluginNames(needsFleetNames ? native : null, needsFleetNames ? admitted.scope : null, demand.presented, held.snapshot);
     const detailById = React.useMemo(() => new Map(details.installedPlugins.map(detail => [detail.pluginId, detail])), [details.installedPlugins]);
     return React.useMemo<InstalledPluginsResult>(() => {
         if (!admitted.scope) return { rows: EMPTY_ROWS, coverage: admitted.coverage };
@@ -388,9 +345,8 @@ export function useInstalledPlugins(input: StoreInstalledInput, demand: StoreDem
             const installations = target ? plugin.installations.filter(installation => installation.materialization.machineId === target.machineId
                 && areServerProfileIdentifiersEquivalent(installation.materialization.serverIdentityId, target.serverIdentityId)) : plugin.installations;
             const detail = demand.presented && target ? detailById.get(plugin.pluginId) : undefined;
-            const liveDisplayName = gitPluginNames.get(plugin.pluginId);
             return !target || installations.length ? [{ kind: 'plugin' as const, scope, native: plugin, installations,
-                ...(detail ? { detail } : {}), ...(liveDisplayName ? { liveDisplayName } : {}),
+                ...(detail ? { detail } : {}),
                 key: serverAccountScopedResourceKey(scope, 'plugin', plugin.pluginId) }] : [];
         });
         const detailState = executionTarget ? details.machineCapabilities.state : null;
@@ -401,5 +357,5 @@ export function useInstalledPlugins(input: StoreInstalledInput, demand: StoreDem
             : held.snapshot && (held.snapshot.kind !== 'resolved' || held.snapshot.settled !== true) ? { partial: held.snapshot }
                 : !held.snapshot && demand.presented ? 'loading' : 'available' };
     }, [admitted.scope, admitted.coverage, held.failure, held.snapshot, demand.presented, input.machine, input.projectKey, reader, native,
-        detailById, gitPluginNames, selectedTarget, executionTarget, details.machineCapabilities.state, details.refreshOnDemand]);
+        detailById, executionTarget, details.machineCapabilities.state, details.refreshOnDemand]);
 }
