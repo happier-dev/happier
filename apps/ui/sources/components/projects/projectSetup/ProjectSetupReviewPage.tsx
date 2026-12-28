@@ -55,12 +55,14 @@ export function useProjectSetupReviewDecision(
   }, [reads]);
   const shown = consent ?? held ?? (reads ? read : undefined);
   const digest = shown?.reviewedEffectDigest;
+  const consentCode = consent?.code ?? held?.code;
   const run = React.useCallback((scope: ProjectSetupScope) => { void prepare(digest, scope); }, [digest, prepare]);
   return {
     reviewing: consent !== null || Boolean(held),
     machine,
     pending: controller.pendingKeys.setup === true,
-    failureCode: controller.failure?.key === 'setup' ? controller.failure.code : null,
+    noticeCode: controller.failure?.key === 'setup' ? controller.failure.code
+      : consentCode === 'project_setup_effect_changed' ? consentCode : null,
     reviewedEffect: consent?.reviewedEffect ?? held?.reviewedEffect ?? (reads ? read?.reviewedEffect : undefined),
     // What the person picked, else what the review was held with: the card and the page read one choice.
     scope: controller.reviewScope ?? consent?.consentScope ?? held?.consentScope ?? DEFAULT_PROJECT_SETUP_SCOPE,
@@ -70,14 +72,15 @@ export function useProjectSetupReviewDecision(
   };
 }
 
-export function ProjectSetupReviewRefusal({ testID, code }: Readonly<{ testID: string; code: string | null }>) {
+export function ProjectSetupReviewNotice({ testID, code }: Readonly<{ testID: string; code: string | null }>) {
+  const effectChanged = code === 'project_setup_effect_changed';
   return code ? (
     <SurfaceStateCard
       testID={testID}
       size="line"
-      kind="unavailable"
-      title={t('projects.scripts.run.refused')}
-      diagnosticCode={code}
+      kind={effectChanged ? 'warning' : 'unavailable'}
+      title={t(effectChanged ? 'projects.authoring.effectChanged' : 'projects.scripts.run.refused')}
+      diagnosticCode={effectChanged ? undefined : code}
     />
   ) : null;
 }
@@ -115,7 +118,7 @@ export function ProjectSetupReviewPage(
         />
         <ItemGroup surface="none">
           <View style={styles.body}>
-            <ProjectSetupReviewRefusal testID={`${props.testID}.refused`} code={review.failureCode} />
+            <ProjectSetupReviewNotice testID={`${props.testID}.refused`} code={review.noticeCode} />
             <ProjectSetupReviewBody
               testID={props.testID}
               manifest={props.manifest}

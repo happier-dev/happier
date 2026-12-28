@@ -99,7 +99,7 @@ import { ProjectScriptRow } from './ProjectScriptRow';
 import { ProjectEnvironmentBindings } from './ProjectEnvironmentBindings';
 import { DetectedRow, FoundScriptReferenceRow, FoundShowMore, useFoundRowPage } from './ProjectDetectedScriptRow';
 import { ProjectSetupReview } from './ProjectSetupReview';
-import { ProjectSetupReviewPage, ProjectSetupReviewRefusal, useProjectSetupReviewDecision } from './ProjectSetupReviewPage';
+import { ProjectSetupReviewPage, ProjectSetupReviewNotice, useProjectSetupReviewDecision } from './ProjectSetupReviewPage';
 import { useRestoreFocusToTrigger, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { ProjectSetupAuthoredLine } from './ProjectSetupReturn';
 import { InlineCode } from '@/components/ui/text/InlineCode';
@@ -1090,13 +1090,11 @@ function SetupRow(
       }
     />
   );
-  const refusal = review.failureCode ? (
-    <ProjectSetupReviewRefusal testID={`${props.testID}.refused`} code={review.failureCode} />
-  ) : null;
+  const notice = <ProjectSetupReviewNotice testID={`${props.testID}.refused`} code={review.noticeCode} />;
   if (phoneReview) return (
     <>
       {header({ onPress: phoneReview.open })}
-      {refusal}
+      {notice}
     </>
   );
   return (
@@ -1154,7 +1152,7 @@ function SetupRow(
           />
         )}
       </ExpandableItem>
-      {refusal}
+      {notice}
       {failed && !reviewing && props.operation ? (
         <View style={styles.setupBanner}>
           <ProjectSetupFailedBanner operation={props.operation} machineName={reviewMachine.machineName} testID={props.testID} />

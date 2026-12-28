@@ -2369,6 +2369,42 @@ describe('ProjectScriptsBody setup row', () => {
     expect(showModal.mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')).toHaveLength(1);
   });
 
+  it('explains why the computer asks for another review after setup changes during confirmation', async () => {
+    shared.actionSettings = { 'projects.prepare': { approvalRequiredSurfaces: ['ui'] } };
+    shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [],
+      setupReadiness: { kind: 'unprepared', reviewedEffectDigest: 'a'.repeat(64) } };
+    // The computer returned this refusal after its manifest changed while confirmation was open.
+    const changedCommand = { kind: 'command', command: 'echo changed', cwd: '.', os: 'linux' };
+    shared.failures['projects.prepare'] = {
+      ok: false,
+      errorCode: 'project_setup_effect_changed',
+      error: 'project_setup_effect_changed',
+      requestId: 'reviewed-setup',
+      details: {
+        kind: 'pendingApproval',
+        code: 'project_setup_effect_changed',
+        reviewedEffect: {
+          v: 1,
+          purpose: 'setup',
+          commands: [changedCommand],
+          lifecycle: { setup: [changedCommand], teardown: [] },
+          toolchain: { selection: { kind: 'host' } },
+          files: [], setupInputs: [], bindings: [], configEnvironment: {},
+          presentation: { bindings: [], provenance: { kind: 'unavailable', file: '.happier/project.json', fileState: 'unknown' } },
+        },
+        reviewedEffectDigest: 'b6ae7a13003547b2418d6cef416c00038630ef5de85fe4d0b4ba2d54a96e9f5f',
+        consentScope: 'thisTime',
+      },
+    };
+    const screen = await render('page', 'scripts.setup.run');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.run'); });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('echo changed'));
+    expect(screen.findByTestId('scripts.setup.review.run')).toBeTruthy();
+    expect(shared.calls.filter(call => call.actionId === 'projects.prepare')).toHaveLength(1);
+    expect(screen.findByTestId('scripts.inspection-action')).toBeNull();
+    expect(screen.getTextContent()).toContain('projects.authoring.effectChanged');
+  });
+
   it.each(['default', 'Ask'])('uses saved consent on the closed Setup row until the commands change (%s)', async (mode) => {
     if (mode === 'Ask') shared.actionSettings = { 'projects.prepare': { approvalRequiredSurfaces: ['ui'] } };
     const rememberedDigest = 'a'.repeat(64);
