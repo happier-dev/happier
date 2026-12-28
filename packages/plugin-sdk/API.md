@@ -840,6 +840,8 @@
 | `./actions` | `ProjectWorkersActionResultById` | type | any |
 | `./actions` | `ProjectsListOutputV1` | type | any |
 | `./actions` | `ProjectsListOutputV1Schema` | value | any |
+| `./actions` | `PromptInvocationAvailabilityV1` | type | any |
+| `./actions` | `PromptInvocationAvailabilityV1Schema` | value | any |
 | `./actions` | `PromptLibraryActionInputById` | type | any |
 | `./actions` | `PromptLibraryActionResultById` | type | any |
 | `./actions` | `PromptPickerActionInputById` | type | any |
@@ -1006,6 +1008,7 @@
 | `./actions` | `isExternalActionResultWithinResponseEnvelopeLimitV1` | value | any |
 | `./actions` | `isPluginActionApprovalRequestCreated` | value | any |
 | `./actions` | `isPluginActionHandlerInvocationNotStartedAdvisory` | value | any |
+| `./actions` | `isPromptInvocationAvailable` | value | any |
 | `./actions` | `isSameActionInputOptionValue` | value | any |
 | `./actions` | `machineSetupApplyTargetFromPlanV1` | value | any |
 | `./actions` | `measureApprovalPostLength` | value | any |
