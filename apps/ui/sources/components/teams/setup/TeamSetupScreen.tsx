@@ -334,7 +334,7 @@ function TeamSetupPlanPage(
   const included = React.useMemo(() => repositories.filter((source) => !excluded.has(source.id)), [repositories, excluded]);
   const requirementsEnabled = presented && !props.preview;
   const requirements = useSourceSetupRequirementNames(context.scope, included, requirementsEnabled);
-  const hasPreset = !props.preview && resources.preset !== null;
+  const hasPreset = resources.preset !== null || resources.previewPreset !== null;
   const running = run.kind === 'running';
   const canReview =
     !!machineId &&
@@ -509,7 +509,10 @@ function TeamSetupPlanPage(
         {...(run.kind === 'done' && run.completed ? { doneOn: machineName ?? null } : {})} />}
       preview={props.preview ? {
         onClose: () => router.back(),
-        presetSetup: presetValue?.setup,
+        presetSetup: resources.previewPreset?.row?.setup,
+        presetLoading: resources.previewPreset?.loading === true,
+        presetUnavailable: !resources.previewPreset?.row ||
+          'kind' in resources.previewPreset.row,
         scope: context.scope,
       } : undefined}
       conditions={props.conditions}
@@ -623,6 +626,8 @@ export function TeamSetupPageView(
     preview?: Readonly<{
       onClose: () => void;
       presetSetup: React.ComponentProps<typeof MachineSetupContents>['setup'];
+      presetLoading: boolean;
+      presetUnavailable: boolean;
       scope: React.ComponentProps<typeof MachineSetupContents>['scope'];
     }>;
   }>,
@@ -898,7 +903,14 @@ export function TeamSetupPageView(
               <PageLoadingRows testID="team-setup-tools-loading" />
             )}
           </ItemGroup>
-          {props.preview ? (
+          {props.preview?.presetLoading ? (
+            <PageLoadingRows testID="team-setup-tools-loading" />
+          ) : props.preview?.presetUnavailable ? (
+            <SurfaceStateCard testID="team-setup-tools-failed" kind="warning" size="line"
+              title={t('teams.join.setupPage.toolsTitleNoMachine')}
+              reason={t('common.unavailable')}
+            />
+          ) : props.preview ? (
             <MachineSetupContents
               testID="team-setup-preview-tools"
               setup={props.preview.presetSetup}

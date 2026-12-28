@@ -14,6 +14,7 @@ import {
   installHomeGovernanceBoundaries,
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 
 const router = vi.hoisted(() => ({ back: null as null | ((...args: unknown[]) => unknown) }));
@@ -62,7 +63,24 @@ it('previews the member page from the same Team reads, with nothing to run and a
     accountId: 'admin',
   });
   publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-  const team = teamSummaryFixture({ id: 'preview-team', name: 'Acme', policy: teamPolicyFixture({ managedDefaults: null }) });
+  const homeId = 'srv_setup_preview';
+  const team = teamSummaryFixture({ id: 'preview-team', name: 'Acme', managedDefaultsGroupIds: ['engineering'],
+    policy: teamPolicyFixture({ managedDefaultsStatus: 'available', managedDefaults: {
+      team: { placement: { kind: 'preset', homeId, presetId: 'team-preset' } },
+      groups: { engineering: { placement: { kind: 'preset', homeId, presetId: 'group-preset' } } },
+    } }),
+  });
+  const presetReads: unknown[] = [];
+  homes.answer(serverId, '/v1/machines/presets/list', { select: input => {
+    presetReads.push(input);
+    return { body: { kind: 'listed', presets: [{
+      ...createPlainManagedMachinePresetFixture({
+        id: 'team-preset', homeId, revision: 1, name: 'Team preset', owner: { kind: 'team', teamId: team.id },
+        setup: { scripts: [{ body: 'echo team-tools' }] },
+      }),
+      sharedWithTeamScope: 'team',
+    }] } };
+  } });
   homes.answer(serverId, '/v1/teams/get', { body: team });
   const summary = bindHomeDomainActionHttpRequestV1(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, { v: 1, teamId: team.id });
   homes.answer(serverId, summary.path, { body: { teamId: team.id, kinds: [] } });
@@ -95,6 +113,12 @@ it('previews the member page from the same Team reads, with nothing to run and a
         .searchParams.get('sharedWithTeamId') === team.id), JSON.stringify(homes.requests.map(request => request.path))).toBe(true);
       expect(screen.findByTestId('team-setup-repository:source-web'), screen.getTextContent()).not.toBeNull();
     });
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('team-setup-preview-tools'), JSON.stringify({ presetReads, requests: homes.requests.map(request => request.path), text: screen.getTextContent() })).not.toBeNull();
+      expect(presetReads).toEqual([expect.objectContaining({ homeId, sharedWithTeamId: team.id })]);
+      expect(screen.getTextContent()).toContain('echo team-tools');
+    });
+    expect(homes.requests.some(request => /presets\/prepare|operations\/execute/.test(request.path))).toBe(false);
     const text = screen.getTextContent();
     expect(screen.findByTestId('team-setup-repository:source-group')).toBeNull();
     expect(screen.findByTestId('team-setup-preview-audience')).not.toBeNull();
