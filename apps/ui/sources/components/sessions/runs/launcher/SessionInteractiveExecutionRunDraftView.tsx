@@ -78,6 +78,7 @@ import { t } from '@/text';
 import { useReviewCostConsentText } from '@/components/reviews/start/ReviewCostConsentRows';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { canonicalJson } from '@happier-dev/protocol/plugins/data/collectionContractV1';
+import { patchHappierActionInputPath } from '@happier-dev/plugin-ui/presentation';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
@@ -1123,6 +1124,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
 
     const reportToSession = actionInput.notifyParentOnCompletion === true;
     const onPatch = options.onPatch;
+    const patchDraft = React.useCallback((patch: Record<string, unknown>) => {
+        setError(null);
+        onPatch(patch);
+    }, [onPatch]);
     const sheetHosted = props.sheet !== undefined && intent === 'review';
     // A Review's own form asks its walkthrough, report and launch settings (ReviewStartOptions); its box asks none again.
     const reviewForm = intent === 'review' && !credentialSelectionOnly;
@@ -1146,12 +1151,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 setError(null);
                 options.onSelectProfile(choice);
             }}
-            onPatch={(patch) => {
-                setError(null);
-                options.onPatch(patch);
-            }}
+            onPatch={patchDraft}
         />
-    ), [actionInput, editable, options]);
+    ), [editable, engineConfiguration, options, patchDraft]);
 
     // RT4: a new Run follows the session's route and model unless the draft chooses its own. On a
     // phone the composer's rail scrolls and shows whole chips only, so a chip with a long label
@@ -1549,11 +1551,17 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         });
         // Comparing with a commit asks the action's own base-commit field, the one input that names it (plan 04 §D).
         // The field shows only once a commit is the base, so it can't decide whether to offer that choice.
-        const commit = { renderBase: () => renderOptions(['fields'], path => path === 'base.baseCommit') };
+        const baseCommitPath = 'base.baseCommit';
+        const baseCommit = options.fields.find(field => field.path === baseCommitPath);
+        const commit = {
+            renderBase: () => renderOptions(['fields'], path => path === baseCommitPath),
+            onChange: baseCommit && !baseCommit.disabled ? (value: string) =>
+                patchDraft(patchHappierActionInputPath(engineConfiguration, baseCommitPath, value)) : undefined,
+        };
         return { options: subjects, changes: branchFacts.changes, commit,
             branch: props.sessionId !== null || workspace ? { head: branchFacts.head, defaultBase: branchFacts.defaultBase, renderBase: renderBranchBase } : null };
     }, [branchFacts.changes, branchFacts.defaultBase, branchFacts.head, capturedScopeLabel, capturedScopeDetail,
-        intent, props.sessionId, renderBranchBase, renderOptions, reviewScopeField, workspace]);
+        engineConfiguration, intent, options.fields, patchDraft, props.sessionId, renderBranchBase, renderOptions, reviewScopeField, workspace]);
     // The sheet's Start and the pane composer's send are the same start, so they say the same words.
     const submitLabel = selectingReviewInput && props.sessionId === null ? t('common.continue')
         : intent === 'review' ? t('runPage.launcher.start.review', { count: 1 })

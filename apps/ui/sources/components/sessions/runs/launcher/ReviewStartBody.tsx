@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { ReviewStartSteps, type ReviewStartStepsProps } from '@/components/reviews/start/ReviewStartSteps';
 import { ReviewStartOptions, type ReviewStartOptionsProps } from '@/components/reviews/start/ReviewStartOptions';
 import { ReviewStartSubject, type ReviewStartChangeArea, type ReviewStartSubjectChanges } from '@/components/reviews/start/ReviewStartSubject';
@@ -73,7 +75,7 @@ type Props = Readonly<{
     subject?: Readonly<{ options: readonly ReviewStartChangeArea[]; changes?: Partial<Record<ReviewStartChangeArea, ReviewStartSubjectChanges>> | null;
         branch?: ReviewStartBranchSubject | null;
         /** Comparing with a commit the person names: its input, drawn under the field when chosen. */
-        commit?: Readonly<{ renderBase: () => React.ReactNode }> | null;
+        commit?: Readonly<{ renderBase: () => React.ReactNode; onChange?: (commit: string) => void }> | null;
         /** The comparison captured in Changes, when this start reviews it: the field names it and offers nothing else. */
         capturedComparison?: Readonly<{ label: string; detail?: string | null }> | null }> | null;
     /** The host's own setting inside Advanced. */
@@ -218,12 +220,24 @@ export function ReviewStartBody(props: Props) {
     const subjectValue = captured ? 'captured' as const : staged ? 'committed' as const : branch && baseBranch !== null ? 'branch' as const
         : commit && baseCommit !== null ? 'commit' as const
         : changeType.success ? (changeType.data === 'all' ? 'uncommitted' as const : changeType.data) : props.subject?.options[0];
+    const showSubject = props.subject && (captured || props.subject.options.length > 0) && subjectValue;
+    const setBaseCommit = showSubject && subjectValue === 'commit' && !props.disabled ? commit?.onChange : undefined;
+    useCurrentUiContextLocalCommands(setBaseCommit ? [{
+        key: 'review.start.comparison.base_commit',
+        title: t('reviewWalkthrough.start.subjectBaseCommit'),
+        description: 'review.start.comparison.base_commit — Set the base commit with {value: string}.',
+        invoke: input => {
+            if (!isJsonObject(input) || typeof input.value !== 'string') return false;
+            setBaseCommit(input.value);
+            return true;
+        },
+    }] : []);
     return <View>
         {accountLifetime ? <ReviewParticipantDiscovery accountLifetime={accountLifetime}
             enabled={props.source.enabled && whoDemanded} onChange={setParticipantSnapshot} /> : null}
         {accountLifetime && placement && props.source.enabled && whoDemanded ? <ReviewStartAsDiscovery lifetime={accountLifetime}
             machineId={placement.executionTarget.machineId} onChange={setChoiceSnapshot} /> : null}
-        {props.subject && (captured || props.subject.options.length > 0) && subjectValue ? <ReviewStartSubject
+        {props.subject && showSubject ? <ReviewStartSubject
             options={captured ? [] : props.subject.options} captured={captured}
             branch={!captured && branch ? { head: branch.head } : null} commit={!captured && commit !== null}
             value={subjectValue} changes={props.subject.changes}
@@ -241,7 +255,7 @@ export function ReviewStartBody(props: Props) {
             })}>
             {branch && baseBranch !== null ? branch.renderBase(baseBranch || null,
                 next => props.onChange(previous => ({ ...previous, base: { kind: 'branch', baseBranch: next } }))) : null}
-            {commit && baseCommit !== null ? commit.renderBase() : null}
+            {subjectValue === 'commit' && commit ? commit.renderBase() : null}
         </ReviewStartSubject> : null}
         <ReviewStartSteps steps={steps} onStepsChange={update} disabled={props.disabled} onWhoDemandChange={setWhoDemanded}
             transcriptAvailable={props.transcriptAvailable} focusInComposer={props.focusInComposer}

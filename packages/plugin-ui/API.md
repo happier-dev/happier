@@ -989,6 +989,8 @@ Declaration: `dist/index.d.ts`
 - type `HappierReviewFindingWindow` from `dist/index.d.ts`
 - type `HappierReviewGlance` from `dist/index.d.ts`
 - value `HappierReviewGlanceLine` from `dist/index.d.ts`
+- value `HappierReviewRoundChanges` from `dist/index.d.ts`
+- type `HappierReviewRoundChangesProps` from `dist/index.d.ts`
 - type `HappierReviewSeverity` from `dist/index.d.ts`
 - value `HappierReviewSeveritySign` from `dist/index.d.ts`
 - type `HappierReviewSeveritySignProps` from `dist/index.d.ts`
@@ -3333,6 +3335,8 @@ Declaration: `dist/components/index.d.ts`
 - type `HappierReviewFindingWindow` from `dist/components/index.d.ts`
 - type `HappierReviewGlance` from `dist/components/index.d.ts`
 - value `HappierReviewGlanceLine` from `dist/components/index.d.ts`
+- value `HappierReviewRoundChanges` from `dist/components/index.d.ts`
+- type `HappierReviewRoundChangesProps` from `dist/components/index.d.ts`
 - type `HappierReviewSeverity` from `dist/components/index.d.ts`
 - value `HappierReviewSeveritySign` from `dist/components/index.d.ts`
 - type `HappierReviewSeveritySignProps` from `dist/components/index.d.ts`
