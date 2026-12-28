@@ -137,8 +137,10 @@ way to check a change to an unattended setup script before you deploy it.
 ## A Home setting that is gone
 
 `HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_ACTIVE_TRANSFERS_PER_SOCKET`
-no longer exists, because it limited nothing. A Home that still sets it starts
-as before and ignores it, so you can remove the line whenever you like.
+no longer exists. In 0.2 it limited how many transfers between computers could
+run at once per connection (128 when it wasn't set). 0.3 has no such limit: a
+Home that still sets it starts as before and ignores it, so you can remove the
+line whenever you like.
 
 ## Related
 
