@@ -3394,10 +3394,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }, options);
     if (!root || input.signal.aborted || awaitingApproval(result, 'draft', refuse)) return false;
     await adoptMutation(result);
-    installMedia(draftAssets?.length || draftFaces?.length ? mergeDesignPackageMedia(checkoutMedia, {
-      assets: draftAssets ?? [],
-      faces: draftFaces ?? [],
-    }) : checkoutMedia);
+    const restoredAssets = draftAssets?.filter(asset => !checkoutMedia?.assets.has(asset.assetId)) ?? [];
+    const restoredFaces = draftFaces?.filter(face => !checkoutMedia?.assets.has(face.assetId)) ?? [];
+    installMedia(restoredAssets.length || restoredFaces.length
+      ? mergeDesignPackageMedia(checkoutMedia, { assets: restoredAssets, faces: restoredFaces }) : checkoutMedia);
     if (repo) repo.draft = undefined;
     layerHistory.invalidate((entry, direction) => direction === 'redo' && 'checkoutRefresh' in entry);
     if (edit && applied) layerHistory.record({ frameId: edit.frameId, inverse: applied.inverse });

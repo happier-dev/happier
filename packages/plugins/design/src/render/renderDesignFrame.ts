@@ -16,6 +16,7 @@
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { designStylesheetDataUri } from './stylesheetDataUri.js';
 import type { DesignLayerV1 } from '../artifacts/designMarkup.js';
+import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
 import {
   DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaAttributionChanged, designMediaCreditParts, readDesignUnsplashPhoto,
@@ -44,6 +45,8 @@ export type DesignRenderInput = Readonly<{
   /** The active mode's tokens (`--sc-*` → value). */
   tokens?: Readonly<Record<string, string>>;
   fonts?: readonly DesignFontFace[];
+  /** A mounted media snapshot can replace bytes while keeping the same layer and asset IDs. */
+  assets?: ReadonlyMap<string, DesignPackageAssetV1>;
 }>;
 
 export type DesignRenderOptions = Readonly<{
@@ -438,6 +441,15 @@ export function attachDesignFrameRenderer(
         reconcile(root, drawnTree.roots, drawnTree.nodes);
       } else if (drawnTree && skippedLast !== skip) {
         reconcile(root, drawnTree.roots, drawnTree.nodes);
+      }
+      if (before && before.assets !== input.assets) {
+        for (const entry of drawn.values()) {
+          if (entry.kind !== 'element' || entry.layer.assetId === undefined) continue;
+          const { assetId } = entry.layer;
+          if (before.assets?.get(assetId) === input.assets?.get(assetId)) continue;
+          const imageUrl = options.useLinkedPhotoHotlinks ? readDesignUnsplashPhoto(entry.layer)?.imageUrl : undefined;
+          setAssetSource(entry.node, assetId, imageUrl);
+        }
       }
       skippedLast = skip;
       previous = input;

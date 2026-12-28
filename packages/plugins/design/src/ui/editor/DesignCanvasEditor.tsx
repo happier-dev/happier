@@ -77,7 +77,7 @@ import {
 import {
   attachDesignFrameRenderer,
   DESIGN_LAYER_ATTRIBUTE,
-  type DesignFontFace,
+  type DesignFontFace, type DesignRenderInput,
   type DesignFrameRenderer,
 } from '../../render/renderDesignFrame.js';
 import { inlineDesignCascade } from '../../artifacts/designCode.js';
@@ -1954,6 +1954,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           compact
           agent={agent}
           resolveAsset={props.resolveAsset}
+          assets={props.rasterMedia?.assets}
           useLinkedPhotoHotlinks={props.useLinkedPhotoHotlinks}
           fonts={props.fonts}
           activeFrameRef={activeFrameRef}
@@ -2287,6 +2288,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           compact={chrome === 'details'}
           agent={agent}
           resolveAsset={props.resolveAsset}
+          assets={props.rasterMedia?.assets}
           useLinkedPhotoHotlinks={props.useLinkedPhotoHotlinks}
           fonts={props.fonts}
           activeFrameRef={activeFrameRef}
@@ -2757,6 +2759,7 @@ type CanvasProps = {
   compact: boolean;
   agent: DesignEditorAgent | null;
   resolveAsset?: (assetId: string) => string | null;
+  assets?: DesignRenderInput['assets'];
   useLinkedPhotoHotlinks?: boolean;
   fonts?: readonly DesignFontFace[];
   activeFrameRef: React.MutableRefObject<string | null>;
@@ -2907,13 +2910,14 @@ function Canvas(props: CanvasProps) {
           height: placement.viewport.height,
           tokens: tokensForFrame(frame.modeId),
           fonts: props.fonts,
+          assets: props.assets,
         },
         { skipLayerId: skip },
       );
     }
     paintRef.current();
     beginPendingEdit.current();
-  }, [work, tokensForFrame, placements, props.fonts]);
+  }, [work, tokensForFrame, placements, props.fonts, props.assets]);
 
   // The canvas: gestures, world transform, overlays and the zoom readout, all outside React.
   useEffect(() => {

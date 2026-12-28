@@ -898,6 +898,27 @@ it('preserves unconfirmed repo operands while saving clean edits and the explici
     expect(await readFile(otherPath)).toEqual(otherDirty);
 });
 
+it.each([
+    ['<p class="a" class="b">Hand</p>\n<p>Change me</p>', 1],
+    ['<p>Hand</p>\n<p>Change me</p>\n<widget', 3],
+    ['<div data-design-repo-frame="">\n<p class="a" class="b">Hand</p>\n<p>Change me</p>\n</div>', 2],
+] as const)('reports checkout markup that the parser drops before an edit: %s', async (markup, line) => {
+    const { port } = await checkout();
+    const file = (await seed(port)).frames.Frame!.file;
+    const path = join(root, folder, file);
+    await writeFile(path, markup);
+    const opened = await openDesignRepoWork(port, ref);
+    const { frameRevision, layerTree } = opened.work.frames.Frame!;
+    const nodeId = Object.entries(layerTree.nodes).find(([, node]) => node.kind === 'text' && node.text === 'Change me')![0];
+    const input = { ref, repoSaveBasis: opened.repoSaveBasis, before: opened.work,
+        work: editDesignWorkLayers(opened.work, 'Frame', [{ op: 'set_text', nodeId, text: 'Changed' }], frameRevision).work };
+    expect(opened.diagnostics).toContainEqual(expect.objectContaining({ code: 'unsupported_markup', file, line }));
+    await expect(saveDesignRepoWork(port, input)).rejects.toMatchObject({ code: 'design_repo_markup_confirmation_required' });
+    await expect(readFile(path, 'utf8')).resolves.toBe(markup);
+    await saveDesignRepoWork(port, { ...input, confirmUnsupportedMarkup: [file] });
+    await expect(readFile(path, 'utf8')).resolves.toContain('Changed');
+});
+
 it.each(['<div style="$">hello</div>', '<div data-design-repo-frame="" style="$">hello</div>'])(
     'keeps an inline style that wins, and asks before it drops one: %s', async markup => {
     const { port } = await checkout();

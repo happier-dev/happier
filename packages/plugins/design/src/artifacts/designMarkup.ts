@@ -406,11 +406,22 @@ class DesignRepoParser extends Parser {
     }
 }
 
-function parseDesignRepoDocument(html: string) {
-    const options = { xmlMode: true, lowerCaseTags: true, lowerCaseAttributeNames: true, withStartIndices: true, withEndIndices: true,
-        Tokenizer: DesignRepoTokenizer };
+function parseDesignRepoDocument(html: string, wrapped: boolean, issue: RepoImport['issue']) {
+    const options = { withStartIndices: true, withEndIndices: true, ...(wrapped ? {
+        xmlMode: true, lowerCaseTags: true, lowerCaseAttributeNames: true, Tokenizer: DesignRepoTokenizer,
+    } : {}) };
     const handler = new DomHandler(undefined, options);
-    new DesignRepoParser(handler, options).end(html);
+    const attributes = new Set<string>();
+    const parser: Parser = new (wrapped ? DesignRepoParser : Parser)(Object.assign(handler, {
+        onopentagname() { attributes.clear(); },
+        onattribute(name: string) {
+            if (attributes.has(name)) issue(parser.startIndex, `Unsupported attribute ${name}.`);
+            attributes.add(name);
+        },
+    }), options);
+    parser.end(html);
+    // The parser advances startIndex past consumed markup, including whitespace it emits as text.
+    if (parser.startIndex < html.length) issue(parser.startIndex, 'Unsupported tag markup.');
     return handler.root;
 }
 
@@ -425,8 +436,8 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
     const repo = options?.repo;
     const repoDocument = repo && /^\s*(?:<!--(?:(?!-->)[\s\S])*-->\s*)*<div\b[^>]*\bdata-design-repo-frame\s*=\s*(?:""|'')(?=\s|>)/iu.test(html);
     const svgIssue = options?.svgIssue;
-    const document = repoDocument ? parseDesignRepoDocument(html)
-        : svgIssue ? parseDesignSvgDocument(html) : parseDocument(html, { withStartIndices: repo !== undefined });
+    const document = repoDocument ? parseDesignRepoDocument(html, true, repo.issue)
+        : svgIssue ? parseDesignSvgDocument(html) : repo ? parseDesignRepoDocument(html, false, repo.issue) : parseDocument(html);
     const tree: DesignLayerTreeV1 = { roots: [], nodes: {} };
     const issue = repo?.issue ?? svgIssue;
     const report = (node: { startIndex: number | null }, message: string) => issue?.(node.startIndex ?? 0, message);

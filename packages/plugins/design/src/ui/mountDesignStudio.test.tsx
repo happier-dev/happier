@@ -1144,7 +1144,8 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
 it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on touch',
   'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
-  'save text over a replaced photo', 'edit text over a replaced photo', 'fill with a replacement photo', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
+  'save text over a replaced photo', 'edit text over a replaced photo', 'save text over a photo replaced at the same path',
+  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
   const touchHistory = recovery === 'undo and redo after Refresh on touch';
@@ -1169,7 +1170,9 @@ it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on 
   const conflictingOrder = recovery === 'conflicting layer order';
   const extraLayer = conflictingOrder ? '<span data-node-id="extra" data-name="Extra">Extra</span>' : '';
   const fillPhoto = recovery === 'fill with a replacement photo';
-  const photoRecovery = recovery === 'save text over a replaced photo' || recovery === 'edit text over a replaced photo';
+  const samePathPhotoRecovery = recovery === 'save text over a photo replaced at the same path' || recovery === 'edit text over a photo replaced at the same path';
+  const savePhotoDraft = recovery === 'save text over a replaced photo' || recovery === 'save text over a photo replaced at the same path';
+  const photoRecovery = samePathPhotoRecovery || savePhotoDraft || recovery === 'edit text over a replaced photo';
   const originalPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
   const replacementPhoto = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC';
   const originalAsset = createDesignPackageAssetV1('image/png', decodeBase64(originalPhoto));
@@ -1357,12 +1360,17 @@ it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on 
     const canvasPhoto = () => studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)?.shadowRoot
       ?.querySelector('[data-sc-layer="picture"]')?.getAttribute('src');
     expect(canvasPhoto()).toBe(`data:image/png;base64,${originalPhoto}`);
-    await account.invokeAction(DESIGN_ACTION_IDS.edit, {
-      ref: REPO, frameId: FRAME, expectedFrameRevision: opened.work.frames[FRAME]!.frameRevision,
-      repoSaveBasis: opened.repoSaveBasis, mutationId: 'replace-checkout-photo',
-      operations: [{ op: 'set_asset', nodeId: 'picture', assetId: replacement.assetId }],
-      image: { mime: 'image/png', data: replacementPhoto },
-    }, { surface: 'agent', accountScope });
+    if (samePathPhotoRecovery) {
+      await writeFile(join(dirname(manifestPath), manifest.assets[originalAsset.assetId]!.file), replacement.bytes);
+      await writeFile(framePath, (await readFile(framePath, 'utf8')).replace('In the checkout', 'Their subtitle'));
+    } else {
+      await account.invokeAction(DESIGN_ACTION_IDS.edit, {
+        ref: REPO, frameId: FRAME, expectedFrameRevision: opened.work.frames[FRAME]!.frameRevision,
+        repoSaveBasis: opened.repoSaveBasis, mutationId: 'replace-checkout-photo',
+        operations: [{ op: 'set_asset', nodeId: 'picture', assetId: replacement.assetId }],
+        image: { mime: 'image/png', data: replacementPhoto },
+      }, { surface: 'agent', accountScope });
+    }
     await setRepoHeadline(studio.root, 'Unsaved draft');
     await act(async () => { await expect(written).rejects.toMatchObject({ code: 'version_mismatch' }); });
     await act(async () => hostNotice.resolve(presentation));
@@ -1376,7 +1384,7 @@ it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on 
     await act(async () => button(studio.root, 'Undo').click());
     expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
     expect(canvasPhoto()).toBe(`data:image/png;base64,${originalPhoto}`);
-    if (recovery === 'save text over a replaced photo') {
+    if (savePhotoDraft) {
       await act(async () => button(studio.root, 'Save draft').click());
     } else {
       await setRepoHeadline(studio.root, 'Draft with another edit');
@@ -1384,11 +1392,12 @@ it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on 
     await act(async () => { await expect(written).resolves.toMatchObject({ repoSaveBasis: expect.anything() }); });
     const diskRead = DesignRepoWorkReadResultSchema.parse(await account.invokeAction(DESIGN_ACTION_IDS.read,
       { ref: REPO, includeAssets: 'scene' }, { surface: 'agent', accountScope }));
-    expect(diskRead.work.frames[FRAME]!.layerTree.nodes.picture).toMatchObject({ assetId: replacement.assetId });
+    const savedAssetId = samePathPhotoRecovery ? originalAsset.assetId : replacement.assetId;
+    expect(diskRead.work.frames[FRAME]!.layerTree.nodes.picture).toMatchObject({ assetId: savedAssetId });
     const diskMedia = decodeDesignRepoActionMedia(DesignRepoActionMediaSchema.parse(diskRead.media));
-    expect(diskMedia.assets.get(replacement.assetId)?.bytes).toEqual(replacement.bytes);
+    expect(diskMedia.assets.get(savedAssetId)?.bytes).toEqual(replacement.bytes);
     expect(repoHeadline(studio.root).textContent)
-      .toBe(recovery === 'save text over a replaced photo' ? 'Unsaved draft' : 'Draft with another edit');
+      .toBe(savePhotoDraft ? 'Unsaved draft' : 'Draft with another edit');
     expect(canvasPhoto(), 'The saved draft renders the checked-out photo without another Refresh')
       .toBe(`data:image/png;base64,${replacementPhoto}`);
 
@@ -1413,7 +1422,7 @@ it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on 
     await studio.unmount();
     studio = await openStudio();
     expect(repoHeadline(studio.root).textContent)
-      .toBe(recovery === 'save text over a replaced photo' ? 'Unsaved draft' : 'Draft with another edit');
+      .toBe(savePhotoDraft ? 'Unsaved draft' : 'Draft with another edit');
     expect(canvasPhoto()).toBe(`data:image/png;base64,${replacementPhoto}`);
     return;
   }
