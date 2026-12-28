@@ -625,11 +625,8 @@ export async function forceStopKnownDaemonPid(pid: number): Promise<DaemonStopRe
 }
 
 async function requestDaemonStopAcknowledgement(params: NonNullable<Parameters<typeof stopDaemonHttp>[0]>): Promise<void> {
-  // Session stop and logout finish requested work before sending the reply.
-  if (params.stopSessions || params.logout) return await stopDaemonHttp(params);
-
-  // Ordinary stop acknowledges before draining and shares the stop-all request budget.
-  const timeoutMs = resolveDaemonStopAcknowledgementTimeoutMs();
+  const timeoutMs = resolveDaemonStopAcknowledgementTimeoutMs(params);
+  if (timeoutMs === null) return await stopDaemonHttp(params);
   const acknowledgementDeadline = AbortSignal.timeout(timeoutMs);
   const signal = params.signal ? AbortSignal.any([params.signal, acknowledgementDeadline]) : acknowledgementDeadline;
   try {
@@ -643,7 +640,7 @@ async function requestDaemonStopAcknowledgement(params: NonNullable<Parameters<t
   }
 }
 
-async function waitForAcceptedDaemonStop(pid: number, observation: PublishedDaemonOwnerObservation, signal?: AbortSignal): Promise<void> {
+export async function waitForAcceptedDaemonStop(pid: number, observation: PublishedDaemonOwnerObservation, signal?: AbortSignal): Promise<void> {
   observation.acknowledgeStop();
   await waitForProcessDeath(pid, resolveDaemonStopWaitForDeathTimeoutMs(), observation, signal);
   await observation.reclaimIfDead();

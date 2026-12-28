@@ -17,7 +17,7 @@ import { logger } from '@/ui/logger';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
 import { buildDaemonControlHttpHeaders, DAEMON_CONTROL_TOKEN_HEADER, resolveDaemonStopAcknowledgementTimeoutMs } from '@/daemon/controlHttp';
-import type { DaemonStopIncompleteError, PublishedDaemonOwnerObservation } from '@/daemon/controlClient';
+import type { DaemonStopIncompleteError } from '@/daemon/controlClient';
 import { inspectPublishedDaemonPresence } from './controlLiveness';
 import { isLoopbackHttpServerUrl } from '@/server/serverUrlClassification';
 import { sanitizeServerIdForFilesystem } from '@/server/serverId';
@@ -464,19 +464,10 @@ export async function listDaemonStatusesForAllKnownServers(): Promise<DaemonStat
   }));
 }
 
-async function waitForProcessDeath(observation: PublishedDaemonOwnerObservation, timeoutMs: number): Promise<boolean> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (!await observation.isPresent()) return true;
-    await new Promise((r) => setTimeout(r, 75));
-  }
-  return !await observation.isPresent();
-}
-
 async function requestPublishedDaemonStop(state: NormalizedDaemonState, opts: StopDaemonOptions): Promise<DaemonStopIncompleteError | null> {
   const { DaemonStopIncompleteError, isDaemonStopIncompleteError, throwIfDaemonStopRefused } = await import('./controlClientCore');
   try {
-    const timeout = resolveDaemonStopAcknowledgementTimeoutMs();
+    const timeout = resolveDaemonStopAcknowledgementTimeoutMs(opts);
     const headers = buildDaemonControlHttpHeaders(state.controlToken);
 
     const response = await fetchWithCredentialRedirectRefusal(`http://127.0.0.1:${state.httpPort}/stop`, {
@@ -485,7 +476,7 @@ async function requestPublishedDaemonStop(state: NormalizedDaemonState, opts: St
       body: JSON.stringify({
         ...(opts.stopSessions ? { stopSessions: true } : {}),
       }),
-      signal: AbortSignal.timeout(timeout),
+      ...(timeout === null ? {} : { signal: AbortSignal.timeout(timeout) }),
     }, undefined, new Set([DAEMON_CONTROL_TOKEN_HEADER]));
     if (!response.ok) return new DaemonStopIncompleteError({ reason: 'control_client_failure', pid: state.pid });
     await throwIfDaemonStopRefused(await response.json().catch(() => undefined), state.pid);
@@ -544,9 +535,9 @@ async function stopPublishedDaemonAtPath(
   state: NormalizedDaemonState,
   statePath: string,
   opts: StopDaemonOptions,
-  waitForDeathMs: number,
 ): Promise<Readonly<{ incomplete: DaemonStopIncompleteError | null; stopped: boolean; hidden: boolean }>> {
   const { DaemonStopIncompleteError, observePublishedDaemonOwner } = await import('@/daemon/controlClient');
+  const { waitForAcceptedDaemonStop } = await import('./controlClientCore');
   const observation = observePublishedDaemonOwner(state, `${statePath}.lock`);
   if (!await observation.isPresent()) {
     await observation.reclaimIfDead();
@@ -556,15 +547,16 @@ async function stopPublishedDaemonAtPath(
   const refusal = await requestPublishedDaemonStop(state, opts);
   if (refusal) return { incomplete: refusal, stopped: false, hidden: false };
 
-  observation.acknowledgeStop();
-  if (!await waitForProcessDeath(observation, waitForDeathMs)) {
+  try {
+    await waitForAcceptedDaemonStop(state.pid, observation);
+  } catch (error) {
+    if (error instanceof CredentialRequestRedirectError) throw error;
     return {
       incomplete: new DaemonStopIncompleteError({ reason: 'graceful_stop_unconfirmed', pid: state.pid }),
       stopped: false,
       hidden: false,
     };
   }
-  await observation.reclaimIfDead();
   return { incomplete: null, stopped: true, hidden: observation.hasHiddenPid() };
 }
 
@@ -573,15 +565,14 @@ async function stopPublishedDaemonAtPath(
  * Returns whether one was stopped; throws when one that runs can't be stopped.
  */
 export async function stopDaemonForServerId(serverId: string): Promise<boolean> {
-  const { resolveDaemonStopWaitForDeathTimeoutMs } = await import('@/daemon/controlClientCore');
   let stopped = false;
   for (const statePath of resolveDaemonStateCandidatePaths({
     serverDir: join(configuration.serversDir, serverId),
     preferredRing: configuration.publicReleaseRing,
   })) {
     const state = await readDaemonStateFromPath(statePath);
-    if (!state || (await inspectPublishedDaemonPresence(state)).status !== 'running') continue;
-    const outcome = await stopPublishedDaemonAtPath(state, statePath, {}, resolveDaemonStopWaitForDeathTimeoutMs() ?? Infinity);
+    if (!state) continue;
+    const outcome = await stopPublishedDaemonAtPath(state, statePath, {});
     if (outcome.incomplete) throw outcome.incomplete;
     stopped ||= outcome.stopped;
   }
@@ -622,7 +613,7 @@ export async function stopAllDaemonsBestEffort(opts: StopDaemonOptions = {}): Pr
       return { incomplete: null, stopped: false, hidden: false };
     }
     if (!matchesDaemonStopRing(entry.state, opts.ring)) return { incomplete: null, stopped: false, hidden: false };
-    return await stopPublishedDaemonAtPath(entry.state, statePath, opts, 2500);
+    return await stopPublishedDaemonAtPath(entry.state, statePath, opts);
   }));
   let incomplete: DaemonStopIncompleteError | null = null;
   let stoppedCount = 0;

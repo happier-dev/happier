@@ -140,7 +140,10 @@ describe('multi-daemon helpers', () => {
   });
 
   it.each([false, true])('attempts siblings after an incomplete stop (accepted=%s)', async (accepted) => {
-    await withConfiguredDaemonTestHome({ prefix: 'multi-stop-sibling-rings-' }, async ({ homeDir }) => {
+    await withConfiguredDaemonTestHome({
+      prefix: 'multi-stop-sibling-rings-',
+      env: { HAPPIER_DAEMON_STOP_WAIT_FOR_DEATH_TIMEOUT_MS: '2500' },
+    }, async ({ homeDir }) => {
       const first = spawnSleepyDaemonProcess();
       const second = spawnSleepyDaemonProcess();
       await writeDaemonStateFixture(homeDir, 'removed', { pid: first.pid, httpPort: 47891 });

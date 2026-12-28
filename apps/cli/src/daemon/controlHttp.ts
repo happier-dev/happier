@@ -180,7 +180,11 @@ export function resolveDaemonPingTimeoutMs(): number {
   return positiveTimeout(process.env.HAPPIER_DAEMON_PING_TIMEOUT_MS, 3_000, 300_000);
 }
 
-export function resolveDaemonStopAcknowledgementTimeoutMs(): number {
+export function resolveDaemonStopAcknowledgementTimeoutMs(
+  options: Readonly<{ stopSessions?: boolean; logout?: boolean }>,
+): number | null {
+  // Session stop and logout finish requested work before acknowledging shutdown.
+  if (options.stopSessions || options.logout) return null;
   const raw = process.env.HAPPIER_DAEMON_HTTP_TIMEOUT;
   const parsed = typeof raw === 'string' ? Number.parseInt(raw, 10) : Number.NaN;
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 10_000;
