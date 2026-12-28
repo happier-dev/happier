@@ -1165,7 +1165,7 @@
   "terminalFeature.TERMINAL_MOVES.back.title": "Верните сессию приложению",
   "terminalFeature.TERMINAL_MOVES.in-app.body": "Живая оболочка на подключённом компьютере, закреплённая в нижней панели, в боковой панели или в панели деталей, переживающая обновление страницы и сохраняющая ту же оболочку, куда бы вы её ни переставили. Это тот же терминальный транспорт, через который приложение выполняет входы у провайдеров.",
   "terminalFeature.TERMINAL_MOVES.in-app.title": "Пользуйтесь терминалом, встроенным в приложение",
-  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "Выполните `happier` в репозитории — и вы получите агента по умолчанию с подключённым приложением. `happier codex`, `happier opencode`, `happier antigravity` и остальные из реестра — то же самое, только направленное на другой CLI. Вы в своём собственном терминале, в своей оболочке, со своими алиасами; приложение просто смотрит.",
+  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "Запусти `happier` в репозитории, чтобы открыть агента по умолчанию с подключённым приложением. Используй `happier codex` или `happier opencode`, чтобы работать в их терминалах и следить за сеансом в приложении. В Happier также можно запускать и отслеживать управляемые сеансы с агентами вроде Kimi Code или Antigravity.",
   "terminalFeature.TERMINAL_MOVES.terminal-first.title": "Начните в терминале",
   "usageLimits.POOL_DEFAULTS.cooldown.note": "Не даёт одному скачущему ответу провайдера превратиться в серию смен учётной записи.",
   "usageLimits.POOL_DEFAULTS.cooldown.setting": "Пауза между переключениями",

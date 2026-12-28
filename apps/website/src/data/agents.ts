@@ -788,7 +788,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         installKind: 'vendor-script',
         managedSource: null,
         runtime: {
-            localControl: { kind: 'tmux', topology: 'exclusive' },
+            localControl: { kind: 'none' },
             toolsDelivery: 'native-mcp',
             connectedServices: [],
             terminalPromptInjection: false,

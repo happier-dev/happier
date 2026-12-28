@@ -1165,7 +1165,7 @@
   "terminalFeature.TERMINAL_MOVES.back.title": "Oddaj sesję z powrotem do aplikacji",
   "terminalFeature.TERMINAL_MOVES.in-app.body": "Żywa powłoka na podłączonym komputerze, zadokowana w dolnym panelu, na pasku bocznym albo w panelu szczegółów, przeżywająca odświeżenie strony i zachowująca tę samą powłokę, gdy ją przenosisz. To ten sam transport terminala, którego aplikacja używa do uruchamiania logowań u dostawców.",
   "terminalFeature.TERMINAL_MOVES.in-app.title": "Użyj terminala wbudowanego w aplikację",
-  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "Uruchom `happier` w repozytorium, a dostaniesz domyślnego agenta z podłączoną aplikacją. `happier codex`, `happier opencode`, `happier antigravity` i reszta rejestru to to samo wycelowane w inne CLI. Jesteś we własnym terminalu, we własnej powłoce, z własnymi aliasami; aplikacja patrzy.",
+  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "Uruchom `happier` w repozytorium, aby wystartować domyślnego agenta z podłączoną aplikacją. Użyj `happier codex` lub `happier opencode`, aby pracować w ich terminalach i śledzić sesję w aplikacji. W Happier możesz też uruchamiać i śledzić sesje zarządzane z agentami takimi jak Kimi Code czy Antigravity.",
   "terminalFeature.TERMINAL_MOVES.terminal-first.title": "Zacznij w terminalu",
   "usageLimits.POOL_DEFAULTS.cooldown.note": "Powstrzymuje jedną migoczącą odpowiedź dostawcy przed wywołaniem serii zmian konta.",
   "usageLimits.POOL_DEFAULTS.cooldown.setting": "Odstęp między przełączeniami",

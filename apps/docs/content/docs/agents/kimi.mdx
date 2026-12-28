@@ -1,6 +1,6 @@
 ---
 title: Kimi Code (experimental)
-description: Install Kimi Code and use its ACP sessions, models, background tasks, MCP tools, resume, execution runs, and interactive terminal in Happier.
+description: Install Kimi Code and use its ACP sessions, models, background tasks, MCP tools, resume, and execution runs in Happier.
 ---
 
 Happier runs the locally installed Kimi Code CLI through `kimi acp` for managed
@@ -107,13 +107,6 @@ Cancelling a turn stops all pending background tasks and active continuations in
 the session, including tasks started by earlier turns. The same session remains
 available for another prompt. Closing the session stops waiting tasks as well.
 A detached shell waiting for work does not itself keep the session marked active.
-
-## Interactive terminal
-
-The terminal action launches ordinary `kimi` through Happier's existing
-terminal host. It is an auxiliary interactive surface; it does not create a
-second Happier session runtime or promise that terminal and ACP session IDs
-match.
 
 ## Other model Providers
 

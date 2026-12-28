@@ -1165,7 +1165,7 @@
   "terminalFeature.TERMINAL_MOVES.back.title": "把工作階段交回應用程式",
   "terminalFeature.TERMINAL_MOVES.in-app.body": "連線電腦上的一個即時 shell，可停靠在底部面板、側邊欄或詳細資料面板，能撐過頁面重新整理，而且在你移動它時保持同一個 shell。它和應用程式用來執行供應商登入的是同一套終端機傳輸。",
   "terminalFeature.TERMINAL_MOVES.in-app.title": "使用應用程式內建的終端機",
-  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "在儲存庫裡執行 `happier`，你會得到預設的代理程式，並附帶應用程式。`happier codex`、`happier opencode`、`happier antigravity` 和登錄庫裡其餘的都是同一件事，只是指向不同的 CLI。你在自己的終端機裡、自己的 shell 裡、用自己的別名；應用程式在旁邊看著。",
+  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "在儲存庫中執行 `happier`，即可啟動預設代理程式並連接應用程式。使用 `happier codex` 或 `happier opencode` 在各自的終端機中工作，並在應用程式中追蹤工作階段。你也可以在 Happier 中啟動及追蹤 Kimi Code、Antigravity 等代理程式的受管理工作階段。",
   "terminalFeature.TERMINAL_MOVES.terminal-first.title": "從終端機開始",
   "usageLimits.POOL_DEFAULTS.cooldown.note": "避免一個反覆跳動的供應商回應造成一連串的帳號變更。",
   "usageLimits.POOL_DEFAULTS.cooldown.setting": "兩次切換之間的冷卻時間",

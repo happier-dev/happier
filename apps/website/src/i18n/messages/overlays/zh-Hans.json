@@ -1165,7 +1165,7 @@
   "terminalFeature.TERMINAL_MOVES.back.title": "把会话交还给应用",
   "terminalFeature.TERMINAL_MOVES.in-app.body": "一个连到那台电脑上的实时 shell，可以停靠在底部面板、侧边栏或详情面板，页面刷新后依然存在，在你把它挪来挪去时保持同一个 shell。它和应用用来运行服务方登录的是同一套终端传输。",
   "terminalFeature.TERMINAL_MOVES.in-app.title": "使用应用内置的终端",
-  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "在一个仓库里运行 `happier`，你会得到默认的智能体，同时应用已经接上。`happier codex`、`happier opencode`、`happier antigravity` 以及注册表里的其余项，是同一件事指向不同的 CLI。你在自己的终端里、自己的 shell 里、用自己的别名；应用在旁边看着。",
+  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "在仓库中运行 `happier`，即可启动默认智能体并连接应用。使用 `happier codex` 或 `happier opencode` 在各自的终端中工作，并在应用中跟进会话。你也可以在 Happier 中启动和跟进 Kimi Code、Antigravity 等智能体的托管会话。",
   "terminalFeature.TERMINAL_MOVES.terminal-first.title": "从终端开始",
   "usageLimits.POOL_DEFAULTS.cooldown.note": "防止服务方一次反复抖动的响应引出一连串账号变更。",
   "usageLimits.POOL_DEFAULTS.cooldown.setting": "两次切换之间的冷却时间",

@@ -202,16 +202,11 @@ still run.
 In development builds, if you send a message while Antigravity is still answering, the rest
 of its answer stays in the same reply and the answer to your new message starts below it.
 
-## Terminal and existing CLI conversations
+## Existing CLI conversations
 
-The terminal surface launches the interactive `agy` CLI on the selected machine.
-Happier also observes Antigravity CLI transcripts so existing conversations show
-up as external sessions you can read.
-
-ACP sessions and `agy` CLI conversations are **separate identities**. Opening the
-terminal from a Happier ACP session starts a fresh `agy` conversation rather than
-reattaching to the ACP one, and external CLI sessions are read-only — Happier
-does not claim writer safety or takeover for them.
+Happier shows existing Antigravity CLI conversations as read-only external
+sessions. Start and follow a managed Antigravity session in Happier to send
+messages from the app.
 
 Happier shows the models and context usage reported by the active ACP runtime.
 Usage is recorded against the model Antigravity's own transcript says ran each

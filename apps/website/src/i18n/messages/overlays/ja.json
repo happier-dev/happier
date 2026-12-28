@@ -1165,7 +1165,7 @@
   "terminalFeature.TERMINAL_MOVES.back.title": "セッションをアプリに戻す",
   "terminalFeature.TERMINAL_MOVES.in-app.body": "接続したコンピュータの上のライブなシェルで、下部のパネル、サイドバー、詳細のパネルにドッキングでき、ページを再読み込みしても残り、移動させても同じシェルのままです。アプリがプロバイダのログインを実行するのに使うのと同じターミナルのトランスポートです。",
   "terminalFeature.TERMINAL_MOVES.in-app.title": "アプリに組み込まれたターミナルを使う",
-  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "リポジトリで `happier` を実行すると、アプリが付いた状態で既定のエージェントが動きます。`happier codex`、`happier opencode`、`happier antigravity` をはじめレジストリの残りも、別の CLI に向けた同じものです。あなたは自分のターミナルで、自分のシェルで、自分のエイリアスのままです。アプリはそれを見ています。",
+  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "リポジトリで `happier` を実行すると、アプリに接続した状態で既定のエージェントが起動します。`happier codex` や `happier opencode` を使うと、各エージェントのターミナルで作業しながらアプリでセッションを追えます。Kimi Code や Antigravity などの管理セッションも Happier で開始して追跡できます。",
   "terminalFeature.TERMINAL_MOVES.terminal-first.title": "ターミナルで始める",
   "usageLimits.POOL_DEFAULTS.cooldown.note": "プロバイダの応答が 1 つ揺らいだだけで、アカウントの変更が連続して起きるのを防ぎます。",
   "usageLimits.POOL_DEFAULTS.cooldown.setting": "切り替えの間のクールダウン",

@@ -1165,7 +1165,7 @@
   "terminalFeature.TERMINAL_MOVES.back.title": "Torna la sessió a l'aplicació",
   "terminalFeature.TERMINAL_MOVES.in-app.body": "Un intèrpret d'ordres en viu a l'ordinador connectat, acoblat al panell inferior, a la barra lateral o al panell de detalls, que sobreviu a una recàrrega de pàgina i manté el mateix intèrpret mentre el mous d'un lloc a l'altre. És el mateix transport de terminal que l'aplicació utilitza per executar els inicis de sessió dels proveïdors.",
   "terminalFeature.TERMINAL_MOVES.in-app.title": "Fes servir el terminal integrat a l'aplicació",
-  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "Executa `happier` en un repositori i obtens l'agent predeterminat amb l'aplicació connectada. `happier codex`, `happier opencode`, `happier antigravity` i la resta del registre són el mateix apuntat a una CLI diferent. Ets al teu propi terminal, al teu propi intèrpret d'ordres, amb els teus propis àlies; l'aplicació mira.",
+  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "Executa `happier` en un repositori per iniciar l’agent predeterminat amb l’aplicació connectada. Fes servir `happier codex` o `happier opencode` per treballar als seus terminals i seguir la sessió a l’aplicació. També pots iniciar i seguir sessions gestionades a Happier amb agents com Kimi Code o Antigravity.",
   "terminalFeature.TERMINAL_MOVES.terminal-first.title": "Comença al terminal",
   "usageLimits.POOL_DEFAULTS.cooldown.note": "Evita que una resposta inestable d'un proveïdor produeixi una ràfega de canvis de compte.",
   "usageLimits.POOL_DEFAULTS.cooldown.setting": "Temps d'espera entre canvis",

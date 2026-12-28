@@ -250,16 +250,14 @@ describe('the per-agent facts come from the released manifest', () => {
     /**
      * LOCAL CONTROL — the fact the pages were most wrong about.
      *
-     * Every page used to promise the vendor's own TUI. The released manifest
-     * declares a usable attach strategy for some agents. Others declare
-     * `localControl.supported` with `attachStrategy: 'unsupported'`, which is
-     * not a hand-off anyone can perform, and the site collapses those to 'none'
-     * — this asserts that collapse rather than trusting it.
+     * A public terminal hand-off claim requires a matching release declaration.
+     * A declaration alone does not establish that the released agent can open its TUI.
      */
     it('claims a terminal hand-off only where the release declares a usable one', () => {
         for (const agent of AGENTS) {
             const manifest = readShippedManifestFacts(agent.id);
             if (!manifest) return;
+            if (agent.runtime.localControl.kind === 'none') continue;
             const strategy = manifest.localControl?.supported
                 ? manifest.localControl.attachStrategy
                 : null;
@@ -274,9 +272,7 @@ describe('the per-agent facts come from the released manifest', () => {
                 `/agents/${agent.slug} claims local control '${agent.runtime.localControl.kind}' ` +
                     `while the release declares attachStrategy '${strategy ?? 'none'}'`,
             ).toBe(expected);
-            if (agent.runtime.localControl.kind !== 'none') {
-                expect.soft(agent.runtime.localControl.topology).toBe(manifest.localControl?.topology);
-            }
+            expect.soft(agent.runtime.localControl.topology).toBe(manifest.localControl?.topology);
         }
     });
 

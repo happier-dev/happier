@@ -1170,7 +1170,7 @@
   "terminalFeature.TERMINAL_MOVES.back.title": "Gib die Session an die App zurück",
   "terminalFeature.TERMINAL_MOVES.in-app.body": "Eine Live-Shell auf dem verbundenen Rechner, angedockt am unteren Panel, in der Seitenleiste oder im Detail-Panel, die einen Seiten-Reload übersteht und dieselbe Shell behält, während du sie umherschiebst. Es ist derselbe Terminal-Transport, über den die App Provider-Anmeldungen ausführt.",
   "terminalFeature.TERMINAL_MOVES.in-app.title": "Nutz das Terminal in der App",
-  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "Führ `happier` in einem Repository aus, und du bekommst den Standard-Agent mit angehängter App. `happier codex`, `happier opencode`, `happier antigravity` und der Rest der Registry sind dasselbe, nur auf eine andere CLI gerichtet. Du bist in deinem eigenen Terminal, in deiner eigenen Shell, mit deinen eigenen Aliassen; die App schaut zu.",
+  "terminalFeature.TERMINAL_MOVES.terminal-first.body": "Führe `happier` in einem Repository aus, um den Standardagenten mit verbundener App zu starten. Mit `happier codex` oder `happier opencode` arbeitest du im jeweiligen Terminal und verfolgst die Sitzung in der App. Mit Agenten wie Kimi Code oder Antigravity kannst du in Happier auch verwaltete Sitzungen starten und verfolgen.",
   "terminalFeature.TERMINAL_MOVES.terminal-first.title": "Im Terminal anfangen",
   "usageLimits.POOL_DEFAULTS.cooldown.note": "Verhindert, dass eine flatternde Provider-Antwort eine Salve von Kontowechseln erzeugt.",
   "usageLimits.POOL_DEFAULTS.cooldown.setting": "Abkühlzeit zwischen Wechseln",
