@@ -3578,8 +3578,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function adoptLayerWrite(frameId: string, result: unknown, allowLocked = false, draft?: LayerWriteDraft,
-    { replaying = draft?.replaying, cutoutNodeId = replaying?.entry.cutoutNodeId, agentTitle }: Readonly<{
-      replaying?: LayerWriteOptions['replaying']; cutoutNodeId?: string; agentTitle?: string }> = {}) {
+    { replaying = draft?.replaying, cutoutNodeId = replaying?.entry.cutoutNodeId, agentTitle, observed }: Readonly<{
+      replaying?: LayerWriteOptions['replaying']; cutoutNodeId?: string; agentTitle?: string;
+      observed?: Readonly<{ restore?: RestoreStep }> }> = {}) {
     if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error(say('plugins.design.ui.theSavedLayerEditCould', 'The saved layer edit could not be read.'));
     const { frameRevision } = result;
     if (repo) {
@@ -3617,10 +3618,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } else {
       // A rebase may include a peer's upload. A whole-version Undo would overwrite it.
       if (result.rebased === true) layerHistory.invalidate(entry => 'restore' in entry);
-      // Reopen to load IDs materialized by the Action before making its inverse available.
-      if (draft || cutoutNodeId) await adoptMutation(result, undefined, { frameId, frameRevision });
-      else await reopen({ frameId, frameRevision });
-      if (committed?.frames[frameId]?.frameRevision !== frameRevision) return false;
+      if (!observed) {
+        // Reopen to load IDs materialized by the Action before making its inverse available.
+        if (draft || cutoutNodeId) await adoptMutation(result, undefined, { frameId, frameRevision });
+        else await reopen({ frameId, frameRevision });
+        if (committed?.frames[frameId]?.frameRevision !== frameRevision) return false;
+      }
     }
     if (draft?.recordedDraftHistory) {
       input.onStatus('');
@@ -3633,6 +3636,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         frameId, inverse: inverse.data, allowLocked: allowLocked || inverse.data.some(designLayerEditChangesBrandLock),
         ...(cutoutNodeId ? { cutoutNodeId } : {}),
       };
+      if (observed?.restore) layerHistory.invalidate(previous => previous === observed.restore);
       layerHistory.record(entry, replaying);
       if (agentTitle !== undefined) offerAgentEdit(entry, frameRevision, agentTitle, 'applied');
       else if (agentEdit && replaying?.entry === agentEdit.entry) {
@@ -3670,16 +3674,28 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!pluginJsonValuesEqual(ref, workRef) || typeof frameId !== 'string') return;
     void enqueue(async snapshot => {
       const current = snapshot.frames[frameId]?.frameRevision;
-      if (current === undefined || (!repo && current >= frameRevision)) return;
+      if (current === undefined || (!repo && current > frameRevision)) return;
       // The host ran the Undo or Redo this editor offered: settle it in the same history as the canvas buttons.
-      if (agentEdit && mutationId === agentEdit.mutationId) {
-        await adoptLayerWrite(frameId, result, allowLocked === true, undefined, { replaying: {
-          direction: agentEdit.published.state === 'applied' ? 'undo' : 'redo', entry: agentEdit.entry } });
+      const replaying: LayerWriteOptions['replaying'] = agentEdit && mutationId === agentEdit.mutationId
+        ? { direction: agentEdit.published.state === 'applied' ? 'undo' : 'redo', entry: agentEdit.entry }
+        : undefined;
+      let observed: Readonly<{ restore?: RestoreStep }> | undefined;
+      if (artifact && current === frameRevision) {
+        const revision = ArtifactRevisionV1Schema.safeParse(result.revision).data;
+        if (!revision || revision.bodyVersion !== artifact.revision.bodyVersion) return;
+        const undo = layerHistory.peek('undo');
+        const restore = undo && 'restore' in undo && undo.restore.bodyVersion === revision.bodyVersion - 1 ? undo : undefined;
+        // The revision watcher already loaded this edit. Replace its whole-version step with the receipt's inverse.
+        if (!restore && !replaying) return;
+        observed = { restore };
+      }
+      if (replaying) {
+        await adoptLayerWrite(frameId, result, allowLocked === true, undefined, { replaying, observed });
         return;
       }
       const layers = new Set(Array.isArray(operations) ? operations.map(edit => isRecord(edit) ? edit.nodeId ?? edit : edit) : []).size;
       await adoptLayerWrite(frameId, result, allowLocked === true, undefined,
-        { agentTitle: sayCount(layers, ['plugins.design.ui.1LayerChanged', '1 layer changed'], ['plugins.design.ui.layersChanged', '{count} layers changed']) });
+        { observed, agentTitle: sayCount(layers, ['plugins.design.ui.1LayerChanged', '1 layer changed'], ['plugins.design.ui.layersChanged', '{count} layers changed']) });
     });
   }
 

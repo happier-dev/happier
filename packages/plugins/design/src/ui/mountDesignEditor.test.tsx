@@ -1150,7 +1150,7 @@ describe('hosted Design editor mounted observation', () => {
         }
     });
 
-    it.each(['agent layer edit', 'agent layers and tokens edit', 'preflight alt text edit'])('adopts and undoes the %s through the editor', async (flow) => {
+    it.each(['agent layer edit', 'agent layer edit after revision push', 'agent layers and tokens edit', 'preflight alt text edit'])('adopts and undoes the %s through the editor', async (flow) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -1159,6 +1159,9 @@ describe('hosted Design editor mounted observation', () => {
         const frameId = 'pricing-page';
         const layerId = layerIdByName(work, frameId, 'Start a Team');
         const fixesAlt = flow === 'preflight alt text edit';
+        const pushFirst = flow === 'agent layer edit after revision push';
+        let savedBy: DesignArtifactEditorOpened['savedBy'] = { kind: 'agent', accountId: 'designer' };
+        let receiveRevision: ((revision: { headerVersion: number; bodyVersion: number }) => void) | undefined;
         const imageId = 'export-image';
         if (fixesAlt) {
             work.frames[frameId]!.layerTree.roots.push(imageId);
@@ -1216,9 +1219,13 @@ describe('hosted Design editor mounted observation', () => {
             vi.unstubAllGlobals();
         });
         const mount = () => mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
-            serverId: 'home', chrome: 'studio', canEdit: true, hostApi,
+            serverId: 'home', chrome: 'studio', canEdit: true, hostApi, selfAccountId: 'designer',
             opened: { artifactId: 'work', revision: currentRevision, title: 'Pricing', work: persisted },
-            reopen: async () => ({ artifactId: 'work', revision: currentRevision, title: 'Pricing', work: persisted }),
+            reopen: async () => ({ artifactId: 'work', revision: currentRevision, title: 'Pricing', work: persisted, savedBy }),
+            watchRevision: async (_artifactId, listener) => {
+                receiveRevision = listener;
+                return { dispose() { receiveRevision = undefined; } };
+            },
             editorOptions: { initialSelection: { frameId, layerId } }, onStatus() {},
         });
         await act(async () => { detach = mount(); });
@@ -1253,10 +1260,16 @@ describe('hosted Design editor mounted observation', () => {
                 input: { ref: actionInput.ref, revision: currentRevision, frameId,
                     frameRevision: persisted.frames[frameId]!.frameRevision } } });
             const event = { action: DESIGN_ACTION_IDS.edit, input: actionInput, result: JSON.parse(JSON.stringify(result)) };
+            if (pushFirst) {
+                expect(receiveRevision).toBeDefined();
+                await act(async () => receiveRevision?.(currentRevision));
+                expect(host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')?.disabled).toBe(false);
+            }
             await act(async () => {
                 receive?.(event);
                 receive?.(event);
             });
+            if (!pushFirst) await act(async () => receiveRevision?.(currentRevision));
             if (!combined) {
             // The Side Chat's Undo and Redo are this editor's own Action calls, run by the host as the person.
             const offer = () => publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit;
@@ -1265,7 +1278,9 @@ describe('hosted Design editor mounted observation', () => {
                 state: 'applied', action: DESIGN_ACTION_IDS.edit });
             const runOffer = async () => {
                 const { action, input } = offer();
+                savedBy = { kind: 'person', accountId: 'designer' };
                 const settled = await designActions[DESIGN_ACTION_IDS.edit].run(input, actionContext);
+                if (pushFirst) await act(async () => receiveRevision?.(currentRevision));
                 await act(async () => receive?.({ action, input, result: JSON.parse(JSON.stringify(settled)) }));
             };
             const canvasButton = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
