@@ -38,6 +38,18 @@ describe('dispatchProviderRecoveryAction', () => {
         expect(push).toHaveBeenLastCalledWith('/(app)/settings/providers/pc_work');
     });
 
+    it('addresses connection Models with the Machine from the refusal', async () => {
+        const push = vi.fn();
+        const machine = { machineId: 'machine-a', serverIdentityId: 'srv_home_a' };
+        expect(await dispatchProviderRecoveryAction({
+            error: createProviderErrorV1('provider_model_not_found', { connectionId: 'pc_work', machineId: machine.machineId }),
+            machine, router: { push },
+        })).toBe(true);
+        const route = new URL(push.mock.lastCall?.[0], 'https://app.test');
+        expect(route.pathname).toBe('/(app)/settings/providers/pc_work/models');
+        expect(Object.fromEntries(route.searchParams)).toEqual(machine);
+    });
+
     it('opens the exact native Account when its selected model is no longer available', async () => {
         const push = vi.fn();
         const connectedAccountTarget = { kind: 'account' as const,

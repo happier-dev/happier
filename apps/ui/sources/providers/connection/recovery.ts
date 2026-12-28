@@ -113,8 +113,9 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
         configureSecret: input.configureSecret !== undefined,
         enableOnMachine: input.enableOnMachine !== undefined,
     })) return false;
+    const connectionTarget = input.machine ? { machine: input.machine } : {};
     const connectionPath = error.connectionId
-        ? providerConnectionDetailRoute(error.connectionId, input.machine ? { machine: input.machine } : {})
+        ? providerConnectionDetailRoute(error.connectionId, connectionTarget)
         : null;
     const target = error.connectedAccountTarget;
     const connectionRoute = target
@@ -138,7 +139,7 @@ export async function dispatchProviderRecoveryAction(input: Readonly<{
             return true;
         case 'choose_model':
         case 'review_compatibility': {
-            const path = target ? connectionRoute : error.connectionId ? providerConnectionModelsRoute(error.connectionId) : null;
+            const path = target ? connectionRoute : error.connectionId ? providerConnectionModelsRoute(error.connectionId, connectionTarget) : null;
             if (!path) return false;
             input.router.push(path as never);
             return true;

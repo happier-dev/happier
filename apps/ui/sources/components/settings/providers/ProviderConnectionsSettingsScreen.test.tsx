@@ -695,6 +695,21 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(picker.modal.findByTestId('provider-error:agent_error')).toBeNull();
     });
 
+    it('opens Models on the Machine that refused launch with another Machine remembered', async () => {
+        await account.publishMachines(account.serverId, [machine, createMachineFixture({ ...machine, id: 'machine-b' })]);
+        await account.selectMachine(account.serverId, 'machine-b');
+        const { NewSessionProviderLaunchError } = await import('@/components/sessions/new/components/NewSessionProviderLaunchError');
+        const { ProviderConnectionModelsRoute } = await import('@/app/(app)/settings/providers/[connectionId]/models');
+        const screen = await renderScreen(<NewSessionProviderLaunchError serverId={account.serverId}
+            error={createProviderErrorV1('provider_model_not_found', { connectionId: 'pc_a', machineId: machine.id })} />);
+        await screen.pressByTestIdAsync('provider-error-action:provider_model_not_found');
+        const route = new URL(routerPush.mock.lastCall![0], 'https://app.test');
+        expect(route.pathname).toBe('/(app)/settings/providers/pc_a/models');
+        navigationState.params = { connectionId: 'pc_a', ...Object.fromEntries(route.searchParams) };
+        await screen.update(<ProviderConnectionModelsRoute />);
+        await waitForHomeGovernance(() => expect(providerConnectionReads().at(-1)?.machineId).toBe(machine.id));
+    });
+
     it('finds Ollama in Add when only the opening route names the Machine', async () => {
         await account.publishMachines(account.serverId, [machine, createMachineFixture({ ...machine, id: 'machine-b' })]);
         await account.selectMachine(account.serverId, null);
