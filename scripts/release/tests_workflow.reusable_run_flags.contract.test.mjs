@@ -333,7 +333,7 @@ test('direct source CI selects the exact release-contracts proof for alpha', asy
 });
 
 
-test('UI unit jobs cover Protocol once and divide App script tests between two parts', async () => {
+test('UI unit jobs cover Protocol once, beside no App script tests, and divide those between two parts', async () => {
   const { jobs } = YAML.parse(await readWorkflow('.github/workflows/tests.yml'));
   const unit = jobs['ui-unit'];
   const protocol = unit.steps.find(step => step.id === 'protocol-tests');
@@ -342,7 +342,7 @@ test('UI unit jobs cover Protocol once and divide App script tests between two p
     for (const selectJobs of [false, true]) {
       for (const sharedPackages of [false, true]) {
         const inputs = { select_jobs_explicitly: selectJobs, run_shared_packages: sharedPackages };
-        assert.equal(evaluate(protocol.if, inputs, {}, {}, {}, {}, { part }), part === 1 && selectJobs && !sharedPackages);
+        assert.equal(evaluate(protocol.if, inputs, {}, {}, {}, {}, { part }), part === 3 && selectJobs && !sharedPackages);
       }
     }
     assert.equal(evaluate(scripts.if, {}, {}, {}, {}, {}, { part }), part <= 2);
