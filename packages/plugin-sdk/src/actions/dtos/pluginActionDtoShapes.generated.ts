@@ -15856,14 +15856,6 @@ export type ActionDtoShape_40264aa754cc74ae = [
         message: string;
     }
 ][0];
-export type ActionDtoShape_4028962688f4bfb1 = [
-    {
-        discussion: ActionDtoShape_e9babe83285f2bba;
-        v: 1;
-        serverId: string;
-        ownedSessions?: ActionDtoShape_a18fa114685fa6a7;
-    }
-][0];
 export type ActionDtoShape_402e5dfa0b6e447c = [
     undefined | {
         destination: JsonValue;
@@ -20099,6 +20091,37 @@ export type ActionDtoShape_516e561dca4e5070 = [
         ownerAccountId: string;
         connectionId: string;
         kind: 'connection';
+    }
+][0];
+export type ActionDtoShape_5171841cb7f6c385 = [
+    {
+        title: null | string;
+        latestMessage: ActionDtoShape_5e0bf819cc09ec06;
+        id: string;
+        anchor: ActionDtoShape_8bd1257c97fb8a74;
+        encryptionMode: 'e2ee' | 'plain';
+        ownerAccountId: string;
+        capabilities: ActionDtoShape_fe01839ae6aad996;
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
+        dataEncryptionKey: null | string;
+        archivedAt: null | number;
+        keyReadiness: boolean;
+        creationLocalId: null | string;
+        messageSeq: number;
+        lastReadSeq: null | number;
+        unreadCount: number;
+        unreadMentionCount: number;
+        recentAuthorAccountIds: string[];
+        firstMessage?: ActionDtoShape_f2ba4d31ec694727;
+        newestOpenCanvasProposal?: ActionDtoShape_f2ba4d31ec694727;
+        currentDocProposal?: ActionDtoShape_f2ba4d31ec694727;
+        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
+        participantSessionIds?: string[] | undefined;
+        openCommentCount?: null | number | undefined;
+        roundOutcomeV1?: ActionDtoShape_75f877a57bc90b5c;
+        recipientKeyPreparationRequired?: boolean | undefined;
+        participantAccounts?: ActionDtoShape_b3d733a1b3f5507f;
+        publicReviewLinkV1?: ActionDtoShape_e636eb8fca38f6b8;
     }
 ][0];
 export type ActionDtoShape_5171c08bccb9de6e = [
@@ -29780,6 +29803,14 @@ export type ActionDtoShape_79687246de6ceed7 = [
         kind: 'output_ready';
         outputRef: ActionDtoShape_97114500c9b47369;
         afterRevision?: number | undefined;
+    }
+][0];
+export type ActionDtoShape_796c260a7695472e = [
+    {
+        discussion: ActionDtoShape_5171841cb7f6c385;
+        v: 1;
+        serverId: string;
+        ownedSessions?: ActionDtoShape_a18fa114685fa6a7;
     }
 ][0];
 export type ActionDtoShape_797640571507d138 = [
@@ -57206,36 +57237,6 @@ export type ActionDtoShape_e9b94d42f3ead7ac = [
         kind: 'identity_connection';
         identityConnectionId: string;
         label: string;
-    }
-][0];
-export type ActionDtoShape_e9babe83285f2bba = [
-    {
-        title: null | string;
-        latestMessage: ActionDtoShape_5e0bf819cc09ec06;
-        id: string;
-        anchor: ActionDtoShape_8bd1257c97fb8a74;
-        encryptionMode: 'e2ee' | 'plain';
-        ownerAccountId: string;
-        capabilities: ActionDtoShape_fe01839ae6aad996;
-        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
-        dataEncryptionKey: null | string;
-        archivedAt: null | number;
-        keyReadiness: boolean;
-        creationLocalId: null | string;
-        messageSeq: number;
-        lastReadSeq: null | number;
-        unreadCount: number;
-        unreadMentionCount: number;
-        recentAuthorAccountIds: string[];
-        firstMessage?: ActionDtoShape_f2ba4d31ec694727;
-        newestOpenCanvasProposal?: ActionDtoShape_f2ba4d31ec694727;
-        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
-        participantSessionIds?: string[] | undefined;
-        openCommentCount?: null | number | undefined;
-        roundOutcomeV1?: ActionDtoShape_75f877a57bc90b5c;
-        recipientKeyPreparationRequired?: boolean | undefined;
-        participantAccounts?: ActionDtoShape_b3d733a1b3f5507f;
-        publicReviewLinkV1?: ActionDtoShape_e636eb8fca38f6b8;
     }
 ][0];
 export type ActionDtoShape_e9c5da9baa979022 = [

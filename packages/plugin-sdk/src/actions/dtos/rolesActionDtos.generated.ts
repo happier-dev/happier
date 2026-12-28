@@ -115,6 +115,7 @@ export type RolesActionResultById = {
             index?: number | undefined;
             entryId?: string | undefined;
         })[];
+        sourceStatus?: 'partial' | 'ready' | undefined;
         lockedArtifactIds?: string[] | undefined;
     };
     readonly "roles.get": ActionDtoShape_4f37daa66d6d29f3;
