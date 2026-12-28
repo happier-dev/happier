@@ -1944,6 +1944,46 @@ describe('ProviderConnectionAuthoringScreen', () => {
         }
     });
 
+    it('keeps the enabled protocol when moving between Advanced and Simple', async () => {
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);
+        const input = (testID: string) => findComposite(screen, testID, 'onChangeText')!;
+        const advanced = () => screen.findByTestId('settings-provider-authoring-advanced')!;
+        const selectedProtocol = () => screen.findAllByType(DropdownMenu).find(menu =>
+            menu.props.testID === 'settings-provider-authoring-protocol')?.props.selectedId;
+        const endpointSwitch = (protocol: string) => screen.findAllByType(Item).find(item =>
+            item.props.rightElement?.props?.accessibilityLabel ===
+                'settingsProviders.authoring.protocol.' + protocol + '.title, settingsProviders.authoring.endpointEnabled')!
+            .props.rightElement;
+        await React.act(async () => {
+            input('settings-provider-authoring-name').props.onChangeText('Gateway');
+            input('settings-provider-authoring-base-url').props.onChangeText('https://responses.example/v1');
+            screen.findAllByType(Item).find(row => row.props.title === 'settingsProviders.authoring.requiresApiKey')!
+                .props.rightElement.props.onValueChange(false);
+        });
+        await React.act(async () => advanced().props.onValueChange(true));
+        await React.act(async () => endpointSwitch('openai-chat').props.onValueChange(true));
+        await React.act(async () => input('settings-provider-authoring-base-url:openai-chat').props.onChangeText('https://chat.example/v1'));
+        await React.act(async () => endpointSwitch('openai-responses').props.onValueChange(false));
+        await React.act(async () => advanced().props.onValueChange(false));
+        expect(selectedProtocol()).toBe('openai-chat');
+        expect(input('settings-provider-authoring-base-url').props.value).toBe('https://chat.example/v1');
+        await React.act(async () => advanced().props.onValueChange(true));
+        expect(endpointSwitch('openai-responses').props.value).toBe(false);
+        await React.act(async () => endpointSwitch('openai-responses').props.onValueChange(true));
+        expect(input('settings-provider-authoring-base-url').props.value).toBe('https://responses.example/v1');
+        await React.act(async () => advanced().props.onValueChange(false));
+        expect(selectedProtocol()).toBe('openai-responses');
+        await React.act(async () => advanced().props.onValueChange(true));
+        expect(endpointSwitch('openai-chat').props.value).toBe(true);
+        await React.act(async () => endpointSwitch('openai-responses').props.onValueChange(false));
+        await screen.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
+        const source = stored.catalog.connections[0]?.source;
+        expect(source?.kind === 'custom' && source.template.endpointTemplates.map(endpoint => endpoint.protocol)).toEqual(['openai-chat']);
+    });
+
     it('returns an invalid advanced-header probe to its preserved draft without routing', async () => {
         const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
         const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);

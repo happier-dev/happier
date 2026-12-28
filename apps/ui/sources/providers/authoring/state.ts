@@ -140,9 +140,8 @@ export function updateCustomProviderDraftAdvanced(
         return {
             ...draft,
             advanced,
-            endpoints: draft.endpoints.map((endpoint) => endpoint.protocol === draft.protocol ? {
+            endpoints: draft.endpoints.map((endpoint) => endpoint.enabled && endpoint.protocol === draft.protocol ? {
                 ...endpoint,
-                enabled: true,
                 baseUrl: draft.baseUrl,
                 credentialStyle: draft.credentialStyle,
                 credentialHeader: draft.credentialHeader,
@@ -150,11 +149,12 @@ export function updateCustomProviderDraftAdvanced(
             } : endpoint),
         };
     }
-    const endpoint = draft.endpoints.find((candidate) => candidate.protocol === draft.protocol);
+    const endpoint = draft.endpoints.find((candidate) => candidate.enabled);
     return {
         ...draft,
         advanced,
         ...(endpoint ? {
+            protocol: endpoint.protocol,
             baseUrl: endpoint.baseUrl,
             credentialStyle: endpoint.credentialStyle,
             credentialHeader: endpoint.credentialHeader,
