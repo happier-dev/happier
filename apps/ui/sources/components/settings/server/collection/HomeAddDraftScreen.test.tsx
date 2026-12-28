@@ -68,6 +68,37 @@ async function renderOpenedSheet() {
 }
 
 describe('Home address draft', () => {
+    it.each(['sheet', 'automatic'] as const)('leaves the page over it alone while its own scene is covered (%s)', async (entry) => {
+        // A link from the sheet opens /restore over the scene this address opened; Expo then mounts that scene's body underneath.
+        const address = 'https://covered-home.example.test';
+        routes.state.router.setParams(entry === 'automatic' ? { address, auto: '1' } : { path: 'direct' });
+        const navigationBoundary = await import('expo-router/build/react-navigation/native/index');
+        const { WorkspaceRouteEntry } = await import('@/components/appShell/workspace/createWorkspaceRouteEntry');
+        const { HomeAddDraftScreen } = await import('@/components/homes/add/HomeAddDraftScreen');
+        const { Modal } = await import('@/modal');
+        const { createNavigationPropMock } = await import('@/dev/testkit/mocks/reactNavigation');
+        const scene = (focused: boolean) => (
+            <navigationBoundary.NavigationContext.Provider value={createNavigationPropMock({ isFocused: () => focused }) as never}>
+                <WorkspaceRouteEntry Body={HomeAddDraftScreen} />
+            </navigationBoundary.NavigationContext.Provider>
+        );
+        vi.mocked(Modal.show).mockClear();
+        routes.spies.replace.mockClear();
+        const screen = await renderScreen(scene(false));
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+        expect(Modal.show).not.toHaveBeenCalled();
+        expect(routes.spies.replace).not.toHaveBeenCalled();
+        expect(network.fetch.mock.calls.filter(([url]) => String(url).startsWith(address))).toEqual([]);
+
+        await screen.update(scene(true));
+        if (entry === 'automatic') {
+            await vi.waitFor(() => expect(network.fetch.mock.calls.some(([url]) => String(url).startsWith(address))).toBe(true));
+        } else {
+            expect(Modal.show).toHaveBeenCalledTimes(1);
+            expect(routes.spies.replace).toHaveBeenCalledWith('/settings/server');
+        }
+    });
+
     it.each(['explicit', 'automatic'] as const)('handles a %s Directory-capable Home address without selecting it as a service', async (entry) => {
         const address = 'https://accounts.example.test';
         routes.state.router.setParams({ address, path: entry === 'explicit' ? 'other_service' : 'direct', auto: entry === 'automatic' ? '1' : undefined });
