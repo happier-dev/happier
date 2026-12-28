@@ -1780,6 +1780,34 @@ describe('workflow editor body', () => {
         expect(onChange).toHaveBeenLastCalledWith([{ name: 'reviewer', valueType: 'string', required: true }]);
     });
 
+    it('saves a choice input converted to Number and preserves other String choices', async () => {
+        const harness = await loadHarness();
+        const { resolveBuiltinWorkflowDefinitionV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
+        const choices = resolveBuiltinWorkflowDefinitionV1('review-and-converge')!.definition.inputs.find((input) => input.name === 'then')!;
+        const unchanged = { ...choices, name: 'other' };
+        const saved = vi.fn();
+        function Editor() {
+            const [draft, setDraft] = React.useState<WorkflowEditorDraft>(() => ({
+                ...buildDraft(harness), inputs: [choices, unchanged],
+            }));
+            return <harness.WorkflowEditorBody draft={draft} onChange={setDraft}
+                machineName="Mac Studio" composerScope={MACHINE_COMPOSER_SCOPE} selectedBlockId={null}
+                onSelectBlock={() => {}} onCustomizeBlock={() => {}} view="steps" onChangeView={() => {}}
+                onSave={() => saved(harness.validateWorkflowEditorDraft(draft).normalizedDefinition?.inputs)} />;
+        }
+        const screen = await renderScreen(<Editor />);
+        const type = dropdownField(screen, 'workflow-editor-input-0-type');
+        await act(async () => { type.props.onSelect('number'); });
+        await act(async () => screen.changeTextByTestId('workflow-editor-input-0-default', '4'));
+        await act(async () => { executeWorkflowCommand('workflow.save'); });
+        await act(async () => screen.changeTextByTestId('workflow-editor-input-0-default', ''));
+        await act(async () => { executeWorkflowCommand('workflow.save'); });
+        expect(saved.mock.calls).toEqual([
+            [[{ name: 'then', presentation: choices.presentation, valueType: 'number', required: false, default: 4 }, unchanged]],
+            [[{ name: 'then', presentation: choices.presentation, valueType: 'number', required: false }, unchanged]],
+        ]);
+    });
+
     it('authors an Agent choice using the existing Run input inventory', async () => {
         const { WorkflowInputsEditor } = await import('@/components/workflows/editor/WorkflowInputsEditor');
         const onChange = vi.fn();

@@ -224,8 +224,9 @@ function WorkflowInputRow(props: Readonly<{
         const valueType = VALUE_TYPES.find((candidate) => candidate === id);
         if (valueType === undefined) return;
         const nextDefault = parseDefault(valueType, defaultText);
-        const { inputType: _inputType, multiple: _multiple, defaultFrom: _defaultFrom, optionsSourceId, ...base } = scalarInput;
+        const { inputType: _inputType, multiple: _multiple, defaultFrom: _defaultFrom, optionsSourceId, enum: choices, ...base } = scalarInput;
         props.onChange({ ...base, valueType,
+            ...(valueType === 'string' && choices !== undefined ? { enum: choices } : {}),
             ...(optionsSourceId === undefined || isWorkflowAgentChoiceInput(input) ? {} : { optionsSourceId }),
             ...nextDefault });
     };
