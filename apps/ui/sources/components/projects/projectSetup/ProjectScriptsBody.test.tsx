@@ -745,6 +745,46 @@ describe('ProjectScriptsBody setup affordance', () => {
     }
   });
 
+  it('keeps the Overview preview visible while Scripts loads the full list and offers Retry on failure', async () => {
+    isolateManifestDrafts();
+    const entries = Array.from({ length: 400 }, (_, index) => ({
+      source: nativeRef(`task-${index + 1}`), usage: 'script',
+    }));
+    const inspection = {
+      definition: { basis: { kind: 'absent' }, document: null },
+      detection: { ...detection, entries },
+      detectionSummary: { total: 400, scripts: 400, services: 0,
+        files: [{ file: 'package.json', total: 400, scripts: 400, services: 0 }] },
+      importCandidates: [],
+    };
+    shared.inspection = { ...inspection, detection: { ...inspection.detection, entries: entries.slice(0, 3) } };
+    await render('widget', 'scripts.found');
+
+    const reply = createDeferred<unknown>();
+    shared.inspectionPending = reply.promise;
+    shared.failures['projects.inspect'] = { ok: false, errorCode: 'project_definition_inspection_failed', error: 'project_definition_inspection_failed' };
+    try {
+      const page = await render('page', 'scripts.detected:2');
+      expect(page.findByTestId('scripts.detected:3')).toBeNull();
+      expect(page.findByTestId('scripts.detected.loading')).toBeTruthy();
+      expect(page.findByTestId('scripts.detected.showMore')).toBeNull();
+
+      await act(async () => reply.resolve(inspection));
+      await vi.waitFor(() => expect(page.findByTestId('scripts.inspection-action')).toBeTruthy());
+      expect(page.findByTestId('scripts.detected:2')).toBeTruthy();
+      expect(page.findByTestId('scripts.detected.loading')).toBeNull();
+
+      delete shared.failures['projects.inspect'];
+      await page.pressByTestIdAsync('scripts.inspection-action');
+      await vi.waitFor(() => expect(page.findByTestId('scripts.detected.showMore')).toBeTruthy());
+      expect(page.findByTestId('scripts.detected:3')).toBeTruthy();
+      expect(page.findByTestId('scripts.detected.loading')).toBeNull();
+      expect(page.findByTestId('scripts.inspection-action')).toBeNull();
+    } finally {
+      reply.resolve(inspection);
+    }
+  });
+
   it('reads only the selected native invocation when its row opens', async () => {
     isolateManifestDrafts();
     shared.inspection = { definition: presentDefinition(declared), detection, importCandidates: [] };

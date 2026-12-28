@@ -338,6 +338,7 @@ export function ProjectScriptsBody({
         workspace={workspace}
         initialManagedConfiguration={initialManagedConfiguration}
         inspection={read.value}
+        inspecting={read.refreshing && !read.error && !waiting}
         binding={binding}
         controller={controller}
         sessionId={sessionId}
@@ -424,6 +425,7 @@ export function ProjectScriptsContent(
     initialManagedConfiguration?: ManagedMachineConfigurationContinuation;
     workspace: WorkspaceAddressV1;
     inspection: ProjectDefinitionInspection;
+    inspecting?: boolean;
     /** The Account reading this checkout; names a shared setup's Source. Absent in the dev specimen. */
     binding?: ServerCredentialAccountScopeBinding | null;
     controller: ScriptsController;
@@ -1284,6 +1286,7 @@ function ServicesFound(
 function FirstRun(
   props: Readonly<{
     workspace: WorkspaceAddressV1;
+    inspecting?: boolean;
     inspection: ProjectDefinitionInspection;
     controller: ScriptsController;
     page: boolean;
@@ -1440,6 +1443,7 @@ function groupToolLabel(source: ProjectNativeRefV1, file: string): string | null
 function DetectedGroups(
   props: Readonly<{
     workspace: WorkspaceAddressV1;
+    inspecting?: boolean;
     inspection: ProjectDefinitionInspection;
     detection: ProjectDefinitionDetectionV1;
     controller: ScriptsController;
@@ -1448,7 +1452,8 @@ function DetectedGroups(
     onOpenServices?: () => void;
   }>,
 ) {
-  const groups = React.useMemo(() => {
+  const { groups, scriptCount } = React.useMemo(() => {
+    let scriptCount = 0;
     const byFile = new Map<
       string,
       ProjectDefinitionDetectionV1['entries'][number][]
@@ -1456,18 +1461,20 @@ function DetectedGroups(
     for (const entry of props.detection.entries) {
       if (entry.usage === 'setup')
         continue;
+      if (entry.usage === 'script') scriptCount++;
       const group = byFile.get(entry.source.file);
       if (group) group.push(entry);
       else byFile.set(entry.source.file, [entry]);
     }
     let index = 0;
-    return [...byFile.entries()].map(([file, entries]) => [file, entries.map(entry => ({
+    const groups = [...byFile.entries()].map(([file, entries]) => [file, entries.map(entry => ({
       entry,
       service: entry.usage === 'service',
       id: JSON.stringify(entry.source),
       index: index++,
       rowKey: projectScriptRowKey(props.workspace, `native:${JSON.stringify(entry.source)}`),
     }))] as const);
+    return { groups, scriptCount };
   }, [props.detection.entries, props.workspace]);
   const listed = React.useMemo(() => groups.reduce((sum, [, entries]) => sum + entries.length, 0), [groups]);
   const { theme } = useUnistyles();
@@ -1477,6 +1484,7 @@ function DetectedGroups(
   const page = useFoundRowPage();
   const rowBudget = props.page ? page.rows : Math.max(WIDGET_SCRIPT_ROWS, frameRows ?? 0);
   const summary = props.inspection.detectionSummary;
+  const loadingPreview = props.page && props.inspecting && scriptCount < (summary?.scripts ?? scriptCount);
   const fileTotals = React.useMemo(
     () => new Map((summary?.files ?? []).map(group => [group.file, group.total] as const)),
     [summary],
@@ -1565,6 +1573,10 @@ function DetectedGroups(
         <Text testID={`${props.testID}.detected.more`} style={[styles.note, { color: theme.colors.text.tertiary }]}>
           {t('projects.scripts.foundMore', { count: hiddenCount })}
         </Text>
+      ) : null}
+      {loadingPreview ? (
+        <SurfaceStateCard kind="loading" size="line" title={t('projects.scripts.definition.inspecting')}
+          testID={`${props.testID}.detected.loading`} />
       ) : null}
     </>
   );
