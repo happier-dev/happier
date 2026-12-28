@@ -295,7 +295,7 @@ it.skipIf(releasedArchiveDir === undefined).for(releasedCases)(
 
     async function openUpgradedClient(page: Page, label: string) {
       await page.goto(sessionUrl);
-      if (mode === 'plain') {
+      if (mode === 'plain' && page === primary) {
         await unencryptedQuestion(page).click({ timeout: 60_000 });
       }
       await seeTurn(page, originalPrompt, label);
@@ -523,7 +523,10 @@ it.skipIf(releasedArchiveDir === undefined).for(releasedCases)(
     }
     primary = await openClient('a');
     peer = await openClient('b');
-    await Promise.all([openUpgradedClient(primary, 'upgraded A'), openUpgradedClient(peer, 'upgraded B')]);
+    // The first device's answer is kept with the Account, so the second one isn't asked.
+    await openUpgradedClient(primary, 'upgraded A');
+    await openUpgradedClient(peer, 'upgraded B');
+    await browserExpect(unencryptedQuestion(peer), "upgraded B isn't asked again").toHaveCount(0);
     for (const [page, label] of [[primary, 'A'], [peer, 'B']] as const) {
       await browserExpect(composer(page), `upgraded ${label} reopens the saved draft`).toHaveText(draft, { timeout: 60_000 });
     }
