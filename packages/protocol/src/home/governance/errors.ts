@@ -96,8 +96,6 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'team_membership_transfer_conflict',
   /** Access was revoked but cleanup did not finish; the request is retryable. */
   'account_erasure_incomplete',
-  /** Transition cleanup made progress; retry before Account retirement. */
-  'account_erasure_transition_cleanup_pending',
   /** Private upload IO is still in progress; retry before Account retirement. */
   'account_erasure_upload_pending',
   /** Retirement failed and rolled back: nothing was deleted, and the request can be retried. */
@@ -225,7 +223,6 @@ const HOME_GOVERNANCE_ERROR_HTTP_STATUS = {
   team_membership_transfer_conflict: 409,
   account_erasure_incomplete: 409,
   account_erasure_deployment_cleanup_required: 409,
-  account_erasure_transition_cleanup_pending: 409,
   account_erasure_upload_pending: 409,
   account_erasure_managed_resources_review_required: 409,
 } as const satisfies Record<HomeGovernanceErrorCodeV1, 400 | 403 | 404 | 409 | 503>;

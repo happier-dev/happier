@@ -22,21 +22,6 @@ import { sealSavedSecretResourceStoredContentV1 } from './settings/savedSecretRe
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import {
   AccountEncryptionMigrateBadRequestResponseSchema,
-  AccountEncryptionMigrateAutomationDirectiveSchema,
-  AccountEncryptionMigrateAutomationInventoryPageRequestSchema,
-  AccountEncryptionMigrateAutomationInventoryPageSchema,
-  AccountEncryptionMigrateAutomationStageBatchRequestSchema,
-  AccountEncryptionMigrateCollectionDirectiveSchema,
-  AccountEncryptionMigrateCollectionInventoryPageRequestSchema,
-  AccountEncryptionMigrateCollectionInventoryPageSchema,
-  AccountEncryptionMigrateCollectionStageBatchRequestSchema,
-  AccountEncryptionMigrateTransitionActivateRequestSchema,
-  AccountEncryptionMigrateTransitionAuthorizeRequestSchema,
-  AccountEncryptionMigrateTransitionCancelRequestSchema,
-  AccountEncryptionMigrateTransitionPrepareRequestSchema,
-  AccountEncryptionMigrateTransitionPrepareResponseSchema,
-  ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS,
-  ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_STAGE_BATCH_MAX_UTF8_BYTES,
   AccountEncryptionMigrateKeyProofSchema,
   AccountEncryptionMigrateRequestSchema,
   AccountEncryptionMigrateSessionDraftsDirectiveSchema,
@@ -49,7 +34,6 @@ import {
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   createAccountEncryptionMigrateProofSigningInputV1,
   createAccountEncryptionMigrateRequestBindingDigestV1,
-  createAccountEncryptionMigrateTransitionAuthorizationProofSigningInputV1,
 } from './encryptionMigrate.js';
 
 describe('account/encryptionMigrate', () => {
@@ -1926,246 +1910,15 @@ describe('account/encryptionMigrate', () => {
     );
   });
 
-  it('owns a closed authorized Collection staging transition with exact row evidence', () => {
-    const transitionId = '00000000-0000-4000-8000-000000000001';
-    const prepare = {
-      toMode: 'e2ee' as const,
-      expectedAccountVersion: 12,
-      expectedSigningKeyFingerprint: null,
-      expectedContentKeyFingerprint: null,
-    };
-    expect(AccountEncryptionMigrateTransitionPrepareRequestSchema.parse(prepare))
-      .toEqual(prepare);
-    const prepared = {
-      transitionId,
-      fromMode: 'plain' as const,
-      ...prepare,
-    };
-    expect(AccountEncryptionMigrateTransitionPrepareResponseSchema.parse(prepared))
-      .toEqual(prepared);
-
-    const authorization = {
-      transitionId,
-      authorization: {
-        kind: 'first_key' as const,
-        keyProof: {
-          v: 1 as const,
-          publicKey: encodeBase64(new Uint8Array(32).fill(1)),
-          contentPublicKey: encodeBase64(new Uint8Array(32).fill(3)),
-          contentPublicKeySig: encodeBase64(new Uint8Array(64).fill(4)),
-          signature: encodeBase64(new Uint8Array(64).fill(2)),
-        },
-        externalAuthProof: {
-          provider: 'github',
-          pending: 'oauth_pending_stepup123',
-          proof: 'fresh-browser-proof',
-        },
-      },
-    };
-    expect(AccountEncryptionMigrateTransitionAuthorizeRequestSchema.parse(
-      authorization,
-    )).toEqual(authorization);
-    expect(
-      new TextDecoder().decode(
-        createAccountEncryptionMigrateTransitionAuthorizationProofSigningInputV1({
-          accountId: 'account-1',
-          prepared,
-          request: authorization,
-        }),
-      ),
-    ).toMatch(
-      /^happier\.account-encryption-migrate-transition-authorization-proof\.v1\u0000/,
-    );
-    expect(AccountEncryptionMigrateTransitionAuthorizeRequestSchema.parse({
-      transitionId,
-      authorization: { kind: 'present_user_confirmation' },
-    })).toEqual({
-      transitionId,
-      authorization: { kind: 'present_user_confirmation' },
-    });
-
-    const item = {
-      pluginId: 'example.collection',
-      collectionId: 'documents',
-      rowId: 'row-1',
-      expectedRevision: 7,
-      sourceEnvelope: { t: 'plain' as const, v: { title: 'source' } },
-      targetEnvelope: { t: 'encrypted' as const, c: 'target-ciphertext' },
-      schemaVersion: 1,
-      contractDigest: 'A'.repeat(43),
-    };
-    expect(AccountEncryptionMigrateCollectionInventoryPageRequestSchema.parse({
-      transitionId,
-    })).toEqual({ transitionId });
-    expect(AccountEncryptionMigrateCollectionInventoryPageSchema.parse({
-      items: [{
-        pluginId: item.pluginId,
-        collectionId: item.collectionId,
-        rowId: item.rowId,
-        revision: item.expectedRevision,
-        sourceEnvelope: item.sourceEnvelope,
-        schemaVersion: item.schemaVersion,
-        contractDigest: item.contractDigest,
-      }],
-    })).toBeTruthy();
-    expect(AccountEncryptionMigrateCollectionStageBatchRequestSchema.parse({
-      transitionId,
-      items: [item],
-    })).toMatchObject({ items: [item] });
-    expect(AccountEncryptionMigrateCollectionStageBatchRequestSchema.safeParse({
-      transitionId,
-      items: [item, { ...item }],
-    }).success).toBe(false);
-    expect(AccountEncryptionMigrateCollectionStageBatchRequestSchema.safeParse({
-      transitionId,
-      items: Array.from(
-        { length: ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS + 1 },
-        (_, index) => ({ ...item, rowId: `row-${index}` }),
-      ),
-    }).success).toBe(false);
-    expect(AccountEncryptionMigrateCollectionInventoryPageSchema.safeParse({
-      items: Array.from(
-        { length: ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS + 1 },
-        (_, index) => ({
-          pluginId: item.pluginId,
-          collectionId: item.collectionId,
-          rowId: `row-${index}`,
-          revision: item.expectedRevision,
-          sourceEnvelope: item.sourceEnvelope,
-          schemaVersion: item.schemaVersion,
-          contractDigest: item.contractDigest,
-        }),
-      ),
-    }).success).toBe(false);
-    expect(
-      ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_STAGE_BATCH_MAX_UTF8_BYTES,
-    ).toBe(8 * 1024 * 1024);
-    expect(AccountEncryptionMigrateCollectionStageBatchRequestSchema.safeParse({
-      transitionId,
-      items: Array.from({ length: 33 }, (_, index) => ({
-        ...item,
-        rowId: `large-row-${index}`,
-        targetEnvelope: { t: 'encrypted' as const, c: 'x'.repeat(255 * 1024) },
-      })),
-    }).success).toBe(false);
-    expect(AccountEncryptionMigrateTransitionCancelRequestSchema.parse({
-      transitionId,
-    })).toEqual({ transitionId });
-    const automationItem = {
-      kind: 'definition' as const,
-      automationId: 'automation-transition-1',
-      expectedRevision: 0,
-      source: {
-        templateCiphertext: JSON.stringify({
-          kind: 'happier_automation_template_plain_v1',
-          payload: {},
-        }),
-        triggerDefinitionEnvelopes: [],
-      },
-      target: {
-        templateCiphertext: JSON.stringify({
-          kind: 'happier_automation_template_encrypted_v1',
-          payloadCiphertext: 'replacement-template-ciphertext',
-        }),
-        triggerDefinitionEnvelopes: [{
-          triggerId: 'trigger-transition-1',
-          triggerRevision: 0,
-          envelope: JSON.stringify({
-            t: 'encrypted',
-            c: 'replacement-trigger-definition-ciphertext',
-          }),
-        }],
-      },
-    };
-    expect(AccountEncryptionMigrateAutomationInventoryPageRequestSchema.parse({
-      transitionId,
-    })).toEqual({ transitionId });
-    expect(AccountEncryptionMigrateAutomationInventoryPageSchema.parse({
-      items: [{
-        kind: automationItem.kind,
-        automationId: automationItem.automationId,
-        revision: automationItem.expectedRevision,
-        source: automationItem.source,
-      }],
-    })).toBeTruthy();
-    expect(AccountEncryptionMigrateAutomationStageBatchRequestSchema.parse({
-      transitionId,
-      items: [automationItem],
-    })).toMatchObject({ items: [automationItem] });
-    expect(AccountEncryptionMigrateAutomationStageBatchRequestSchema.safeParse({
-      transitionId,
-      items: [automationItem, { ...automationItem }],
-    }).success).toBe(false);
-    const collections = { action: 'staged' as const, transitionId };
-    expect(AccountEncryptionMigrateCollectionDirectiveSchema.parse(collections))
-      .toEqual(collections);
-    const automations = { action: 'staged' as const, transitionId };
-    expect(AccountEncryptionMigrateAutomationDirectiveSchema.parse(automations))
-      .toEqual(automations);
-    expect(AccountEncryptionMigrateTransitionActivateRequestSchema.parse({
-      transitionId,
-      collections,
-      automations,
-    })).toEqual({ transitionId, collections, automations });
-    expect(AccountEncryptionMigrateTransitionActivateRequestSchema.safeParse({
-      transitionId,
-      collections,
-    }).success).toBe(false);
-    expect(AccountEncryptionMigrateTransitionActivateRequestSchema.safeParse({
-      transitionId,
-      collections: { action: 'staged', transitionId: '00000000-0000-4000-8000-000000000002' },
-      automations,
-    }).success).toBe(false);
-    expect(AccountEncryptionMigrateTransitionActivateRequestSchema.safeParse({
-      transitionId,
-      collections,
-      automations: { action: 'staged', transitionId: '00000000-0000-4000-8000-000000000002' },
-    }).success).toBe(false);
-    expect(
-      migrationContract.AccountEncryptionMigrateTransitionAuthorizeResponseSchema
-        .parse({ success: true }),
-    ).toEqual({ success: true });
-    expect(
-      migrationContract.AccountEncryptionMigrateCollectionStageBatchResponseSchema
-        .parse({
-          success: true,
-          stagedParticipantCount: 1,
-          stagedSourceBytes: 42,
-          stagedTargetBytes: 43,
-        }),
-    ).toEqual({
-      success: true,
-      stagedParticipantCount: 1,
-      stagedSourceBytes: 42,
-      stagedTargetBytes: 43,
-    });
-    expect(
-      migrationContract.AccountEncryptionMigrateTransitionActivateResponseSchema
-        .parse({
-          success: true,
-          mode: 'plain',
-          accountVersion: 13,
-          updatedAt: 1_700_000_000_000,
-        }),
-    ).toEqual({
-      success: true,
-      mode: 'plain',
-      accountVersion: 13,
-      updatedAt: 1_700_000_000_000,
-    });
-    expect(AccountEncryptionMigrateRequestSchema.safeParse({
-      ...createPlainRequest(),
-      collections,
-    }).success).toBe(false);
-  });
-
-  it('accepts only the legacy or transition-bound first-key external-auth digest', () => {
+  it('accepts only the current first-key external-auth digest', () => {
     expect(AccountEncryptionMigrateExternalAuthBindingDigestV1Schema.parse(
       `aemrb1_${'A'.repeat(43)}`,
     )).toBe(`aemrb1_${'A'.repeat(43)}`);
-    expect(AccountEncryptionMigrateExternalAuthBindingDigestV1Schema.parse(
-      `aemtb1_${'A'.repeat(43)}`,
-    )).toBe(`aemtb1_${'A'.repeat(43)}`);
+    expect(
+      AccountEncryptionMigrateExternalAuthBindingDigestV1Schema.safeParse(
+        `aemtb1_${'A'.repeat(43)}`,
+      ).success,
+    ).toBe(false);
     expect(
       AccountEncryptionMigrateExternalAuthBindingDigestV1Schema.safeParse(
         `aemrb1_${'A'.repeat(42)}B`,
@@ -2185,37 +1938,17 @@ describe('account/encryptionMigrate', () => {
       'AccountEncryptionMigrateRotationStateV1Schema',
       'AccountEncryptionMigrateServerIngressRequestSchema',
       'createAccountEncryptionMigrateRotationProofChallengeV1',
+      'AccountEncryptionMigrateTransitionPrepareRequestSchema',
+      'AccountEncryptionMigrateTransitionAuthorizeRequestSchema',
+      'AccountEncryptionMigrateTransitionCancelRequestSchema',
+      'AccountEncryptionMigrateTransitionActivateRequestSchema',
+      'AccountEncryptionMigrateCollectionInventoryPageRequestSchema',
+      'AccountEncryptionMigrateCollectionStageBatchRequestSchema',
+      'AccountEncryptionMigrateAutomationInventoryPageRequestSchema',
+      'AccountEncryptionMigrateAutomationStageBatchRequestSchema',
+      'createAccountEncryptionMigrateTransitionAuthorizationBindingDigestV1',
     ]) {
       expect(migrationContract).not.toHaveProperty(retired);
     }
-  });
-
-  it('migrates direct Workflow Run and invocation envelopes without fabricating an Automation id', () => {
-    const sourceContent = {
-      triggerEvidenceEnvelope: null,
-      occurrenceEvidenceEqualityTag: null,
-      executionInputEnvelope: null,
-      workflowAcceptedSnapshotEnvelope: '{"t":"plain","v":{}}',
-      workflowCheckpointEnvelope: '{"t":"plain","v":{}}',
-      resultEnvelope: null,
-      replyContextEnvelope: null,
-      failureDetailEnvelope: null,
-      summaryCiphertext: null,
-    };
-    expect(AccountEncryptionMigrateAutomationInventoryPageSchema.safeParse({
-      items: [{
-        kind: 'run', runId: 'run-1', revision: 2,
-        origin: { kind: 'direct', originSessionId: 'session-1' },
-        source: sourceContent,
-      }],
-    }).success).toBe(true);
-    expect(AccountEncryptionMigrateAutomationInventoryPageSchema.safeParse({
-      items: [{
-        kind: 'workflow_invocation',
-        runId: 'run-1',
-        invocationRecordId: 'invocation-1',
-        source: { contentEnvelope: '{"t":"plain","v":{}}' },
-      }],
-    }).success).toBe(true);
   });
 });

@@ -235,8 +235,7 @@ export function accountErasureFailureNotice(error: unknown, deployment?: Erasure
                 : t('homeGovernance.erasureDeploymentBlockerUnavailable'),
         };
     }
-    if (error instanceof HappyError && (error.code === 'account_erasure_transition_cleanup_pending'
-        || error.code === 'account_erasure_upload_pending'
+    if (error instanceof HappyError && (error.code === 'account_erasure_upload_pending'
         || error.code === 'account_erasure_not_started'
         || error.code === ARTIFACT_KEY_HANDOFF_REQUIRED_V1)) {
         return homeGovernanceFailureNotice({ kind: 'conflict', retryable: true, code: error.code, details: error.details });
@@ -336,8 +335,6 @@ function homeGovernanceFailureBody(
                 default: return t('homeSettings.row.invalid');
             }
         }
-        case 'account_erasure_transition_cleanup_pending':
-            return t('homeGovernance.errorErasureTransitionCleanupPending');
         case 'account_erasure_upload_pending':
             return t('homeGovernance.errorErasureUploadPending');
         case 'account_erasure_not_started':

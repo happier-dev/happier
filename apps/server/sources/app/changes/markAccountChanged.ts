@@ -1169,12 +1169,6 @@ export interface MarkAccountChangedParams {
     currentViewSessionId?: string;
     /** A `session` change whose writer updated that Session row in this transaction (the link needs no existence read). */
     sessionRowWrittenInTx?: true;
-    /** The coordinator has already locked this existing activation receipt. */
-    accountEncryptionTransitionActivation?: Readonly<{
-        transitionId: string;
-        activatedAt: Date;
-        activatedAccountUpdatedAt: Date;
-    }>;
 }
 
 type CapturedAccountChange = MarkAccountChangedParams & { pluginDomainHint?: PluginDomainChangeHint };
@@ -1203,9 +1197,6 @@ function captureAccountChange(params: MarkAccountChangedParams): CapturedAccount
         ...(params.currentViewSessionId ? { currentViewSessionId: params.currentViewSessionId } : {}),
         ...(params.sessionRowWrittenInTx && kind === "session" ? { sessionRowWrittenInTx: true as const } : {}),
         ...(pluginDomainHint ? { pluginDomainHint } : params.hint === undefined ? {} : { hint: structuredClone(kind === 'kv' ? compactAccountKvChangeHint(params.hint) : params.hint) }),
-        ...(params.accountEncryptionTransitionActivation ? {
-            accountEncryptionTransitionActivation: structuredClone(params.accountEncryptionTransitionActivation),
-        } : {}),
     };
 }
 
@@ -1310,7 +1301,7 @@ async function publishAccountChanged(
             : hint;
         const rows = await (tx as {
             $queryRawUnsafe: <TRow>(query: string, ...values: unknown[]) => Promise<TRow[]>;
-        }).$queryRawUnsafe<{ cursor: number | bigint; hint?: unknown; activationCount?: number; artifactKind?: unknown }>(
+        }).$queryRawUnsafe<{ cursor: number | bigint; hint?: unknown; artifactKind?: unknown }>(
             `WITH next AS (
                 UPDATE "Account"
                 SET "seq" = "seq" + 1
@@ -1381,22 +1372,7 @@ async function publishAccountChanged(
                 "accountPetPackageId" = EXCLUDED."accountPetPackageId"
             RETURNING "cursor", "hint"
             )
-            ${params.accountEncryptionTransitionActivation ? `, activation AS (
-                UPDATE "AccountEncryptionTransition" SET
-                    "status" = 'activated',
-                    "activeAccountId" = NULL,
-                    "activatedAt" = $11,
-                    "activatedAccountUpdatedAt" = $12,
-                    "activatedAccountCursor" = published."cursor",
-                    "activatedAccountVersion" = published."cursor"
-                FROM published
-                WHERE "AccountEncryptionTransition"."id" = $10
-                    AND "AccountEncryptionTransition"."accountId" = $1
-                    AND "AccountEncryptionTransition"."status" = 'authorized'
-                RETURNING "AccountEncryptionTransition"."id"
-            ) SELECT published."cursor", published."hint", (SELECT "kind" FROM artifact_row) AS "artifactKind",
-                (SELECT count(*)::int FROM activation) AS "activationCount" FROM published`
-                : 'SELECT "cursor", "hint", (SELECT "kind" FROM artifact_row) AS "artifactKind" FROM published'}`,
+            SELECT "cursor", "hint", (SELECT "kind" FROM artifact_row) AS "artifactKind" FROM published`,
             accountId,
             kind,
             entityId,
@@ -1406,19 +1382,11 @@ async function publishAccountChanged(
             machineId,
             artifactId,
             accountPetPackageId,
-            ...(params.accountEncryptionTransitionActivation ? [
-                params.accountEncryptionTransitionActivation.transitionId,
-                params.accountEncryptionTransitionActivation.activatedAt,
-                params.accountEncryptionTransitionActivation.activatedAccountUpdatedAt,
-            ] : []),
         );
         const cursorValue = rows[0]?.cursor;
         const cursor = typeof cursorValue === "bigint" ? Number(cursorValue) : cursorValue;
         if (!Number.isFinite(cursor)) {
             throw new Error("markAccountChanged: failed to allocate cursor");
-        }
-        if (params.accountEncryptionTransitionActivation && rows[0]?.activationCount !== 1) {
-            throw new Error('Account publication requires its prelocked activation receipt');
         }
         scheduleAccountChangeWake(tx, accountId, cursor, kind, wakeEntityIds, hint, params.currentViewSessionId,
             kind === 'artifact' ? artifactPublicationKinds(hint, rows[0]?.artifactKind) : undefined);
@@ -1517,19 +1485,6 @@ async function publishAccountChanged(
         ? current ? await tx.accountChange.update({ where, select, data: update })
             : await tx.accountChange.create({ select, data: create })
         : await tx.accountChange.upsert({ where, select, create, update });
-
-    if (params.accountEncryptionTransitionActivation) {
-        const updated = await tx.accountEncryptionTransition.updateMany({
-            where: { id: params.accountEncryptionTransitionActivation.transitionId, accountId, status: 'authorized' },
-            data: {
-                status: 'activated', activeAccountId: null,
-                activatedAt: params.accountEncryptionTransitionActivation.activatedAt,
-                activatedAccountUpdatedAt: params.accountEncryptionTransitionActivation.activatedAccountUpdatedAt,
-                activatedAccountCursor: cursor, activatedAccountVersion: cursor,
-            },
-        });
-        if (updated.count !== 1) throw new Error('Account publication requires its prelocked activation receipt');
-    }
 
     scheduleAccountChangeWake(tx, accountId, cursor, kind, wakeEntityIds, hint, params.currentViewSessionId, artifactKinds);
     recordAccountChangeRows(tx, accountId, [{ cursor, kind, entityId, changedAt: now, hint: stored.hint ?? null }]);

@@ -50,8 +50,6 @@ import { encodePlainAutomationOccurrenceEvidence } from "./automationOccurrenceP
 import {
     createAutomationTrigger,
     getAutomation,
-    inspectAutomationAccountEncryptionTransitionInTx,
-    validateAutomationAccountEncryptionTransitionStageInTx,
 } from "./automationCrudService";
 import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
 import { readAdmittedTriggerDefinition } from "./automationRunPresetPlacement";
@@ -623,28 +621,6 @@ describe("Automation Conversation admission database boundary", () => {
             if (account) expect(JSON.stringify(run)).not.toContain('The complete original review body');
         }
 
-        const inventory = await inTx(tx => inspectAutomationAccountEncryptionTransitionInTx({
-            tx, accountId: ACCOUNT_ID, sourceMode: mode,
-        }));
-        expect(inventory).toMatchObject({ status: 'complete' });
-        if (inventory.status !== 'complete') throw new Error('Expected the retained Run inventory');
-        const item = inventory.page.items.find(item => item.kind === 'run' && item.runId === first.runId);
-        if (!item || item.kind !== 'run' || !('cause' in item)) throw new Error('Expected the admitted PR Run witness');
-        expect(item.source.triggerDefinitionEnvelope).toBe(JSON.stringify(envelope));
-        if (account) {
-            const resealed = sealAutomationTriggerDefinitionStoredEnvelopeV1({
-                mode: 'e2ee', binding, definition, material: account.snapshot.material,
-                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                randomBytes: length => new Uint8Array(length).fill(18),
-            });
-            await expect(inTx(tx => validateAutomationAccountEncryptionTransitionStageInTx({
-                tx, accountId: ACCOUNT_ID, fromMode: 'e2ee', toMode: 'e2ee',
-                items: [{
-                    kind: 'run', runId: item.runId, origin: item.origin, expectedRevision: item.revision, cause: item.cause,
-                    source: item.source, target: { ...item.source, triggerDefinitionEnvelope: JSON.stringify(resealed) },
-                }],
-            }))).resolves.toEqual({ status: 'validated' });
-        }
     });
 
     it.each(['event', 'deadline', 'race'] as const)('settles the scoped PR watch once for %s', async (arrival) => {

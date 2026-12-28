@@ -142,9 +142,6 @@ export async function eraseCurrentAccountPluginData(
         if (result?.status === 'erased') {
             return { status: 'completed', changed: result.changed };
         }
-        if (result?.status === 'transition-cleanup-pending') {
-            return { status: 'pending', reason: 'transition-cleanup' };
-        }
         return { status: 'pending', reason: 'outcome-unknown' };
     } catch {
         return issued ? { status: 'pending', reason: 'outcome-unknown' } : unavailable();

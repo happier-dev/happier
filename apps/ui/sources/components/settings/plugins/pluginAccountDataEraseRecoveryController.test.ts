@@ -132,45 +132,6 @@ describe('createPluginAccountDataEraseRecoveryController', () => {
         expect(harness.modal.alert.mock.calls[1]?.[1]).toContain('erase-request');
     });
 
-    it('presents a transition-cleanup pending result without re-executing the Action, then allows a distinct later invocation', async () => {
-        const harness = createHarness({
-            confirmResults: [true, true],
-            executeResults: [{
-                ok: true,
-                result: {
-                    status: 'partial',
-                    settings: { status: 'completed', changed: true },
-                    data: { status: 'pending', reason: 'transition-cleanup' },
-                },
-            }, completedResult()],
-        });
-
-        await harness.controller.eraseKnownPlugin('example.plugin');
-
-        expect(harness.execute).toHaveBeenCalledTimes(1);
-        expect(harness.execute).toHaveBeenNthCalledWith(
-            1,
-            'account.plugins.data.erase',
-            { pluginId: 'example.plugin' },
-            expect.objectContaining({
-                surface: 'ui',
-                actionCaller: { kind: 'host' },
-                signal: expect.any(AbortSignal),
-            }),
-        );
-        const firstContext = harness.execute.mock.calls[0]?.[2];
-        expect(firstContext).not.toHaveProperty('actionRequestId');
-        expect(harness.modal.alert).toHaveBeenCalledTimes(1);
-        expect(harness.modal.confirm).not.toHaveBeenCalled();
-        expect(harness.controller.isPending()).toBe(false);
-
-        await harness.controller.eraseKnownPlugin('example.plugin');
-
-        expect(harness.execute).toHaveBeenCalledTimes(2);
-        const retryContext = harness.execute.mock.calls[1]?.[2];
-        expect(retryContext).not.toHaveProperty('actionRequestId');
-    });
-
     it('dispatches each independent erase intent without a completion nonce', async () => {
         const harness = createHarness({ confirmResults: [true, true] });
 

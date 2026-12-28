@@ -39,7 +39,6 @@ import {
 } from "@/app/discussions/attachmentService";
 import { discussionAttachmentConversionUploadPrefix } from "@/storage/privateFiles/accountPrivateFileCustody";
 import { decodeLegacyQualifiedConnectedAccountCredentialEnvelope } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialStoredMetadataAdapter";
-import { measureAccountEncryptionTransitionAutomationSourceItemBytes } from "@/app/encryption/accountEncryptionTransitionAutomationStage";
 import type { PolarOrder } from "@/app/billing/polarClient";
 
 const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), "base64url");
@@ -948,16 +947,6 @@ describe("W70-SERVER-P10 Scale-to-500k SQL N+1, Set-Wise CASE/INSERT, P2029 Clif
                 metadata: { v: 3, kind: "token", storage: "plain_json_v1" },
             });
             expect(decoded?.t).toBe("plain");
-            const byteLen = measureAccountEncryptionTransitionAutomationSourceItemBytes({
-                kind: "definition",
-                automationId: `auto-${i}`,
-                revision: 1,
-                source: {
-                    templateCiphertext: JSON.stringify({ t: "plain", v: { v: 1, prompt: "hello" } }),
-                    triggerDefinitionEnvelopes: [],
-                },
-            });
-            expect(byteLen).toBeGreaterThan(0n);
         }
         expect(decoderAllocs).toBe(0);
         expect(encoderAllocs).toBe(0);

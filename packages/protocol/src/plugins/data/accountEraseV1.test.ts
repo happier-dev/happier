@@ -4,7 +4,6 @@ import {
   PluginAccountDataEraseActionInputV1Schema,
   PluginAccountDataEraseActionOutputV1Schema,
   PluginAccountDataEraseServerErrorV1Schema,
-  PluginAccountDataEraseServerOutputV1Schema,
 } from './accountEraseV1.js';
 
 describe('PluginAccountDataEraseActionV1', () => {
@@ -66,22 +65,6 @@ describe('PluginAccountDataEraseActionV1', () => {
       data: { status: 'pending', reason: 'unavailable' },
     }).success).toBe(false);
 
-    expect(PluginAccountDataEraseActionOutputV1Schema.safeParse({
-      status: 'partial',
-      settings: { status: 'completed', changed: true },
-      data: { status: 'pending', reason: 'transition-cleanup' },
-    }).success).toBe(true);
-  });
-
-  it('makes a bounded encryption-transition cleanup a strict retryable erase result', () => {
-    expect(PluginAccountDataEraseServerOutputV1Schema.safeParse({
-      status: 'transition-cleanup-pending',
-    }).success).toBe(true);
-
-    expect(PluginAccountDataEraseServerOutputV1Schema.safeParse({
-      status: 'transition-cleanup-pending',
-      remainingStageCount: 1,
-    }).success).toBe(false);
   });
 
   it('makes the present-user authority rejection a typed route result', () => {

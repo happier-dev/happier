@@ -1,13 +1,12 @@
 import * as privacyKit from 'privacy-kit';
 import type { Prisma } from "@prisma/client";
-import { ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, type AccountEncryptionMigrateCollectionRowInventoryItem, type AccountEncryptionMigrateCollectionRowReplacement, type AccountEncryptionMigrateCollectionStageItem } from '@happier-dev/protocol/account/encryptionMigrate';
+import { ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, type AccountEncryptionMigrateCollectionRowInventoryItem, type AccountEncryptionMigrateCollectionRowReplacement } from '@happier-dev/protocol/account/encryptionMigrate';
 import { isPluginCollectionIdentityTagV1 } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { type PluginCollectionContentEnvelopeV1, type PluginCollectionProjectionV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from "@happier-dev/protocol/teams/resourceGrantAccessV1";
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
-import type { PluginCollectionSharingCensusResponseV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { readCollectionResourceRecipientCensusesBatchInTx, type CollectionResourceRecipientCensus } from './sharingAccessService';
@@ -18,7 +17,7 @@ import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { readAccountScopedTargetWritesRejectionInTx } from "@/app/encryption/accountScopedWritePolicy";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
+import { getDbProviderFromEnv } from "@/storage/prisma";
 import { storageSql } from "@/storage/storageSql";
 
 import { PluginCollectionContractMaterializationError, readMaterializedPluginCollectionContract } from "./contracts";
@@ -36,7 +35,6 @@ import { applyPluginCollectionUsageDeltaInTx, buildPluginCollectionUsageSnapshot
 
 const COLLECTION_TRANSITION_PAGE_SIZE =
     ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS;
-const textEncoder = new TextEncoder();
 
 type CollectionIdentity = Readonly<{
     pluginId: string;
@@ -44,63 +42,17 @@ type CollectionIdentity = Readonly<{
     rowId: string;
 }>;
 
-export type PluginCollectionAccountEncryptionTransitionRow = Readonly<
-    CollectionIdentity & {
-        revision: number;
-        sourceEnvelope: PluginCollectionContentEnvelopeV1;
-        resource?: Omit<PluginCollectionSharingCensusResponseV1, 'pluginId' | 'collectionId' | 'rowId'>;
-        schemaVersion: number;
-        contractDigest: string;
-    }
->;
-
-export type PluginCollectionAccountEncryptionTransitionCensus =
-    | Readonly<{
-        status: "complete";
-        items: readonly PluginCollectionAccountEncryptionTransitionRow[];
-        rowCount: number;
-        sourceContentBytes: bigint;
-        nextCursor?: CollectionIdentity;
-    }>
-    | Readonly<{
-        status: "invalid_content";
-        row: CollectionIdentity;
-    }>;
-
-/**
- * Structural seam for the Protocol Collection directive. The Account
- * coordinator owns request parsing, stages, aggregate limits, confirmation,
- * and final mode activation; this adapter only consumes its closed exact
- * inventory inside that coordinator's fenced transaction.
- */
-export type PluginCollectionAccountEncryptionTransitionDirective =
-    | Readonly<{ action: "assert_empty" }>
-    | Readonly<{
-        action: "migrate";
-        items: readonly AccountEncryptionMigrateCollectionStageItem[];
-    }>;
-
-export class PluginCollectionAccountEncryptionTransitionConflictError extends Error {
+export class PluginCollectionAccountEncryptionMigrationConflictError extends Error {
     constructor() {
         super("Collection account-encryption transition lost its row currentness precondition");
-        this.name = "PluginCollectionAccountEncryptionTransitionConflictError";
+        this.name = "PluginCollectionAccountEncryptionMigrationConflictError";
     }
 }
 
-export type PluginCollectionAccountEncryptionTransitionResult =
+export type PluginCollectionAccountEncryptionMigrationResult =
     | Readonly<{ status: "applied" }>
     | Readonly<{ status: "migration_incomplete" }>
     | Readonly<{ status: "invalid_content" }>;
-
-/**
- * These values are supplied by the Account transition owner after its
- * measured aggregate/capacity decision. Collection deliberately has no
- * fallback ceiling and cannot apply an unbounded activation.
- */
-export type PluginCollectionAccountEncryptionTransitionLimits = Readonly<{
-    participantLimit: number;
-    encodedByteLimit: bigint;
-}>;
 
 const pluginCollectionTransitionRowSelect = {
     id: true,
@@ -228,21 +180,6 @@ function validateLiveCollectionRow(
     return { persisted: row, contract, sourceEnvelope: stored.content, projection: stored.projection, validators };
 }
 
-function contentBytes(content: PluginCollectionContentEnvelopeV1): bigint {
-    return BigInt(textEncoder.encode(JSON.stringify(content)).byteLength);
-}
-
-/**
- * The Collection owner defines the exact encoded-byte measurement used by the
- * Account transition capacity record. Keeping it here prevents the Account
- * coordinator from growing a second envelope-serialization rule.
- */
-export function measurePluginCollectionAccountEncryptionTransitionContentBytes(
-    content: PluginCollectionContentEnvelopeV1,
-): bigint {
-    return contentBytes(content);
-}
-
 function afterIdentity(cursor: CollectionIdentity): {
     OR: Prisma.PluginCollectionRowWhereInput[];
 } {
@@ -260,288 +197,6 @@ function afterIdentity(cursor: CollectionIdentity): {
             },
         ],
     };
-}
-
-async function readValidatedTransitionPageInTx(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    sourceMode: "plain" | "e2ee";
-    cursor?: CollectionIdentity;
-}>): Promise<
-    | Readonly<{
-        status: "complete";
-        rows: readonly ValidatedTransitionRow[];
-        nextCursor?: CollectionIdentity;
-    }>
-    | Readonly<{ status: "invalid_content"; row: CollectionIdentity }>
-> {
-    const residualTombstone = await params.tx.pluginCollectionRow.findFirst({
-        where: {
-            accountId: params.accountId,
-            deletedAt: { not: null },
-            contentEnvelope: { not: getActivePrismaRuntime().JsonNull },
-        },
-        orderBy: [
-            { pluginId: "asc" },
-            { collectionId: "asc" },
-            { rowId: "asc" },
-        ],
-        select: {
-            pluginId: true,
-            collectionId: true,
-            rowId: true,
-            contentEnvelope: true,
-        },
-    });
-    if (residualTombstone) {
-        return { status: "invalid_content", row: identityOf(residualTombstone) };
-    }
-
-    const page = await params.tx.pluginCollectionRow.findMany({
-        where: {
-            accountId: params.accountId,
-            deletedAt: null,
-            ...(params.cursor ? afterIdentity(params.cursor) : {}),
-        },
-        orderBy: [
-            { pluginId: "asc" },
-            { collectionId: "asc" },
-            { rowId: "asc" },
-        ],
-        take: COLLECTION_TRANSITION_PAGE_SIZE + 1,
-        select: pluginCollectionTransitionRowSelect,
-    });
-    const currentPage = page.slice(0, COLLECTION_TRANSITION_PAGE_SIZE);
-    const rows: ValidatedTransitionRow[] = [];
-    for (const row of currentPage) {
-        const identity = identityOf(row);
-        try {
-            const contract = readMaterializedPluginCollectionContract(row.contract);
-            assertCurrentCollectionContract(row, contract);
-            // The dormant staged format has no target address. The ordinary switch
-            // carries the client's replacement address and updates its indexes.
-            if (contract.identityFields.length > 0) {
-                return { status: "invalid_content", row: identity };
-            }
-            rows.push(validateLiveCollectionRow(row, contract, params.sourceMode));
-        } catch (error) {
-            if (error instanceof PluginCollectionMutationOperationError) {
-                return { status: "invalid_content", row: identity };
-            }
-            return { status: "invalid_content", row: identity };
-        }
-    }
-    const last = currentPage.at(-1);
-    return {
-        status: "complete",
-        rows,
-        ...(page.length > COLLECTION_TRANSITION_PAGE_SIZE && last
-            ? { nextCursor: identityOf(last) }
-            : {}),
-    };
-}
-
-async function loadBoundedValidatedTransitionRowsInTx(params: Readonly<{
-    tx: Tx;
-    accountId: string;
-    sourceMode: "plain" | "e2ee";
-    limits: PluginCollectionAccountEncryptionTransitionLimits;
-}>): Promise<
-    | Readonly<{ status: "complete"; rows: readonly ValidatedTransitionRow[] }>
-    | Readonly<{ status: "migration_incomplete" }>
-    | Readonly<{ status: "invalid_content"; row: CollectionIdentity }>
-> {
-    const rows: ValidatedTransitionRow[] = [];
-    let sourceContentBytes = 0n;
-    let cursor: CollectionIdentity | undefined;
-    for (;;) {
-        const page = await readValidatedTransitionPageInTx({ ...params, ...(cursor ? { cursor } : {}) });
-        if (page.status === "invalid_content") return page;
-        for (const row of page.rows) {
-            rows.push(row);
-            sourceContentBytes += contentBytes(row.sourceEnvelope);
-            if (
-                rows.length > params.limits.participantLimit
-                || sourceContentBytes > params.limits.encodedByteLimit
-            ) {
-                return { status: "migration_incomplete" };
-            }
-        }
-        if (!page.nextCursor) break;
-        cursor = page.nextCursor;
-    }
-    return { status: "complete", rows };
-}
-
-/**
- * Read-only exact live-row census for the Account-owned transition prepare
- * path. It exposes at most one fixed 500-row keyset page. The Account owner
- * accumulates/persists aggregate measurements and decides capacity; this
- * domain never creates an unbounded inventory or a fallback limit.
- */
-export async function inspectPluginCollectionAccountEncryptionTransitionInTx(
-    params: Readonly<{
-        tx: Tx;
-        accountId: string;
-        sourceMode: "plain" | "e2ee";
-        cursor?: CollectionIdentity;
-    }>,
-): Promise<PluginCollectionAccountEncryptionTransitionCensus> {
-    const loaded = await readValidatedTransitionPageInTx(params);
-    if (loaded.status === "invalid_content") return loaded;
-    const resourcesByRowId = await readTransitionResourcesBatchInTx(
-        params.tx,
-        params.accountId,
-        loaded.rows.map((row) => row.persisted),
-    );
-    const items = loaded.rows.map((row) => {
-        const resource = resourcesByRowId.get(row.persisted.id);
-        return {
-            ...identityOf(row.persisted),
-            ...(resource ? { resource } : {}),
-            revision: row.persisted.revision,
-            sourceEnvelope: row.sourceEnvelope,
-            schemaVersion: row.persisted.schemaVersion,
-            contractDigest: row.persisted.contractDigest,
-        };
-    });
-    return {
-        status: "complete",
-        items,
-        rowCount: items.length,
-        sourceContentBytes: items.reduce(
-            (total, row) => total + contentBytes(row.sourceEnvelope),
-            0n,
-        ),
-        ...(loaded.nextCursor ? { nextCursor: loaded.nextCursor } : {}),
-    };
-}
-
-export type PluginCollectionAccountEncryptionTransitionStageValidationResult =
-    | Readonly<{
-        status: "validated";
-        items: readonly Readonly<{
-            item: AccountEncryptionMigrateCollectionStageItem;
-            sourceEncodedBytes: bigint;
-            targetEncodedBytes: bigint;
-        }>[];
-    }>
-    | Readonly<{ status: "migration_incomplete" }>
-    | Readonly<{ status: "invalid_content" }>;
-
-/**
- * Validates a bounded candidate stage through the existing Collection
- * envelope/contract owner without writing row content. The Account coordinator
- * still owns the transition record and aggregate stage state; this adapter
- * merely canonicalizes the exact facts it is allowed to persist for a later
- * all-row CAS activation.
- */
-export async function validatePluginCollectionAccountEncryptionTransitionStageInTx(
-    params: Readonly<{
-        tx: Tx;
-        accountId: string;
-        fromMode: "plain" | "e2ee";
-        toMode: "plain" | "e2ee";
-        ownerContentPublicKeyFingerprint?: string | null;
-        targetRecipient?: VerifiedOtherResourceRecipientV1;
-        limits: PluginCollectionAccountEncryptionTransitionLimits;
-        items: readonly AccountEncryptionMigrateCollectionStageItem[];
-    }>,
-): Promise<PluginCollectionAccountEncryptionTransitionStageValidationResult> {
-    if (
-        !Number.isSafeInteger(params.limits.participantLimit)
-        || params.limits.participantLimit < 0
-        || params.limits.encodedByteLimit < 0n
-        || params.items.length > params.limits.participantLimit
-    ) {
-        return { status: "invalid_content" };
-    }
-    const loaded = await loadBoundedValidatedTransitionRowsInTx({
-        tx: params.tx,
-        accountId: params.accountId,
-        sourceMode: params.fromMode,
-        limits: params.limits,
-    });
-    if (loaded.status === "invalid_content") return { status: "invalid_content" };
-    if (loaded.status === "migration_incomplete") {
-        return { status: "migration_incomplete" };
-    }
-
-    const requestedByIdentity = new Map(
-        params.items.map((item) => [identityKey(item), item] as const),
-    );
-    if (requestedByIdentity.size !== params.items.length) {
-        return { status: "migration_incomplete" };
-    }
-
-    const requestedRows = loaded.rows.filter((row) => requestedByIdentity.has(identityKey(row.persisted)));
-    const resourcesByRowId = await readTransitionResourcesBatchInTx(
-        params.tx,
-        params.accountId,
-        requestedRows.map((row) => row.persisted),
-    );
-    const validated: Array<Readonly<{
-        item: AccountEncryptionMigrateCollectionStageItem;
-        sourceEncodedBytes: bigint;
-        targetEncodedBytes: bigint;
-    }>> = [];
-    let targetEncodedBytes = 0n;
-    for (const row of requestedRows) {
-        const requested = requestedByIdentity.get(identityKey(row.persisted))!;
-        if (
-            requested.expectedRevision !== row.persisted.revision
-            || requested.schemaVersion !== row.persisted.schemaVersion
-            || requested.contractDigest !== row.persisted.contractDigest
-            || !pluginJsonValuesEqual(requested.sourceEnvelope, row.sourceEnvelope)
-        ) {
-            return { status: "migration_incomplete" };
-        }
-        try {
-            if (!await validResourceTargetInTx(params, resourcesByRowId.get(row.persisted.id), requested)) return { status: "invalid_content" };
-            const target = assertPluginCollectionStoredContentForAccountTransition({
-                contract: row.contract,
-                validators: row.validators,
-                encryptionMode: params.toMode,
-                rowId: row.persisted.rowId,
-                contentEnvelope: requested.targetEnvelope,
-                projections: row.persisted.projections,
-            });
-            const targetBytes = contentBytes(target.content)
-                + (requested.recipientKeyEnvelopes ? BigInt(textEncoder.encode(JSON.stringify(requested.recipientKeyEnvelopes)).byteLength) : 0n);
-            targetEncodedBytes += targetBytes;
-            if (targetEncodedBytes > params.limits.encodedByteLimit) {
-                return { status: "migration_incomplete" };
-            }
-            validated.push({
-                item: {
-                    pluginId: row.persisted.pluginId,
-                    collectionId: row.persisted.collectionId,
-                    rowId: row.persisted.rowId,
-                    expectedRevision: row.persisted.revision,
-                    sourceEnvelope: row.sourceEnvelope,
-                    targetEnvelope: target.content,
-                    ...(requested.recipientKeyEnvelopes ? { recipientKeyEnvelopes: requested.recipientKeyEnvelopes } : {}),
-                    schemaVersion: row.persisted.schemaVersion,
-                    contractDigest: row.persisted.contractDigest,
-                },
-                sourceEncodedBytes: contentBytes(row.sourceEnvelope),
-                targetEncodedBytes: targetBytes,
-            });
-        } catch (error) {
-            if (error instanceof PluginCollectionMutationOperationError) {
-                return { status: "invalid_content" };
-            }
-            return { status: "invalid_content" };
-        }
-    }
-    if (validated.length !== params.items.length) {
-        return { status: "migration_incomplete" };
-    }
-    if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode,
-        validated.flatMap(({ item }) => readPluginCollectionAccountScopedWrites(item.targetEnvelope)))) {
-        return { status: "invalid_content" };
-    }
-    return { status: "validated", items: validated };
 }
 
 type CollectionMigrationSource =
@@ -655,7 +310,7 @@ type CollectionMigrationApplyInput = Readonly<{
 /** Consumes the complete ordinary switch inventory under the Account coordinator's fence. */
 export async function applyPluginCollectionAccountEncryptionMigrationInTx(
     params: CollectionMigrationApplyInput,
-): Promise<PluginCollectionAccountEncryptionTransitionResult> {
+): Promise<PluginCollectionAccountEncryptionMigrationResult> {
     const source = await readCollectionMigrationSourceInTx({ ...params, sourceMode: params.fromMode });
     if (source.status !== "complete") return { status: "invalid_content" };
     const byRequestAddress = new Map(params.items.map(item => [identityKey(item), item]));
@@ -865,108 +520,6 @@ function groupRowsByCollection(rows: readonly ValidatedTransitionRow[]): readonl
         .map(([key, group]) => ({ key, ...group }));
 }
 
-/**
- * Applies a fully staged Collection directive inside the existing Account
- * coordinator transaction. The caller must already hold the Account-first
- * fence and pass its authoritative source mode; this adapter deliberately
- * owns neither a route nor transition lifecycle/activation authority.
- */
-export async function applyPluginCollectionAccountEncryptionTransitionInTx(
-    params: Readonly<{
-        tx: Tx;
-        accountId: string;
-        fromMode: "plain" | "e2ee";
-        toMode: "plain" | "e2ee";
-        ownerContentPublicKeyFingerprint?: string | null;
-        targetRecipient?: VerifiedOtherResourceRecipientV1;
-        limits: PluginCollectionAccountEncryptionTransitionLimits;
-        directive: PluginCollectionAccountEncryptionTransitionDirective;
-    }>,
-): Promise<PluginCollectionAccountEncryptionTransitionResult> {
-    if (
-        !Number.isSafeInteger(params.limits.participantLimit)
-        || params.limits.participantLimit < 0
-        || params.limits.encodedByteLimit < 0n
-    ) {
-        return { status: "invalid_content" };
-    }
-    const loaded = await loadBoundedValidatedTransitionRowsInTx({
-        tx: params.tx,
-        accountId: params.accountId,
-        sourceMode: params.fromMode,
-        limits: params.limits,
-    });
-    if (loaded.status === "invalid_content") return { status: "invalid_content" };
-    if (loaded.status === "migration_incomplete") {
-        return { status: "migration_incomplete" };
-    }
-    if (params.directive.action === "assert_empty") {
-        return loaded.rows.length === 0
-            ? { status: "applied" }
-            : { status: "migration_incomplete" };
-    }
-
-    const targetsByIdentity = new Map(
-        params.directive.items.map((item) => [identityKey(item), item] as const),
-    );
-    if (
-        targetsByIdentity.size !== params.directive.items.length
-        || targetsByIdentity.size !== loaded.rows.length
-        || params.directive.items.length > params.limits.participantLimit
-    ) {
-        return { status: "migration_incomplete" };
-    }
-
-    let targetContentBytes = 0n;
-
-    const resourcesByRowId = await readTransitionResourcesBatchInTx(
-        params.tx,
-        params.accountId,
-        loaded.rows.map((row) => row.persisted),
-    );
-    const targets = new Map<string, CollectionMigrationTarget>();
-    for (const row of loaded.rows) {
-        const item = targetsByIdentity.get(identityKey(row.persisted));
-        if (!item) return { status: "migration_incomplete" };
-        if (
-            item.expectedRevision !== row.persisted.revision
-            || item.schemaVersion !== row.persisted.schemaVersion
-            || item.contractDigest !== row.persisted.contractDigest
-            || !pluginJsonValuesEqual(item.sourceEnvelope, row.sourceEnvelope)
-        ) {
-            return { status: "migration_incomplete" };
-        }
-        try {
-            if (!await validResourceTargetInTx(params, resourcesByRowId.get(row.persisted.id), item)) return { status: "invalid_content" };
-            const target = assertPluginCollectionStoredContentForAccountTransition({
-                contract: row.contract,
-                validators: row.validators,
-                encryptionMode: params.toMode,
-                rowId: row.persisted.rowId,
-                contentEnvelope: item.targetEnvelope,
-                projections: row.persisted.projections,
-            });
-            targetContentBytes += contentBytes(target.content)
-                + (item.recipientKeyEnvelopes ? BigInt(textEncoder.encode(JSON.stringify(item.recipientKeyEnvelopes)).byteLength) : 0n);
-            if (targetContentBytes > params.limits.encodedByteLimit) {
-                return { status: "migration_incomplete" };
-            }
-            targets.set(row.persisted.id, {
-                rowId: row.persisted.rowId,
-                envelope: target.content,
-                projection: target.projection,
-                recipientKeyEnvelopes: item.recipientKeyEnvelopes,
-            });
-        } catch (error) {
-            if (error instanceof PluginCollectionMutationOperationError) {
-                return { status: "invalid_content" };
-            }
-            return { status: "invalid_content" };
-        }
-    }
-    return writeCollectionMigrationInTx({ ...params, rows: loaded.rows, targets, tombstones: [], occupiedAddresses: new Set() });
-}
-
 type CollectionMigrationTarget = Readonly<{
     rowId: string;
     envelope: PluginCollectionContentEnvelopeV1;
@@ -984,7 +537,7 @@ async function writeCollectionMigrationInTx(params: Readonly<{
     targets: ReadonlyMap<string, CollectionMigrationTarget>;
     tombstones: readonly CollectionMigrationTombstone[];
     occupiedAddresses: ReadonlySet<string>;
-}>): Promise<PluginCollectionAccountEncryptionTransitionResult> {
+}>): Promise<PluginCollectionAccountEncryptionMigrationResult> {
     if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode,
         [...params.targets.values()].flatMap(target => readPluginCollectionAccountScopedWrites(target.envelope)))) {
         return { status: "invalid_content" };
@@ -1060,7 +613,7 @@ async function writeCollectionMigrationInTx(params: Readonly<{
             `${group.pluginId}\u0000${group.collectionId}`,
         );
         if (maximumRevision === undefined) {
-            throw new PluginCollectionAccountEncryptionTransitionConflictError();
+            throw new PluginCollectionAccountEncryptionMigrationConflictError();
         }
         if (states.some((state) => state.indexedThroughRevision !== maximumRevision)) {
             return { status: "invalid_content" };
@@ -1156,10 +709,10 @@ async function writeCollectionMigrationInTx(params: Readonly<{
     // overflow or missing targets abort cleanly without partial statements.
     const preparedRows = params.rows.map((row) => {
         const target = params.targets.get(row.persisted.id);
-        if (!target) throw new PluginCollectionAccountEncryptionTransitionConflictError();
+        if (!target) throw new PluginCollectionAccountEncryptionMigrationConflictError();
         const serializedContent = JSON.stringify(target.envelope);
         if (serializedContent === undefined) {
-            throw new PluginCollectionAccountEncryptionTransitionConflictError();
+            throw new PluginCollectionAccountEncryptionMigrationConflictError();
         }
         // The transition advances each participating row exactly once through
         // the canonical Collection allocator. A row whose revision the
@@ -1263,7 +816,7 @@ async function writeCollectionMigrationInTx(params: Readonly<{
                 SET ${rowIdCol} = CASE ${idCol} ${addressCases} ELSE ${rowIdCol} END
                 WHERE ${accountIdCol} = ${params.accountId} AND (${predicates})
             `);
-            if (updated !== chunk.length) throw new PluginCollectionAccountEncryptionTransitionConflictError();
+            if (updated !== chunk.length) throw new PluginCollectionAccountEncryptionMigrationConflictError();
         }
 
         for (const chunk of portableQueryChunks({ values: preparedRows, bindingsPerValue: 6, fixedBindings: 3 })) {
@@ -1287,7 +840,7 @@ async function writeCollectionMigrationInTx(params: Readonly<{
                     AND (${rowPredicates})
             `);
             if (updated !== chunk.length) {
-                throw new PluginCollectionAccountEncryptionTransitionConflictError();
+                throw new PluginCollectionAccountEncryptionMigrationConflictError();
             }
         }
 
@@ -1305,7 +858,7 @@ async function writeCollectionMigrationInTx(params: Readonly<{
                     ${updatedAtCol} = ${updatedAt}
                 WHERE ${accountIdCol} = ${params.accountId} AND ${deletedAtCol} IS NOT NULL AND (${predicates})
             `);
-            if (updated !== chunk.length) throw new PluginCollectionAccountEncryptionTransitionConflictError();
+            if (updated !== chunk.length) throw new PluginCollectionAccountEncryptionMigrationConflictError();
         }
 
         // 2. Batch PluginCollectionKeyEnvelope replacement for shared rows.
@@ -1361,7 +914,7 @@ async function writeCollectionMigrationInTx(params: Readonly<{
                     WHERE ${predicates}
                 `);
                 if (updated !== expectedCount) {
-                    throw new PluginCollectionAccountEncryptionTransitionConflictError();
+                    throw new PluginCollectionAccountEncryptionMigrationConflictError();
                 }
             }
         }
@@ -1383,7 +936,7 @@ async function writeCollectionMigrationInTx(params: Readonly<{
                 SET ${valueCol} = CASE ${valueCases} ELSE ${valueCol} END
                 WHERE ${sql.join(chunk.map(predicate), " OR ")}
             `);
-            if (updated !== chunk.length) throw new PluginCollectionAccountEncryptionTransitionConflictError();
+            if (updated !== chunk.length) throw new PluginCollectionAccountEncryptionMigrationConflictError();
         }
 
         // 4. Batch PluginCollectionRelation sourceRevision CAS updates.
@@ -1408,7 +961,7 @@ async function writeCollectionMigrationInTx(params: Readonly<{
                         AND (${predicates})
                 `);
                 if (updated !== expectedCount) {
-                    throw new PluginCollectionAccountEncryptionTransitionConflictError();
+                    throw new PluginCollectionAccountEncryptionMigrationConflictError();
                 }
             }
         }
@@ -1421,7 +974,7 @@ async function writeCollectionMigrationInTx(params: Readonly<{
                 SET ${targetCol} = CASE ${idCol} ${targetCases} ELSE ${targetCol} END
                 WHERE ${idCol} IN (${sql.join(chunk.map(item => item.id))})
             `);
-            if (updated !== chunk.length) throw new PluginCollectionAccountEncryptionTransitionConflictError();
+            if (updated !== chunk.length) throw new PluginCollectionAccountEncryptionMigrationConflictError();
         }
 
         // 5. Batch PluginCollectionIndexEntry rowRevision CAS updates across all index states.
@@ -1453,7 +1006,7 @@ async function writeCollectionMigrationInTx(params: Readonly<{
                     WHERE ${predicates}
                 `);
                 if (updated !== chunk.length) {
-                    throw new PluginCollectionAccountEncryptionTransitionConflictError();
+                    throw new PluginCollectionAccountEncryptionMigrationConflictError();
                 }
             }
         }
@@ -1462,7 +1015,7 @@ async function writeCollectionMigrationInTx(params: Readonly<{
             const removed = await params.tx.pluginCollectionIndexEntry.deleteMany({
                 where: { OR: chunk.map(({ indexStateId, rowId }) => ({ indexStateId, rowId })) },
             });
-            if (removed.count !== chunk.length) throw new PluginCollectionAccountEncryptionTransitionConflictError();
+            if (removed.count !== chunk.length) throw new PluginCollectionAccountEncryptionMigrationConflictError();
         }
         for (const chunk of portableQueryChunks({ values: newIndexEntries, bindingsPerValue: 4, fixedBindings: 0 })) {
             await params.tx.pluginCollectionIndexEntry.createMany({ data: [...chunk] });
@@ -1497,7 +1050,7 @@ async function writeCollectionMigrationInTx(params: Readonly<{
             `${group.pluginId}\u0000${group.collectionId}`,
         );
         if (currentMaximumRevision === undefined) {
-            throw new PluginCollectionAccountEncryptionTransitionConflictError();
+            throw new PluginCollectionAccountEncryptionMigrationConflictError();
         }
         const revision = advancePluginCollectionRevision(currentMaximumRevision);
         if (states.length > 0) {
@@ -1513,7 +1066,7 @@ async function writeCollectionMigrationInTx(params: Readonly<{
                 updatedReadiness += readiness.count;
             }
             if (updatedReadiness !== states.length) {
-                throw new PluginCollectionAccountEncryptionTransitionConflictError();
+                throw new PluginCollectionAccountEncryptionMigrationConflictError();
             }
         }
     }

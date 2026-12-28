@@ -82,15 +82,6 @@ describe('accountErasureFailureNotice', () => {
         }))).toEqual(notice);
         expect(homeGovernanceFailureNotice({ kind: 'unknown', retryable: true, code })).toEqual(notice);
     });
-    it('explains encryption cleanup pending before erasure as retryable without claiming retirement', () => {
-        const failure = { kind: 'conflict', retryable: true, code: 'account_erasure_transition_cleanup_pending' } as const;
-        const notice = homeGovernanceFailureNotice(failure);
-        expect(notice.body).toBe('homeGovernance.errorErasureTransitionCleanupPending');
-        expect(accountErasureFailureNotice(new HappyError(failure.code, true, {
-            status: 409, kind: 'server', code: failure.code,
-        }))).toEqual(notice);
-    });
-
     it('tells the last owner to transfer ownership instead of inviting a retry', () => {
         const home = accountErasureFailureNotice(new HappyError('home_owner_transfer_required', true, {
             status: 409, kind: 'server', code: 'home_owner_transfer_required',

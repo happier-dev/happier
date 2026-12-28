@@ -72,7 +72,6 @@ import { PLUGIN_COLLECTION_PRIVATE_PAYLOAD_ACCOUNT_SCOPED_BLOB_KIND_V1, sealPlug
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { createPluginAvailabilityOperations } from "@/app/plugins/availability/operations";
 import { migrateAccountJsonKvEncryptionInTx } from "@/app/kv/migrateAccountJsonKvEncryptionInTx";
-import { applyPluginCollectionAccountEncryptionTransitionInTx } from "@/app/plugins/data/collections/accountEncryptionTransition";
 import { mutatePluginCollectionInTx } from "@/app/plugins/data/collections/mutation";
 import { setCollectionGrant } from "@/app/plugins/data/collections/sharingAccessService";
 import { setTaskGrantInTx } from "@/app/todos/taskAccessService";
@@ -1145,40 +1144,6 @@ describe("protected Session share", () => {
             }))).toEqual({ status: "migration_incomplete" });
             expect.soft(await db.taskKeyEnvelope.count({ where: { taskId: plainTask.id } })).toBe(0);
             expect.soft(await db.userKVStore.findUniqueOrThrow({ where: { id: plainTask.id } })).toEqual(plainTask);
-
-            await createPluginAvailabilityOperations().claimCollectionWriters({ accountId: migrationAccount.accountId, input: { manifest } });
-            const migratingRowId = randomUUID();
-            const sourceEnvelope = { t: "plain", v: privatePayload } as const;
-            expect((await inTx(tx => mutatePluginCollectionInTx({
-                tx, accountId: migrationAccount.accountId, authentication, deployment: readPluginsFeatureEnv(process.env).collectionLimits,
-                request: {
-                    pluginId: manifest.id, collectionId,
-                    writerContext: { schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest },
-                    operations: [{
-                        kind: "put", rowId: migratingRowId, expectedRevision: "absent", expectedAbsenceEpoch: 0,
-                        content: sourceEnvelope, projection: { title: "Shared plain Collection row" },
-                    }],
-                },
-            }))).status).toBe("updated");
-            const migratingRow = await db.pluginCollectionRow.findFirstOrThrow({
-                where: { accountId: migrationAccount.accountId, pluginId: manifest.id, collectionId, rowId: migratingRowId },
-            });
-            await db.pluginCollectionGrant.create({ data: { principalKind: "account", rowDbId: migratingRow.id,
-                accountId: recipient.id, accessLevel: "edit", createdByAccountId: migrationAccount.accountId } });
-            expect.soft(await inTx(tx => applyPluginCollectionAccountEncryptionTransitionInTx({
-                ...migrationAccount, tx, limits: { participantLimit: 8, encodedByteLimit: 1024n * 1024n },
-                directive: { action: "migrate", items: [{
-                    pluginId: manifest.id, collectionId, rowId: migratingRowId,
-                    expectedRevision: migratingRow.revision, schemaVersion: contract.schemaVersion, contractDigest: contract.contractDigest,
-                    sourceEnvelope, targetEnvelope: { t: "encrypted", k: "collection", c: sealPluginCollectionPrivatePayloadV1({
-                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                        material: { type: "dataKey", machineKey: dataKey }, payload: privatePayload, randomBytes,
-                    }) },
-                    recipientKeyEnvelopes: migrationKeys,
-                }] },
-            }))).toEqual({ status: "invalid_content" });
-            expect.soft(await db.pluginCollectionKeyEnvelope.count({ where: { rowDbId: migratingRow.id } })).toBe(0);
-            expect.soft(await db.pluginCollectionRow.findUniqueOrThrow({ where: { id: migratingRow.id } })).toEqual(migratingRow);
 
             await expect(applySessionDataKeyEnvelopes({
                 actorAccountId: owner.id, sessionId: predecessorSession.id, authentication: createPresentUserSessionAccessAuthentication(),

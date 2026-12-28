@@ -171,8 +171,7 @@ function classifyAnswer<TCode extends string>(
         // The shared Protocol parser is the sole authority for publishable
         // recovery details. Provider refusals additionally carry their own
         // validated retryability (not every retryable response is a 5xx).
-        const retryable = domain.code === 'account_erasure_transition_cleanup_pending'
-            || domain.code === 'account_erasure_upload_pending'
+        const retryable = domain.code === 'account_erasure_upload_pending'
             || domain.code === 'account_erasure_deployment_cleanup_required' || status >= 500 || (
             typeof domain.details === 'object'
             && domain.details !== null

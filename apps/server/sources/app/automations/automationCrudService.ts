@@ -39,7 +39,7 @@ import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWork
 import {
     deriveAccountEncryptionCurrentnessFromRow,
 } from "@/app/encryption/accountContentKeyAdmission";
-import type { AccountEncryptionMigrateAutomationInventoryItem, AccountEncryptionMigrateAutomationStageItem, AccountEncryptionMigrateAutomationsDirective, AccountEncryptionMigrateAutomationsDirectiveInput, AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
+import type { AccountEncryptionMigrateAutomationsDirective, AccountEncryptionMigrateAutomationsDirectiveInput, AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import {
     assertWorkflowStoredEnvelopeOuterForMode,
     createWorkflowStoredEnvelopeBatchAssertion,
@@ -51,7 +51,7 @@ import {
     replaceWorkflowRunKeyEnvelopesInTx,
     WorkflowRunAccessError,
 } from "@/app/workflows/workflowRunAccess";
-import { ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, AccountEncryptionMigrateAutomationsDirectiveSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AccountEncryptionMigrateAutomationsDirectiveSchema, AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { automationAssignmentsMatch, automationCreateHeaderMatches, AutomationCloudGscTargetSchema, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, type AutomationDefinitionReconcileRequest, type AutomationTriggerCreateRequest, type AutomationTriggerPatchRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { AUTOMATION_EVENT_WATCHER_NOT_OWNED, type WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -86,7 +86,6 @@ import {
     emitAutomationAssignmentUpdated,
     emitAutomationDelete,
     emitAutomationRunUpdated,
-    markAutomationRunSummaryChangedTx,
 } from "./automationChangePublisher";
 import { assertAutomationAssignmentLiveness, replaceAutomationAssignmentsTx } from "./automationAssignmentService";
 import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, admitAutomationTriggerMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
@@ -134,7 +133,6 @@ import {
     automationRunCauseSelect,
     automationRunDetailSelect,
     automationRunV3ListItemSelect,
-    automationRunItemSelect,
     automationRunUpdateSelect,
     automationTriggerSelect,
 } from "./automationPersistenceSelect";
@@ -177,7 +175,6 @@ import {
     decodeAutomationRunCause,
     encodeAutomationRunCause,
     isAutomationCauseRow,
-    projectAutomationOriginRun,
     retainedV2OriginKindForRun,
     type CauseRow,
 } from "./automationRunCauseCodec";
@@ -1597,48 +1594,13 @@ type AutomationAccountEncryptionMigrationRow = Prisma.AutomationGetPayload<{
  * in the Automation owner until that unadvertised wire is built into the
  * workspace package; public parsing remains Protocol-owned.
  */
-export type AutomationAccountEncryptionTransitionDefinitionContent = Readonly<{
+type AutomationAccountEncryptionMigrationDefinitionContent = Readonly<{
     templateCiphertext: string;
     triggerDefinitionEnvelopes: readonly Readonly<{
         triggerId: string;
         triggerRevision: number;
         envelope: string;
     }>[];
-}>;
-
-export type AutomationAccountEncryptionTransitionRunSourceContent = Readonly<{
-    triggerDefinitionEnvelope?: string;
-    triggerEvidenceEnvelope: string | null;
-    occurrenceEvidenceEqualityTag: string | null;
-    executionInputEnvelope: string | null;
-    workflowAcceptedSnapshotEnvelope: string | null;
-    workflowCheckpointEnvelope: string | null;
-    resultEnvelope: string | null;
-    replyContextEnvelope: string | null;
-    failureDetailEnvelope: string | null;
-    summaryCiphertext: string | null;
-}>;
-
-export type AutomationAccountEncryptionTransitionRunTargetContent = Readonly<
-    Omit<AutomationAccountEncryptionTransitionRunSourceContent, "summaryCiphertext">
->;
-
-export type AutomationAccountEncryptionTransitionInventoryItem =
-    AccountEncryptionMigrateAutomationInventoryItem;
-
-export type AutomationAccountEncryptionTransitionStageItem =
-    AccountEncryptionMigrateAutomationStageItem;
-
-export type AutomationAccountEncryptionTransitionSourceCursor = Readonly<{
-    kind: "definition" | "run" | "workflow_invocation";
-    participantId: string;
-}>;
-
-export type AutomationAccountEncryptionTransitionSourcePage = Readonly<{
-    items: readonly AutomationAccountEncryptionTransitionInventoryItem[];
-    sourceEncodedBytes: bigint;
-    runCount: number;
-    nextCursor?: AutomationAccountEncryptionTransitionSourceCursor;
 }>;
 
 /** Workflow-key content stays with Artifact mode conversion, outside Account-key resealing. */
@@ -1651,30 +1613,25 @@ function automationTriggerHasAccountDefinition(trigger: Readonly<{
             && readAutomationActionDefinitionEnvelope(trigger.definitionEnvelope).t === 'workflow');
 }
 
-function transitionInventoryDefinition(
+function automationMigrationDefinitionSource(
     row: AutomationAccountEncryptionMigrationRow,
-): Extract<AutomationAccountEncryptionTransitionInventoryItem, { kind: "definition" }> {
+): AutomationAccountEncryptionMigrationDefinitionContent {
     return {
-        kind: "definition",
-        automationId: row.id,
-        revision: row.templateVersion,
-        source: {
-            templateCiphertext: row.templateCiphertext,
-            triggerDefinitionEnvelopes: row.triggers
-                .filter(automationTriggerHasAccountDefinition)
-                .map((trigger) => {
-                    if (trigger.definitionEnvelope === null) {
-                        throw new AutomationValidationError(
-                            "Automation Event trigger has no definition envelope",
-                        );
-                    }
-                    return {
-                        triggerId: AutomationTriggerIdSchema.parse(trigger.id),
-                        triggerRevision: trigger.revision,
-                        envelope: trigger.definitionEnvelope,
-                    };
-                }),
-        },
+        templateCiphertext: row.templateCiphertext,
+        triggerDefinitionEnvelopes: row.triggers
+            .filter(automationTriggerHasAccountDefinition)
+            .map((trigger) => {
+                if (trigger.definitionEnvelope === null) {
+                    throw new AutomationValidationError(
+                        "Automation Event trigger has no definition envelope",
+                    );
+                }
+                return {
+                    triggerId: AutomationTriggerIdSchema.parse(trigger.id),
+                    triggerRevision: trigger.revision,
+                    envelope: trigger.definitionEnvelope,
+                };
+            }),
     };
 }
 
@@ -1797,507 +1754,39 @@ function workflowInvocationStoredBinding(
     };
 }
 
-function transitionInventoryWorkflowInvocation(
-    row: WorkflowInvocationEncryptionMigrationRow,
-): Extract<AutomationAccountEncryptionTransitionInventoryItem, {
-    kind: "workflow_invocation";
-}> {
-    return {
-        kind: "workflow_invocation",
-        runId: row.runId,
-        invocationRecordId: row.id,
-        source: { contentEnvelope: row.contentEnvelope },
-    };
-}
-
-function transitionInventoryRun(
-    row: AutomationAccountEncryptionMigrationRunRow,
-): Extract<AutomationAccountEncryptionTransitionInventoryItem, { kind: "run" }> {
-    const source = {
-        ...projectRunTriggerDefinitionForMigration(row),
-        triggerEvidenceEnvelope: row.triggerEvidenceEnvelope,
-        occurrenceEvidenceEqualityTag: row.occurrenceEvidenceEqualityTag === null
-            ? null
-            : AutomationOccurrenceEvidenceEqualityTagV1Schema.parse(
-                row.occurrenceEvidenceEqualityTag,
-            ),
-        executionInputEnvelope: row.executionInputEnvelope,
-        workflowAcceptedSnapshotEnvelope: row.workflowAcceptedSnapshotEnvelope,
-        workflowCheckpointEnvelope: row.workflowCheckpointEnvelope,
-        resultEnvelope: row.resultEnvelope,
-        replyContextEnvelope: row.replyContextEnvelope,
-        failureDetailEnvelope: currentAutomationRunFailureDetailEnvelope(row),
-        summaryCiphertext: row.summaryCiphertext,
-    };
-    if (row.originKind === "direct") {
-        return {
-            kind: "run",
-            runId: row.id,
-            origin: {
-                kind: "direct",
-                ...(row.originSessionId ? { originSessionId: row.originSessionId } : {}),
-            },
-            revision: row.revision,
-            source,
-        };
-    }
-    if (!isAutomationCauseRow(row)) {
-        throw new AutomationValidationError("Automation-origin Run has invalid origin correspondence");
-    }
-    return {
-        kind: "run",
-        runId: row.id,
-        origin: { kind: "automation", automationId: row.automationId },
-        revision: row.revision,
-        cause: decodeAutomationRunCause(row),
-        source,
-    };
-}
-
-function transitionInventoryItemEncodedBytes(
-    item: AutomationAccountEncryptionTransitionInventoryItem,
-): bigint {
-    return BigInt(new TextEncoder().encode(JSON.stringify(item)).byteLength);
-}
-
-function transitionSourcePage(
-    items: readonly AutomationAccountEncryptionTransitionInventoryItem[],
-    runCount: number,
-    nextCursor?: AutomationAccountEncryptionTransitionSourceCursor,
-) {
-    return {
-        status: "complete" as const,
-        page: {
-            items,
-            sourceEncodedBytes: items.reduce(
-                (total, item) => total + transitionInventoryItemEncodedBytes(item),
-                0n,
-            ),
-            runCount,
-            ...(nextCursor ? { nextCursor } : {}),
-        },
-    };
-}
-
-function assertAutomationRunTransitionSourceForMode(
-    row: AutomationAccountEncryptionMigrationRunRow,
-    mode: "plain" | "e2ee",
-): void {
-    assertAutomationRunStoredContentForAccountMode({
-        row,
-        mode,
-        content: automationRunMigrationStoredContent(row),
-        allowLegacyResultSource: true,
-    });
-}
-
-function assertAutomationRunTransitionTargetForMode(
-    row: AutomationAccountEncryptionMigrationRunRow,
-    content: Extract<AutomationAccountEncryptionTransitionStageItem, {
-        kind: "run";
-    }>["target"],
-    mode: "plain" | "e2ee",
-    writes: AccountScopedWrite[],
-): void {
-    assertAutomationRunStoredContentForAccountMode({ row, mode, content, writes });
-}
-
-function isAutomationTransitionInvalidContentError(error: unknown): error is AutomationValidationError | WorkflowStoredContentError {
+function isAutomationMigrationInvalidContentError(error: unknown): error is AutomationValidationError | WorkflowStoredContentError {
     return error instanceof AutomationValidationError
         || error instanceof WorkflowStoredContentError;
 }
 
-function assertAutomationDefinitionStoredContentForAccountMode(params: Readonly<{
+type AutomationAccountEncryptionMigrationTriggerDefinitionTarget =
+    AutomationAccountEncryptionMigrationTemplateItem["triggerDefinitionEnvelopes"][number];
+
+type AutomationAccountEncryptionMigrationValidatedTriggerDefinition = Readonly<{
+    triggerId: string;
+    triggerKind: AutomationTriggerDefinitionBindingV1['triggerKind'];
+    triggerRevision: number;
+    sourceEnvelope: string;
+    targetEnvelope: string;
+    targetCiphertext: string | null;
+}>;
+
+function validateAutomationTriggerDefinitionMigrationTargets(params: Readonly<{
     row: AutomationAccountEncryptionMigrationRow;
-    mode: "plain" | "e2ee";
-}>): void {
-    for (const trigger of params.row.triggers) {
-        if (isHomeMonitorTrigger(trigger)) {
-            if (!readStoredHomeMonitor(trigger.definitionEnvelope)) throw new AutomationValidationError("Home monitor definition is invalid");
-            continue;
-        }
-        if (automationTriggerHasPrivateDefinition(trigger) && !automationTriggerHasAccountDefinition(trigger)) continue;
-        if (!automationTriggerHasPrivateDefinition(trigger)) {
-            if (trigger.definitionEnvelope !== null) {
-                throw new AutomationValidationError(
-                    "Non-Event Automation triggers must not retain trigger-definition content",
-                );
-            }
-            continue;
-        }
-        if (trigger.definitionEnvelope === null) {
-            throw new AutomationValidationError(
-                "Event Automation triggers require retained trigger-definition content",
-            );
-        }
-        const binding = readAutomationTriggerDefinitionBinding({
-            automationId: params.row.id,
-            triggerId: trigger.id,
-            triggerRevision: trigger.revision,
-            triggerKind: trigger.kind,
-            triggerEventPluginId: trigger.eventPluginId,
-            triggerEventLocalId: trigger.eventLocalId,
-            triggerSourceSelectorId: trigger.sourceSelectorId,
-        });
-        if (!binding) {
-            throw new AutomationValidationError(
-                "Event Automation trigger identity is incomplete",
-            );
-        }
-        const definition = validateAutomationTriggerDefinitionEnvelopeOuterForMode({
-            raw: trigger.definitionEnvelope,
-            mode: params.mode,
-            binding,
-        });
-        if (definition.kind !== "available") {
-            throw new AutomationValidationError(
-                "Automation trigger-definition source does not match the Account mode or definition binding",
-            );
-        }
-    }
-
-    const observationOnly = parseAutomationObservationOnlyDefinitionV1(params.row.templateCiphertext);
-    if (observationOnly) {
-        if (params.row.targetType !== null || observationOnly.templateVersion !== params.row.templateVersion
-            || params.row.assignments.length > 0) {
-            throw new AutomationValidationError("Stored observation-only definition has an execution context or stale revision");
-        }
-        return;
-    }
-    const workflow = parseAutomationStoredWorkflowDefinitionRecipeV2(params.row.templateCiphertext);
-    if (workflow.kind === "available") {
-        if (params.row.targetType !== null || workflow.recipe.templateVersion !== params.row.templateVersion) {
-            throw new AutomationValidationError("Stored Workflow definition does not match its template version or target");
-        }
-        const outer = validateAutomationStoredContentEnvelopeOuterForMode({
-            raw: createCanonicalJsonSigningInput(workflow.recipe.workflow), mode: params.mode,
-        });
-        if (outer.kind !== "available") {
-            throw new AutomationValidationError("Stored Workflow definition does not match the Account mode");
-        }
-        return;
-    }
-    const strict = parseAutomationStoredDefinitionExecutionRecipeV1(
-        params.row.templateCiphertext,
-    );
-    if (strict.kind === "available") {
-        assertStrictAutomationDefinitionMigrationRecipe(strict.recipe);
-        if (
-            strict.recipe.templateVersion !== params.row.templateVersion
-            || automationRunExecutionTargetTypeV1(strict.recipe.target)
-                !== params.row.targetType
-        ) {
-            throw new AutomationValidationError(
-                "Stored strict Automation definition does not match its template version or target",
-            );
-        }
-        assertStrictAutomationMigrationRecipeMode({
-            recipe: strict.recipe,
-            mode: params.mode,
-        });
-        return;
-    }
-    if (!isAutomationLegacyTargetType(params.row.targetType)) {
-        throw new AutomationValidationError(
-            "Legacy Automation migration templates cannot target execution_run",
-        );
-    }
-    assertAutomationTemplateEnvelopeForAccountMode(
-        params.row.templateCiphertext,
-        params.mode,
-        params.row.targetType,
-        readRetainedMigrationTemplateAdmission({
-            row: params.row,
-            templateCiphertext: params.row.templateCiphertext,
-        }),
-    );
-}
-
-async function loadAutomationAccountEncryptionMigrationDefinitionPageInTx(
-    tx: Tx,
-    accountId: string,
-    afterId: string | undefined,
-    take: number,
-): Promise<AutomationAccountEncryptionMigrationRow[]> {
-    return await tx.automation.findMany({
-        where: {
-            accountId,
-            ...(afterId ? { id: { gt: afterId } } : {}),
-        },
-        select: automationMigrationDefinitionSelect,
-        orderBy: { id: "asc" },
-        take,
-    });
-}
-
-async function loadAutomationAccountEncryptionMigrationRunPageInTx(
-    tx: Tx,
-    accountId: string,
-    afterId: string | undefined,
-    take: number,
-): Promise<AutomationAccountEncryptionMigrationRunRow[]> {
-    const participants: AutomationAccountEncryptionMigrationRunRow[] = [];
-    let scanAfterId = afterId;
-    while (participants.length < take) {
-        const rows = await tx.automationRun.findMany({
-            where: automationRunMigrationCandidateWhere(accountId, scanAfterId),
-            select: automationRunMigrationParticipantSelect,
-            orderBy: { id: "asc" },
-            take,
-        });
-        const last = rows.at(-1);
-        if (!last) break;
-        scanAfterId = last.id;
-        participants.push(...rows.map(decodeAutomationMigrationRunRow).filter(automationRunHasMigrationPrivateContent));
-        if (rows.length < take) break;
-    }
-    return participants.slice(0, take);
-}
-
-async function loadWorkflowInvocationEncryptionMigrationPageInTx(
-    tx: Tx,
-    accountId: string,
-    afterId: string | undefined,
-    take: number,
-): Promise<WorkflowInvocationEncryptionMigrationRow[]> {
-    return await tx.workflowRunInvocation.findMany({
-        where: {
-            run: { accountId },
-            ...(afterId ? { id: { gt: afterId } } : {}),
-        },
-        select: workflowInvocationMigrationParticipantSelect,
-        orderBy: { id: "asc" },
-        take,
-    });
-}
-
-/**
- * One bounded all-cause Automation source page for the Account transition.
- * Definitions are deliberately first so the durable stage's closed identity
- * ordering remains stable without inventing a participant registry.
- */
-export async function inspectAutomationAccountEncryptionTransitionInTx(
-    params: Readonly<{
-        tx: Tx;
-        accountId: string;
-        sourceMode: "plain" | "e2ee";
-        cursor?: AutomationAccountEncryptionTransitionSourceCursor;
-    }>,
-): Promise<
-    | Readonly<{ status: "complete"; page: AutomationAccountEncryptionTransitionSourcePage }>
-    | Readonly<{ status: "invalid_content" }>
-> {
-    const pageLimit = ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS;
-    const items: AutomationAccountEncryptionTransitionInventoryItem[] = [];
-    try {
-        if (!params.cursor || params.cursor.kind === "definition") {
-            const rows = await loadAutomationAccountEncryptionMigrationDefinitionPageInTx(
-                params.tx,
-                params.accountId,
-                params.cursor?.kind === "definition"
-                    ? params.cursor.participantId
-                    : undefined,
-                pageLimit + 1,
-            );
-            const selected = rows.slice(0, pageLimit);
-            for (const row of selected) {
-                assertAutomationDefinitionStoredContentForAccountMode({
-                    row,
-                    mode: params.sourceMode,
-                });
-                items.push(transitionInventoryDefinition(row));
-            }
-            if (selected.length === pageLimit) {
-                return transitionSourcePage(items, 0, {
-                    kind: "definition",
-                    participantId: selected.at(-1)!.id,
-                });
-            }
-        }
-
-        let runCount = 0;
-        if (items.length < pageLimit && params.cursor?.kind !== "workflow_invocation") {
-            const rows = await loadAutomationAccountEncryptionMigrationRunPageInTx(
-                params.tx,
-                params.accountId,
-                params.cursor?.kind === "run"
-                    ? params.cursor.participantId
-                    : undefined,
-                pageLimit - items.length + 1,
-            );
-            const remaining = pageLimit - items.length;
-            const selected = rows.slice(0, remaining);
-            for (const row of selected) {
-                assertAutomationRunTransitionSourceForMode(row, params.sourceMode);
-                items.push(transitionInventoryRun(row));
-            }
-            runCount = selected.length;
-            if (selected.length === remaining) {
-                return transitionSourcePage(items, runCount, {
-                    kind: "run",
-                    participantId: selected.at(-1)!.id,
-                });
-            }
-        }
-
-        if (items.length < pageLimit) {
-            const rows = await loadWorkflowInvocationEncryptionMigrationPageInTx(
-                params.tx,
-                params.accountId,
-                params.cursor?.kind === "workflow_invocation"
-                    ? params.cursor.participantId
-                    : undefined,
-                pageLimit - items.length + 1,
-            );
-            const remaining = pageLimit - items.length;
-            const selected = rows.slice(0, remaining);
-            for (const row of selected) {
-                assertWorkflowStoredEnvelopeOuterForMode({
-                    raw: row.contentEnvelope,
-                    mode: params.sourceMode,
-                    binding: workflowInvocationStoredBinding(params.accountId, row),
-                });
-                items.push(transitionInventoryWorkflowInvocation(row));
-            }
-            if (selected.length === remaining) {
-                return transitionSourcePage(items, runCount, {
-                    kind: "workflow_invocation",
-                    participantId: selected.at(-1)!.id,
-                });
-            }
-        }
-        return transitionSourcePage(items, runCount);
-    } catch (error) {
-        if (isAutomationTransitionInvalidContentError(error)) {
-            return { status: "invalid_content" };
-        }
-        throw error;
-    }
-}
-
-type AutomationAccountEncryptionTransitionValidatedDefinition = Readonly<{
-    row: AutomationAccountEncryptionMigrationRow;
-    item: Extract<AutomationAccountEncryptionTransitionStageItem, { kind: "definition" }>;
-    targetTriggerDefinitionEnvelopes: readonly Readonly<{
-        triggerId: string;
-        triggerKind: AutomationTriggerDefinitionBindingV1['triggerKind'];
-        triggerRevision: number;
-        sourceEnvelope: string;
-        targetEnvelope: string;
-        targetCiphertext: string | null;
-    }>[];
-}>;
-
-type AutomationAccountEncryptionTransitionValidatedRun = Readonly<{
-    row: AutomationAccountEncryptionMigrationRunRow;
-    item: Extract<AutomationAccountEncryptionTransitionStageItem, { kind: "run" }>;
-}>;
-
-type AutomationAccountEncryptionTransitionValidatedWorkflowInvocation = Readonly<{
-    row: WorkflowInvocationEncryptionMigrationRow;
-    item: Extract<AutomationAccountEncryptionTransitionStageItem, {
-        kind: "workflow_invocation";
-    }>;
-}>;
-
-type AutomationAccountEncryptionTransitionValidatedStageBatch = Readonly<{
-    writes: readonly AccountScopedWrite[];
-    definitions: readonly AutomationAccountEncryptionTransitionValidatedDefinition[];
-    runs: readonly AutomationAccountEncryptionTransitionValidatedRun[];
-    workflowInvocations:
-        readonly AutomationAccountEncryptionTransitionValidatedWorkflowInvocation[];
-}>;
-
-export type AutomationAccountEncryptionTransitionStageValidationResult =
-    | Readonly<{ status: "validated" }>
-    | Readonly<{ status: "migration_incomplete" | "invalid_content" }>;
-
-export type AutomationAccountEncryptionTransitionStageApplyResult =
-    | Readonly<{ status: "applied" }>
-    | Readonly<{ status: "migration_incomplete" | "invalid_content" }>;
-
-function transitionStageIdentity(
-    item: AutomationAccountEncryptionTransitionStageItem,
-): string {
-    return item.kind === "definition"
-        ? `definition\u0000${item.automationId}`
-        : item.kind === "run"
-            ? `run\u0000${item.runId}`
-            : `workflow_invocation\u0000${item.invocationRecordId}`;
-}
-
-function stageDefinitionSourceMatches(
-    row: AutomationAccountEncryptionMigrationRow,
-    item: Extract<AutomationAccountEncryptionTransitionStageItem, { kind: "definition" }>,
-): boolean {
-    return row.id === item.automationId
-        && row.templateVersion === item.expectedRevision
-        && pluginJsonValuesEqual(
-            transitionInventoryDefinition(row).source,
-            item.source,
-        );
-}
-
-function stageRunSourceMatches(
-    row: AutomationAccountEncryptionMigrationRunRow,
-    item: Extract<AutomationAccountEncryptionTransitionStageItem, { kind: "run" }>,
-): boolean {
-    return row.id === item.runId
-        && pluginJsonValuesEqual(
-            row.originKind === "direct"
-                ? {
-                    kind: "direct",
-                    ...(row.originSessionId ? { originSessionId: row.originSessionId } : {}),
-                }
-                : { kind: "automation", automationId: row.automationId },
-            item.origin,
-        )
-        && row.revision === item.expectedRevision
-        && (item.origin.kind === "direct"
-            || ("cause" in item
-                && pluginJsonValuesEqual(decodeAutomationRunCause(row), item.cause)))
-        && row.triggerEvidenceEnvelope === item.source.triggerEvidenceEnvelope
-        && row.occurrenceEvidenceEqualityTag
-            === item.source.occurrenceEvidenceEqualityTag
-        && row.executionInputEnvelope === item.source.executionInputEnvelope
-        && readAdmittedTriggerDefinition(row.admittedPresetPlacement) === item.source.triggerDefinitionEnvelope
-        && row.workflowAcceptedSnapshotEnvelope
-            === item.source.workflowAcceptedSnapshotEnvelope
-        && row.workflowCheckpointEnvelope === item.source.workflowCheckpointEnvelope
-        && row.resultEnvelope === item.source.resultEnvelope
-        && row.replyContextEnvelope === item.source.replyContextEnvelope
-        && currentAutomationRunFailureDetailEnvelope(row)
-            === item.source.failureDetailEnvelope
-        && row.summaryCiphertext === item.source.summaryCiphertext;
-}
-
-function stageWorkflowInvocationSourceMatches(
-    row: WorkflowInvocationEncryptionMigrationRow,
-    item: Extract<AutomationAccountEncryptionTransitionStageItem, {
-        kind: "workflow_invocation";
-    }>,
-): boolean {
-    return row.id === item.invocationRecordId
-        && row.runId === item.runId
-        && row.contentEnvelope === item.source.contentEnvelope;
-}
-
-function validateAutomationTriggerDefinitionTransitionTargets(params: Readonly<{
-    row: AutomationAccountEncryptionMigrationRow;
-    item: Extract<AutomationAccountEncryptionTransitionStageItem, { kind: "definition" }>;
+    targets: readonly AutomationAccountEncryptionMigrationTriggerDefinitionTarget[];
     sourceMode: "plain" | "e2ee";
     targetMode: "plain" | "e2ee";
-}>): AutomationAccountEncryptionTransitionValidatedDefinition["targetTriggerDefinitionEnvelopes"] {
+}>): readonly AutomationAccountEncryptionMigrationValidatedTriggerDefinition[] {
     const pluginEventTriggers = params.row.triggers.filter(
         automationTriggerHasAccountDefinition,
     );
-    if (params.item.target.triggerDefinitionEnvelopes.length !== pluginEventTriggers.length) {
+    if (params.targets.length !== pluginEventTriggers.length) {
         throw new AutomationValidationError(
             "Automation trigger-definition transition must preserve the exact Event trigger set",
         );
     }
     const targetsById = new Map(
-        params.item.target.triggerDefinitionEnvelopes.map((target) => [target.triggerId, target] as const),
+        params.targets.map((target) => [target.triggerId, target] as const),
     );
     if (targetsById.size !== pluginEventTriggers.length) {
         throw new AutomationValidationError(
@@ -2353,437 +1842,6 @@ function validateAutomationTriggerDefinitionTransitionTargets(params: Readonly<{
             targetCiphertext: targetValidation.envelope.t === "encrypted" ? targetValidation.envelope.c : null,
         };
     });
-}
-
-async function loadAutomationAccountEncryptionTransitionDefinitionsByIdsInTx(
-    tx: Tx,
-    accountId: string,
-    ids: readonly string[],
-): Promise<AutomationAccountEncryptionMigrationRow[]> {
-    if (ids.length === 0) return [];
-    return await tx.automation.findMany({
-        where: { accountId, id: { in: [...ids] } },
-        select: automationMigrationDefinitionSelect,
-    });
-}
-
-async function loadAutomationAccountEncryptionTransitionRunsByIdsInTx(
-    tx: Tx,
-    accountId: string,
-    ids: readonly string[],
-): Promise<AutomationAccountEncryptionMigrationRunRow[]> {
-    if (ids.length === 0) return [];
-    const rows = await tx.automationRun.findMany({
-        where: { accountId, id: { in: [...ids] } },
-        select: automationRunMigrationParticipantSelect,
-    });
-    return rows.map(decodeAutomationMigrationRunRow);
-}
-
-async function loadWorkflowInvocationEncryptionTransitionRowsByIdsInTx(
-    tx: Tx,
-    accountId: string,
-    ids: readonly string[],
-): Promise<WorkflowInvocationEncryptionMigrationRow[]> {
-    if (ids.length === 0) return [];
-    return await tx.workflowRunInvocation.findMany({
-        where: { id: { in: [...ids] }, run: { accountId } },
-        select: workflowInvocationMigrationParticipantSelect,
-    });
-}
-
-/**
- * The Automation owner validates the exact staged source and target against
- * live Definition/Run rows. The Account coordinator owns the transition and
- * aggregate capacity; this helper owns no lifecycle state or storage.
- */
-async function validateAutomationAccountEncryptionTransitionStageBatchInTx(
-    params: Readonly<{
-        tx: Tx;
-        accountId: string;
-        fromMode: "plain" | "e2ee";
-        toMode: "plain" | "e2ee";
-        items: readonly AutomationAccountEncryptionTransitionStageItem[];
-    }>,
-): Promise<
-    | Readonly<{
-        status: "validated";
-        batch: AutomationAccountEncryptionTransitionValidatedStageBatch;
-    }>
-    | Readonly<{ status: "migration_incomplete" | "invalid_content" }>
-> {
-    if (
-        params.items.length === 0
-        || params.items.length
-            > ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS
-        || new Set(params.items.map(transitionStageIdentity)).size
-            !== params.items.length
-    ) {
-        return { status: "invalid_content" };
-    }
-    const definitions = params.items.filter((item): item is Extract<
-        AutomationAccountEncryptionTransitionStageItem,
-        { kind: "definition" }
-    > => item.kind === "definition");
-    const runs = params.items.filter((item): item is Extract<
-        AutomationAccountEncryptionTransitionStageItem,
-        { kind: "run" }
-    > => item.kind === "run");
-    const workflowInvocations = params.items.filter((item): item is Extract<
-        AutomationAccountEncryptionTransitionStageItem,
-        { kind: "workflow_invocation" }
-    > => item.kind === "workflow_invocation");
-    const definitionRows = await loadAutomationAccountEncryptionTransitionDefinitionsByIdsInTx(
-        params.tx,
-        params.accountId,
-        definitions.map((item) => item.automationId),
-    );
-    const runRows = await loadAutomationAccountEncryptionTransitionRunsByIdsInTx(
-        params.tx,
-        params.accountId,
-        runs.map((item) => item.runId),
-    );
-    const invocationRows = await loadWorkflowInvocationEncryptionTransitionRowsByIdsInTx(
-        params.tx,
-        params.accountId,
-        workflowInvocations.map((item) => item.invocationRecordId),
-    );
-    const actualSourceMode = await readAutomationMigrationSourceModeInTx(params.tx, params.accountId);
-    if (
-        actualSourceMode !== params.fromMode
-        || definitionRows.length !== definitions.length
-        || runRows.length !== runs.length
-        || invocationRows.length !== workflowInvocations.length
-    ) {
-        return { status: "migration_incomplete" };
-    }
-    const definitionsById = new Map(
-        definitionRows.map((row) => [row.id, row] as const),
-    );
-    const runsById = new Map(runRows.map((row) => [row.id, row] as const));
-    const invocationsById = new Map(invocationRows.map((row) => [row.id, row] as const));
-    if (
-        definitions.some((item) => {
-            const row = definitionsById.get(item.automationId);
-            return !row || !stageDefinitionSourceMatches(row, item);
-        })
-        || runs.some((item) => {
-            const row = runsById.get(item.runId);
-            return !row || !stageRunSourceMatches(row, item);
-        })
-        || workflowInvocations.some((item) => {
-            const row = invocationsById.get(item.invocationRecordId);
-            return !row || !stageWorkflowInvocationSourceMatches(row, item);
-        })
-    ) {
-        return { status: "migration_incomplete" };
-    }
-    try {
-        const writes: AccountScopedWrite[] = [];
-        const validatedDefinitions: AutomationAccountEncryptionTransitionValidatedDefinition[] = [];
-        for (const item of definitions) {
-            const row = definitionsById.get(item.automationId);
-            if (!row) return { status: "migration_incomplete" };
-            assertAutomationDefinitionStoredContentForAccountMode({
-                row,
-                mode: params.fromMode,
-            });
-            const target = classifyAutomationMigrationTemplate({
-                row,
-                templateCiphertext: item.target.templateCiphertext,
-                expectedTemplateVersion: item.expectedRevision,
-                toMode: params.toMode,
-            });
-            assertAutomationMigrationSourcePreserved({
-                row,
-                expectedTemplateVersion: item.expectedRevision,
-                sourceMode: params.fromMode,
-                target,
-            });
-            await validateConvertedExistingSessionAutomationTargetTx({
-                tx: params.tx,
-                accountId: params.accountId,
-                targetType: row.targetType,
-                accountMode: params.toMode,
-                ...(target.kind === "strict"
-                    ? { strictExistingSessionId: target.strictExistingSessionId }
-                    : target.kind === "legacy" ? {
-                        templateCiphertext: item.target.templateCiphertext,
-                        legacyExistingSessionId:
-                            target.legacyTemplateEnvelopeAdmission?.existingSessionId,
-                    } : {}),
-            });
-            const targetTriggerDefinitionEnvelopes =
-                validateAutomationTriggerDefinitionTransitionTargets({
-                    row,
-                    item,
-                    sourceMode: params.fromMode,
-                    targetMode: params.toMode,
-                });
-            collectAutomationMigrationDefinitionWrites(writes, target, targetTriggerDefinitionEnvelopes);
-            validatedDefinitions.push({
-                row,
-                item,
-                targetTriggerDefinitionEnvelopes,
-            });
-        }
-        const validatedRuns: AutomationAccountEncryptionTransitionValidatedRun[] = [];
-        for (const item of runs) {
-            const row = runsById.get(item.runId);
-            if (!row) return { status: "migration_incomplete" };
-            assertAutomationRunTransitionSourceForMode(row, params.fromMode);
-            assertAutomationRunOptionalContentNullnessPreserved({
-                source: automationRunMigrationStoredContent(row),
-                target: item.target,
-            });
-            assertAutomationRunTransitionTargetForMode(
-                row,
-                item.target,
-                params.toMode,
-                writes,
-            );
-            validatedRuns.push({ row, item });
-        }
-        const validatedWorkflowInvocations:
-            AutomationAccountEncryptionTransitionValidatedWorkflowInvocation[] = [];
-        for (const item of workflowInvocations) {
-            const row = invocationsById.get(item.invocationRecordId);
-            if (!row) return { status: "migration_incomplete" };
-            const binding = workflowInvocationStoredBinding(params.accountId, row);
-            assertWorkflowStoredEnvelopeOuterForMode({
-                raw: row.contentEnvelope,
-                mode: params.fromMode,
-                binding,
-            });
-            assertWorkflowStoredEnvelopeOuterForMode({
-                raw: item.target.contentEnvelope,
-                mode: params.toMode,
-                binding,
-            });
-            validatedWorkflowInvocations.push({ row, item });
-        }
-        return {
-            status: "validated",
-            batch: {
-                writes,
-                definitions: validatedDefinitions,
-                runs: validatedRuns,
-                workflowInvocations: validatedWorkflowInvocations,
-            },
-        };
-    } catch (error) {
-        if (isAutomationTransitionInvalidContentError(error)) {
-            return { status: "invalid_content" };
-        }
-        throw error;
-    }
-}
-
-export async function validateAutomationAccountEncryptionTransitionStageInTx(
-    params: Readonly<{
-        tx: Tx;
-        accountId: string;
-        fromMode: "plain" | "e2ee";
-        toMode: "plain" | "e2ee";
-        items: readonly AutomationAccountEncryptionTransitionStageItem[];
-    }>,
-): Promise<AutomationAccountEncryptionTransitionStageValidationResult> {
-    const validated = await validateAutomationAccountEncryptionTransitionStageBatchInTx(params);
-    return validated.status === "validated"
-        ? { status: "validated" }
-        : validated;
-}
-
-/**
- * Applies only an already persisted, source-bound stage page. A currentness
- * miss throws so the enclosing Account transition transaction rolls back
- * every prior participant mutation instead of committing a partial flip.
- */
-export async function applyAutomationAccountEncryptionTransitionStageInTx(
-    params: Readonly<{
-        tx: Tx;
-        accountId: string;
-        fromMode: "plain" | "e2ee";
-        toMode: "plain" | "e2ee";
-        items: readonly AutomationAccountEncryptionTransitionStageItem[];
-    }>,
-): Promise<AutomationAccountEncryptionTransitionStageApplyResult> {
-    const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
-        params.tx,
-        params.accountId, "exclusive",
-    );
-    if (
-        accountFence.status !== "ready"
-        || accountFence.account.currentness.encryptionMode !== params.fromMode
-    ) {
-        return { status: "migration_incomplete" };
-    }
-    const validated = await validateAutomationAccountEncryptionTransitionStageBatchInTx(params);
-    if (validated.status !== "validated") return validated;
-    if (await readAccountScopedTargetWritesRejectionInTx(params.tx, params.accountId, params.toMode, validated.batch.writes, accountFence)) {
-        return { status: "invalid_content" };
-    }
-    for (const candidate of validated.batch.definitions) {
-        const updated = await params.tx.automation.updateMany({
-            where: {
-                id: candidate.row.id,
-                accountId: params.accountId,
-                templateVersion: candidate.item.expectedRevision,
-            },
-            data: {
-                templateCiphertext: candidate.item.target.templateCiphertext,
-                templateVersion: { increment: 1 },
-                // Re-sealing Account content preserves the plaintext template,
-                // so the scheduling projection is unchanged. Clearing it here
-                // would drop an unrelated next-run wake this write never
-                // recomputes.
-                updatedAt: new Date(),
-            },
-        });
-        if (updated.count !== 1) {
-            throw new AutomationAccountEncryptionMigrationConflictError();
-        }
-        for (const trigger of candidate.targetTriggerDefinitionEnvelopes) {
-            const triggerUpdated = await params.tx.automationTrigger.updateMany({
-                where: {
-                    id: trigger.triggerId,
-                    automationId: candidate.row.id,
-                    kind: trigger.triggerKind,
-                    revision: trigger.triggerRevision,
-                    definitionEnvelope: trigger.sourceEnvelope,
-                },
-                data: {
-                    definitionEnvelope: trigger.targetEnvelope,
-                    updatedAt: new Date(),
-                },
-            });
-            if (triggerUpdated.count !== 1) {
-                throw new AutomationAccountEncryptionMigrationConflictError();
-            }
-        }
-        const automation = await loadAutomationTx(params.tx, {
-            accountId: params.accountId,
-            automationId: candidate.row.id,
-            includeDeleted: true,
-        });
-        if (!automation) throw new AutomationAccountEncryptionMigrationConflictError();
-        await markAutomationChangedTx(params.tx, {
-            accountId: params.accountId,
-            automationId: candidate.row.id,
-            publication: { previous: automation, current: automation },
-        });
-    }
-    for (const candidate of validated.batch.runs) {
-        const originWhere = candidate.item.origin.kind === "automation"
-            ? (() => {
-                if (!("cause" in candidate.item)) {
-                    throw new AutomationAccountEncryptionMigrationConflictError();
-                }
-                return {
-                    originKind: "automation" as const,
-                    automationId: candidate.item.origin.automationId,
-                    ...encodeAutomationRunCause(candidate.item.cause),
-                };
-            })()
-            : {
-                originKind: "direct" as const,
-                automationId: null,
-                originSessionId: candidate.item.origin.originSessionId ?? null,
-            };
-        const storedCheckpoint = encodeStoredText(candidate.item.target.workflowCheckpointEnvelope);
-        const storedResult = encodeStoredText(candidate.item.target.resultEnvelope);
-        const updated = await params.tx.automationRun.updateMany({
-            where: {
-                id: candidate.row.id,
-                accountId: params.accountId,
-                revision: candidate.item.expectedRevision,
-                ...originWhere,
-            },
-            data: {
-                triggerEvidenceEnvelope: candidate.item.target.triggerEvidenceEnvelope,
-                occurrenceEvidenceEqualityTag:
-                    candidate.item.target.occurrenceEvidenceEqualityTag,
-                executionInputEnvelope: candidate.item.target.executionInputEnvelope,
-                admittedPresetPlacement: updateAdmittedTriggerDefinition(
-                    candidate.row.admittedPresetPlacement, candidate.item.target.triggerDefinitionEnvelope,
-                ),
-                workflowAcceptedSnapshotEnvelope:
-                    candidate.item.target.workflowAcceptedSnapshotEnvelope,
-                workflowCheckpointEnvelope: storedCheckpoint.value,
-                workflowCheckpointEnvelopeBytes: storedCheckpoint.bytes,
-                // A re-sealed snapshot retires the summary sealed under the old Run key.
-                ...(candidate.item.target.workflowAcceptedSnapshotEnvelope !== candidate.row.workflowAcceptedSnapshotEnvelope
-                    ? { workflowDisplaySummaryEnvelope: null } : {}),
-                resultEnvelope: storedResult.value,
-                resultEnvelopeBytes: storedResult.bytes,
-                replyContextEnvelope: candidate.item.target.replyContextEnvelope,
-                errorMessage: candidate.item.target.failureDetailEnvelope
-                    ?? (currentAutomationRunFailureDetailEnvelope(candidate.row) === null
-                        ? candidate.row.errorMessage
-                        : null),
-                summaryCiphertext: null,
-                revision: { increment: 1 },
-                updatedAt: new Date(),
-            },
-        });
-        if (updated.count !== 1) {
-            throw new AutomationAccountEncryptionMigrationConflictError();
-        }
-        const run = await params.tx.automationRun.findFirst({
-            where: { id: candidate.row.id, accountId: params.accountId },
-            select: automationRunItemSelect,
-        });
-        if (!run) throw new AutomationAccountEncryptionMigrationConflictError();
-        if (candidate.item.origin.kind === "automation") {
-            const cursor = await markAutomationRunSummaryChangedTx(params.tx, {
-                accountId: params.accountId,
-                automationId: candidate.item.origin.automationId,
-                runId: run.id,
-            });
-            afterTx(params.tx, () => {
-                emitAutomationRunUpdated({
-                    accountId: params.accountId,
-                    run: projectAutomationOriginRun(run)!,
-                    cursor: cursor.resolveCursor(),
-                });
-            });
-        }
-    }
-    for (const candidate of validated.batch.workflowInvocations) {
-        const updated = await params.tx.workflowRunInvocation.updateMany({
-            where: {
-                id: candidate.row.id,
-                runId: candidate.row.runId,
-                contentEnvelope: candidate.item.source.contentEnvelope,
-                contentRevision: candidate.row.contentRevision,
-                run: { accountId: params.accountId },
-            },
-            data: {
-                contentEnvelope: candidate.item.target.contentEnvelope,
-                contentRevision: { increment: 1 },
-                updatedAt: new Date(),
-            },
-        });
-        if (updated.count !== 1) {
-            throw new AutomationAccountEncryptionMigrationConflictError();
-        }
-    }
-    if (validated.batch.definitions.some((candidate) => (
-        candidate.row.enabled
-        && candidate.row.deletedAt === null
-        && candidate.row.triggers.some((trigger) => (
-            trigger.kind === "pluginEvent"
-            && trigger.enabled
-            && trigger.deletedAt === null
-        ))
-    ))) {
-        await ensureAutomationEventCatalogStateTx({
-            tx: params.tx,
-            accountId: params.accountId,
-            projectionChanged: true,
-        });
-    }
-    return { status: "applied" };
 }
 
 async function loadAutomationAccountEncryptionMigrationRowsInTx(
@@ -2963,7 +2021,7 @@ export async function readAutomationAccountEncryptionMigrationInventoryInTx(para
     return AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse({
         templates: rows.map((row) => ({
             automationId: row.id, expectedTemplateVersion: row.templateVersion,
-            ...transitionInventoryDefinition(row).source,
+            ...automationMigrationDefinitionSource(row),
         })),
         runs: inventoryRuns,
     });
@@ -2979,7 +2037,7 @@ function migrationItemMatchesTriggerDefinitionPostState(
     item: AutomationAccountEncryptionMigrationTemplateItem,
 ): boolean {
     return pluginJsonValuesEqual(
-        transitionInventoryDefinition(row).source.triggerDefinitionEnvelopes,
+        automationMigrationDefinitionSource(row).triggerDefinitionEnvelopes,
         item.triggerDefinitionEnvelopes,
     );
 }
@@ -3012,20 +2070,10 @@ function validateAutomationTriggerDefinitionMigrationCandidate(params: Readonly<
     item: AutomationAccountEncryptionMigrationTemplateItem;
     sourceMode: "plain" | "e2ee";
     toMode: "plain" | "e2ee";
-}>): AutomationAccountEncryptionTransitionValidatedDefinition["targetTriggerDefinitionEnvelopes"] {
-    return validateAutomationTriggerDefinitionTransitionTargets({
+}>): readonly AutomationAccountEncryptionMigrationValidatedTriggerDefinition[] {
+    return validateAutomationTriggerDefinitionMigrationTargets({
         row: params.row,
-        item: {
-            kind: "definition",
-            automationId: params.row.id,
-            expectedRevision: params.item.expectedTemplateVersion,
-            source: transitionInventoryDefinition(params.row).source,
-            target: {
-                templateCiphertext: params.item.templateCiphertext,
-                triggerDefinitionEnvelopes:
-                    params.item.triggerDefinitionEnvelopes,
-            },
-        },
+        targets: params.item.triggerDefinitionEnvelopes,
         sourceMode: params.sourceMode,
         targetMode: params.toMode,
     });
@@ -3041,19 +2089,9 @@ function assertAutomationTriggerDefinitionMigrationPostState(params: Readonly<{
             "Automation trigger-definition post-state does not match its migration target",
         );
     }
-    validateAutomationTriggerDefinitionTransitionTargets({
+    validateAutomationTriggerDefinitionMigrationTargets({
         row: params.row,
-        item: {
-            kind: "definition",
-            automationId: params.row.id,
-            expectedRevision: params.item.expectedTemplateVersion,
-            source: transitionInventoryDefinition(params.row).source,
-            target: {
-                templateCiphertext: params.item.templateCiphertext,
-                triggerDefinitionEnvelopes:
-                    params.item.triggerDefinitionEnvelopes,
-            },
-        },
+        targets: params.item.triggerDefinitionEnvelopes,
         sourceMode: params.toMode,
         targetMode: params.toMode,
     });
@@ -3716,7 +2754,7 @@ type AutomationMigrationTemplateClassification =
 function collectAutomationMigrationDefinitionWrites(
     writes: AccountScopedWrite[],
     template: AutomationMigrationTemplateClassification,
-    triggerDefinitions: AutomationAccountEncryptionTransitionValidatedDefinition["targetTriggerDefinitionEnvelopes"],
+    triggerDefinitions: readonly AutomationAccountEncryptionMigrationValidatedTriggerDefinition[],
 ): void {
     const envelope = template.kind === "strict" ? template.recipe.template
         : template.kind === "workflow" ? template.recipe.workflow : null;
@@ -3846,6 +2884,112 @@ function classifyAutomationMigrationTemplate(params: Readonly<{
 /** A 0.2 schedule for an encrypted Session keeps its message through both changes; bytes already stored are no new write. */
 function isCarriedOverTemplateCiphertext(stored: string | null, ciphertext: string): boolean {
     return stored?.includes(ciphertext) === true;
+}
+
+function assertAutomationDefinitionStoredContentForAccountMode(params: Readonly<{
+    row: AutomationAccountEncryptionMigrationRow;
+    mode: "plain" | "e2ee";
+}>): void {
+    for (const trigger of params.row.triggers) {
+        if (isHomeMonitorTrigger(trigger)) {
+            if (!readStoredHomeMonitor(trigger.definitionEnvelope)) throw new AutomationValidationError("Home monitor definition is invalid");
+            continue;
+        }
+        if (automationTriggerHasPrivateDefinition(trigger) && !automationTriggerHasAccountDefinition(trigger)) continue;
+        if (!automationTriggerHasPrivateDefinition(trigger)) {
+            if (trigger.definitionEnvelope !== null) {
+                throw new AutomationValidationError(
+                    "Non-Event Automation triggers must not retain trigger-definition content",
+                );
+            }
+            continue;
+        }
+        if (trigger.definitionEnvelope === null) {
+            throw new AutomationValidationError(
+                "Event Automation triggers require retained trigger-definition content",
+            );
+        }
+        const binding = readAutomationTriggerDefinitionBinding({
+            automationId: params.row.id,
+            triggerId: trigger.id,
+            triggerRevision: trigger.revision,
+            triggerKind: trigger.kind,
+            triggerEventPluginId: trigger.eventPluginId,
+            triggerEventLocalId: trigger.eventLocalId,
+            triggerSourceSelectorId: trigger.sourceSelectorId,
+        });
+        if (!binding) {
+            throw new AutomationValidationError(
+                "Event Automation trigger identity is incomplete",
+            );
+        }
+        const definition = validateAutomationTriggerDefinitionEnvelopeOuterForMode({
+            raw: trigger.definitionEnvelope,
+            mode: params.mode,
+            binding,
+        });
+        if (definition.kind !== "available") {
+            throw new AutomationValidationError(
+                "Automation trigger-definition source does not match the Account mode or definition binding",
+            );
+        }
+    }
+
+    const observationOnly = parseAutomationObservationOnlyDefinitionV1(params.row.templateCiphertext);
+    if (observationOnly) {
+        if (params.row.targetType !== null || observationOnly.templateVersion !== params.row.templateVersion
+            || params.row.assignments.length > 0) {
+            throw new AutomationValidationError("Stored observation-only definition has an execution context or stale revision");
+        }
+        return;
+    }
+    const workflow = parseAutomationStoredWorkflowDefinitionRecipeV2(params.row.templateCiphertext);
+    if (workflow.kind === "available") {
+        if (params.row.targetType !== null || workflow.recipe.templateVersion !== params.row.templateVersion) {
+            throw new AutomationValidationError("Stored Workflow definition does not match its template version or target");
+        }
+        const outer = validateAutomationStoredContentEnvelopeOuterForMode({
+            raw: createCanonicalJsonSigningInput(workflow.recipe.workflow), mode: params.mode,
+        });
+        if (outer.kind !== "available") {
+            throw new AutomationValidationError("Stored Workflow definition does not match the Account mode");
+        }
+        return;
+    }
+    const strict = parseAutomationStoredDefinitionExecutionRecipeV1(
+        params.row.templateCiphertext,
+    );
+    if (strict.kind === "available") {
+        assertStrictAutomationDefinitionMigrationRecipe(strict.recipe);
+        if (
+            strict.recipe.templateVersion !== params.row.templateVersion
+            || automationRunExecutionTargetTypeV1(strict.recipe.target)
+                !== params.row.targetType
+        ) {
+            throw new AutomationValidationError(
+                "Stored strict Automation definition does not match its template version or target",
+            );
+        }
+        assertStrictAutomationMigrationRecipeMode({
+            recipe: strict.recipe,
+            mode: params.mode,
+        });
+        return;
+    }
+    if (!isAutomationLegacyTargetType(params.row.targetType)) {
+        throw new AutomationValidationError(
+            "Legacy Automation migration templates cannot target execution_run",
+        );
+    }
+    assertAutomationTemplateEnvelopeForAccountMode(
+        params.row.templateCiphertext,
+        params.mode,
+        params.row.targetType,
+        readRetainedMigrationTemplateAdmission({
+            row: params.row,
+            templateCiphertext: params.row.templateCiphertext,
+        }),
+    );
 }
 
 function assertAutomationMigrationSourcePreserved(params: Readonly<{
@@ -4249,7 +3393,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             }
         }
     } catch (error) {
-        if (isAutomationTransitionInvalidContentError(error)) {
+        if (isAutomationMigrationInvalidContentError(error)) {
             // What follows a colon may quote the stored content, so only the fixed part is kept.
             return { status: "invalid_content", check: error.message.split(":", 1)[0]! };
         }

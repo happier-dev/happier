@@ -377,46 +377,16 @@ describe('protocol package root exports', () => {
             .toBe('function');
         expect(typeof protocol.projectSessionOwnerCompatibilityViewV1)
             .toBe('function');
-        expect(
-            typeof protocol.AccountEncryptionMigrateTransitionPrepareRequestSchema
-                .safeParse,
-        ).toBe('function');
-        expect(
-            typeof protocol.AccountEncryptionMigrateAutomationInventoryItemSchema
-                .safeParse,
-        ).toBe('function');
-        expect(
-            typeof protocol.AccountEncryptionMigrateAutomationStageItemSchema
-                .safeParse,
-        ).toBe('function');
-        expect(
-            typeof protocol.AccountEncryptionMigrateAutomationInventoryPageRequestSchema
-                .safeParse,
-        ).toBe('function');
-        expect(
-            typeof protocol.AccountEncryptionMigrateAutomationInventoryPageSchema
-                .safeParse,
-        ).toBe('function');
-        expect(
-            typeof protocol.AccountEncryptionMigrateAutomationStageBatchRequestSchema
-                .safeParse,
-        ).toBe('function');
-        expect(
-            typeof protocol.AccountEncryptionMigrateAutomationStageBatchResponseSchema
-                .safeParse,
-        ).toBe('function');
-        expect(
-            typeof protocol.AccountEncryptionMigrateAutomationDirectiveSchema
-                .safeParse,
-        ).toBe('function');
-        expect(
-            typeof protocol.AccountEncryptionMigrateCollectionStageBatchRequestSchema
-                .safeParse,
-        ).toBe('function');
-        expect(
-            typeof protocol.AccountEncryptionMigrateTransitionActivateRequestSchema
-                .safeParse,
-        ).toBe('function');
+        for (const retired of [
+            'AccountEncryptionMigrateTransitionPrepareRequestSchema',
+            'AccountEncryptionMigrateAutomationInventoryItemSchema',
+            'AccountEncryptionMigrateAutomationStageItemSchema',
+            'AccountEncryptionMigrateCollectionStageBatchRequestSchema',
+            'AccountEncryptionMigrateTransitionActivateRequestSchema',
+            'createAccountEncryptionMigrateTransitionAuthorizationBindingDigestV1',
+        ]) {
+            expect(protocol).not.toHaveProperty(retired);
+        }
         expect(protocol).not.toHaveProperty(
             'AccountEncryptionMigratePrepareBatchRequestSchema',
         );

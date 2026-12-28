@@ -2857,22 +2857,15 @@ Active links and retained Cloud Design publications keep their conversion
 refusal.
 
 The development whole-Account erasure integration checks initial authority and ownership
-before cancelling an active Account-mode transition through the existing transition coordinator.
-Its bounded staging cleanup finishes before the
-Account is retired or any external object is deleted. If cleanup remains, both the
-Home-administration and self-erasure routes return HTTP 409 with
-`account_erasure_transition_cleanup_pending`; this step leaves the
-Account's status and credentials unchanged, and the caller retries the same authenticated
-request. Once cleanup is ready, erasure uses the existing disable/revoke, idempotent object
-deletion, and then row deletion in committed steps. Retirement itself ends other
+before it uses the existing disable/revoke, idempotent object deletion, and then row
+deletion in committed steps. Retirement itself ends other
 people's access, including Session, Artifact, shared-folder, Discussion, Machine and saved-secret grants
 and public links, so it stays ended when object deletion has to be retried. The [deployment erasure owner](deployment.md#account-erasure-03-development)
 also checks retirement and dependency closure before retirement, then purges its
 private graph in the first row-deletion step, after blob deletion and before Artifacts and Machines.
 Public-profile withdrawal commits with terminal disable before external object deletion.
 Pending physical cleanup retains object locators while the public edition is already
-withdrawn. An earlier transition-cleanup refusal leaves that edition unchanged alongside
-status and credentials. Self-erasure records the admitted intent at retirement so the
+withdrawn. Self-erasure records the admitted intent at retirement so the
 existing retention sweep can resume the same erasure owner after interruption. The Home
 deletes stored envelopes and objects by their server-owned locators without opening
 encrypted content. An administrator erasing an Account still passes initial administrative

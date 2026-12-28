@@ -6,7 +6,6 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { compareAndSetSimpleCacheInTx, readFromSimpleCache, writeToSimpleCache } from "@/storage/cache/simpleCache";
 import { requestReleasedConnectedServiceQuotaRefresh } from "@/app/api/routes/connect/qualifiedConnectedAccounts/legacyQuotaSnapshotCompatibility";
 import { armPendingActivationAuthorizationInTx } from "@/app/session/pending/pendingActivationAuthorization";
-import { prepareAccountEncryptionTransitionCoordinatorInTx } from "@/app/encryption/accountEncryptionTransitionCoordinator";
 
 function extractReturningCols(sql: string): string[] {
     const match = sql.match(/\bRETURNING\b([\s\S]*)$/i);
@@ -35,7 +34,6 @@ describe("W84-STORAGE-BLOAT-100K-P2: Server SQLite write-amplification & RETURNI
         harness.resetEnv();
         vi.restoreAllMocks();
         await harness.resetDbTables([
-            () => db.accountEncryptionTransition.deleteMany(),
             () => db.serviceAccountQuotaSnapshot.deleteMany(),
             () => db.sessionPendingMessage.deleteMany(),
             () => db.session.deleteMany(),
@@ -163,32 +161,5 @@ describe("W84-STORAGE-BLOAT-100K-P2: Server SQLite write-amplification & RETURNI
         console.info("W84_SRV_SESSION_ACT_RETURNING", JSON.stringify({ count: returningCols.length, returnsMetadataBytes: returningCols.some((c) => /metadataBytes/i.test(c)) }));
         expect(returningCols.length).toBe(1);
         expect(returningCols.some((c) => /metadataBytes/i.test(c))).toBe(false);
-    });
-
-    it("4. prepareAccountEncryptionTransitionCoordinatorInTx returns 1 col on AccountEncryptionTransition INSERT instead of all 38 cols", async () => {
-        const account = await db.account.create({
-            data: {
-                publicKey: "pk_w84_enc_1",
-                encryptionMode: "plain",
-            },
-        });
-
-        observedStatements.length = 0;
-        const prepared = await inTx((tx) => prepareAccountEncryptionTransitionCoordinatorInTx({
-            tx,
-            accountId: account.id,
-            request: {
-                toMode: "e2ee",
-                expectedAccountVersion: 0,
-                expectedSigningKeyFingerprint: null,
-                expectedContentKeyFingerprint: null,
-            },
-        }));
-        expect(prepared.status).toBe("prepared");
-
-        const insertSql = observedStatements.find((s) => /INSERT INTO .*AccountEncryptionTransition/i.test(s)) ?? "";
-        const returningCols = extractReturningCols(insertSql);
-        console.info("W84_SRV_ENC_TRANSITION_RETURNING", JSON.stringify({ count: returningCols.length }));
-        expect(returningCols.length).toBe(1);
     });
 });

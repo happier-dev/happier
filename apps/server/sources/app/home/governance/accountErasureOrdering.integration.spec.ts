@@ -2,13 +2,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import Fastify from "fastify";
 import { join } from "node:path";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
-import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
-import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfilePublishBodyV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
 
 import type { Fastify as AppFastify } from "@/app/api/types";
-import { publishPublicProfile } from '@/app/account/profile/publicProfilePublish';
-import { readPublicProfile } from '@/app/account/profile/publicProfileRead';
-import { publicProfileServerDependencies } from '@/app/account/profile/publicProfileDependencies';
 import { startSocket } from "@/app/api/socket";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { homeGovernanceRoutes } from "@/app/api/routes/home/homeGovernanceRoutes";
@@ -19,7 +14,6 @@ import { createLocalPrivateFilesBackend, resolveLocalPrivateFilesDir } from "@/s
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { TEAM_CHANGE_ENTITY_ID } from "@/app/teams/teamChanges";
-import { ACCOUNT_ENCRYPTION_TRANSITION_LIFECYCLE } from "@/app/encryption/accountEncryptionTransitionCoordinator";
 
 // Object storage is the one genuine system boundary here. Every Home
 // governance rule, transaction ordering, lifecycle transition and credential
@@ -338,122 +332,6 @@ describe("Account erasure ordering against Home ownership", () => {
                 await db.machine.deleteMany({ where: { accountId } });
             }
         }
-    });
-
-    it.each(["home", "self"] as const)("reports bounded encryption cleanup through the %s route before retirement or object deletion", async (route) => {
-        const { accountId: ownerId } = await createAccountWithBlob({ homeRole: "owner" });
-        const { accountId, path } = await createAccountWithBlob({ homeRole: "member" });
-        const handle = `erasure_profile_${sequence}`;
-        const profileEnv = { HAPPIER_PUBLIC_SERVER_URL: 'https://profiles.example.test',
-            HAPPIER_PUBLIC_PROFILE_REPORT_URL: 'mailto:operator@example.test' };
-        await db.account.update({ where: { id: accountId }, data: { username: handle } });
-        expect((await publishPublicProfile(accountId, PublicProfilePublishBodyV1Schema.parse({
-            policy: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1, fields: { ...DEFAULT_PUBLIC_PROFILE_POLICY_V1.fields, bio: true } },
-            metadata: { bio: 'withdraw-before-blob-io' }, projectSelections: [],
-            query: { population: 'public_eligible_personal', period: { startMs: 1, endMs: 2 }, timeZoneOffsetMinutes: 0 },
-            snapshot: { v: 1, computedAtMs: 2, period: { startMs: 1, endMs: 2, timeZoneOffsetMinutes: 0 },
-                coverage: { status: 'unavailable', method: 'unknown' }, fieldCoverage: {}, facts: {} },
-            layout: { v: 1, items: [] }, appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
-        }), profileEnv, publicProfileServerDependencies)).kind).toBe('updated');
-        const publicationBefore = await db.accountPublicProfile.findUniqueOrThrow({ where: { accountId } });
-        expect(publicationBefore.metadataJson).toContain('withdraw-before-blob-io');
-        expect(await readPublicProfile(handle, profileEnv, publicProfileServerDependencies)).toMatchObject({ kind: 'published' });
-        const transitionId = `erasure-transition-${sequence}`;
-        await db.accountEncryptionTransition.create({ data: {
-            id: transitionId,
-            accountId,
-            fromEncryptionMode: "plain",
-            toEncryptionMode: "e2ee",
-            sourceAccountVersion: 0,
-            sourceSettingsVersion: 0,
-            status: "authorized",
-            activeAccountId: accountId,
-            preparedAt: new Date(),
-            expiresAt: new Date("2100-01-01T00:00:00.000Z"),
-        } });
-        // Persisted transition stages are a database boundary fixture. Use the
-        // coordinator's real cleanup budget rather than a second test limit.
-        const stageCount = ACCOUNT_ENCRYPTION_TRANSITION_LIFECYCLE.cleanupBatchSize + 1;
-        await db.accountEncryptionTransitionCollectionStage.createMany({ data: Array.from(
-            { length: stageCount },
-            (_, index) => ({
-                transitionId,
-                pluginId: "example.erasure",
-                collectionId: "records",
-                rowId: `staged-${index}`,
-                sourceRevision: 1,
-                sourceEnvelope: { t: "plain", v: {} },
-                targetEnvelope: { t: "encrypted", c: "staged-target" },
-                schemaVersion: 1,
-                contractDigest: "A".repeat(43),
-                sourceEncodedBytes: 2n,
-                targetEncodedBytes: 13n,
-            }),
-        ) });
-
-        // A rejected administrative request may not cancel the transition
-        // merely because its actor and target identifiers coincide.
-        await expect(deleteAccountForErasure({ accountId,
-            actor: { kind: "home_administration", actorAccountId: accountId },
-        })).resolves.toEqual({ status: "failed", code: "home_governance_forbidden" });
-        expect(await db.accountEncryptionTransitionCollectionStage.count({ where: { transitionId } })).toBe(stageCount);
-
-        const erase = () => deleteAccountForErasure({ accountId,
-            actor: { kind: "home_administration", actorAccountId: ownerId },
-        });
-        const app = Fastify({ logger: false });
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
-        const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
-        enableAuthentication(typed);
-        startSocket(typed);
-        homeGovernanceRoutes(typed);
-        registerAccountErasureRoute(typed);
-        const token = await auth.createToken(route === "home" ? ownerId : accountId, undefined, { signIn: "new",
-            kind: "account", authority: "present_user",
-        });
-        try {
-            const response = await app.inject({
-                method: "POST",
-                url: route === "home" ? "/v1/home/accounts/delete" : "/v1/auth/account/delete",
-                headers: { authorization: `Bearer ${token}` },
-                payload: route === "home" ? { accountId } : { confirmation: "DELETE" },
-            });
-            expect(response.statusCode).toBe(409);
-            expect(response.json()).toEqual({ error: "account_erasure_transition_cleanup_pending" });
-        } finally {
-            await app.close();
-        }
-        expect(blobCalls).toEqual([]);
-        expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } }))
-            .toEqual({ status: "active", tokenEpoch: 0 });
-        expect(await db.accountEncryptionTransitionCollectionStage.count({ where: { transitionId } })).toBe(1);
-        expect(await db.uploadedFile.count({ where: { accountId } })).toBe(1);
-        expect(await db.accountPublicProfile.findUnique({ where: { accountId } })).toEqual(publicationBefore);
-        expect(await readPublicProfile(handle, profileEnv, publicProfileServerDependencies)).toMatchObject({ kind: 'published' });
-
-        let publicationAtBlobDeletion: unknown = 'object storage not called';
-        let publicReadAtBlobDeletion: unknown = 'object storage not called';
-        duringBlobDeletion = async () => {
-            publicationAtBlobDeletion = await db.accountPublicProfile.findUnique({ where: { accountId } });
-            publicReadAtBlobDeletion = await readPublicProfile(handle, profileEnv, publicProfileServerDependencies);
-        };
-        failBlobDeletion = true;
-        await expect(erase()).resolves.toEqual({ status: "disabled_pending_completion" });
-        expect(publicationAtBlobDeletion).toBeNull();
-        expect(publicReadAtBlobDeletion).toEqual({ kind: 'unavailable' });
-        expect(await db.accountPublicProfile.findUnique({ where: { accountId } })).toBeNull();
-        expect(await readPublicProfile(handle, profileEnv, publicProfileServerDependencies)).toEqual({ kind: 'unavailable' });
-        expect(await db.accountEncryptionTransitionCollectionStage.count({ where: { transitionId } })).toBe(0);
-        expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true } }))
-            .toEqual({ status: "disabled" });
-        failBlobDeletion = false;
-        await expect(erase()).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
-        expect(blobCalls).toEqual([
-            { path, accountStatusAtCall: "disabled" },
-            { path, accountStatusAtCall: "disabled" },
-        ]);
-        expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
     });
 
     it("invalidates Team readers at retirement and again when retry removes the retained roster row", async () => {

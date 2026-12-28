@@ -360,18 +360,6 @@ describe("accountRoutes (encryption mode integration)", () => {
                 expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { publicKey: true } })).toEqual({ publicKey });
 
                 const readRecipient = () => inTx(tx => readAccountPqRecipientEnrollmentInTx(tx, account.id));
-                const stageAuthorization = await app.inject({
-                    method: "POST",
-                    url: "/v1/account/encryption/migrate/transition/authorize",
-                    headers: { "x-test-user-id": accountId },
-                    payload: {
-                        transitionId: "00000000-0000-4000-8000-000000000001",
-                        authorization: { kind: "present_user_confirmation" },
-                    },
-                });
-                expect(stageAuthorization.statusCode, stageAuthorization.body).toBe(400);
-                expect(stageAuthorization.json()).toEqual({ error: "migration_too_large" });
-                expect(await db.accountEncryptionTransition.count({ where: { accountId } })).toBe(0);
                 const ready = await readRecipient();
                 const checked = await verifyAccountPqEnrollmentV1(ready, { homeId, accountId, ed25519Pk });
                 expect(checked).not.toBeNull();

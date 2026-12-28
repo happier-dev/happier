@@ -145,7 +145,7 @@ describe('ordinary Account erasure managed-resource review', () => {
             requests.push(JSON.parse(String(init?.body)));
             return requests.length === 1
                 ? Response.json({ error: 'account_erasure_managed_resources_review_required', resources: [resource] }, { status: 409 })
-                : Response.json({ error: 'account_erasure_transition_cleanup_pending' }, { status: 409 });
+                : Response.json({ error: 'account_erasure_upload_pending' }, { status: 409 });
         });
         modal.onConfirm = async () => { if (interruption === 'retired') retireActiveServerAccountScopeLifetime(); return interruption !== 'cancel'; };
         let credentialsRemoved = false;

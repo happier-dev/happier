@@ -18,11 +18,8 @@ import { sealAccountRecipientDataKey } from "@happier-dev/protocol/teams/resourc
 
 import {
     applyPluginCollectionAccountEncryptionMigrationInTx,
-    applyPluginCollectionAccountEncryptionTransitionInTx,
     matchPluginCollectionAccountEncryptionMigrationPostStateInTx,
     readPluginCollectionAccountEncryptionMigrationInventoryInTx,
-    inspectPluginCollectionAccountEncryptionTransitionInTx,
-    validatePluginCollectionAccountEncryptionTransitionStageInTx,
 } from "./accountEncryptionTransition";
 import { backfillPluginCollectionUsageTotalsInTx } from "./usageTotals";
 import { assertPluginCollectionUsageTotalsMatchRows } from "./usageTotals.testkit";
@@ -141,8 +138,6 @@ describe("Collection Account-encryption transition inventory", () => {
         const parameters = { accountId: owner, fromMode: 'plain' as const, toMode: 'e2ee' as const,
             ownerContentPublicKeyFingerprint: identities[0]!.recipient.bindingFingerprint,
             targetRecipient: identities[0]!.recipient, limits: { participantLimit: 8, encodedByteLimit: 1024n * 1024n } };
-        await expect(inTx(tx => validatePluginCollectionAccountEncryptionTransitionStageInTx({ tx, ...parameters, items: [item] })))
-            .resolves.toEqual({ status: 'invalid_content' });
         const sharedReplacement = { ...item, recipientKeyEnvelopes: wraps };
         await expect(inTx(tx => applyPluginCollectionAccountEncryptionMigrationInTx({ tx, ...parameters,
             items: [sharedReplacement] }))).resolves.toEqual({ status: 'applied' });
@@ -271,11 +266,9 @@ describe("Collection Account-encryption transition inventory", () => {
             },
         });
 
-        await expect(inTx(async (tx) => (
-            await inspectPluginCollectionAccountEncryptionTransitionInTx({
-                tx,
-                accountId: ACCOUNT_ID,
-                sourceMode: "plain",
+        await expect(inTx((tx) => (
+            readPluginCollectionAccountEncryptionMigrationInventoryInTx({
+                tx, accountId: ACCOUNT_ID, sourceMode: "plain",
             })
         ))).resolves.toEqual({
             status: "complete",
@@ -287,14 +280,8 @@ describe("Collection Account-encryption transition inventory", () => {
                 sourceEnvelope: { t: "plain", v: {} },
                 schemaVersion: contract.schemaVersion,
                 contractDigest: contract.contractDigest,
+                projection: { status: "open" },
             }],
-            rowCount: 1,
-            sourceContentBytes: BigInt(
-                new TextEncoder().encode(JSON.stringify({
-                    t: "plain",
-                    v: {},
-                })).byteLength,
-            ),
         });
 
         const targetEnvelope = {
@@ -310,29 +297,22 @@ describe("Collection Account-encryption transition inventory", () => {
             }),
         };
         await inTx(tx => backfillPluginCollectionUsageTotalsInTx({ tx, accountId: ACCOUNT_ID }));
-        await expect(inTx(async (tx) => (
-            await applyPluginCollectionAccountEncryptionTransitionInTx({
+        await expect(inTx((tx) => (
+            applyPluginCollectionAccountEncryptionMigrationInTx({
                 tx,
                 accountId: ACCOUNT_ID,
                 fromMode: "plain",
                 toMode: "e2ee",
-                limits: {
-                    participantLimit: 1,
-                    encodedByteLimit: 1024n * 1024n,
-                },
-                directive: {
-                    action: "migrate",
-                    items: [{
-                        pluginId: PLUGIN_ID,
-                        collectionId: COLLECTION_ID,
-                        rowId: live.rowId,
-                        expectedRevision: 4,
-                        sourceEnvelope: { t: "plain", v: {} },
-                        targetEnvelope,
-                        schemaVersion: contract.schemaVersion,
-                        contractDigest: contract.contractDigest,
-                    }],
-                },
+                items: [{
+                    pluginId: PLUGIN_ID,
+                    collectionId: COLLECTION_ID,
+                    rowId: live.rowId,
+                    expectedRevision: 4,
+                    sourceEnvelope: { t: "plain", v: {} },
+                    targetEnvelope,
+                    schemaVersion: contract.schemaVersion,
+                    contractDigest: contract.contractDigest,
+                }],
             })
         ))).resolves.toEqual({ status: "applied" });
         await assertPluginCollectionUsageTotalsMatchRows(ACCOUNT_ID);
@@ -708,26 +688,22 @@ describe("Collection Account-encryption transition with mode-derived identity", 
             select: { schemaVersion: true, contractDigest: true },
         });
 
-        await expect(inTx(async (tx) => (
-            await applyPluginCollectionAccountEncryptionTransitionInTx({
+        await expect(inTx((tx) => (
+            applyPluginCollectionAccountEncryptionMigrationInTx({
                 tx,
                 accountId: ACCOUNT_ID,
                 fromMode: "plain",
                 toMode: "e2ee",
-                limits: { participantLimit: 8, encodedByteLimit: 1024n * 1024n },
-                directive: {
-                    action: "migrate",
-                    items: [{
-                        pluginId: IDENTITY_PLUGIN_ID,
-                        collectionId: IDENTITY_COLLECTION_ID,
-                        rowId: seeded.rowId,
-                        expectedRevision: 3,
-                        sourceEnvelope: { t: "plain", v: {} },
-                        targetEnvelope,
-                        schemaVersion: row.schemaVersion,
-                        contractDigest: row.contractDigest,
-                    }],
-                },
+                items: [{
+                    pluginId: IDENTITY_PLUGIN_ID,
+                    collectionId: IDENTITY_COLLECTION_ID,
+                    rowId: seeded.rowId,
+                    expectedRevision: 3,
+                    sourceEnvelope: { t: "plain", v: {} },
+                    targetEnvelope,
+                    schemaVersion: row.schemaVersion,
+                    contractDigest: row.contractDigest,
+                }],
             })
         ))).resolves.toEqual({ status: "invalid_content" });
 
@@ -767,77 +743,4 @@ describe("Collection Account-encryption transition with mode-derived identity", 
             .resolves.toBe(0);
     });
 
-    it("refuses the emptiness assertion and the stage validation for the same live rows", async () => {
-        const seeded = await seedIdentityRow();
-        const row = await db.pluginCollectionRow.findUniqueOrThrow({
-            where: { id: seeded.rowDbId },
-            select: { schemaVersion: true, contractDigest: true },
-        });
-        await expect(inTx(async (tx) => (
-            await applyPluginCollectionAccountEncryptionTransitionInTx({
-                tx,
-                accountId: ACCOUNT_ID,
-                fromMode: "plain",
-                toMode: "e2ee",
-                limits: { participantLimit: 8, encodedByteLimit: 1024n * 1024n },
-                directive: { action: "assert_empty" },
-            })
-        ))).resolves.toEqual({ status: "invalid_content" });
-        await expect(inTx(async (tx) => (
-            await validatePluginCollectionAccountEncryptionTransitionStageInTx({
-                tx,
-                accountId: ACCOUNT_ID,
-                fromMode: "plain",
-                toMode: "e2ee",
-                limits: { participantLimit: 8, encodedByteLimit: 1024n * 1024n },
-                items: [{
-                    pluginId: IDENTITY_PLUGIN_ID,
-                    collectionId: IDENTITY_COLLECTION_ID,
-                    rowId: seeded.rowId,
-                    expectedRevision: 3,
-                    sourceEnvelope: { t: "plain", v: {} },
-                    targetEnvelope: { t: "plain", v: {} },
-                    schemaVersion: row.schemaVersion,
-                    contractDigest: row.contractDigest,
-                }],
-            })
-        ))).resolves.toEqual({ status: "invalid_content" });
-        await expect(inTx(async (tx) => (
-            await inspectPluginCollectionAccountEncryptionTransitionInTx({
-                tx,
-                accountId: ACCOUNT_ID,
-                sourceMode: "plain",
-            })
-        ))).resolves.toEqual({
-            status: "invalid_content",
-            row: {
-                pluginId: IDENTITY_PLUGIN_ID,
-                collectionId: IDENTITY_COLLECTION_ID,
-                rowId: PLAIN_MODE_LINK_TAG,
-            },
-        });
-    });
-
-    it("still transitions a tombstoned mode-derived row, which holds no recomputable address", async () => {
-        const seeded = await seedIdentityRow();
-        await db.pluginCollectionIndexEntry.delete({ where: { id: seeded.indexEntryId } });
-        await db.pluginCollectionProjection.delete({ where: { id: seeded.projectionId } });
-        await db.pluginCollectionRow.update({
-            where: { id: seeded.rowDbId },
-            data: {
-                deletedAt: new Date("2026-08-16T00:00:00.000Z"),
-                contentEnvelope: getActivePrismaRuntime().JsonNull,
-            },
-        });
-        await expect(inTx(async (tx) => (
-            await applyPluginCollectionAccountEncryptionTransitionInTx({
-                tx,
-                accountId: ACCOUNT_ID,
-                fromMode: "plain",
-                toMode: "e2ee",
-                limits: { participantLimit: 8, encodedByteLimit: 1024n * 1024n },
-                directive: { action: "assert_empty" },
-            })
-        ))).resolves.toEqual({ status: "applied" });
-    });
 });

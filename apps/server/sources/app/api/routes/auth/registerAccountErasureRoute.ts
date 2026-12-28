@@ -32,8 +32,7 @@ export function registerAccountErasureRoute(app: Fastify, deps: Readonly<{ fetch
                     return { ...await readAccountErasurePreviewInTx(tx, request.userId),
                         managedResources: [...await readManualAccountManagedResourceDependenciesInTx(tx, request.userId)],
                         // A Machine-bound sign-in may read this for an approval request; the deletion below refuses it.
-                        erasureBlocked: !isNonMachinePresentUserSignIn(request) || precondition.status === 'rejected'
-                            || precondition.transitionActive,
+                        erasureBlocked: !isNonMachinePresentUserSignIn(request) || precondition.status === 'rejected',
                         ...(precondition.status === 'ok' && precondition.remainingDeployments.length
                             ? { remainingDeployments: [...precondition.remainingDeployments] } : {}) };
                 }),

@@ -211,9 +211,6 @@ function createPgMockTx(params: Readonly<{
             },
             update: async () => ({ seq: 2 }),
         },
-        accountEncryptionTransition: {
-            findUnique: async () => null,
-        },
         accountChange: {
             upsert: async () => ({ cursor: 2 }),
         },

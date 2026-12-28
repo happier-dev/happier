@@ -106,7 +106,7 @@ async function mount(waiveDeletion = false, refuseDeletion = false,
         }
         if (request.path === ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1) return signOut ? signOut() : Response.json({ status: 'signed_out' });
         if (request.path === '/v1/auth/account/delete') return erase ? erase() : refuseDeletion
-            ? Response.json({ error: 'account_erasure_transition_cleanup_pending' }, { status: 409 })
+            ? Response.json({ error: 'account_erasure_upload_pending' }, { status: 409 })
             : Response.json({ status: 'deleted', unconfirmedExternalSteps: [] });
         return undefined;
     } });
@@ -401,12 +401,12 @@ describe('Settings → Account logout redirect', () => {
         await waitForDeletionSettlement();
         expect(await storedCredential('focused')).toEqual(credentials);
         expect(replace).not.toHaveBeenCalled();
-        expect(alert).toHaveBeenCalledWith('homeGovernance.changeFailedTitle', 'homeGovernance.errorErasureTransitionCleanupPending',
+        expect(alert).toHaveBeenCalledWith('homeGovernance.changeFailedTitle', 'homeGovernance.errorErasureUploadPending',
             expect.arrayContaining([expect.objectContaining({ text: 'approvals.technicalDetails' })]));
         const buttons = alert.mock.calls[0]?.[2];
         buttons?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.();
         const details = alert.mock.calls.at(-1)?.[1];
-        expect(readActionFailureDetails((details))).toMatchObject({ code: 'account_erasure_transition_cleanup_pending', requestId: expect.any(String) });
+        expect(readActionFailureDetails((details))).toMatchObject({ code: 'account_erasure_upload_pending', requestId: expect.any(String) });
     });
 
     it('retries acknowledged local cleanup without deleting the Account twice', async () => {

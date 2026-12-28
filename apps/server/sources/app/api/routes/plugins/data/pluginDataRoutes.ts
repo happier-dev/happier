@@ -171,9 +171,6 @@ export function pluginDataRoutes(app: Fastify): void {
         if (result.status === "account-not-found") {
             return await reply.code(404).send(result);
         }
-        if (result.status === "transition-cleanup-pending") {
-            return await reply.send(result);
-        }
         return await reply.send({
             status: "erased",
             changed: didErasePluginAccountData(result),

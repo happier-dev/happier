@@ -50,7 +50,6 @@ import {
 import { acquireAccountLifecycleAdmissionInTx, setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { publishHomeGovernanceChangedInTx } from "@/app/home/governance/governanceChanges";
 import { readPluginsFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
-import { admitAccountDataEraseThroughEncryptionTransitionInTx, readActiveAccountEncryptionTransitionIdInTx } from "@/app/encryption/accountEncryptionTransitionCoordinator";
 import { cleanupPluginWebhooksForAccountDeletionTxV1 } from "@/app/plugins/webhooks/accountDeletion";
 import { deleteDefaultAccountPetPrivateObject } from "@/app/pets/accountPetLibraryRuntime";
 import { deleteRetiredAccountSessionsInTx } from "@/app/session/delete/deleteOwnedSession";
@@ -96,7 +95,6 @@ type PluginAccountDataEraseTombstoneResult = Readonly<{
 
 export type PluginAccountDataEraseResult =
     | Readonly<{ status: "account-not-found" }>
-    | Readonly<{ status: "transition-cleanup-pending" }>
     | Readonly<{ status: "managed-resources-review-required"; resources: readonly ManagedResourceDependencyV1[] }>
     | Readonly<{
         status: "erased";
@@ -235,33 +233,14 @@ export async function erasePluginAccountDataInTx(input: Readonly<{
     if (fence.status === "account_inconsistent") {
         throw new Error("Plugin Account data erase requires a consistent Account encryption mode.");
     }
-    // Review retained native custody before transition cancellation or any
-    // selected Data destination is mutated. Manual acceptance is not cleanup.
+    // Review retained native custody before mutating any selected Data destination.
+    // Manual acceptance is not cleanup.
     const resources = await readManagedResourceDependenciesInTx(input.tx, {
         kind: "plugin", accountId: input.accountId, pluginId,
     });
     if (!acceptsManagedResourceDispositions(resources, input.managedResourceDispositions)) {
         return { status: "managed-resources-review-required", resources };
     }
-    // The Account-owned coordinator takes the shared serialization fence and
-    // asks the active lifecycle to cancel before this Data owner reads or
-    // mutates anything. A single call may only drain its bounded cleanup
-    // chunk, so return a retryable result rather than tombstoning selected
-    // destinations while staged envelopes remain.
-    const transitionAdmission = await admitAccountDataEraseThroughEncryptionTransitionInTx({
-        tx: input.tx,
-        accountId: input.accountId,
-    });
-    if (transitionAdmission.status === "account_not_found") {
-        return { status: "account-not-found" };
-    }
-    if (transitionAdmission.status === "account_inconsistent") {
-        throw new Error("Plugin Account data erase requires a consistent Account encryption mode.");
-    }
-    if (transitionAdmission.status === "transition_cleanup_pending") {
-        return { status: "transition-cleanup-pending" };
-    }
-
     // Candidate target bytes are non-authoritative and scoped to this exact
     // Account/plugin lifetime. Retire them before erasure mutates the source
     // rows so retries cannot retain an erased source snapshot.
@@ -528,7 +507,6 @@ export type DeleteAccountForErasureResult =
     | Readonly<{
         status: "failed";
         code:
-            | "account_erasure_transition_cleanup_pending"
             // Retirement failed and rolled back: nothing was revoked or deleted.
             | "account_erasure_not_started"
             // The Account was reactivated after Phase A retired it, so this
@@ -849,9 +827,7 @@ export async function readAccountErasureBlockingPreconditionInTx(tx: Tx, account
         accountId, preflight: true,
     });
     if (deploymentCleanup.status === "rejected") return deploymentCleanup;
-    const activeTransitionId = await readActiveAccountEncryptionTransitionIdInTx(tx, accountId);
     return { status: "ok" as const, soleOwnerTeams: teamOwnership.soleOwnerTeams ?? [],
-        transitionActive: activeTransitionId !== null,
         retiringEnvironmentControllerIds: deploymentCleanup.retiringEnvironmentControllerIds,
         deploymentContentSourceIds: [...deploymentCleanup.retiringSetups.keys(), ...deploymentCleanup.retiringDefaults.keys()],
         remainingDeployments: deploymentCleanup.remainingDeployments };
@@ -934,22 +910,6 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         const resources = await readManualAccountManagedResourceDependenciesInTx(tx, input.accountId);
         if (!acceptsManagedResourceDispositions(resources, dispositions)) {
             return { status: "rejected" as const, code: "account_erasure_managed_resources_review_required" as const, resources };
-        }
-
-        // Reuse the transition owner's bounded cancellation before revoking
-        // the caller or deleting source data. A pending chunk commits its
-        // progress and leaves the Account available for the same request's retry.
-        const transitionAdmission = await admitAccountDataEraseThroughEncryptionTransitionInTx({
-            tx,
-            accountId: input.accountId,
-            ...(input.now ? { now: input.now } : {}),
-        });
-        if (transitionAdmission.status === "transition_cleanup_pending") {
-            return { status: "rejected" as const, code: "account_erasure_transition_cleanup_pending" as const };
-        }
-        if (transitionAdmission.status === "account_not_found") return { status: "already-deleted" as const };
-        if (transitionAdmission.status === "account_inconsistent") {
-            throw new Error("Account deletion requires a consistent Account encryption mode.");
         }
 
         // Terminal disable and credential revocation commit before the first

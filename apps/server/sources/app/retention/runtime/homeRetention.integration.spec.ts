@@ -227,31 +227,6 @@ describe("Home retention", () => {
         expect(await db.accountChange.count({ where: { accountId: owner.id } })).toBe(2);
     });
 
-    it("keeps an expired encryption change's staged copies within the sweep's limit", async () => {
-        const now = new Date();
-        const env: NodeJS.ProcessEnv = {
-            HAPPIER_SERVER_RETENTION__MAX_DELETES_PER_RULE_PER_RUN: "2",
-        };
-        const account = await db.account.create({ data: { encryptionMode: "plain" } });
-        const transition = await db.accountEncryptionTransition.create({ data: {
-            accountId: account.id, activeAccountId: account.id, fromEncryptionMode: "plain", toEncryptionMode: "e2ee",
-            sourceAccountVersion: 0, sourceSettingsVersion: 0, status: "preparing",
-            preparedAt: new Date(now.getTime() - DAY_MS), expiresAt: new Date(now.getTime() - DAY_MS),
-        } });
-        await db.accountEncryptionTransitionCollectionStage.createMany({ data: [0, 1, 2].map((index) => ({
-            transitionId: transition.id, pluginId: "example.staged", collectionId: "tasks", rowId: `staged-${index}`,
-            sourceRevision: 1, sourceEnvelope: { t: "plain", v: {} }, schemaVersion: 1, contractDigest: "A".repeat(43), sourceEncodedBytes: 0n,
-        })) });
-        const sweep = async () => {
-            await runRetentionSweep({ env, policy: readRetentionPolicyFromEnv(env), now, scheduled: true });
-            const { status } = await db.accountEncryptionTransition.findUniqueOrThrow({ where: { id: transition.id } });
-            return { status, staged: await db.accountEncryptionTransitionCollectionStage.count() };
-        };
-
-        expect(await sweep()).toEqual({ status: "preparing", staged: 1 });
-        expect(await sweep()).toEqual({ status: "expired", staged: 0 });
-    });
-
     it("retires the signed recipient grant and anonymous link when the cloud copy leaves", async () => {
         process.env.HAPPIER_PUBLIC_SERVER_URL = "https://home.example.test";
         process.env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN = "preview.example.org";

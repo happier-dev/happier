@@ -32,7 +32,7 @@ import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationH
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { admitAutomationRunTx } from './automationRunAdmissionService';
-import { deleteAutomationTrigger, inspectAutomationAccountEncryptionTransitionInTx } from './automationCrudService';
+import { deleteAutomationTrigger } from './automationCrudService';
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { projectNativeJsonValueForTransport } from "@happier-dev/protocol/json/strictJsonValue";
 import { sameAutomationAccountContentIdentityV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -866,26 +866,6 @@ describe("automationClaimService (integration)", () => {
         if (admitted.kind !== 'admitted') throw new Error(`Fixture admission returned ${admitted.kind}`);
         const skipped = await admitOccurrence('overlap_coalesced');
         expect(skipped).toMatchObject({ kind: 'admitted', run: { state: 'skipped' } });
-        const migration = await inTx(tx => inspectAutomationAccountEncryptionTransitionInTx({ tx, accountId, sourceMode: 'plain' }));
-        expect(migration).toMatchObject({ status: 'complete' });
-        if (migration.status !== 'complete') throw new Error('Expected the Account transition inventory');
-        expect(migration.page.items).toContainEqual(expect.objectContaining({ kind: 'run', runId: admitted.run.id,
-            source: expect.objectContaining({ triggerDefinitionEnvelope: original }) }));
-        // Only an occurrence that was never accepted may lack its input.
-        const inspectAdmittedWith = async (data: Readonly<{ workflowCustodyState?: 'settled';
-            workflowAcceptedSnapshotEnvelope?: string; executionInputEnvelope?: null }>) => {
-            const saved = await db.automationRun.findUniqueOrThrow({ where: { id: admitted.run.id }, select: {
-                workflowCustodyState: true, workflowAcceptedSnapshotEnvelope: true, executionInputEnvelope: true } });
-            await db.automationRun.update({ where: { id: admitted.run.id }, data });
-            const inspected = await inTx(tx => inspectAutomationAccountEncryptionTransitionInTx({ tx, accountId, sourceMode: 'plain' }));
-            await db.automationRun.update({ where: { id: admitted.run.id }, data: saved });
-            return inspected.status;
-        };
-        const accepted = { workflowCustodyState: 'settled' as const, workflowAcceptedSnapshotEnvelope: await sealAutomationClaimSnapshotFixture({
-            accountId, machineId, runId: admitted.run.id, text: 'Work', mode: 'plain' }) };
-        await expect(inspectAdmittedWith(accepted)).resolves.toBe('complete');
-        await expect(inspectAdmittedWith({ ...accepted, executionInputEnvelope: null })).resolves.toBe('invalid_content');
-        await expect(inspectAdmittedWith({ executionInputEnvelope: null })).resolves.toBe('invalid_content');
         await db.automationTrigger.update({ where: { id: triggerId }, data: {
             revision: 1, definitionEnvelope: definition(1, 'replacement-approval-profile'),
         } });

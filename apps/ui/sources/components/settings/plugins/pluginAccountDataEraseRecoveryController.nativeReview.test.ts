@@ -47,7 +47,7 @@ describe('Account plugin erase native resource review at the real Action and HTT
                     const input: unknown = JSON.parse(String(init?.body));
                     requests.push(input);
                     return input && typeof input === 'object' && 'managedResourceDispositions' in input
-                        ? Response.json({ status: 'transition-cleanup-pending' })
+                        ? new Response('', { status: 500 })
                         : Response.json({ error: 'managed_resources_review_required', resources: [resource] }, { status: 409 });
                 }
                 return Response.json({ error: 'not_found' }, { status: 404 });
