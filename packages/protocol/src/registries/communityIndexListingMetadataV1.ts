@@ -6,4 +6,6 @@ export const CommunityIndexIndexedTextV1Schema = z.string().check(z.trim(), z.mi
 export const CommunityIndexListingDetailsV1Schema = z.strictObject({
   markdownDescription: z.string(),
   tags: z.array(CommunityIndexIndexedTextV1Schema),
+  /** The publisher's pictures in the publisher's order. */
+  galleryKeys: z.optional(z.array(z.string())),
 });

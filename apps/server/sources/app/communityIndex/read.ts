@@ -182,7 +182,7 @@ export async function readCommunityIndexVersion(
         const listing = await tx.communityIndexListing.findUnique({
             where: { slug },
             select: { ...listingFields, status: true, restrictionReason: true,
-                ...(includeListingDetails ? { markdownDescription: true, tags: true } : {}),
+                ...(includeListingDetails ? { markdownDescription: true, tags: true, ...listingGallerySelectionFields } : {}),
                 versions: {
                     where: { ...publishedVersionWhere, version },
                     select: { ...versionFields, payloadBytes: eagerPayload },
@@ -204,6 +204,7 @@ export async function readCommunityIndexVersion(
         if (creatorProfile) projection.push(JSON.stringify(creatorProfile));
         const listingDetails = includeListingDetails ? CommunityIndexListingDetailsV1Schema.parse({
             markdownDescription: listing.markdownDescription, tags: listing.tags,
+            galleryKeys: readListingGallerySelection(listing).galleryKeys,
         }) : undefined;
         if (listingDetails) projection.push(JSON.stringify(listingDetails));
         const etag = makeHttpEntityTag(JSON.stringify([summary, exact.id, exact.createdAt, ...projection]));

@@ -2246,6 +2246,64 @@ it('opens a Community Workflow detail on its frozen copy with the byline and fac
     expect(text).toContain(t('capabilities.store.community.listing.useWorkflowCaution'));
 });
 
+async function openWorkflowWithPictures(suffix: string, galleryKeys: readonly string[]) {
+    const { serve, sourceId, serverUrl } = await setup(suffix, 'workflow');
+    const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');
+    const payload = freezeRegistryWorkflowV1({ version: '2', definition: { version: 1, inputs: [], defaults: {},
+        blocks: [{ kind: 'wait', id: 'review', document: { text: 'Review the summary', references: [], attachments: [] } }] } });
+    serve(async path => {
+        const url = new URL(path, serverUrl);
+        if (url.pathname !== '/v1/community-index/listings/daily-summary/versions/2') return null;
+        return Response.json({ fetchedAt: 1, payload,
+            summary: { sourceId, kind: 'workflow', itemId: 'daily-summary', title: 'Summarize', version: '2' },
+            ...(url.searchParams.has('listingDetails') ? { listingDetails: { markdownDescription: 'Reads the day', tags: ['calm'], galleryKeys } } : {}) });
+    });
+    const reference = { type: 'registryItem', kind: 'workflow', sourceId, itemId: 'daily-summary', version: '2' } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('calm'));
+    const { StoredImagePicture } = await import('@/components/ui/media/StoredImagePicture');
+    const pictures = () => screen.findAllByType(StoredImagePicture).filter(node => node.props.testID === 'store.listing.gallery.image');
+    return { screen, pictures, address: (key: string) => `${serverUrl}/v1/community-index/listings/daily-summary/assets/${key}` };
+}
+
+it("shows a Community listing's pictures in the publisher's order and opens them all in the picture viewer", async () => {
+    const keys = ['c', 'a', 'b'].map(letter => letter.repeat(64));
+    const { screen, pictures, address } = await openWorkflowWithPictures('listing-gallery', keys);
+
+    expect(pictures().map(node => node.props.uri)).toEqual(keys.map(address));
+    // The Workflow's own preview stays first; the pictures come before the facts.
+    const order = screen.findAll(node => ['store.payload.preview', 'store.listing.gallery', 'store.workflow.facts'].includes(node.props.testID))
+        .map(node => node.props.testID);
+    expect(order.indexOf('store.listing.gallery')).toBeGreaterThan(order.lastIndexOf('store.payload.preview'));
+    expect(order.indexOf('store.workflow.facts')).toBeGreaterThan(order.lastIndexOf('store.listing.gallery'));
+
+    const { HappierPressable } = await import('@happier-dev/plugin-ui/presentation');
+    const press = async (index: number) => {
+        const tiles = screen.findAllByType(HappierPressable).filter(node => node.props.testID === 'store.listing.gallery.picture');
+        await act(async () => { tiles[index]!.props.onPress({}); });
+        return dialogs.show.mock.calls.at(-1)![0] as unknown as { props: { initialIndex: number;
+            items: readonly { source: { source: { uri: string } } }[] } };
+    };
+    const opened = await press(1);
+    expect(opened.props.initialIndex).toBe(1);
+    expect(opened.props.items.map(item => item.source.source.uri)).toEqual(keys.map(address));
+
+    // A picture that can't load leaves neither a frame nor a page in the viewer.
+    await act(async () => { pictures()[0]!.props.onError('404'); });
+    expect(pictures().map(node => node.props.uri)).toEqual(keys.slice(1).map(address));
+    const reopened = await press(1);
+    expect(reopened.props.initialIndex).toBe(1);
+    expect(reopened.props.items.map(item => item.source.source.uri)).toEqual(keys.slice(1).map(address));
+    await act(async () => { pictures()[1]!.props.onError('404'); });
+    await act(async () => { pictures()[0]!.props.onError('404'); });
+    expect(screen.findByTestId('store.listing.gallery')).toBeNull();
+});
+
+it('draws nothing for a Community listing without pictures', async () => {
+    const { screen } = await openWorkflowWithPictures('listing-gallery-none', []);
+    expect(screen.findByTestId('store.listing.gallery')).toBeNull();
+});
+
 const themeListingPath = '/v1/community-index/listings/aurora';
 const themeListingVersionPath = `${themeListingPath}/versions/2`;
 function communityThemeListing(sourceId: string) {
@@ -2263,7 +2321,7 @@ function communityThemeListing(sourceId: string) {
 
 it('opens a Community Theme with the exact rich description, Like, Follow and Report, then reopens it after restriction', async () => {
     const { serve, sourceId, serverUrl } = await setup('theme-community-detail', 'theme');
-    const details = { markdownDescription: '**Warm highlights** at night', tags: [] };
+    const details = { markdownDescription: '**Warm highlights** at night', tags: [], galleryKeys: ['b'.repeat(64), 'a'.repeat(64)] };
     let restricted = false;
     let liked = false;
     serve(async (path, init) => {
@@ -2288,6 +2346,9 @@ it('opens a Community Theme with the exact rich description, Like, Follow and Re
     await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.follow')).not.toBeNull());
     expect(screen.getTextContent()).toContain('Short palette summary');
     expect(screen.findAllByType('EnrichedMarkdownText').map(node => node.props.markdown)).toEqual([details.markdownDescription]);
+    const { StoredImagePicture } = await import('@/components/ui/media/StoredImagePicture');
+    expect(screen.findAllByType(StoredImagePicture).map(node => node.props.uri))
+        .toEqual(details.galleryKeys.map(key => `${serverUrl}${themeListingPath}/assets/${key}`));
     await screen.pressByTestIdAsync('store.listing.like');
     await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')?.props['aria-pressed']).toBe(true));
     await screen.pressByTestIdAsync('store.theme.header.menu.trigger');

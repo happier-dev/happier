@@ -51,6 +51,7 @@ import { StoreStarterListing, type StoreStarterListingState } from './StoreStart
 import { StorePayloadPreview } from './catalog/StorePayloadPreviewView';
 import { isStoreArtifactPayload, isStoreExactDocumentPayload, openStoreCrewCopy } from './catalog/storePayloadPreview';
 import { StoreListingFacts, type StoreListingFactRow } from './StoreListingFacts';
+import { StoreListingGallery } from './StoreListingGallery';
 import { storeReportMenuAction } from './community/showStoreReportSheet';
 import { useCommunityReportTarget } from './community/useCommunityReportScope';
 import { useStorePublishDestinations } from './publish/useStorePublishDestinations';
@@ -157,6 +158,7 @@ export type StoreListingState =
 const styles = StyleSheet.create(theme => ({
     consequence: { color: theme.colors.text.secondary },
     content: { marginTop: theme.space.s24 },
+    gallery: { marginVertical: theme.space.s24 },
     listingDetails: { marginTop: theme.space.s24, gap: theme.space.s8 },
     tags: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
 }));
@@ -209,7 +211,12 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         testID: `store.${kind}`,
         catalog: { itemKey: item => item.summary.itemId },
-        renderDetail: item => <>
+        renderDetail: item => {
+        // Only a kind that draws its own content (a design, a Workflow, a pack) shows that before the publisher's pictures.
+        const galleryLeads = isStoreExactDocumentPayload(item.payload);
+        const gallery = reportTarget && item.listingDetails?.galleryKeys ? <StoreListingGallery index={reportTarget}
+            slug={item.summary.itemId} galleryKeys={item.listingDetails.galleryKeys} style={galleryLeads ? styles.content : styles.gallery} /> : null;
+        return <>
             <CapabilityDetailHeader title={item.summary.title} purpose={item.summary.description}
                 mark={<StoreItemMark facts={{ kind, title: item.summary.title, brand: item.payload.kind === 'asset' ? admitRegistrySummaryMark(item.summary).brandMark : undefined,
                     packArtwork: item.payload.kind === 'asset' ? item.payload.items[0] : undefined }} size={40} />}
@@ -222,9 +229,11 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
             {packCopy ? <StoreAssetPackInstalled copy={packCopy} title={item.summary.title}
                 {...(packAdded && engagement.like ? { accessory: <StoreListingLikeButton like={engagement.like}
                     likes={item.summary.adoption?.likes ?? null} /> } : {})} /> : null}
+            {galleryLeads ? gallery : null}
             {content ? content.render(item, recipient) : item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload) || isStoreExactDocumentPayload(item.payload)
                 ? <View style={styles.content}><StorePayloadPreview payload={item.payload} title={item.summary.title}
                     exact={isStoreExactDocumentPayload(item.payload)} published /></View> : null}
+            {galleryLeads ? null : gallery}
             <StoreListingFacts facts={storeListingFactRows(item, sourceTitle)} testID={`store.${kind}.facts`} />
             {item.listingDetails?.markdownDescription.trim() ? <View style={styles.listingDetails}>
                 <Text variant="meta">{t('capabilities.store.community.publish.descriptionLabel')}</Text>
@@ -235,7 +244,8 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 <View style={styles.tags}>{item.listingDetails.tags.map((tag, index) =>
                     <StatusPill key={`${tag}-${index}`} variant="neutral" hideDot label={tag} />)}</View>
             </View> : null}
-        </>,
+        </>;
+        },
         ...(recipient && !packAdded ? { detailFooter: (item: RegistryItemV1) => {
             const { payload } = item;
             const workflowSetup = readStoreWorkflowSetup(payload);

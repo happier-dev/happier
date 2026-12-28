@@ -63,6 +63,8 @@ export type StoreThemeListingViewProps = Readonly<{
   publisher?: RegistryItemSummaryV1['publisher'];
   description: string | null;
   markdownDescription?: string;
+  /** The publisher's pictures, after the faces the listing draws itself. */
+  gallery?: ReactNode;
   faces: readonly StoreThemeListingFace[] | null;
   facesState: 'loading' | 'ready' | 'error';
   facesError?: string | null;

@@ -175,6 +175,8 @@ export const StoreThemeListing = React.memo(function StoreThemeListing(
         </View>
       )}
 
+      {props.gallery}
+
       {help || maintenance || props.checkError || failures ? (
         <View style={styles.decision}>
           {maintenance ? (

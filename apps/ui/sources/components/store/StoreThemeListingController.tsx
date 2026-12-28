@@ -25,6 +25,7 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 import { readRegistryFailureStatus, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import type { StoreThemeListingViewProps } from './storeThemeViewTypes';
 import { StoreListingByline, StoreListingLikeButton } from './community/StoreListingByline';
+import { StoreListingGallery } from './StoreListingGallery';
 import { storeReportMenuAction } from './community/showStoreReportSheet';
 import { useCommunityReportTarget } from './community/useCommunityReportScope';
 import { useStoreListingEngagement } from './community/useStoreListingEngagement';
@@ -175,6 +176,8 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
         meta: opened ? [source?.title, opened.listing.pointer.version].filter(Boolean).join(' · ') : '',
         description: opened?.listing.summary.description ?? null,
         markdownDescription: opened?.listing.listingDetails?.markdownDescription,
+        gallery: reportTarget && opened?.listing.listingDetails?.galleryKeys ? <StoreListingGallery index={reportTarget}
+            slug={opened.listing.summary.itemId} galleryKeys={opened.listing.listingDetails.galleryKeys} /> : undefined,
         faces, facesState: opened ? 'ready' : failed ? 'error' : 'loading', facesError: failed?.message ?? null, tryingFaceId,
         preferredFaceId: preferred?.id ?? null, here: t('themeDevices.here'), installed,
         facts: projectStoreThemeListingFacts(opened?.listing.metadata ?? null, coverage ?? null), busy: check.checking ? 'check' : busy, installFailures: failedInstall?.faces ?? [],

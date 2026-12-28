@@ -366,8 +366,8 @@ describe('Community Index through the server API', () => {
             const selectedUrl = `${exact}?listingDetails=1`;
             const selected = await app.inject(selectedUrl);
             expect(selected.statusCode, selected.body).toBe(200);
-            expect(selected.json().listingDetails).toEqual(initial);
-            expect((await app.inject(`${listing}/versions?listingDetails=1`)).json().listingDetails).toEqual(initial);
+            expect(selected.json().listingDetails).toEqual({ ...initial, galleryKeys: [] });
+            expect((await app.inject(`${listing}/versions?listingDetails=1`)).json().listingDetails).toEqual({ ...initial, galleryKeys: [] });
             expect((await app.inject(`${listing}?listingDetails=1`)).json()).toMatchObject(initial);
             expect((await app.inject({ url: selectedUrl, headers: { 'if-none-match': legacy.headers.etag! } })).statusCode).toBe(200);
             expect((await app.inject({ url: selectedUrl, headers: { 'if-none-match': selected.headers.etag! } })).statusCode).toBe(304);
@@ -377,6 +377,15 @@ describe('Community Index through the server API', () => {
             const reopened = await app.inject({ url: selectedUrl, headers: { 'if-none-match': selected.headers.etag! } });
             expect(reopened.statusCode, reopened.body).toBe(200);
             expect(reopened.json()).toMatchObject({ summary: { version }, payload, listingDetails: revised });
+
+            const pictures = ['b', 'a'].map(letter => letter.repeat(64));
+            const { id: listingId } = await db.communityIndexListing.findUniqueOrThrow({ where: { slug }, select: { id: true } });
+            await db.communityIndexListingMedia.createMany({ data: pictures.map(key => ({ listingId, key,
+                mediaType: 'image/png', byteSize: 1n, contentBytes: new Uint8Array([0]) })) });
+            await db.communityIndexListing.update({ where: { id: listingId }, data: { galleryKeys: pictures } });
+            const illustrated = await app.inject({ url: selectedUrl, headers: { 'if-none-match': reopened.headers.etag! } });
+            expect(illustrated.statusCode, illustrated.body).toBe(200);
+            expect(illustrated.json().listingDetails).toEqual({ ...revised, galleryKeys: pictures });
         }, { authentication: 'real' });
     });
 
