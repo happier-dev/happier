@@ -870,27 +870,41 @@ export function DesignSelectionColorsSection(props: {
   );
 }
 
-/** `prop: value;` lines to a style patch (removed lines become null). */
+type DesignCssPatch = Record<string, string | null>;
+
+/** Convert the CSS editor's declarations into ordered edits to one inline style. */
 export function parseDesignCssLines(
   text: string,
   before: readonly Readonly<{ property: string; value: string }>[],
-): Record<string, string | null> | undefined {
+): DesignCssPatch[] | undefined {
   const next = parseDesignCssDeclarations(text);
   if (!next) return;
-  const patch: Record<string, string | null> = {};
-  for (const { property } of before)
-    if (!Object.hasOwn(next, property)) patch[property] = null;
-  for (const [property, value] of Object.entries(next))
-    if (before.find((entry) => entry.property === property)?.value !== value)
-      patch[property] = value;
-  return patch;
+  const previous = new Map(before.map(({ property, value }) => [property, value]));
+  const order = Object.keys(next);
+  const resultingOrder = [
+    ...before.map(({ property }) => property).filter((property) => Object.hasOwn(next, property)),
+    ...order.filter((property) => !previous.has(property)),
+  ];
+  const firstMoved = order.findIndex((property, index) => property !== resultingOrder[index]);
+  // Existing keys keep their position on update, so reinsert the reordered suffix.
+  const reinsert = new Set(firstMoved < 0 ? [] : order.slice(firstMoved));
+  const removals: DesignCssPatch = {};
+  const changes: DesignCssPatch = {};
+  for (const { property } of before) {
+    if (reinsert.has(property)) removals[property] = null;
+    else if (!Object.hasOwn(next, property)) changes[property] = null;
+  }
+  for (const [property, value] of Object.entries(next)) {
+    if (reinsert.has(property) || previous.get(property) !== value) changes[property] = value;
+  }
+  return [removals, changes].filter((patch) => Object.keys(patch).length > 0);
 }
 
 export function DesignOtherStylesSection(props: {
   styles: readonly Readonly<{ property: string; value: string }>[];
   inline: Readonly<Record<string, string>>;
   /** Absent on a read-only canvas: the styles read, Edit CSS is not offered. */
-  onCommit?: (patch: Record<string, string | null>) => void;
+  onCommit?: (patches: DesignCssPatch[]) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -905,12 +919,12 @@ export function DesignOtherStylesSection(props: {
     setEditing(true);
   };
   const save = () => {
-    const patch = parseDesignCssLines(draft, Object.entries(props.inline).map(([property, value]) => ({ property, value })));
-    if (!patch) {
+    const patches = parseDesignCssLines(draft, Object.entries(props.inline).map(([property, value]) => ({ property, value })));
+    if (!patches) {
       setInvalid(true);
       return;
     }
-    if (Object.keys(patch).length) props.onCommit?.(patch);
+    if (patches.length) props.onCommit?.(patches);
     setEditing(false);
   };
   return (

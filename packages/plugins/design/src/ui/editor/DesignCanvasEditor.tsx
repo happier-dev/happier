@@ -4799,7 +4799,11 @@ function StyleSections({
         onFocusGradient={styleEdit ? kind => onFocusGradient(frameId, layerId, kind) : undefined} />
       {isTextLead ? null : typographySection}
       <DesignSelectionColorsSection colors={colors} tokens={tokens} canMakeToken={onMakeToken !== null} onMakeToken={(value, name) => onMakeToken?.(value, name)} />
-      <DesignOtherStylesSection styles={other} inline={layer.styles} {...(styleEdit ? { onCommit: (patch: Record<string, string | null>) => styleEdit(frameId, [{ op: 'set_styles', nodeId: layerId, styles: patch }]) } : {})} />
+      <DesignOtherStylesSection
+        styles={other}
+        inline={layer.styles}
+        onCommit={styleEdit ? patches => styleEdit(frameId, patches.map(styles => ({ op: 'set_styles', nodeId: layerId, styles }))) : undefined}
+      />
       <DesignLayerBrandLock frame={frame} layerId={layerId} onEdit={onEdit} />
     </div>
   );

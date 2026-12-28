@@ -1055,7 +1055,48 @@ describe('DesignCanvasEditor', () => {
           { property: 'z-index', value: '2' },
         ],
       ),
-    ).toEqual({ 'z-index': null, filter: 'blur(4px)' });
+    ).toEqual([{ 'z-index': null, filter: 'blur(4px)' }]);
+  });
+
+  it('applies a CSS declaration reorder and restores the original cascade on Undo', async () => {
+    const frameId = 'pricing-page';
+    const original = createPricingWork();
+    const layerId = layerIdByName(original, frameId, 'Start a Team');
+    const before = editDesignWorkLayers(original, frameId, [
+      { op: 'set_styles', nodeId: layerId, styles: { margin: '0', 'margin-top': '8px' } },
+    ], original.frames[frameId]!.frameRevision + 1).work;
+    let current = before;
+    let inverse: DesignLayerEditV1[] = [];
+    const editor = await mount({
+      work: before, chrome: 'studio', initialSelection: { frameId, layerId },
+      onEdit: (id, operations) => {
+        const result = editDesignWorkLayers(current, id, operations, current.frames[id]!.frameRevision + 1);
+        current = result.work;
+        inverse = result.inverse;
+      },
+    });
+    try {
+      await act(async () => editor.button('Edit CSS')!.click());
+      const input = editor.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="CSS"]')!;
+      const old = 'margin: 0;\nmargin-top: 8px;';
+      expect(input.value).toContain(old);
+      await act(async () => {
+        const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+        setValue.call(input, input.value.replace(old, 'margin-top: 8px;\nmargin: 0;'));
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => editor.button('Apply')!.click());
+      const styles = (work: DesignWorkV1) => {
+        const node = work.frames[frameId]!.layerTree.nodes[layerId]!;
+        if (node.kind !== 'element') throw new Error('Expected styled layer');
+        return Object.entries(node.styles);
+      };
+      expect(styles(current).slice(-2)).toEqual([['margin-top', '8px'], ['margin', '0']]);
+      const undone = editDesignWorkLayers(current, frameId, inverse, current.frames[frameId]!.frameRevision + 1).work;
+      expect(styles(undone)).toEqual(styles(before));
+    } finally {
+      await editor.unmount();
+    }
   });
 
   it('a fresh work can make its first page, frame and viewport from the canvas', async () => {
