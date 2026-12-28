@@ -372,6 +372,9 @@ export async function runManagedMachineJourney(input: Readonly<{
       guestMachineId = await exerciseGuestControl(guestMachineId, createdMachine, entry.descriptor.actions, reviewedFacts.reviewedEffectDigest);
     }
   } catch (error) { failure = error; }
+  function recordCleanupFailure(error: unknown) {
+    failure = failure ? new AggregateError([failure, error], 'Managed journey and cleanup failed') : error;
+  }
   // Capture both native guest diagnostics and the controller's retained cause BEFORE Delete.
   if (managedId) {
     try {
@@ -379,6 +382,10 @@ export async function runManagedMachineJourney(input: Readonly<{
       await writeFile(join(input.testDir, 'before-delete.inspect.json'), JSON.stringify(inspect, null, 2));
       const controllerOperation = creationOperationId ? await operation(creationOperationId) : null;
       await writeFile(join(input.testDir, 'before-delete.controller.json'), JSON.stringify(controllerOperation, null, 2));
+    } catch (error) {
+      recordCleanupFailure(error);
+    }
+    try {
       if (!failure && guestMachineId && input.removeEnrolledGuest) {
         try { await input.removeEnrolledGuest(guestMachineId); }
         catch (error) { failure = error; }
@@ -391,11 +398,15 @@ export async function runManagedMachineJourney(input: Readonly<{
       assert.equal(deleted.kind, 'accepted', JSON.stringify(deleted));
       if (deleted.kind === 'accepted' && deleted.operation) await settle(deleted.operation.operationId, 'delete');
       await until('confirmed-absent', async () => (await readMachine()).allocation === 'confirmed-absent');
-    } catch (cleanupError) {
-      failure = failure ? new AggregateError([failure, cleanupError], 'Managed journey and cleanup failed') : cleanupError;
+    } catch (error) {
+      recordCleanupFailure(error);
     }
   }
-  await writeFile(join(input.testDir, 'journey-timings.json'), JSON.stringify({ phaseTimes, managedId, guestMachineId }, null, 2));
+  try {
+    await writeFile(join(input.testDir, 'journey-timings.json'), JSON.stringify({ phaseTimes, managedId, guestMachineId }, null, 2));
+  } catch (error) {
+    recordCleanupFailure(error);
+  }
   if (failure) throw failure;
   return { managedId, guestMachineId, phaseTimes };
 }
