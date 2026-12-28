@@ -1364,6 +1364,75 @@ describe('Checkpointed poll supervisor', () => {
     await supervisor.dispose();
   });
 
+  it.each([
+    { notice: 'exact row', changed: false },
+    { notice: 'reset', changed: false },
+    { notice: 'exact row', changed: true },
+  ] as const)('schedules the next empty poll after $notice rediscovery (connection changed: $changed)', async ({ notice, changed }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const generation = new AbortController();
+    const [initial] = connectionRows(1);
+    if (initial === undefined) throw new Error('Expected the connection row.');
+    let row = initial;
+    let notify: CollectionListener | undefined;
+    const get = vi.fn(async () => row);
+    const discover = vi.fn(() => [row]);
+    const base = backgroundContext(generation.signal);
+    const context = { ...base, services: { ...base.services,
+      storage: { account: { collection: () => ({
+        get,
+        query: async (request: PollTestSelection) => ({
+          rows: request.prefix?.[0] === 'connection' ? discover() : [], changeCursor: row.revision,
+        }),
+        watch: (selection: PollTestSelection, listener: CollectionListener) => {
+          if (selection.prefix?.[0] === 'connection') notify = listener;
+          return { dispose() {} };
+        },
+      }) } },
+    } as unknown as PluginServices };
+    let releasePoll = () => {};
+    const held = new Promise<void>(resolve => { releasePoll = resolve; });
+    const runPoll = vi.fn<NonNullable<IngressSupervisorOptions['runPoll']>>()
+      .mockImplementationOnce(async ({ connectionId }) => {
+        await held;
+        return { kind: 'committed', connectionId, revision: initial.revision, authorityEpoch: 1, emptyPoll: true };
+      })
+      .mockResolvedValue({ kind: 'ineligible' });
+    const pollIntervalMs = 1_000;
+    const supervisor = createIngressSupervisor({ runPoll, runDueWork: async () => 0, reconciliationIntervalMs: pollIntervalMs });
+    const running = supervisor.run(context);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runPoll).toHaveBeenCalledOnce();
+      if (notify === undefined) throw new Error('Expected a connection watch.');
+      if (changed) row = { ...initial, revision: initial.revision + 1 };
+      notify(notice === 'reset'
+        ? { kind: 'reset', changeCursor: 2 }
+        : { kind: 'changed', changeCursor: 2, rowIds: [initial.rowId] });
+      await vi.advanceTimersByTimeAsync(0);
+      if (notice === 'reset') expect(discover).toHaveBeenCalledTimes(2);
+      else expect(get).toHaveBeenCalledExactlyOnceWith(initial.rowId, expect.any(Object));
+      expect(runPoll).toHaveBeenCalledOnce();
+
+      releasePoll();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runPoll).toHaveBeenCalledTimes(changed ? 2 : 1);
+      if (!changed) {
+        await vi.advanceTimersByTimeAsync(pollIntervalMs - 1);
+        expect(runPoll).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(runPoll).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      releasePoll();
+      generation.abort();
+      await running;
+      await supervisor.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('does not wake due-work after empty long-poll timeouts', async () => {
     let now = 5_000_000;
     const generation = new AbortController();
