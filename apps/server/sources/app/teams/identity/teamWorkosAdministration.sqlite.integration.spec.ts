@@ -521,6 +521,20 @@ describe("Team WorkOS administration", () => {
         expect(generateLink).toHaveBeenCalledWith(expect.objectContaining({
             organization: "org_exact",
             intent: "dsync",
+            returnUrl: `https://app.example.test/settings/teams/server_home/${fixture.team.id}/authentication/directory/${source.id}?purpose=workos_admin_portal`,
+        }));
+        await expect(createTeamWorkosAdminPortalLink({
+            ...interactiveAuthentication,
+            actorAccountId: fixture.actor.id,
+            teamId: fixture.team.id,
+            connectionId: fixture.connection.id,
+            intent: "dsync",
+            env: { HAPPIER_WEBAPP_URL: "https://app.example.test" },
+        }, exactDependencies)).resolves.toMatchObject({ ok: true });
+        expect(generateLink).toHaveBeenLastCalledWith(expect.objectContaining({
+            organization: "org_exact",
+            intent: "dsync",
+            returnUrl: `https://app.example.test/settings/teams/server_home/${fixture.team.id}/authentication/directory?purpose=workos_admin_portal`,
         }));
     });
 

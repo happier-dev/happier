@@ -1473,6 +1473,37 @@ describe('TeamAuthEntrySurface', () => {
         expect(screen.getTextContent()).toContain(t('teams.billing.requestedTitle'));
     });
 
+    it.each([
+        { outcome: 'team_member_limit_reached' },
+        { outcome: 'team_seats_required', details: { current: 3, free: 3 } },
+    ] as const)('retries the same offer after $outcome', async (answer) => {
+        const { outcome } = answer;
+        entryScope = 'invitation';
+        acceptHttpResponse.mockReturnValueOnce({ body: TeamInvitationAcceptResultV1Schema.parse(answer) });
+        const token = 'B'.repeat(43);
+        const accountScope = { serverId: homeId, accountId: 'account-1' };
+        const onInvitationSettled = vi.fn();
+        const screen = await renderScreen(<TeamAuthEntrySurface
+            invitation={{ token, accountScope }}
+            target={target}
+            onSelectAction={() => {}}
+            onAdmissionComplete={() => {}}
+            onInvitationSettled={onInvitationSettled}
+        />);
+        await waitForTestId(screen, 'team-auth-entry-ready');
+        await screen.pressByTestIdAsync('team-auth-entry-join');
+        await waitForTestId(screen, `team-auth-entry-admission-${outcome}`);
+        expect(onInvitationSettled).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync(`team-auth-entry-admission-${outcome}-action`);
+        await waitForTestId(screen, 'team-auth-entry-admission-complete');
+        expect(home.requestsFor(ACCEPT_PATH)).toHaveLength(2);
+        for (const request of home.requestsFor(ACCEPT_PATH)) {
+            expect(request).toMatchObject({ serverUrl: 'https://home.example.test', input: { v: 1, token } });
+            expect(request.token && parseToken(request.token)).toBe(accountScope.accountId);
+        }
+        expect(onInvitationSettled).toHaveBeenCalledOnce();
+    });
+
     it('keeps invitation terminal outcomes distinct and never admits through another Home scope', async () => {
         entryScope = 'invitation';
         acceptHttpResponse.mockReturnValueOnce({ body: TeamInvitationAcceptResultV1Schema.parse({ outcome: 'revoked' }) });
@@ -1600,6 +1631,29 @@ describe('TeamAuthEntrySurface', () => {
             // The Home's own methods stay available; the handoff is an addition,
             // never a narrowing of what this page offers.
             expect(screen.findByTestId('team-auth-entry-action:home-password')).toBeTruthy();
+        });
+
+        it.each([false, true])('keeps Account Service in the invitation when signed in elsewhere=%s', async (signedInElsewhere) => {
+            entryScope = 'invitation';
+            entrySignInService = {
+                v: 1, mode: 'external', endpoint: 'https://accounts.example.test', expectedServerIdentityId: 'srv_accounts',
+            };
+            accountServiceAvailable = true;
+            if (signedInElsewhere) {
+                const other = await home.addHome({ name: 'Other Home', serverUrl: 'https://other.example.test',
+                    accountId: 'account-other', currentAccount: true, teamsEnabled: true });
+                await home.selectHomes([other]);
+            }
+            const screen = await renderScreen(<TeamAuthEntrySurface
+                target={target}
+                invitation={{ token: 'L'.repeat(43) }}
+                onAdmissionComplete={() => {}}
+                onSelectAction={() => {}}
+            />);
+            await waitForTestId(screen, 'team-auth-entry-account-service');
+            await screen.pressByTestIdAsync('team-auth-entry-account-service');
+            expect(routerPushSpy).not.toHaveBeenCalled();
+            await waitForTestId(screen, 'account-service-auth-key_challenge-login-keyed');
         });
 
         it('says the Home-named account service is unreachable instead of silently offering nothing, and retries it', async () => {

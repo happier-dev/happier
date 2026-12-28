@@ -319,6 +319,7 @@ export async function createTeamWorkosAdminPortalLink(
         teamId: input.teamId,
         connectionId: input.connectionId,
         purpose: 'workos_admin_portal',
+        ...(input.intent === 'dsync' ? { directory: { sourceId: input.directorySourceId } } : {}),
     });
     if (!returnUrl) return { ok: false, error: "identity_connection_invalid" };
     const adapter = createWorkosAdministrationAdapter(platform.client);

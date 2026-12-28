@@ -58,6 +58,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
     scope: Parameters<typeof useDirectoryAdministration>[0];
     address: Parameters<typeof teamDirectorySourcePath>[0];
     mutationsAvailable: boolean;
+    workosPortalReturn?: boolean;
     requestApproval: (registration: ActionApprovalRegistration) => void;
 }>) {
     const router = useRouter();
@@ -190,6 +191,10 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
             };
         });
     }, [client, projectionCurrent, props.address.teamId, props.mutationsAvailable, reportSetupFailure]);
+
+    React.useEffect(() => {
+        if (props.workosPortalReturn && !setupVisibleRef.current) void loadSetup();
+    }, [loadSetup, props.workosPortalReturn]);
 
     React.useEffect(() => {
         const refreshOnReturn = () => {
@@ -525,11 +530,12 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
 export const DirectorySyncSettingsScreen = React.memo(function DirectorySyncSettingsScreen(props: Readonly<{
     serverId: string;
     teamId: string;
+    workosPortalReturn?: boolean;
 }>) {
     return (
         <TeamSection serverId={props.serverId} teamId={props.teamId} title={t('teams.authentication.directory.title')} description={t('teams.authentication.directory.purpose')}>
             {({ team, scope, address, canMutate, requestApproval }) => team.capabilities.manageAuthentication ? (
-                <AuthorizedDirectoryList scope={scope} address={address} mutationsAvailable={canMutate} requestApproval={requestApproval} />
+                <AuthorizedDirectoryList scope={scope} address={address} mutationsAvailable={canMutate} workosPortalReturn={props.workosPortalReturn} requestApproval={requestApproval} />
             ) : (
                 <SettingSection section={DIRECTORY_SETTINGS.sectionRefs.actions}>
                     <ItemGroup><SurfaceStateCard testID="team-directory-forbidden" kind="denied" size="line" title={t('teams.errors.forbidden')} /></ItemGroup>

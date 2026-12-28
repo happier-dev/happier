@@ -12,6 +12,7 @@ import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 import type { HomeAuthEntryRefusal } from '@/auth/entry/authEntryClient';
 import { ManagedGitHubAppsListOutputV1Schema } from '@happier-dev/protocol/identity/githubApps';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { TEAM_AUTHENTICATION_SETTINGS } from './teamAuthenticationSettings';
 
 const routerPushMock = vi.hoisted(() => vi.fn());
 const teamFixture = {
@@ -512,6 +513,27 @@ describe('TeamAuthenticationSettingsScreen', () => {
         expect(menuChoice(screen, 'team-eligible-provider:github_app_identity')?.disabled).toBe(true);
         await waitForHomeGovernance(() => expect(screen.findByTestId('home-github-app-add')).not.toBeNull());
         expect(screen.findByTestId('home-github-app-add')?.props.disabled).toBe(true);
+    });
+
+    it('takes a named Team GitHub App to the exact Team’s registrations', async () => {
+        teamFixture.canMutate = true;
+        identityFixture.current.eligibleProviders = [{
+            v: 1,
+            providerId: 'named-app',
+            providerKind: 'github_app_identity',
+            owner: 'team',
+            displayName: 'Engineering GitHub',
+            availability: { status: 'unavailable', code: 'provider_setup_unavailable' },
+        }];
+
+        const screen = await renderAuthentication();
+        await choose(screen, 'team-eligible-provider:named-app');
+
+        const anchor = encodeURIComponent(TEAM_AUTHENTICATION_SETTINGS.settings.githubApps.anchor);
+        expect(routerPushMock).toHaveBeenCalledWith(
+            `/settings/teams/${serverId}/team-1/authentication?setting=${anchor}`,
+        );
+        expect(harness.requestsFor(createPath)).toHaveLength(0);
     });
 
     it('enables generic GitHub setup and Add App only for an available create-managed catalog row', async () => {

@@ -7,8 +7,9 @@ import { createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture,
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const routerPush = vi.hoisted(() => vi.fn());
+const routeParams = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 const openExternalUrl = vi.hoisted(() => vi.fn(async () => true));
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush }, params: () => routeParams.value }).module);
 vi.mock('react-native', async () => {
     const native = await (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock();
     return { ...native, Platform: { ...native.Platform, OS: 'ios' } };
@@ -19,6 +20,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { DirectorySyncSettingsScreen } = await import('./DirectorySyncSettingsScreen');
+const { TeamDirectoryRoute } = await import('@/app/(app)/settings/teams/[serverId]/[teamId]/authentication/directory');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { Modal } = await import('@/modal');
 const listPath = '/v1/teams/team-1/directory-sources';
@@ -56,6 +58,7 @@ async function changeTeams() {
 }
 beforeEach(async () => {
     standardCleanup();
+    routeParams.value = {};
     resetTeamsSnapshotsForTests();
     resetTeamsDirectoryEngineForTests();
     resetTeamActionClientForTests();
@@ -70,6 +73,12 @@ beforeEach(async () => {
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
 });
 describe('DirectorySyncSettingsScreen through real Home governance', () => {
+    it('loads setup options on a fresh directory portal return', async () => {
+        routeParams.value = { serverId, teamId: 'team-1', purpose: 'workos_admin_portal' };
+        const screen = await renderScreen(<TeamDirectoryRoute />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-directory-setup-workos')).not.toBeNull());
+        expect(requestsAt(setupPath)).toHaveLength(1);
+    });
     it('keeps setup discoverable but disabled for an archived Team', async () => {
         harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ archivedAt: 1, capabilities: teamCapabilitiesFixture({ manageAuthentication: true }) }) });
         const screen = await renderDirectory();

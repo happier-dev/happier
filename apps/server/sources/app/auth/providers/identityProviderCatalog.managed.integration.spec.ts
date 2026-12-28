@@ -747,6 +747,26 @@ describe("managed identity-provider catalog source", () => {
         const runtime = await resolveOAuthRuntimeById(env, provider.id, HOME_PROVIDER_CONTEXT);
         expect(runtime?.reference).toEqual(listed?.reference);
 
+        const team = await db.team.create({ data: { name: "Team with Home GitHub sign-in" } });
+        const catalog = (publicEnvironment: NodeJS.ProcessEnv) => inTx(tx => listEligibleTeamIdentityProvidersInTx(tx, {
+            env: publicEnvironment,
+            teamId: team.id,
+            connectedProviderInstanceIds: new Set(),
+        }));
+        expect((await catalog(env)).find(row => row.providerId === provider.id))
+            .toMatchObject({ owner: "home", availability: { status: "available" } });
+
+        await db.gitHubAppInstallation.update({ where: { id: installation.id }, data: { state: "suspended" } });
+        const withReach = (await catalog(env)).filter(row => row.providerKind === "github_app_identity");
+        expect(withReach).toEqual(expect.arrayContaining([
+            expect.objectContaining({ providerId: provider.id, owner: "home",
+                availability: { status: "unavailable", code: "provider_setup_unavailable" } }),
+            expect.objectContaining({ providerId: null, availability: expect.objectContaining({ status: "available" }) }),
+        ]));
+        expect((await catalog({})).find(row => row.providerId === null && row.providerKind === "github_app_identity"))
+            .toMatchObject({ availability: { status: "unavailable", code: "provider_setup_unavailable" } });
+        await db.gitHubAppInstallation.update({ where: { id: installation.id }, data: { state: "verified" } });
+
         await db.gitHubAppRegistration.update({
             where: { id: registration.id },
             data: {

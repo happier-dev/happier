@@ -368,6 +368,8 @@ export async function listEligibleTeamIdentityProvidersInTx(
             ? githubDrafts.get(provider.id) ?? null
             : null;
         if (provider.kind === "github_app_identity" && !githubDraft) {
+            // Keep the provider ID and registration owner for installation recovery.
+            // Deployment-wide setup refusals from the ceiling have no provider ID.
             return unavailableEligibleProvider(base, "provider_setup_unavailable");
         }
         const connectionDraft = provider.kind === "oidc"

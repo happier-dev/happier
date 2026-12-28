@@ -33,7 +33,11 @@ import {
     type AccountServiceEntryTargetContext,
 } from '@/components/account/auth/useAccountServiceEntryOptions';
 import { describeHomeAuthenticationAction } from '@/components/account/auth/homeAuthenticationActionPresentation';
-import { buildAuthenticatedAccountEntryHref } from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
+import {
+    buildAuthenticatedAccountEntryHref,
+    type AuthenticatedAccountEntryRequest,
+} from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
+import { useAccountEntryFlow } from '@/components/navigation/accountEntry/useAccountEntryFlow';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { asIconName } from '@/components/ui/icons/asIconName';
@@ -257,6 +261,8 @@ type TeamAuthEntrySurfaceProps = Readonly<{
         onAdmissionComplete: (result: InvitationAdmissionSuccess) => ReturnType<OpenJoinedTeam>;
         /** Optional member setup continues the same admitted Account after its name step. */
         onSetupTeam?: (result: InvitationAdmissionSuccess) => ReturnType<OpenJoinedTeam>;
+        /** Return to the same invitation after signing in on its Home. */
+        onAccountServiceAuthenticated?: () => void;
         /** This invitation has its final answer; its holder needs no way back to it. */
         onInvitationSettled?: () => void;
     }>
@@ -372,8 +378,12 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
     const completedAdmission = admissionState.kind === 'complete' && admissionState.entryKey === entryKey
         ? admissionState
         : null;
-    // Everything but an open offer, a waiting seat and a failed read or request is a final answer.
-    const invitationSettled = completedAdmission !== null || admissionState.kind === 'terminal'
+    const admissionTerminal = admissionState.kind === 'terminal' ? admissionState : null;
+    const admissionTerminalPresentation = admissionTerminal
+        ? resolveTeamJoinPresentation({ outcome: admissionTerminal.outcome })
+        : null;
+    const invitationSettled = completedAdmission !== null
+        || (admissionTerminalPresentation !== null && !admissionTerminalPresentation.retryable)
         || (loadState.requestKey === requestKey && (
             (loadState.kind === 'ready' && loadState.projection.state === 'already_member')
             || (loadState.kind === 'unavailable'
@@ -717,27 +727,36 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
             })
             : '/'
     );
-    const accountServiceHref = React.useMemo(() => {
+    const accountServiceRequest = React.useMemo<AuthenticatedAccountEntryRequest | null>(() => {
         // Only the Home's own external policy opens this door. With no policy the
         // hook still probes the device's selected service, which is this device's
         // choice and has nothing to say about signing in to this Team's Home.
         if (accountServiceContext.kind !== 'home' || !accountServiceDiscovery || !resolvedTarget) return null;
+        return {
+            service: {
+                endpointUrl: accountServiceDiscovery.endpointUrl,
+                serverIdentityId: accountServiceDiscovery.serverIdentityId,
+            },
+            intent: {
+                kind: 'enter',
+                target: { kind: 'explicit', homeServerIdentityId: resolvedTarget.serverIdentityId },
+            },
+            returnTo: accountServiceReturnTo,
+        };
+    }, [accountServiceContext, accountServiceDiscovery, accountServiceReturnTo, resolvedTarget]);
+    const accountServiceHref = React.useMemo(() => {
+        if (invitation || !accountServiceRequest) return null;
         try {
-            return buildAuthenticatedAccountEntryHref({
-                service: {
-                    endpointUrl: accountServiceDiscovery.endpointUrl,
-                    serverIdentityId: accountServiceDiscovery.serverIdentityId,
-                },
-                intent: {
-                    kind: 'enter',
-                    target: { kind: 'explicit', homeServerIdentityId: resolvedTarget.serverIdentityId },
-                },
-                returnTo: accountServiceReturnTo,
-            });
+            return buildAuthenticatedAccountEntryHref(accountServiceRequest);
         } catch {
             return null;
         }
-    }, [accountServiceContext, accountServiceDiscovery, accountServiceReturnTo, resolvedTarget]);
+    }, [invitation, accountServiceRequest]);
+    const canOpenAccountService = invitation ? accountServiceRequest !== null : accountServiceHref !== null;
+    const [accountServiceStep, setAccountServiceStep] = React.useState<Readonly<{
+        entryKey: symbol;
+        request: AuthenticatedAccountEntryRequest;
+    }> | null>(null);
 
     /**
      * A definite negative answer from the service the Home named. `loading` is
@@ -746,6 +765,18 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
      */
     const accountServiceUnreachable = accountServiceContext.kind === 'home'
         && (accountServiceEntry.status === 'unavailable' || accountServiceEntry.status === 'unsupported');
+
+    if (accountServiceStep?.entryKey === entryKey) {
+        return (
+            <TeamInvitationAccountServiceStep
+                request={accountServiceStep.request}
+                onFinish={(signedIn) => {
+                    setAccountServiceStep(null);
+                    if (signedIn && 'onAccountServiceAuthenticated' in props) props.onAccountServiceAuthenticated?.();
+                }}
+            />
+        );
+    }
 
     let content: React.ReactNode;
     // The surface's one heading is the frame's title in every ready state (an open invitation's question, the join's
@@ -780,10 +811,6 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         const signInServiceName = projectedSignInService?.mode === 'external'
             ? accountServiceDiscovery?.accountServiceDisplayName
                 ?? accountServiceAddressLabel(projectedSignInService.endpoint)
-            : null;
-        const admissionTerminal = admissionState.kind === 'terminal' ? admissionState : null;
-        const admissionTerminalPresentation = admissionTerminal
-            ? resolveTeamJoinPresentation({ outcome: admissionTerminal.outcome })
             : null;
         const invitationProjection = isInvitationAdmissionProjection(projection)
             ? projection
@@ -897,7 +924,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 ) : invitation && accountScope ? (
                     useAnotherAccount
                 ) : invitation && !invitationIsJoinable ? null : <>
-                    {accountServiceHref && accountServiceDiscovery ? (
+                    {canOpenAccountService && accountServiceDiscovery ? (
                         <WelcomeActionCard
                             testID="team-auth-entry-account-service"
                             primary
@@ -906,7 +933,13 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                                     ?? accountServiceAddressLabel(accountServiceDiscovery.endpointUrl),
                             })}
                             subtitle={t('settingsAccount.accountServiceSignInService')}
-                            onPress={() => { router.push(accountServiceHref); }}
+                            onPress={() => {
+                                if (invitation && accountServiceRequest) {
+                                    setAccountServiceStep({ entryKey, request: accountServiceRequest });
+                                } else if (accountServiceHref) {
+                                    router.push(accountServiceHref);
+                                }
+                            }}
                         />
                     ) : accountServiceUnreachable ? (
                         /*
@@ -988,7 +1021,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                                 testID={sameMethodCount > 1
                                     ? `team-auth-entry-action:${action.methodId}:${action.action}`
                                     : `team-auth-entry-action:${action.methodId}`}
-                                primary={index === firstRunnableAuthenticateIndex && accountServiceHref === null}
+                                primary={index === firstRunnableAuthenticateIndex && !canOpenAccountService}
                                 title={native && presentation
                                     ? presentation.title
                                     : t('teams.entry.continueWith', { method: action.presentation.displayName })}
@@ -1030,6 +1063,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
             </Text>
         ) : null;
         // An admission answer replaces the offer or the ready body; the identity header stays.
+        const retryAdmission = () => runAction('team-auth-entry-admission-retry', () => acceptInvitation(projection));
         const admissionStateCard = admissionTerminal && admissionTerminalPresentation ? (
             <SurfaceStateCard
                 testID={`team-auth-entry-admission-${admissionTerminal.outcome}`}
@@ -1042,9 +1076,11 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                             ? 'teams.join.signInWithInvited' : 'teams.join.useAnotherAccount'),
                         onPress: props.onRecoverIdentity,
                     }
-                    : admissionTerminalPresentation.exitToHappier
-                        ? { label: t('teams.entry.returnToHappier'), onPress: () => router.replace('/') }
-                        : undefined}
+                    : admissionTerminalPresentation.retryable
+                        ? { label: t('teams.join.retry'), onPress: retryAdmission }
+                        : admissionTerminalPresentation.exitToHappier
+                            ? { label: t('teams.entry.returnToHappier'), onPress: () => router.replace('/') }
+                            : undefined}
                 accessibilitySemantics="status"
             />
         ) : admissionState.kind === 'incompatible' ? (
@@ -1066,10 +1102,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 action={(admissionState.failure.retryable
                     || admissionState.failure.kind === 'outcome_unknown') ? {
                     label: t('teams.join.retry'),
-                    onPress: () => runAction(
-                        'team-auth-entry-admission-retry',
-                        () => acceptInvitation(projection),
-                    ),
+                    onPress: retryAdmission,
                 } : undefined}
                 accessibilitySemantics="status"
             />
@@ -1082,10 +1115,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 // so the same offer stays retryable from here.
                 action={{
                     label: t('teams.join.retry'),
-                    onPress: () => runAction(
-                        'team-auth-entry-admission-retry',
-                        () => acceptInvitation(projection),
-                    ),
+                    onPress: retryAdmission,
                 }}
                 accessibilitySemantics="status"
             />
@@ -1279,6 +1309,28 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         </ConnectFamilyFrame>
     );
 });
+
+/** The invitation stays mounted while the exact Home's Account Service signs the person in. */
+function TeamInvitationAccountServiceStep(props: Readonly<{
+    request: AuthenticatedAccountEntryRequest;
+    onFinish: (signedIn: boolean) => void;
+}>) {
+    const flow = useAccountEntryFlow({
+        request: props.request,
+        onExit: (_returnTo, completion) => props.onFinish(completion?.kind === 'home_entered'),
+    });
+    return (
+        <ConnectFamilyFrame
+            end="team"
+            phase="ready"
+            testID="team-invitation-account-service"
+            title={flow.serviceName}
+            onBack={flow.exit}
+        >
+            {flow.content}
+        </ConnectFamilyFrame>
+    );
+}
 
 const styles = StyleSheet.create((theme) => ({
     content: {

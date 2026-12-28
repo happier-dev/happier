@@ -1,7 +1,9 @@
 import * as React from 'react';
-import type {
-    TeamAcceptedAuthenticationV1,
-    TeamAuthenticationPolicyV1,
+import {
+    normalizeTeamAuthenticationPolicyV1,
+    TeamAuthenticationPolicyV1Schema,
+    type TeamAcceptedAuthenticationV1,
+    type TeamAuthenticationPolicyV1,
 } from '@happier-dev/protocol/auth/entry';
 import {
     type TeamAdmissionModeApplicabilityV1,
@@ -196,18 +198,18 @@ export const TeamAuthenticationPolicySections = React.memo(function TeamAuthenti
 
     // Once the Home publishes what the administrator asked for, the draft has
     // served its purpose and the projection becomes the only truth again.
-    const draftKey = draft === null ? null : JSON.stringify(draft);
+    const draftKey = React.useMemo(() => {
+        if (draft === null) return null;
+        const parsed = TeamAuthenticationPolicyV1Schema.safeParse(draft);
+        return parsed.success ? JSON.stringify(normalizeTeamAuthenticationPolicyV1(parsed.data)) : null;
+    }, [draft]);
     React.useEffect(() => {
-        if (draftKey === null) return;
-        const committedKey = repairRequired
-            ? null
-            : JSON.stringify(policy.authenticationPolicy ?? { v: 1, mode: 'inherit' });
-        if (committedKey !== draftKey) return;
+        if (repairRequired || draftKey === null || draftKey !== observedBasisKey) return;
         setDraft(null);
         setBasisKey(null);
         basisRef.current = undefined;
         setError(null);
-    }, [draftKey, policy.authenticationPolicy, repairRequired]);
+    }, [draftKey, observedBasisKey, repairRequired]);
 
     const committedMode: 'inherit' | 'restricted' | null = repairRequired
         ? null

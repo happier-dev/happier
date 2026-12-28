@@ -426,6 +426,7 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
             onSelectAction={(next) => setSelection(next)}
             onAdmissionComplete={(result) => openTeamOnExactHome(target.serverId, result.teamId)}
             onSetupTeam={(result) => openTeamOnExactHome(target.serverId, result.teamId, 'setup')}
+            onAccountServiceAuthenticated={() => setRecoveringIdentity(false)}
             onInvitationSettled={props.onInvitationSettled}
         />
     );
