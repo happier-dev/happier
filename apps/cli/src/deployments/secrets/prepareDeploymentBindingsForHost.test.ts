@@ -911,7 +911,10 @@ it.each([
                     source: { kind: 'secret', ref, resourceRevision: 1 } } as const;
                 const written = await prepare({ input: { serverId, environmentId: environment.id,
                     expectedRevision: environment.revision, set: [registry], remove: [] }, context: {} });
-                if ('errorCode' in written) throw new Error(`${written.errorCode} (${written.failureCause?.phase ?? 'no phase'})`);
+                if ('errorCode' in written) {
+                    const phase = 'failureCause' in written ? written.failureCause?.phase : undefined;
+                    throw new Error(`${written.errorCode} (${phase ?? 'no phase'})`);
+                }
                 const artifact = await createCredentialedAccountArtifactStore(credentials).read(written.contentArtifactId,
                     { prepareRecipients: false, includeSharedAudience: false });
                 expect(readDeploymentEnvironmentArtifactV1(written, artifact)).toMatchObject({

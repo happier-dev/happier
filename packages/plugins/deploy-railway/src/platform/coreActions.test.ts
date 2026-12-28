@@ -1,4 +1,5 @@
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { DeploymentTargetRoleResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { expect, it } from 'vitest';
 import * as plugin from '../index.js';
@@ -102,8 +103,10 @@ it.each([
   else if (outcome === 'restored' || outcome === 'empty baseline') {
     const rollback = await result;
     expect(rollback).toEqual({ v: 1, state: 'running', providerDeploymentId: 'restored', builtSha: reviewedSha, observedAtMs: 42 });
+    const { providerDeploymentId } = DeploymentTargetRoleResultV1ProtocolSchema.parse(rollback);
+    if (!providerDeploymentId) throw new Error('Expected the rolled-back provider deployment ID');
     await expect(runRailwayHostedDeployment('observe', { ...lifecycle, operation: 'rollback',
-      providerDeploymentId: rollback.providerDeploymentId }, io)).resolves.toMatchObject({ state: 'running', providerDeploymentId: 'restored' });
+      providerDeploymentId }, io)).resolves.toMatchObject({ state: 'running', providerDeploymentId: 'restored' });
   }
   else await expect(result).resolves.toEqual({ v: 1, state: 'outcome_unknown', observedAtMs: 42 });
   expect(requests.filter(({ query }) => query.includes('ReadLatestDeployment'))).toHaveLength(

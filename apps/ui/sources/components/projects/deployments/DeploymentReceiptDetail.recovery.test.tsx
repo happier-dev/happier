@@ -13,6 +13,7 @@ import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { act, createDeferred, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { t } from '@/text';
+import { HappyError } from '@/utils/errors/errors';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -169,7 +170,8 @@ describe('failed deployment migration recovery', () => {
       const gate = createDeferred<void>();
       const readLogs = vi.fn<ReadLogs>(async input => {
         await gate.promise;
-        return log === 'refused' ? { ok: false, error: 'deployment_log_unavailable' } : {
+        if (log === 'refused') throw new HappyError('deployment_log_unavailable', false, { code: 'deployment_log_unavailable' });
+        return {
           ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
             sourceRevision: 'migration-log', text: log === 'empty' ? '' : log, truncated: false, nextCursor: null,
           } },

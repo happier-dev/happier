@@ -18,6 +18,7 @@ async function compareProduct(kind: 'events' | 'funnelConversion' | 'product', b
   };
   return compareProductRegression({
     resolved: { basis, windows }, kind, invokedAtMs: 2000, funnelRequested: kind === 'funnelConversion',
+    signal: new AbortController().signal,
     readTrend: async window => trend(window),
     readEventBreakdown: async window => breakdown(window),
     readProductWindow: async window => ({ trend: trend(window),

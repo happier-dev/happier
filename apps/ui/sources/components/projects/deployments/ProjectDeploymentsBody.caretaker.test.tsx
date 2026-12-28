@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { DeploymentDomainContentV1Schema, DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -63,8 +64,7 @@ async function openEnvironment(options: Readonly<{ otherHome?: boolean; lookedAf
   await publishMachineInventoryForTest(lifetime.scope, ['vps-1', 'vps-2', ...(options.observer ? [options.observer] : [])].map(id => createMachineFixture({
     id, installationId: `${id}-installation`, activeAt: Date.now(), metadata: { displayName: id } as never })));
   const scope = { ...lifetime.scope, projectSourceId: 'source-app' };
-  const savedReceipt = createDeploymentReceiptDetailV1();
-  const receipt = { ...savedReceipt, facts: { ...savedReceipt.facts, urls: [] } };
+  const receipt = createDeploymentReceiptDetailV1();
   const environmentId = detail.environment.id;
   const targetLinkId = detail.targetLinks[0]!.targetLink.id;
   const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'checked-domain', environmentId, targetLinkId,
@@ -82,7 +82,7 @@ async function openEnvironment(options: Readonly<{ otherHome?: boolean; lookedAf
       id, name: 'Address check', description: null, enabled: true, existingSessionId: null, targetType: null,
       templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, scheduleOccurrences: [], scopeSessionId: null,
       workflowDefinitionId: null, assignments: [], deploymentEnvironment, observationOnly: { kind: 'observationOnly', templateVersion: 1, deploymentEnvironment },
-      triggers: [createWorkflowAutomationTriggerDetailFixture(id, { triggerId: 'domain-trigger', trigger: {
+      triggers: [createWorkflowAutomationTriggerDetailFixture(id, { triggerId: AutomationTriggerIdSchema.parse('domain-trigger'), trigger: {
         kind: 'pluginEvent', enabled: true, eventRef, sourceContractVersion: 1,
         sourceInstanceId: createHealthCheckSourceInstanceIdV1(subject), displayLabel: 'Address check', filter: null, maximumObservationAgeMs: null,
         sourceConfig: { v: 1, subject, checks: [{ checkId: domain.id, kind: { pluginId: eventRef.pluginId, localId: 'http' },

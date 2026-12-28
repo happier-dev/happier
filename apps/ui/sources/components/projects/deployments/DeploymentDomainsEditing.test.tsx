@@ -1557,7 +1557,8 @@ describe('Environment → Domains: Add domain never looks dead (UI-DOMAIN-VIEWER
     const base = createDeploymentEnvironmentDetailV1();
     const detail = { ...base, content: { ...base.content, ingress: undefined } };
     const sent: number[] = [];
-    const actions = { ...domainActions(detail), addDomain: vi.fn(async (input: { expectedRevision: number }) => {
+    const actions = { ...domainActions(detail), addDomain: vi.fn(async (raw: unknown) => {
+      const input = DeploymentActionInputSchemasV1['deployments.domains.add'].parse(raw);
       sent.push(input.expectedRevision);
       return { ok: false as const, error: 'deployment_conflict' };
     }) };

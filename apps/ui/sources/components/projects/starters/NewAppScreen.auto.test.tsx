@@ -1120,7 +1120,8 @@ it.each(['Describe', 'Session card'] as const)('retries the submitted adjustment
     expect(calls('execution.run.start').at(-1)?.[1]).toMatchObject({
       intentInput: { input: { description, answers, ...(entry === 'Session card' ? { note: 'Add a contact form' } : {}) } },
     });
-    if (focusedHome) {
+    const otherHome = focusedHome;
+    if (otherHome) {
       const { buildConnectedServicesAccountChangeV1 } = await import('@happier-dev/protocol/changes');
       const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
       const change = buildConnectedServicesAccountChangeV1({ pluginId: 'happier.deploy.vercel', localId: 'vercel' });
@@ -1151,7 +1152,7 @@ it.each(['Describe', 'Session card'] as const)('retries the submitted adjustment
       });
 
       await act(async () => {
-        publishHomeAccountChangeWake(focusedHome, { t: 'account-change', changeKinds: ['account'], entityIds: [change.entityId] }, 'socket');
+        publishHomeAccountChangeWake(otherHome, { t: 'account-change', changeKinds: ['account'], entityIds: [change.entityId] }, 'socket');
       });
       await adjust('Keep the same target');
       expect(calls('deployments.suggestions.catalog')).toHaveLength(0);

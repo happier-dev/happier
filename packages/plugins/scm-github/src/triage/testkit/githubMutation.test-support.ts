@@ -74,7 +74,7 @@ export function previewStatusTransport(options: Readonly<{
   nativeProviderFailure?: 'refused' | 'unreachable'; legacyNativePreviewQuery?: 'deployment_invalid' | 'invalid_parameters';
   native?: boolean; loseResponse?: boolean; publicationNotObserved?: boolean; deny?: boolean; existing?: boolean;
   deletedChild?: boolean; deletedTemplate?: boolean; retiredLink?: boolean; advanceHeadAfterRead?: boolean; childId?: string;
-  receiptState?: 'running' | 'failed' | 'cancelled' | 'outcome_unknown'; operation?: 'deploy' | 'teardown'; pullRequestState?: 'open';
+  receiptState?: 'running' | 'failed' | 'cancelled' | 'outcome_unknown'; operation?: 'deploy' | 'teardown'; pullRequestState?: PullRequestShape['state'];
   domainState?: 'pending' | 'active' | 'failed'; domainHostname?: string; domainPath?: string; supersededReceipt?: boolean; inactiveReceipt?: boolean;
   multiplePreviews?: boolean; unavailableFirstPreview?: boolean; previewQueryError?: 'deployment_access_denied'; previewReadDenied?: boolean;
   publicationDispatchFailure?: boolean;

@@ -6,8 +6,10 @@ import { OWN_SERVER_DEPLOYMENT_TARGET_V1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { formatSharedSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { SavedSecretPickerModal } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
+import { HappyError } from '@/utils/errors/errors';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import {
   act,
@@ -102,21 +104,23 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     const account = await captureLazyActionAccountContext(serverId);
     const previous = storage.getState();
     const { Modal } = await import('@/modal');
-    const modalShow = vi.spyOn(Modal, 'show').mockReturnValue('registry-picker');
+    vi.spyOn(Modal, 'show').mockReturnValue('registry-picker');
+    const modalShow = vi.mocked(Modal.show<typeof SavedSecretPickerModal>);
     const modalHide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
     const frames: DeploymentDraftFrame[] = [];
     const writes: unknown[] = [];
     const created: unknown[] = [];
     const environment = createDeploymentEnvironmentHeaderV1({ id: 'saved-image', revision: 3, projectSourceId: 'saved-project',
       controllerMachineId: 'runtime', runtimeTargetLinkId: 'saved-runtime-link', serverId: identity });
-    const refusal = { ok: false as const, error: reason ? 'native_failed' : 'deployment_image_pull_denied', effectAttempted: false,
+    const refusalCode = reason ? 'native_failed' : 'deployment_image_pull_denied';
+    const refusal = new HappyError(refusalCode, false, { code: refusalCode, effectAttempted: false,
       ...(reason ? { details: { kind: 'deploymentImageResolutionFailure', service: 'app', reason,
-        ...(mode === 'plain' ? { reference: 'ghcr.io/acme/app:1' } : {}) } } : {}) };
-    const deploy = vi.fn<ReturnType<typeof createDeploymentActions>['deploy']>()
-      .mockResolvedValueOnce(refusal)
-      .mockResolvedValue(mode === 'e2ee' ? refusal
-        : scenario === 'invalid registry secret' ? { ok: false, error: 'deployment_registry_secret_invalid', effectAttempted: false }
-        : { ok: true, environmentId: environment.id, revision: 4, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' });
+        ...(mode === 'plain' ? { reference: 'ghcr.io/acme/app:1' } : {}) } } : {}) });
+    const deploy = vi.fn<ReturnType<typeof createDeploymentActions>['deploy']>().mockRejectedValueOnce(refusal);
+    if (mode === 'e2ee') deploy.mockRejectedValue(refusal);
+    else if (scenario === 'invalid registry secret') deploy.mockRejectedValue(new HappyError('deployment_registry_secret_invalid', false,
+      { code: 'deployment_registry_secret_invalid', effectAttempted: false }));
+    else deploy.mockResolvedValue({ ok: true, environmentId: environment.id, revision: 4, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' });
     try {
       homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
       homes.answer(serverId, 'GET /v1/deployments/environments/saved-image', { body: { ok: true, environment, targetLinks: [] } });
@@ -184,11 +188,9 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(signIn.props.reason).toBe('Save it as user name:access token. For example, octocat:your token.');
       const choose = async () => {
         await act(async () => screen.pressByTestId(`${row}.choose`));
-        return modalShow.mock.calls.at(-1)?.[0] as {
-          chrome?: { testID?: string };
-          props: { referenceSelection: { selected: unknown; onSelect: (selection: SharedSavedSecretReferenceSelectionV1) => void } };
-          onRequestClose: () => void;
-        };
+        const picker = modalShow.mock.calls.at(-1)?.[0];
+        if (!picker?.props || !picker.onRequestClose) throw new Error('Expected the registry secret picker');
+        return { chrome: picker.chrome, props: picker.props, onRequestClose: picker.onRequestClose };
       };
       const picker = await choose();
       expect(picker.chrome?.testID).toBe('saved-secret-picker-sheet');

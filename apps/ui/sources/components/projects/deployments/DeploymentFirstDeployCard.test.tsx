@@ -8,6 +8,7 @@ import {
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import type { DeploymentPlatformProvenanceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptContentV1';
 import { DeploymentActionOutputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDomainContentV1Schema, DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { t } from '@/text';
@@ -759,7 +760,7 @@ describe('Deploy an app hand-off card (R10)', () => {
       },
     });
     const pendingDomain: DomainListItem = {
-      domain: {
+      domain: DeploymentDomainHeaderV1Schema.parse({
         v: 1,
         id: 'domain-custom',
         environmentId: baseDetail.environment.id,
@@ -789,20 +790,17 @@ describe('Deploy an app hand-off card (R10)', () => {
             }],
           },
         },
-      },
+      }),
       title: 'shop.fathom.dev',
-      content: {
-        hostname: 'shop.fathom.dev',
-        target: { kind: 'provider' },
-      },
-    } as unknown as DomainListItem;
+      content: DeploymentDomainContentV1Schema.parse({ hostname: 'shop.fathom.dev', target: { kind: 'provider' } }),
+    };
     type VerifyDomain = ReturnType<typeof createDeploymentActions>['verifyDomain'];
     const firstCheck = createDeferred<Awaited<ReturnType<VerifyDomain>>>();
     const verified = { ...pendingDomain.domain, state: 'active' as const, revision: 4, dnsHealth: undefined };
     let checked = false;
     const verifyDomain = vi.fn<VerifyDomain>().mockReturnValueOnce(firstCheck.promise).mockImplementation(async () => {
       checked = true;
-      return { ok: true, domain: verified };
+      return { ok: true, environmentId: baseDetail.environment.id, revision: baseDetail.environment.revision, domain: verified };
     });
     const phases: Phase[] = [];
     const { controller, element } = mount({

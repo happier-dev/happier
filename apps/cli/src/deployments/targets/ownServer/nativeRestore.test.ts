@@ -688,7 +688,7 @@ describe('native restore adapter', () => {
                                     return selected;
                                 } }, {
                                     ...capture, operationId: 'restore-vault-folder',
-                                    configuration: { ...configuration, destinationRef: BACKUP_VAULT_DESTINATION_REF_V1, credentialBindings: [] },
+                                    configuration: { destinationRef: BACKUP_VAULT_DESTINATION_REF_V1 },
                                 }).catch((error: unknown) => error);
                                 const log = await readFile(boundary.eventsFile, 'utf8');
                                 expect(log.includes(phrase)).toBe(false);
