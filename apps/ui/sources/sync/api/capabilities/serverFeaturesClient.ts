@@ -477,7 +477,7 @@ function resolveEffectiveProbeRuntimeOrigin(
 }
 
 
-async function resolveExplicitServerFeatureTransport(params: Readonly<{
+export async function resolveExplicitServerFeatureTransport(params: Readonly<{
     serverId: string;
     profile: NonNullable<ReturnType<typeof getServerProfileById>>;
     credentials?: AuthCredentials;

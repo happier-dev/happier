@@ -11,6 +11,7 @@ import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthent
 import { WelcomeDecisionPanel } from '@/components/onboarding/preAuth/WelcomeDecisionPanel';
 import { adoptHomeProfile, resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { useServerRetentionPolicy } from '@/hooks/server/useServerRetentionPolicy';
 import { t } from '@/text';
 import { useAuthEntryOptions } from './useAuthEntryOptions';
 import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
@@ -431,4 +432,125 @@ it('releases an enrollment carrier whose acquisition finishes after the auth ent
     await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
     expect(boundary.fetch.mock.calls.some(([url]) => String(url).endsWith('/v1/auth/entry'))).toBe(false);
     expect(boundary.fetch.mock.calls.some(([url]) => String(url).endsWith('/v1/auth'))).toBe(false);
+});
+
+function legacyRetentionFeatures(home: HomeConnectionDescriptorV1) {
+    const keep = { mode: 'keep_forever' } as const;
+    return createRootLayoutFeaturesResponse({ capabilities: {
+        server: { canonicalServerUrl: home.canonicalServerUrl, retention: {
+            policyVersion: 1, enabled: true, sessions: keep, accountChanges: keep, usageEvents: keep,
+            voiceSessionLeases: keep, userFeedItems: keep, publicShareAccessLogs: keep, terminalAuthRequests: keep,
+            accountAuthRequests: keep, authPairingSessions: keep, repeatKeys: keep, globalLocks: keep,
+            automationRuns: keep, automationRunEvents: keep,
+        } },
+        serverIdentity: { serverIdentityId: home.homeServerIdentityId },
+    } });
+}
+
+it.each([200, 404])('reads another saved Home’s retention anonymously and holds its carrier through the body (HTTP %i)', async (status) => {
+    const home = { ...descriptor('srv_retention_background', 'iroh'), canonicalServerUrl: 'https://linked-retention.example.test' };
+    const other = await adoptHomeProfile({ descriptor: home, source: 'qr' });
+    await upsertAndActivateServer({ serverUrl: 'https://focused-retention.example.test', name: 'Focused Home' });
+    const focused = getActiveServerSnapshot().serverId;
+    await TokenStorage.setCredentialsForServerUrl(other.serverUrl, { serverId: other.id }, { token: 'background-home-account-token' });
+    const origin = 'http://127.0.0.1:43123';
+    const release = vi.fn(async () => {});
+    getIrohHomeTunnelRuntime({ native: { ensureHomeTunnel: async () => lease(home), releaseHomeTunnel: release } });
+    network(home, origin);
+    const fetchDefault = boundary.fetch.getMockImplementation()!;
+    const body = createDeferred<void>();
+    function deferredJson(payload: unknown): Response {
+        const stream = new ReadableStream<Uint8Array>({
+            async pull(controller) {
+                await body.promise;
+                controller.enqueue(new TextEncoder().encode(JSON.stringify(payload)));
+                controller.close();
+            },
+        });
+        return new Response(stream, { headers: { 'content-type': 'application/json' } });
+    }
+    const legacyRequested = vi.fn();
+    let legacyFeaturesEndpointChecked = false;
+    const reads: { url: string; authorization: string | null }[] = [];
+    boundary.fetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+        if (!String(url).endsWith('/v2/retention-policy')) {
+            if (String(url).endsWith('/health')) return Response.json({ ok: true });
+            if (String(url) === origin + '/v1/features/authenticated' && reads.length > 0) {
+                legacyFeaturesEndpointChecked = true;
+                return new Response(null, { status: 404 });
+            }
+            if (String(url) === origin + '/v1/features' && legacyFeaturesEndpointChecked) {
+                legacyRequested(new Headers(init?.headers).get('authorization'));
+                return deferredJson(legacyRetentionFeatures(home));
+            }
+            return fetchDefault(url, init);
+        }
+        reads.push({ url: String(url), authorization: new Headers(init?.headers).get('authorization') });
+        if (String(url) !== origin + '/v2/retention-policy') return new Response(null, { status: 503 });
+        if (status === 404) return new Response(null, { status });
+        return deferredJson({
+            version: 2, enabled: true, complete: true,
+            domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } }],
+        });
+    });
+    const hook = await renderHook(() => useServerRetentionPolicy(other.id));
+    try {
+        await vi.waitFor(() => expect(reads).toEqual([{ url: origin + '/v2/retention-policy', authorization: null }]));
+        if (status === 404) await vi.waitFor(() => expect(legacyRequested).toHaveBeenCalledExactlyOnceWith(null));
+        expect(hook.getCurrent().status).toBe('loading');
+        expect(release).not.toHaveBeenCalled();
+        await act(async () => { body.resolve(); });
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+            status: 'ready',
+            policy: status === 404 ? { enabled: true, completeness: 'legacy_partial' }
+                : { completeness: 'complete', domains: [{ id: 'toolOutputs', policy: { mode: 'delete_older_than', days: 30 } }] },
+        }));
+        await vi.waitFor(() => expect(release).toHaveBeenCalledExactlyOnceWith(home.homeServerIdentityId));
+        expect(getActiveServerSnapshot().serverId).toBe(focused);
+    } finally {
+        body.resolve();
+        await hook.unmount();
+    }
+});
+
+it.each([200, 404])('reads retention at the chosen alternate HTTPS address (HTTP %i)', async (status) => {
+    const home = { ...descriptor('srv_retention_kept', 'iroh'), canonicalServerUrl: 'https://canonical-retention.example.test' };
+    const kept = 'https://kept-retention.example.test';
+    const other = await adoptHomeProfile({
+        descriptor: home,
+        source: 'url',
+        descriptorAuthority: 'current_connection_observation',
+        addressSelection: { serverIdentityId: home.homeServerIdentityId, enteredUrl: kept, canonicalServerUrl: home.canonicalServerUrl, useCanonical: false },
+    });
+    await upsertAndActivateServer({ serverUrl: 'https://focused-retention.example.test', name: 'Focused Home' });
+    await TokenStorage.setCredentialsForServerUrl(other.serverUrl, { serverId: other.id }, { token: 'kept-home-account-token' });
+    const acquire = vi.fn(async () => lease(home));
+    getIrohHomeTunnelRuntime({ native: { ensureHomeTunnel: acquire, releaseHomeTunnel: async () => {} } });
+    const reads: { url: string; authorization: string | null }[] = [];
+    boundary.fetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+        const target = new URL(String(url));
+        if (target.origin !== kept) return new Response(null, { status: 503 });
+        if (target.pathname === '/v2/retention-policy') {
+            reads.push({ url: target.href, authorization: new Headers(init?.headers).get('authorization') });
+            return status === 404 ? new Response(null, { status }) : Response.json({ version: 2, enabled: true, complete: true, domains: [] });
+        }
+        if (target.pathname === '/v1/features/authenticated') return new Response(null, { status: 404 });
+        if (target.pathname === '/v1/features') {
+            reads.push({ url: target.href, authorization: new Headers(init?.headers).get('authorization') });
+            return Response.json(legacyRetentionFeatures(home));
+        }
+        return Response.json({ ok: true });
+    });
+    const hook = await renderHook(() => useServerRetentionPolicy(other.id));
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+            status: 'ready', policy: { enabled: true, completeness: status === 404 ? 'legacy_partial' : 'complete' },
+        }));
+        expect(reads.filter(({ url }) => url.endsWith('/v2/retention-policy')))
+            .toEqual([{ url: kept + '/v2/retention-policy', authorization: null }]);
+        expect(reads).toContainEqual({ url: kept + '/v1/features', authorization: null });
+        expect(acquire).not.toHaveBeenCalled();
+    } finally {
+        await hook.unmount();
+    }
 });

@@ -9,8 +9,8 @@ import {
     resolveHttpConditionalScope,
     writeConditionalHttpCache,
 } from '@/sync/api/httpConditionalCache';
-import { serverFetch, type ServerFetch } from '@/sync/http/client';
-import { getServerFeaturesSnapshot } from './serverFeaturesClient';
+import { createServerFetchAtEndpoint, serverFetch, type ServerFetch } from '@/sync/http/client';
+import { getServerFeaturesSnapshot, resolveExplicitServerFeatureTransport } from './serverFeaturesClient';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
@@ -19,6 +19,8 @@ import {
 } from '@/sync/domains/server/serverProfiles';
 import { normalizeBaseUrl } from './probeAuthenticatedServerAuthPingEndpoint';
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
+import type { ResolvedServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import {
     normalizeServerRetentionPolicyV2,
     readServerRetentionPolicy,
@@ -102,8 +104,22 @@ export async function getServerRetentionPolicy(params?: {
             ? { method: 'GET', headers: { 'If-None-Match': conditionalCached.etag } }
             : { method: 'GET' };
 
+        let transport: ResolvedServerScopedTransport | null = null;
         try {
-            const response = explicit
+            if (explicitProfile) {
+                transport = await resolveExplicitServerFeatureTransport({ serverId, profile: explicitProfile });
+            }
+            const request = transport
+                ? createServerFetchAtEndpoint({
+                    endpointUrl: transport.canonicalServerUrl,
+                    runtimeOrigin: transport.runtimeOrigin,
+                    ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
+                    ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
+                    serverId,
+                    credentials: null,
+                })
+                : endpoint?.request ?? serverFetch;
+            const response = explicit && !transport
                 ? await runtimeFetchWithServerReachability({
                     serverUrl: explicitUrl!,
                     ...(explicitProfile?.serverIdentityId ? { homeIdentityId: explicitProfile.serverIdentityId } : {}),
@@ -111,11 +127,7 @@ export async function getServerRetentionPolicy(params?: {
                     url: joinBaseAndPath(explicitUrl!, '/v2/retention-policy'),
                     init: requestInit,
                 })
-                : await (endpoint?.request ?? serverFetch)(
-                    '/v2/retention-policy',
-                    requestInit,
-                    { includeAuth: false, retry: 'none' },
-                );
+                : await request('/v2/retention-policy', requestInit, { includeAuth: false, retry: 'none' });
             if (response.status === 304 && conditionalCached) {
                 return succeed(conditionalCached.value);
             }
@@ -143,6 +155,8 @@ export async function getServerRetentionPolicy(params?: {
             return succeed(normalized);
         } catch {
             return fail();
+        } finally {
+            if (transport) fireAndForget(transport.release(), { tag: 'serverRetentionPolicyClient.releaseTransport' });
         }
     });
 }
