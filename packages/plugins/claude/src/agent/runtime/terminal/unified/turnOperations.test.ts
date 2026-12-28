@@ -2573,16 +2573,22 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
 
     it.each([
-      { version: '2.1.72', timing: 'next_idle', confirmedName: 'Haiku 4.5', observedModelId: null },
-      { version: 'unknown', timing: 'next_idle', confirmedName: 'Haiku 4.5', observedModelId: null },
-      { version: '2.1.339', timing: 'current_window', confirmedName: 'Haiku 4.5', observedModelId: 'claude-haiku-4-5' },
-      { version: '2.1.339', timing: 'current_window', confirmedName: 'Sonnet 4.6', observedModelId: 'claude-sonnet-4-6' },
-    ])('uses the attached Claude version $version for changes during an active response', async ({ version, timing, confirmedName, observedModelId }) => {
+      { version: '2.1.72', timing: 'next_idle', modelId: 'claude-haiku-4-5', confirmedName: 'Haiku 4.5', observedModelId: null },
+      { version: 'unknown', timing: 'next_idle', modelId: 'claude-haiku-4-5', confirmedName: 'Haiku 4.5', observedModelId: null },
+      { version: '2.1.339', timing: 'current_window', modelId: 'claude-haiku-4-5', confirmedName: 'Haiku 4.5', observedModelId: 'claude-haiku-4-5' },
+      { version: '2.1.339', timing: 'current_window', modelId: 'claude-haiku-4-5', confirmedName: 'Sonnet 4.6', observedModelId: 'claude-sonnet-4-6' },
+      { version: '2.1.339', timing: 'current_window', modelId: 'claude-haiku-4-5', confirmedName: 'claude-sonnet-4-6', observedModelId: 'claude-sonnet-4-6' },
+      { version: '2.1.339', timing: 'current_window', modelId: 'claude-haiku-4-5-20251001', confirmedName: 'Haiku 4.5', observedModelId: 'claude-haiku-4-5-20251001' },
+      { version: '2.1.339', timing: 'current_window', modelId: 'claude-sonnet-4-6[1m]', confirmedName: 'Sonnet 4.6 (1M context)', observedModelId: 'claude-sonnet-4-6[1m]' },
+      { version: '2.1.339', timing: 'current_window', modelId: 'claude-sonnet-4-6[1m]', confirmedName: 'Sonnet 4.6', observedModelId: null },
+      { version: '2.1.339', timing: 'current_window', modelId: 'us.anthropic.claude-sonnet-4-6-v1:0', confirmedName: 'Sonnet 4.6', observedModelId: null },
+      { version: '2.1.339', timing: 'current_window', modelId: 'gateway-claude-preview', confirmedName: 'Experimental Sonnet', observedModelId: null },
+      { version: '2.1.339', timing: 'current_window', modelId: 'gateway-claude-preview', confirmedName: 'gateway-claude-preview', observedModelId: 'gateway-claude-preview' },
+    ])('uses the attached Claude version $version and reports the ID behind $confirmedName', async ({ version, timing, modelId, confirmedName, observedModelId }) => {
       const sessionHooks = createStatuslineSessionHooksFixture();
       const terminalHost = createTerminalHostFixture();
       const active = ['╭─────╮', '│ >   │', '╰─────╯', '  ? for shortcuts', '● working',
         '✶ Forging… (10s · esc to interrupt)'].join('\n');
-      const modelId = 'claude-haiku-4-5';
       const modelCommand = `/model ${modelId}`;
       const port = createFakeControlPort({ captures: [active] });
       const captureScreen = port.captureScreen;
@@ -2633,6 +2639,10 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
           .resolves.toMatchObject({ status: 'applied', timing });
         expect(port.sentLiteral).toEqual(timing === 'current_window' ? [modelCommand] : []);
         expect(observedModels).toEqual(observedModelId ? [observedModelId] : []);
+        if (timing === 'current_window' && !observedModelId) {
+          await onStatuslineUpdate({ session_id: 'attached-claude', version, model: { id: modelId, display_name: confirmedName } });
+          expect(observedModels).toEqual([modelId]);
+        }
       } finally {
         unsubscribeModel();
         await runtime.disposeProviderSession();

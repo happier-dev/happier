@@ -1600,6 +1600,25 @@ export function createClaudeUnifiedTerminalTurnOperations(
     },
   });
 
+  function readConfirmedControlModelId(observed: string | null, requested: string | null): string | null {
+    if (!observed || observed === requested) return observed;
+    for (const model of CLAUDE_STATIC_MODELS) {
+      if (observed === model.id || observed === model.extendedContextModelId || model.aliases?.includes(observed)) {
+        return observed;
+      }
+      if (observed === model.name) {
+        if (requested && model.aliases?.includes(requested)) return requested;
+        // The same label covers dated, extended and cloud forms of this ID; the statusline reports which one runs.
+        return requested && requested !== model.id && requested.includes(model.id) ? null : model.id;
+      }
+      if (model.extendedContextModelId && observed === `${model.name} (1M context)`) {
+        return model.extendedContextModelId;
+      }
+    }
+    // A display name alone cannot establish provider identity. The statusline reports the ID.
+    return null;
+  }
+
   async function publishRuntimeConfigOutcome(outcome: RuntimeConfigApplyOutcome): Promise<void> {
     // Every native observation updates truth, even when its presentation event was emitted before.
     // Per-change success also remains evidence when another control in the batch fails.
@@ -1608,13 +1627,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     const model = observedChanges.find(change => change.key === 'model');
     const observed = typeof model?.effective === 'string' ? model.effective : null;
     const requested = typeof model?.requested === 'string' ? model.requested : null;
-    // The terminal can confirm a catalog model by display name. Publish its identity for host readback.
-    const catalogModel = observed && observed !== requested
-      ? CLAUDE_STATIC_MODELS.find(entry => entry.name === observed)
-      : undefined;
-    const modelId = requested && catalogModel?.aliases?.includes(requested)
-      ? requested
-      : catalogModel?.id ?? observed;
+    const modelId = readConfirmedControlModelId(observed, requested);
     const reasoningEffort = readVerifiedRuntimeConfigEffort({ status: 'applied', changes: observedChanges });
     if (modelId || reasoningEffort) {
       await statuslineApplier.applyModelEvidence({ source: 'control', modelId, reasoningEffort });
