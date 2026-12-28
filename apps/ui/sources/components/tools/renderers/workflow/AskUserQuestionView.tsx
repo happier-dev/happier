@@ -1556,7 +1556,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     <PermissionAnswerUnconfirmedNotice
                         requestKey={answerRequestKey}
                         requestId={toolCallId ?? ''}
-                        actions={executionRun === undefined ? actions : null}
+                        readRequestOutcome={executionRun === undefined ? actions?.readRequestOutcome : executionRun.readRequestOutcome}
                         testIDPrefix="ask-user-question"
                     />
                 ) : null}

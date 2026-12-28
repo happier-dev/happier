@@ -2547,6 +2547,90 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(calls(method)).toHaveLength(unavailable === 'Home' ? 1 : 2);
     });
 
+    it.each([
+        { kind: 'permission', failure: 'lost reply' },
+        { kind: 'question', failure: 'lost reply' },
+        { kind: 'question', failure: 'unconfirmed provider submission' },
+    ] as const)(
+        'checks the detached $kind after $failure and only reads the Run', async ({ kind, failure }) => {
+        const method = RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND;
+        const requestId = `unconfirmed-${kind}`;
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const mountRun = async () => {
+            screen = await renderScreen(<AppPaneProvider>
+                <SessionExecutionRunDetailsView sessionId={null} serverId={serverId} runId="run_1" presentation="panel"
+                    workspace={{ machineId: 'm1' }} />
+            </AppPaneProvider>);
+        };
+        const prefix = kind === 'permission' ? 'permission-footer' : 'ask-user-question';
+        const answer = `${prefix}.${kind === 'permission' ? 'allow' : 'submit'}`;
+        const check = `${prefix}.check-again`;
+        let unavailable = false;
+        let pending = true;
+        getReply = async () => {
+            if (unavailable) return { ok: false, errorCode: 'execution_run_target_unavailable', error: 'Run unavailable' };
+            runState = liveRun({ intent: 'agent', turnInFlight: true, ...(pending ? {
+                attention: { kind: kind === 'permission' ? 'permission_required' : 'user_action_required', requestIds: [requestId] },
+            } : {}) });
+            return { ...wireResult(), ...(pending && kind === 'permission' ? { permissionOffers: [{
+                requestId, tool: 'Bash', arguments: { command: 'printf runpage' }, createdAt: 1,
+            }] } : {}), ...(pending && kind === 'question' ? { questionOffers: [{
+                requestId, questions: [{ id: 'target', type: 'singleChoice', prompt: 'Where should the report go?', required: true,
+                    allowCustom: false, choices: [{ id: 'inbox', label: 'Inbox' }, { id: 'drafts', label: 'Drafts' }] }],
+            }] } : {}) };
+        };
+        const originalCall = boundary.call.getMockImplementation()!;
+        const reply = createDeferred<void>();
+        boundary.call.mockImplementation(async (rpcMethod, input) => {
+            if (rpcMethod !== method) return originalCall(rpcMethod, input);
+            await reply.promise;
+            if (failure === 'unconfirmed provider submission') {
+                return { ok: false, errorCode: 'STRUCTURED_QUESTION_SUBMISSION_UNCONFIRMED', error: 'Provider acknowledgment pending' };
+            }
+            throw new Error('socket has been disconnected');
+        });
+
+        await mountRun(); await loaded();
+        const chooseAnswer = async () => {
+            if (kind === 'question') await screen.pressByTestIdAsync('ask-user-question.option:0:1');
+        };
+        await chooseAnswer();
+        await act(async () => { void screen.findByTestId(answer)?.props.onPress(); });
+        await vi.waitFor(() => expect(calls(method)).toHaveLength(1));
+
+        await act(async () => reply.resolve());
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.permissionAnswerUnconfirmed'));
+        await screen.unmount();
+        await mountRun(); await loaded();
+        expect(screen.getTextContent()).toContain('errors.permissionAnswerUnconfirmed');
+
+        unavailable = true;
+        await screen.pressByTestIdAsync(check);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.permissionCheckAgainFailed'));
+        expect(calls(method)).toHaveLength(1);
+
+        unavailable = false;
+        await screen.pressByTestIdAsync(check);
+        if (failure === 'unconfirmed provider submission') {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.permissionAnswerUnconfirmed'));
+            expect(screen.findByTestId(answer)?.props.accessibilityState.disabled).toBe(true);
+        } else {
+            await vi.waitFor(() => expect(screen.findByTestId(check)).toBeNull());
+        }
+        expect(calls(method)).toHaveLength(1);
+
+        if (failure === 'lost reply') {
+            await chooseAnswer();
+            await screen.pressByTestIdAsync(answer);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.permissionAnswerUnconfirmed'));
+            expect(calls(method)).toHaveLength(2);
+        }
+        pending = false;
+        await screen.pressByTestIdAsync(check);
+        await vi.waitFor(() => expect(screen.findByTestId(answer)).toBeNull());
+        expect(calls(method)).toHaveLength(failure === 'lost reply' ? 2 : 1);
+    });
+
     it('does not resend a detached permission while its reply is pending or after the reply is lost', async () => {
         const method = RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND;
         const requestId = 'unconfirmed-permission';

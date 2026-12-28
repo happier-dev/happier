@@ -826,7 +826,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
         <PermissionAnswerUnconfirmedNotice
             requestKey={requestKey}
             requestId={permission.id}
-            actions={executionRun === undefined ? actions : null}
+            readRequestOutcome={executionRun === undefined ? actions?.readRequestOutcome : executionRun.readRequestOutcome}
             testIDPrefix="permission-footer"
         />
     ) : actionFailure?.failure.disposition === 'awaitingApproval' && isPending ? (

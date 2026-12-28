@@ -300,11 +300,6 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const respondToRunPrompt = React.useCallback(async (response: ExecutionRunPromptResponse) => {
         await executeValue(EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, { runId: props.runId, ...response }, runOperation);
     }, [executeValue, props.runId, runOperation]);
-    const detachedPromptTarget = React.useMemo((): ExecutionRunPromptResponseTarget => ({
-        executionRunId: props.runId,
-        pendingRequestIds: NO_PENDING_RUN_RESPONSES,
-        respond: actionReady && !detachedMachineOffline ? respondToRunPrompt : undefined,
-    }), [props.runId, actionReady, detachedMachineOffline, respondToRunPrompt]);
     const [state, setState] = React.useState<LoadState>({ status: 'loading' });
     const [daemonProcessLine, setDaemonProcessLine] = React.useState<string | null>(null);
     const [stopFailure, setStopFailure] = React.useState<Readonly<{ message: string; diagnostic: string | null }> | null>(null);
@@ -374,7 +369,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         });
     }, [explicitServerId, hasQualifiedSession, props.runId, props.sessionId]);
 
-    const load = React.useCallback(async () => {
+    const load = React.useCallback(async (checkingPrompt = false) => {
         loadControllerRef.current?.abort();
         // Presence changes re-enter this same loader when the computer returns.
         if (detachedMachineOffline) return;
@@ -433,6 +428,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         if (!isCurrentRequest()) return;
         if (result.ok === false) {
             if (props.sessionId === null) {
+                if (checkingPrompt) return;
                 // An unavailable refresh leaves the open Run and its controls in place.
                 if (retainedDraftAddressRef.current === runAddressKey || (
                     loadedRunAddressRef.current === runAddressKey && result.errorCode === 'execution_run_target_unavailable'
@@ -502,7 +498,21 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             ...(props.sessionId === null ? { permissionOffers: result.permissionOffers, questionOffers: result.questionOffers } : {}),
             source: 'session_rpc',
         });
+        return result;
     }, [workspaceRunExecuteAction, runOperation, explicitServerId, hasQualifiedSession, detachedMachineOffline, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readTranscript]);
+
+    const readRunPromptOutcome = React.useCallback(async (requestId: string) => {
+        const result = await load(true);
+        if (!result) throw new Error(t('runs.runDetails.failedToLoad'));
+        return result.permissionOffers?.some(offer => offer.requestId === requestId)
+            || result.questionOffers?.some(offer => offer.requestId === requestId) ? 'pending' : 'settled';
+    }, [load]);
+    const detachedPromptTarget = React.useMemo((): ExecutionRunPromptResponseTarget => ({
+        executionRunId: props.runId,
+        pendingRequestIds: NO_PENDING_RUN_RESPONSES,
+        respond: actionReady && !detachedMachineOffline ? respondToRunPrompt : undefined,
+        readRequestOutcome: readRunPromptOutcome,
+    }), [props.runId, actionReady, detachedMachineOffline, respondToRunPrompt, readRunPromptOutcome]);
 
     const lastAutomaticLoad = React.useRef<{
         load: typeof load;
@@ -541,7 +551,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     }, []);
 
     React.useImperativeHandle(ref, () => ({
-        reload: load,
+        reload: async () => { await load(); },
     }), [load]);
 
     // Activity carries state for attached Runs and an exact read hint for detached Runs.

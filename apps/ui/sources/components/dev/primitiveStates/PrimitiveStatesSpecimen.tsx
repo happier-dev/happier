@@ -3,7 +3,6 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { SessionFollowUnavailableNotice } from '@/components/sessions/follow/SessionFollowUnavailableNotice';
-import type { SessionTranscriptActions } from '@/components/sessions/transcript/source/types';
 import { PermissionAnswerUnconfirmedNotice } from '@/components/tools/shell/permissions/PermissionAnswerUnconfirmedNotice';
 import { ValueFieldSelect, type ValueFieldSelectItem } from '@/components/ui/forms/ValueFieldSelect';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -32,22 +31,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const noop = () => {};
-const resolved = async () => {};
-
-/** A Session source whose exact re-read cannot tell (the "could not check" path after Check again). */
-const UNREADABLE_SOURCE: SessionTranscriptActions = {
-    respondToPermission: resolved,
-    answerUserAction: resolved,
-    abort: resolved,
-    submitMessage: resolved,
-    readRequestOutcome: async () => { throw new Error('The Session does not say whether the request is still waiting'); },
-};
-const NO_READ_SOURCE: SessionTranscriptActions = {
-    respondToPermission: resolved,
-    answerUserAction: resolved,
-    abort: resolved,
-    submitMessage: resolved,
-};
+const readUnavailableOutcome = async () => { throw new Error('The request could not be read'); };
 
 /** The Isolation "Where sessions run" shape: a field-wide select, one row with a mark and a line under it, then a titled group without marks. */
 const WHERE_IT_RUNS: readonly ValueFieldSelectItem[] = [
@@ -93,10 +77,10 @@ function FilterChipFrame() {
 
 const FRAMES: readonly Readonly<{ title: string; kind: 'footer' | 'page'; render: () => React.ReactNode }>[] = [
     { title: 'Answer unconfirmed · Check again', kind: 'footer', render: () => (
-        <PermissionAnswerUnconfirmedNotice requestKey="specimen:a" requestId="a" actions={UNREADABLE_SOURCE} testIDPrefix="specimen-permission" />
+        <PermissionAnswerUnconfirmedNotice requestKey="specimen:a" requestId="a" readRequestOutcome={readUnavailableOutcome} testIDPrefix="specimen-permission" />
     ) },
     { title: 'Answer unconfirmed · no reader', kind: 'footer', render: () => (
-        <PermissionAnswerUnconfirmedNotice requestKey="specimen:b" requestId="b" actions={NO_READ_SOURCE} testIDPrefix="specimen-permission-no-read" />
+        <PermissionAnswerUnconfirmedNotice requestKey="specimen:b" requestId="b" testIDPrefix="specimen-permission-no-read" />
     ) },
     { title: 'Menu · field-wide select with marks', kind: 'footer', render: () => <FieldSelectFrame fill /> },
     { title: 'Menu · select with marks', kind: 'footer', render: () => <FieldSelectFrame fill={false} /> },
