@@ -44,6 +44,8 @@ export type PluginCheckpointedEventAttemptResultV1<TCheckpoint> = Readonly<{
 
 export type PluginCheckpointedEventSourceAdapterV1<TSource, TCheckpoint> = Readonly<{
     decode(definition: PluginCheckpointedEventSourceDefinitionV1): TSource | null;
+    /** Identifies equivalent configurations that share the same observation and checkpoint. */
+    sourceConfigKey?(definition: PluginCheckpointedEventSourceDefinitionV1): string | undefined;
     observe(input: PluginCheckpointedEventAttemptContextV1<TSource>): Promise<PluginCheckpointedEventAttemptResultV1<TCheckpoint>>;
     /** Continue advancing provider deadlines during admission; observe must preserve the retained candidate until save. */
     observeWhileAdmissionPending?: boolean;
@@ -157,9 +159,10 @@ function assignment(definition: PluginCheckpointedEventSourceDefinitionV1) {
         : definition.observationTransport.watcherMaterializationRef;
 }
 
-function sourceKey(definition: PluginCheckpointedEventSourceDefinitionV1): string {
+function sourceKey(definition: PluginCheckpointedEventSourceDefinitionV1, configKey: string | undefined): string {
     return createCanonicalJsonSigningInput({ pluginId: definition.eventRef.pluginId, sourceInstanceId: definition.sourceInstanceId,
-        sourceContractVersion: definition.sourceContractVersion, sourceConfig: definition.sourceConfig,
+        sourceContractVersion: definition.sourceContractVersion,
+        ...(configKey === undefined ? { sourceConfig: definition.sourceConfig } : { configKey }),
         materialization: assignment(definition) });
 }
 
@@ -321,7 +324,7 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                     if (own?.pluginId === context.plugin.id) {
                         for (const definition of definitions) {
                             if (definition.eventRef.pluginId !== context.plugin.id || !arePluginMachineMaterializationRefsEqual(own, assignment(definition))) continue;
-                            const key = sourceKey(definition);
+                            const key = sourceKey(definition, source.sourceConfigKey?.(definition));
                             const group = groups.get(key);
                             if (group) group.push(definition);
                             else groups.set(key, [definition]);

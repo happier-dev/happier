@@ -1,3 +1,4 @@
+import { AutomationEventAdmitInputV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { watch, type FSWatcher } from 'node:fs';
 import { EventEmitter } from 'node:events';
@@ -98,6 +99,68 @@ function makeDefinition(directoryPath: string, settleMs = 60): PluginCheckpointe
 }
 
 describe('settled machine-local folder file-arrival observer', () => {
+    it.each(['omitted first', 'explicit first', 'different intervals'] as const)(
+        'starts each Workflow for every file when watchers share a folder (%s)', async order => {
+            const dir = await makeTempWatchDir();
+            const { context: storageContext } = createMemoryStorageContext();
+            const first = makeDefinition(dir);
+            const second = {
+                ...makeDefinition(dir, 5_000),
+                automationId: '33333333-3333-4333-8333-333333333333',
+                triggerId: 'folder-trig-2',
+                sourceSelectorId: '44444444-4444-4444-8444-444444444444',
+            };
+            const omitted = { ...first, sourceConfig: { v: 1, machineId: 'machine-1', directoryPath: dir } };
+            const definitions = order === 'omitted first' ? [omitted, second]
+                : order === 'explicit first' ? [second, omitted] : [first, second];
+            const observing = new Set<string>();
+            const admitted = new Map<string, number>();
+            const controller = new AbortController();
+            const context = {
+                ...storageContext, signal: controller.signal, plugin: { id: pluginId },
+                services: {
+                    ...storageContext.services,
+                    events: { host: { subscribe: () => ({ dispose() {} }) } },
+                    actions: {
+                        ...storageContext.services.actions,
+                        async execute(id: string, input: { knownRevision?: string; state?: string; triggerId?: string }) {
+                            if (id === 'automation.event.sources.list') {
+                                return input.knownRevision === '1' ? { kind: 'unchanged', revision: '1' }
+                                    : { kind: 'page', revision: '1', definitions, nextCursor: null };
+                            }
+                            if (id === 'automation.event.source.status.report') {
+                                if (input.state === 'observing' && input.triggerId) observing.add(input.triggerId);
+                                return {};
+                            }
+                            if (id !== 'automation.event.admit') throw new Error(`Unexpected action ${id}`);
+                            const request = AutomationEventAdmitInputV1Schema.parse(input);
+                            const payload = request.payload as { relativePath: string };
+                            return { results: request.definitions.map(({ triggerId }) => {
+                                const key = `${triggerId}/${payload.relativePath}`;
+                                admitted.set(key, (admitted.get(key) ?? 0) + 1);
+                                return { kind: 'admitted', checkpointSafe: true, runId: `run-${admitted.size}` };
+                            }) };
+                        },
+                    },
+                },
+            } as unknown as BackgroundServiceContext;
+            const running = runCheckpointedPluginEventObserverV1({
+                context, source: createFolderArrivalEventSourceAdapter(),
+            });
+            try {
+                await vi.waitFor(() => expect([...observing].sort()).toEqual([first.triggerId, second.triggerId]));
+                const files = ['first.pdf', 'second.pdf'];
+                for (const file of files) await writeFile(join(dir, file), 'new arrival');
+                const expected = new Map([first, second].flatMap(({ triggerId }) =>
+                    files.map(file => [`${triggerId}/${file}`, 1] as const)));
+                await vi.waitFor(() => expect(admitted).toEqual(expected), { timeout: 7_000 });
+            } finally {
+                controller.abort();
+                await running;
+            }
+        }, 12_000,
+    );
+
     it('refuses root and system paths at setup validation', () => {
         expect(validateFolderWatchPathV1('/').ok).toBe(false);
         expect(validateFolderWatchPathV1('/etc').ok).toBe(false);

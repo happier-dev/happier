@@ -407,6 +407,10 @@ export function createFolderArrivalEventSourceAdapter(
 
     return {
         decode: decodeDefinition,
+        sourceConfigKey(definition) {
+            const decoded = decodeDefinition(definition);
+            if (decoded) return watchStateKey(definition.sourceInstanceId, decoded);
+        },
 
         async retire({ context, definitions }) {
             const own = context.materialization;
