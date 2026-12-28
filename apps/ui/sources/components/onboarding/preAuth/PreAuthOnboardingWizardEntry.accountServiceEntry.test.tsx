@@ -170,7 +170,7 @@ vi.mock('@/sync/domains/pending/pendingSetupIntent', () => ({
     getPendingSetupIntent: () => null,
     clearPendingSetupIntent: () => {},
 }));
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: runtimeFetchMock }));
+vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: runtimeFetchMock, runtimeFetchManualResponse: runtimeFetchMock }));
 
 vi.mock('@/sync/domains/server/serverRuntime', () => ({
     subscribeActiveServer: () => () => {},
