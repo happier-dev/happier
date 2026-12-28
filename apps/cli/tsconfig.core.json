@@ -2856,7 +2856,6 @@
     "src/providers/catalog/assemble.ts",
     "src/providers/catalog/compatibility.ts",
     "src/providers/catalog/index.ts",
-    "src/providers/catalog/resolve.ts",
     "src/providers/catalog/types.ts",
     "src/providers/connections/accountActions.ts",
     "src/providers/connections/compatibility.ts",

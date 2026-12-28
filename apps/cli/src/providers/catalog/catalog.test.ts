@@ -30,7 +30,6 @@ import {
   assembleProviderConnectionCatalog,
   projectProviderCatalogPresentation,
   projectProviderCatalogForPicker,
-  resolveProviderCatalogModelRef,
 } from './index';
 
 const currentCatalogKey: ProviderCatalogRuntimeStateKeyV1 = ProviderCatalogRuntimeStateKeyV1Schema.parse({
@@ -671,11 +670,6 @@ describe('provider catalog exact-reference and picker projection', () => {
       scope: 'allAgents', providerConnectionId: hiddenConnectionId, modelId: 'default',
     });
 
-    expect(resolveProviderCatalogModelRef({
-      catalog: assembled,
-      ref: hiddenRef,
-      agentSupportsFreeformModelIds: false,
-    }).status).toBe('listed');
     expect(projectProviderCatalogForPicker({
       catalogs: [assembled],
       modelVisibilityByRef: { [visibility]: 'hidden' },
@@ -752,21 +746,6 @@ describe('provider catalog exact-reference and picker projection', () => {
       agentSupportsFreeformModelIds,
     });
 
-    // The canonical reference resolver, not catalog membership, decides whether a
-    // Provider model id is real when both sides permit freeform ids.
-    const withoutRecovery = assembleProviderConnectionCatalog({
-      agentTargetKey: 'codex', connection, providerSettings: settings(connection),
-      runtimeState: runtimeState({ catalogs: [catalogRecord({ models: [{ id: 'probe-current' }] })] }),
-      catalogRuntimeKey: currentCatalogKey,
-      resolveCompatibility: compatibilityForModels(['default', 'Case', 'probe-current']),
-    });
-    expect(resolveProviderCatalogModelRef({
-      catalog: withoutRecovery, ref: freeformRef, agentSupportsFreeformModelIds: true,
-    })).toMatchObject({ status: 'not_currently_listed', provenance: 'model_id' });
-    expect(resolveProviderCatalogModelRef({
-      catalog: withoutRecovery, ref: freeformRef, agentSupportsFreeformModelIds: false,
-    })).toMatchObject({ status: 'not_found', errorCode: 'provider_model_not_found' });
-
     const permitted = assemble(true);
     expect(permitted.staleRows.find(row => row.ref.modelId === freeformRef.modelId)?.descriptor)
       .toEqual({ id: 'vendor/never-listed', name: 'Vendor Family' });
@@ -779,37 +758,6 @@ describe('provider catalog exact-reference and picker projection', () => {
     expect(projectProviderCatalogForPicker({
       catalogs: [refused], modelVisibilityByRef: {}, currentSelection: freeformRef,
     }).groups[0]?.rows.map((row) => row.ref.modelId)).not.toContain('vendor/never-listed');
-  });
-
-  it('renders stale and fully pruned refs only under the two-sided freeform policy', () => {
-    const connection = resolvedConnection();
-    const assembled = assembleProviderConnectionCatalog({
-      agentTargetKey: 'codex', connection, providerSettings: settings(connection),
-      runtimeState: runtimeState({ catalogs: [catalogRecord({ staleModels: [{ id: 'gone', name: 'Gone model' }] })] }),
-      catalogRuntimeKey: currentCatalogKey,
-    });
-    const goneRef = ProviderBoundModelRefSchema.parse({
-      agentTargetKey: 'codex', providerConnectionId: 'pc_a', modelId: 'gone',
-    });
-    const prunedRef = ProviderBoundModelRefSchema.parse({
-      agentTargetKey: 'codex', providerConnectionId: 'pc_a', modelId: 'pruned/model',
-    });
-
-    expect(resolveProviderCatalogModelRef({
-      catalog: assembled, ref: goneRef, agentSupportsFreeformModelIds: true,
-    })).toMatchObject({ status: 'not_currently_listed', provenance: 'stale_catalog', descriptor: { name: 'Gone model' } });
-    expect(resolveProviderCatalogModelRef({
-      catalog: assembled, ref: prunedRef, agentSupportsFreeformModelIds: true,
-      displaySnapshot: { name: 'Remembered name' },
-    })).toMatchObject({ status: 'not_currently_listed', provenance: 'display_snapshot', descriptor: { name: 'Remembered name' } });
-    expect(resolveProviderCatalogModelRef({
-      catalog: assembled, ref: prunedRef, agentSupportsFreeformModelIds: false,
-    })).toEqual({ status: 'not_found', ref: prunedRef, errorCode: 'provider_model_not_found' });
-
-    const catalogOnly: typeof assembled = { ...assembled, manualModelPolicy: 'catalog-only' };
-    expect(resolveProviderCatalogModelRef({
-      catalog: catalogOnly, ref: prunedRef, agentSupportsFreeformModelIds: true,
-    })).toEqual({ status: 'not_found', ref: prunedRef, errorCode: 'provider_model_not_found' });
   });
 
   it('preserves exact default, slash, and case-sensitive ids through projection and resolution', () => {

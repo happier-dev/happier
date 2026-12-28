@@ -353,7 +353,6 @@
     "src/providers/broker/accountConnectionClient.testkit.ts",
     "src/providers/broker/providerBroker.testkit.ts",
     "src/providers/broker/teamCredentialNativeProviderSource.testkit.ts",
-    "src/providers/connections/accountSettingsMutationRefusal.ts",
     "src/providers/connections/service/accountActions.testkit.ts",
     "src/providers/lifecycle/managedRunLaunch.testkit.ts",
     "src/providers/modelManagement/index.ts",

@@ -1,8 +1,8 @@
-import type { ProviderBoundModelRef, ProviderCatalogReferenceResolutionV1, ProviderCatalogRuntimeStateKeyV1,
+import type { ProviderBoundModelRef, ProviderCatalogRuntimeStateKeyV1,
   ProviderEndpointRuntimeStateV1, ProviderRuntimeStateFileV1, ProviderSettingsV1 } from '@happier-dev/protocol';
 import type { ResolvedProviderConnectionRecord } from '../registry/types';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol';
-import type { ProviderCatalogCompatibilityPresentation, ProviderConnectionCatalogRow } from '@happier-dev/protocol/providers/catalog/pickerTypesV1';
+import type { ProviderCatalogCompatibilityPresentation } from '@happier-dev/protocol/providers/catalog/pickerTypesV1';
 export type { ProviderCatalogCompatibilityPresentation, ProviderCatalogObservationPresentation,
   ProviderCatalogAuthorizationPresentation, ProviderCatalogRowPresentation, ProviderConnectionCatalogRow,
   ProviderConnectionCatalog, ProviderPickerCatalogRow, ProviderPickerCatalogGroup, ProviderPickerHiddenSource,
@@ -34,21 +34,3 @@ export type AssembleProviderConnectionCatalogInput = Readonly<{
   /** Omitted only for an Agent-neutral source catalog. */
   agentSupportsReasoningEffort?: boolean;
 }>;
-
-export type ProviderCatalogModelReferenceResolution =
-  | Readonly<{
-      status: 'listed';
-      ref: Extract<ProviderBoundModelRef, { providerConnectionId: string }>;
-      row: ProviderConnectionCatalogRow;
-    }>
-  | Readonly<{
-      status: 'not_currently_listed';
-      ref: Extract<ProviderBoundModelRef, { providerConnectionId: string }>;
-      descriptor: Readonly<{ id: string; name: string }>;
-      provenance: Extract<ProviderCatalogReferenceResolutionV1, { status: 'not_currently_listed' }>['provenance'];
-    }>
-  | Readonly<{
-      status: 'not_found';
-      ref: Extract<ProviderBoundModelRef, { providerConnectionId: string }>;
-      errorCode: 'provider_model_not_found';
-    }>;
