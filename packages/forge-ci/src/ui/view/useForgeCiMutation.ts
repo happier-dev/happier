@@ -34,7 +34,11 @@ export type ForgeCiMutationStateV1 = Readonly<{
  */
 export function useForgeCiMutationV1(
   ci: ForgeCiBindingV1,
-  onSettled?: (result: ForgeCiMutationResultV1, operation: ForgeCiMutationOperationV1) => void,
+  onSettled?: (
+    result: ForgeCiMutationResultV1,
+    operation: ForgeCiMutationOperationV1,
+    input: ForgeCiActionInputByOperationV1[ForgeCiMutationOperationV1],
+  ) => void,
 ) {
   const text = usePluginTranslation();
   const [state, setState] = useState<ForgeCiMutationStateV1>({
@@ -60,7 +64,7 @@ export function useForgeCiMutationV1(
         const result = await call(input);
         await ci.reads?.completeMutation(operation, result);
         setState({ pending: null, last: { operation, result } });
-        settled.current?.(result, operation);
+        settled.current?.(result, operation, input);
       } finally {
         inFlight.current = false;
       }
@@ -88,7 +92,7 @@ export function useForgeCiMutationV1(
             if (result === null) { setState(previous => ({ ...previous, pending: null })); return; }
             await ci.reads?.completeMutation(operation, result);
             setState({ pending: null, last: { operation, result } });
-            settled.current?.(result, operation);
+            settled.current?.(result, operation, input);
           } finally { inFlight.current = false; }
         })();
       },

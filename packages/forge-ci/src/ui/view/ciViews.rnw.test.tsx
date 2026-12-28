@@ -62,15 +62,16 @@ function boundary(
     run?: Partial<ForgeCiRunV1>;
     job?: Partial<ForgeCiJobV1>;
     cancel?: 'accepted' | 'lost';
+    rerunToAttempt?: NonNullable<ForgeCiRunV1['currentAttempt']>;
     declined?: 'forceCancelRun' | 'approveForkRun';
   }> = {},
 ) {
   const native = createForgeCiConformanceVectorsV1().github;
-  const run = {
+  let run: ForgeCiRunV1 = {
     ...native.run,
     title: 'feat(protocol): project source schema',
     ...options.run,
-  } as ForgeCiRunV1;
+  };
   const job = {
     ...native.job,
     state: run.state.phase === 'completed' ? native.job.state : run.state,
@@ -98,8 +99,13 @@ function boundary(
           throw new Error('transport closed before the answer');
         return {
           kind: 'accepted',
-          affected: { repository: run.ref.repository, run: run.ref },
+          affected: { repository: run.ref.repository, run: run.ref,
+            ...(run.currentAttempt ? { selection: { kind: 'attempt', attempt: run.currentAttempt } } : {}) },
         };
+      }
+      if (operation === 'rerunAll' && options.rerunToAttempt) {
+        run = { ...run, currentAttempt: options.rerunToAttempt, attemptCount: 2, state: RUNNING };
+        return { kind: 'accepted', affected: { repository: run.ref.repository, run: run.ref } };
       }
       const value =
         operation === 'readRun'
@@ -439,6 +445,32 @@ describe('ForgeCiRunDetailView', () => {
         reads.retire();
       });
     }
+  });
+
+  it('restores Cancel when the same run starts a new attempt', async () => {
+    const { run } = createForgeCiConformanceVectorsV1().github;
+    const first = { run: run.ref, attemptId: '1', number: 1 };
+    const next = { run: run.ref, attemptId: '2', number: 2 };
+    const b = boundary({ run: { state: RUNNING, currentAttempt: first }, cancel: 'accepted', rerunToAttempt: next, declined: 'forceCancelRun' });
+    try {
+      const fixture = await mount(<ForgeCiRunDetailView ci={b.ci} selection={{ kind: 'run', run: run.ref }}
+        presentation="embedded" onOpenJob={() => undefined} />);
+      await fixture.getByText(b.run.title ?? '');
+      await act(async () => { await b.controls.press('Cancel run'); });
+      expect(b.controls.presentation('Force-cancel…')).toBeDefined();
+      await act(async () => {
+        b.run.state = PASSED;
+        b.reads.invalidate('readRun');
+      });
+      // The forge changes the current attempt in the rerun Action response/readback.
+      await act(async () => { await b.controls.press('Re-run'); });
+      await fixture.getByText('Attempt 2 of 2');
+      expect(b.controls.presentation('Cancel run')?.disabled).toBe(false);
+      expect(b.controls.presentation('Force-cancel…')).toBeUndefined();
+      await act(async () => { await b.controls.press('Cancel run'); });
+      await act(async () => { await b.controls.press('Force-cancel…'); });
+      expect(b.inputs.at(-1)).toMatchObject({ runId: run.ref.runId, attempt: '2' });
+    } finally { await act(async () => { b.reads.retire(); }); }
   });
 
   it.each(['forceCancelRun', 'approveForkRun'] as const)('shows a declined %s as not done with its cause and no reread', async operation => {
