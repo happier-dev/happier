@@ -1183,6 +1183,23 @@ describe('MCP servers collection and tools', () => {
         expect(routerPushSpy).not.toHaveBeenCalled();
     });
 
+    it('opens a cold machine scan from empty phone MCP Settings', async () => {
+        await prepareWarmCacheEncryptionKey();
+        settingsState.value = { v: 1, strictMode: false, servers: [], bindings: [] };
+        await refreshCatalogFixture();
+        const screen = await renderInCollectionLayout(<McpSettingsIndex />, 'stacked');
+        await measureMountedCollections(screen, { width: 390, height: 844 });
+        const scanRequests = () => rpcRequests.filter(item => item.method.includes(RPC_METHODS.DAEMON_MCP_SERVERS_DETECT));
+        expect(scanRequests()).toHaveLength(0);
+
+        const openFound = screen.findByTestId('settings.mcpServers.page.view:found');
+        expect(openFound).not.toBeNull();
+        await act(async () => { openFound!.props.onPress(); });
+        expect(routerPushSpy).toHaveBeenLastCalledWith('/settings/mcp/found');
+        await renderSettingsView(<McpDetectedServersScreen />);
+        await vi.waitFor(() => expect(scanRequests().some(request => request.method.startsWith(`${machine.id}:`))).toBe(true));
+    });
+
     it('beside the rail, an empty collection is the brand-new homepage', async () => {
         settingsState.value = { v: 1, strictMode: false, servers: [], bindings: [] };
         await refreshCatalogFixture();

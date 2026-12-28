@@ -291,7 +291,7 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
             conditions={filter.tokenRow}
             search={searchable ? { ...search, trailing: filter.filterButton } : null}
             // Two views of one column (P8): the servers you added, and what other agents already run.
-            filters={rail || total > 0 ? {
+            filters={rail || total > 0 || reachMachines.length > 0 ? {
                 targetCount: Math.max(total, 1),
                 content: (
                     <CollectionViewSwitch
