@@ -3581,7 +3581,8 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
         });
         if (updatedRuns.length !== ids.length) throw new AutomationAccountEncryptionMigrationConflictError();
         for (const run of updatedRuns) {
-            if (!isAutomationCauseRow(run)) throw new AutomationAccountEncryptionMigrationConflictError();
+            const state = projectAutomationRunState(run.state);
+            if (state === null || !isAutomationCauseRow(run)) throw new AutomationAccountEncryptionMigrationConflictError();
             const automationId = run.automationId;
             let cursor = cursors.get(automationId);
             if (!cursor) {
@@ -3590,7 +3591,7 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             }
             const publication = cursor;
             afterTx(params.tx, () => {
-                emitAutomationRunUpdated({ accountId: params.accountId, run, cursor: publication.resolveCursor() });
+                emitAutomationRunUpdated({ accountId: params.accountId, run: { ...run, state }, cursor: publication.resolveCursor() });
             });
         }
     }

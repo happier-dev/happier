@@ -739,6 +739,12 @@ async function readAccountManagedMachinePresetMigrationRowsInTx(
     return { presets, snapshots };
 }
 
+/** The stored carrier keeps a readable Preset's body untyped; a sealed one stays closed to the Home. */
+function readPlainPresetBody(content: ManagedMachinePresetV1['content']) {
+    const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(content);
+    return stored.data?.t === 'plain' ? stored.data.v : undefined;
+}
+
 /** One recipient projection is enough for the source Account to reseal its own private body. */
 export async function readAccountManagedMachinePresetEncryptionMigrationInventoryInTx(
     tx: Tx,
@@ -750,9 +756,10 @@ export async function readAccountManagedMachinePresetEncryptionMigrationInventor
             const stored = readStoredPresetLaunch(preset);
             let content = stored.content;
             // Do this while the source is Plain so the App seals the cleared label.
-            if (content.t === 'plain' && content.v.controllerDisplayName !== undefined
+            const plain = readPlainPresetBody(content);
+            if (plain?.controllerDisplayName !== undefined
                 && !await hasCurrentPersonalPresetCustodianInTx(tx, input.accountId, projectPreset(preset))) {
-                const { controllerDisplayName: _controllerDisplayName, ...privateContent } = content.v;
+                const { controllerDisplayName: _controllerDisplayName, ...privateContent } = plain;
                 content = { t: 'plain', v: privateContent };
             }
             const projection = projectManagedMachinePresetForRecipientV1({
@@ -1013,9 +1020,8 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
             return { status: 'invalid_content' };
         }
         if (input.toMode === 'e2ee' && row.custodianAccountId !== input.accountId && !isManagedMachineGoneForGood(row)) {
-            return sourcePreset.content.t === 'plain'
-                ? { status: 'invalid_content', presetWithComputerToDelete: sourcePreset.content.v.name }
-                : { status: 'invalid_content' };
+            const presetName = readPlainPresetBody(sourcePreset.content)?.name;
+            return { status: 'invalid_content', ...(presetName === undefined ? {} : { presetWithComputerToDelete: presetName }) };
         }
         const targetRecipientEnvelopes = readPresetRecipientEnvelopeRows(
             directiveItem.replacement.recipients,
