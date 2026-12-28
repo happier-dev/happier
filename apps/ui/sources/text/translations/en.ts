@@ -11037,7 +11037,7 @@ const enSession = {
       authentication_unavailable: "This Team’s sign-in policy couldn’t be checked. Try again in a moment.",
       team_seat_required: "This Team model needs a Team seat. Ask a Team admin for one, or choose another model.",
       presetSeatRequired: "This Team preset needs a Team seat. Ask a Team admin for one, or choose another preset.",
-    } satisfies Record<Exclude<SessionTeamCredentialBindingRejectionV1, 'connected_service_credential_reconnect_required' | 'broker_unavailable' | 'resource_corrupt' | 'update_required'>, string>
+    } satisfies Record<Exclude<SessionTeamCredentialBindingRejectionV1, 'connected_service_credential_reconnect_required' | 'broker_unavailable' | 'resource_corrupt' | 'update_required' | 'model_not_allowed'>, string>
       // The Run wording of team_context_required / team_visibility_required (presentRunTeamCredentialRejection).
       & Record<'ownStartRequired' | 'runTeamContextRequired' | 'runTeamVisibilityRequired' | 'presetSeatRequired', string>,
   },

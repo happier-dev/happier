@@ -1,37 +1,55 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentSessionConfigurationSnapshot, AgentSessionProviderBinding, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
-import { readProviderReasoningEffortSelection } from '@happier-dev/plugin-sdk/providers';
+import {
+  isProviderThinkingSwitchValue, readProviderReasoningEffortOption, readProviderReasoningEffortSelection,
+} from '@happier-dev/plugin-sdk/providers';
 
 import { asRecord } from '../runtime/server/openCodeParsing.js';
-import { OPENCODE_CONFIG_CONTENT_ENV_KEY } from './adapter.js';
+import { assertOpenCodeProviderConfigLiteral, OPENCODE_CONFIG_CONTENT_ENV_KEY } from './adapter.js';
 import { readOpenCodeConfigPart, type OpenCodeConfigPart } from '../runtime/server/opencodeConfigContent.js';
 
 export function readOpenCodeProviderConfigPart(
   binding: AgentSessionProviderBinding | undefined,
   env: Readonly<Record<string, string>> | undefined,
+  options: ConfigurationOptions | undefined,
 ): OpenCodeConfigPart | undefined {
   if (binding === undefined) return undefined;
   const content = env?.[OPENCODE_CONFIG_CONTENT_ENV_KEY];
   if (binding.materialization.kind !== 'spawnEnv' || content === undefined) {
     throw new Error('OpenCode Provider binding requires its prepared inline config');
   }
-  return readOpenCodeConfigPart(content);
+  const config = readOpenCodeConfigPart(content);
+  const effort = readProviderReasoningEffortSelection(options);
+  if (effort && !isProviderThinkingSwitchValue(effort)
+    && binding.model.capabilities?.reasoningControls !== 'unsupported'
+    && !readProviderReasoningEffortOption(binding.model)) {
+    const model = readBoundProviderModel(config);
+    if (model && model.variants === undefined) {
+      assertOpenCodeProviderConfigLiteral([effort]);
+      Object.assign(model, { variants: { [effort]: { reasoningEffort: effort } } });
+    }
+  }
+  return config;
 }
 
 type ConfigurationOptions = AgentSessionConfigurationSnapshot['options'];
 
-/** Legacy Responses drivers cannot send extraBody from the bound model or its selected variant. */
-function readUnsupportedProviderRequestOption(
-  config: OpenCodeConfigPart | undefined,
-  options: ConfigurationOptions | undefined,
-): Readonly<{ code: 'provider_model_config_option_unsupported'; severity: 'error'; message: string }> | undefined {
+function readBoundProviderModel(config: OpenCodeConfigPart | undefined) {
   if (typeof config?.model !== 'string') return undefined;
   const separator = config.model.indexOf('/');
   if (separator <= 0) return undefined;
   const providerId = config.model.slice(0, separator);
   const modelId = config.model.slice(separator + 1);
   const provider = asRecord(asRecord(config.provider)?.[providerId]);
-  const model = asRecord(asRecord(provider?.models)?.[modelId]);
+  return asRecord(asRecord(provider?.models)?.[modelId]);
+}
+
+/** Legacy Responses drivers cannot send extraBody from the bound model or its selected variant. */
+function readUnsupportedProviderRequestOption(
+  config: OpenCodeConfigPart | undefined,
+  options: ConfigurationOptions | undefined,
+): Readonly<{ code: 'provider_model_config_option_unsupported'; severity: 'error'; message: string }> | undefined {
+  const model = readBoundProviderModel(config);
   const effort = readProviderReasoningEffortSelection(options);
   const variant = effort ? asRecord(asRecord(model?.variants)?.[effort]) : null;
   const routing = asRecord(model?.options)?.extraBody !== undefined;

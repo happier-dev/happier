@@ -9,6 +9,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { addRestrictedSessionRuntimeCallProof } from '@/api/session/client/transport/restrictedSessionRuntimeCallProof';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { rethrowUnavailableRestrictedHomeRead } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { fetchRestrictedSessionAttachDetail } from '@/session/transport/http/sessionsHttp';
 
 import { readScopedSessionRequester, type StoppedScopedSession } from '../sessionRegistry';
@@ -68,6 +69,10 @@ export function createScopedSessionTeamModelReads(input: Readonly<{
     readRecorded: async (signal?: AbortSignal) => (await runWithServerHttpBaseUrl(serverUrl, () => fetchRestrictedSessionAttachDetail({
       token, sessionId, reason: 'session-control', signal,
       resolveAuthorizationHeaders: () => authority.authorizeRequest({ method: 'GET', path: `/v2/sessions/${encodeURIComponent(sessionId)}` }, signal),
-    })))?.session.acceptedTeamCredentialBinding,
+    })).catch(error => {
+      signal?.throwIfAborted();
+      rethrowUnavailableRestrictedHomeRead(error);
+      throw error;
+    }))?.session.acceptedTeamCredentialBinding,
   };
 }

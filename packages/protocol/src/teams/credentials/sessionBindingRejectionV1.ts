@@ -12,6 +12,7 @@ export const SessionTeamCredentialBindingRejectionV1Schema = lazyZodSchema(() =>
   'resource_missing',
   'resource_changed',
   'access_removed',
+  'model_not_allowed',
   'team_seat_required',
   'disabled',
   'resource_corrupt',

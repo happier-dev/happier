@@ -5,19 +5,9 @@ import { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrant
 import type { SessionDataKeyCipher } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
-
-import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import axios from '@/api/client/credentialAxios';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
-import { REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE } from '@/daemon/sessionEncryption/requesterCurrentness';
-
-function rethrowUnavailableGrantRead(error: unknown): void {
-  const failure = classifyServerEndpointError(error);
-  if (failure.retryable && failure.kind !== 'generation_conflict') {
-    throw new PluginError({ code: 'server_unreachable', retryable: true, message: REQUESTER_HOME_READ_UNAVAILABLE_MESSAGE }, { cause: error });
-  }
-}
+import { rethrowUnavailableRestrictedHomeRead } from '@/daemon/sessionEncryption/requesterCurrentness';
 
 export type RestrictedSessionGrantRefusal = Readonly<{
   refusal: Extract<SessionSecretGrantResultV1, { ok: false }> | Readonly<{ error: 'credential_scope_denied' }>;
@@ -59,11 +49,11 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   const response = await axios.post<unknown>(`${input.serverUrl}${path}`, request, { headers,
     signal: input.signal, maxRedirects: 0, validateStatus: () => true }).catch(error => {
     input.signal?.throwIfAborted();
-    rethrowUnavailableGrantRead(error);
+    rethrowUnavailableRestrictedHomeRead(error);
     throw error;
   });
   input.signal?.throwIfAborted();
-  if (response.status !== 200) rethrowUnavailableGrantRead(createHttpStatusError(response.status, 'Session grant read failed'));
+  if (response.status !== 200) rethrowUnavailableRestrictedHomeRead(createHttpStatusError(response.status, 'Session grant read failed'));
   const result = SessionSecretGrantResultV1Schema.safeParse(response.data);
   if (result.success && !result.data.ok) {
     input.onHttpRefusal?.(response.status, result.data.error);

@@ -261,7 +261,7 @@ async function withDaemonReopening(input: Readonly<{
   type MachineClient = NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>;
   let hint: Parameters<MachineClient['onPendingSessionActivationHint']>[0] | undefined;
   let recover: Parameters<MachineClient['onSessionAccessReset']>[0] | undefined;
-  let launched: LaunchResult | undefined;
+  let launched: Promise<LaunchResult> | undefined;
   const transport = { ...createApiMachineTransportFixture(), connect: () => {}, setRPCHandlers: () => ({}), registerLiveStreamRelayRoutes: () => {},
     onPendingSessionActivationHint: (listener: NonNullable<typeof hint>) => { hint = listener; return () => {}; },
     onSessionAccessReset: (listener: NonNullable<typeof recover>) => { recover = listener; return () => {}; },
@@ -280,10 +280,11 @@ async function withDaemonReopening(input: Readonly<{
     startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
     // Starting the runner process is the boundary; what decides about the start runs for real.
     spawnSessionForInternalResume: async options => {
-      launched = await commitDaemonLaunchSession({
+      launched = commitDaemonLaunchSession({
         api: { getOrCreateSession: async () => { throw new Error('Unexpected Account creator'); } },
         credentials: { token, encryption: null }, directory: options.directory, options });
-      return launched.ok ? { type: 'success', sessionId: launched.session.sessionId } : launched.result;
+      const result = await launched;
+      return result.ok ? { type: 'success', sessionId: result.session.sessionId } : result.result;
     },
     spawnSession: async () => { throw new Error('A waiting entry must use the internal resume'); },
     stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => false,
@@ -522,6 +523,7 @@ describe('commitDaemonLaunchSession', () => {
         const ownProject = { rows: { workspaceRefs: [] }, secrets: { PROJECT_TOKEN: 'own-project-value', OLD_TOKEN: 'old-project-value' } };
         let projectGrant = startSecret && await sealProject(ownProject);
         let signInGrant: MachineSessionSecretGrantV1 | null = null;
+        let teamModelGrants: MachineSessionSecretGrantV1[] = [];
         const startSkillsGrant = startSecret && await sealMachineSessionSecretGrantV1({
           issuer: { homeId, accountId }, sessionCipher,
           subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'startSkills' } },
@@ -579,6 +581,7 @@ describe('commitDaemonLaunchSession', () => {
         let serveHomeKey: (() => Promise<void>) | undefined;
         let waitingMessage: unknown;
         let waitingTransportError: Error | undefined;
+        let recordedBindingReadUnavailable = false;
         let personMessageAt: number | undefined;
         let returnedBeforeDispatchAt: number | undefined;
         // A kept start signs its own calls; before that the fixture's two proofs stand for the runner's.
@@ -691,7 +694,7 @@ describe('commitDaemonLaunchSession', () => {
           if (published && fixture === 'Home grant read returns 409') return { status: 409, data: { error: 'generation_conflict' } };
           if (published && fixture === 'Home grant read is refused') return { status: 403, data: { error: 'credential_scope_denied' } };
           return { status: 200, data: { ok: true, grants: !published || fixture === 'withdrawn selection' ? []
-            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : []), ...(signInGrant ? [signInGrant] : [])] } };
+            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : []), ...(signInGrant ? [signInGrant] : []), ...teamModelGrants] } };
         });
         const detail = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
           const request = new URL(String(url));
@@ -736,6 +739,9 @@ describe('commitDaemonLaunchSession', () => {
           if (`${request.pathname}${request.search}` !== `/v2/sessions/${sessionId}`
             || !signedBy(config, 'session-read-signature')) return { status: 404, data: { error: 'Session not found' } };
           order.push('placed attach');
+          if (recordedBindingReadUnavailable && config?.headers?.['X-Happier-Request-Purpose'] === 'session-detail:session-control') {
+            return { status: 503, data: { error: 'unavailable' } };
+          }
           if (detailFailure) {
             if (fixture === 'Home detail connection resets') throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
             return { status: Number(fixture.slice(-3)), data: { error: 'Session detail unavailable' } };
@@ -1032,6 +1038,60 @@ describe('commitDaemonLaunchSession', () => {
                 // Their Resume without a message starts it the same way.
                 expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({ ok: true, session: { sessionId, created: false } });
                 expect(failedStarts).toHaveLength(5);
+
+                const agentTargetKey = 'agent:happier.agent.codex/codex';
+                const teamModel = (resourceId: string, modelId: string) => ({
+                  v: 1 as const, slot: { kind: 'provider_model' as const }, teamId: 'team',
+                  resourceId, expectedResourceRevision: 3, deliveryMode: 'direct' as const,
+                  providerModelSelection: { agentTargetKey, modelId },
+                });
+                const first = teamModel('resource-a', 'model-a');
+                const replacement = teamModel('resource-b', 'model-b');
+                const sealTeamModel = async (choice: typeof first, value: string) => {
+                  const { teamId, resourceId, expectedResourceRevision: resourceRevision } = choice;
+                  const grant = await sealMachineSessionSecretGrantV1({
+                    issuer: { homeId, accountId }, sessionCipher: cipherOf(ownKey),
+                    subject: { v: 1, kind: 'session', sessionId, machineId, installationId,
+                      credential: { kind: 'teamCredential', teamId, resourceId, resourceRevision } },
+                    installationXWingPublicKey: decodeBase64(installed.installationXWingPk, 'base64url'),
+                    content: { kind: 'teamCredential', payload: { v: 1, domain: 'happier.team-credential-direct-material',
+                      homeServerIdentityId: homeId, teamId, resourceId, resourceRevision, recipientAccountId: accountId,
+                      sourceMember: { kind: 'provider_credential_slot', connectionId: 'pc_gateway', credentialSlotId: 'apiKey' },
+                      sourceVersion: value, material: { kind: 'provider_api_key', value, runtimeBinding: {
+                        provider: { identity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, definitionRevision: 1 },
+                        endpoints: [{ endpointTemplateId: 'responses', normalizedUrl: 'https://provider.test/v1',
+                          protocol: 'openai-responses', publicHeaders: {}, credentialTransport: {
+                            id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
+                            destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
+                          } }],
+                      } } } }, randomBytes,
+                  });
+                  if (!grant) throw new Error('Expected the sealed Team model grant');
+                  return grant;
+                };
+                await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
+                  respawn: { version: 1, directory: '/repo', backendTarget: { kind: 'backend', backendId: 'codex' }, teamCredentialBindings: [first],
+                    modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', teamId: first.teamId,
+                      resourceId: first.resourceId, expectedResourceRevision: first.expectedResourceRevision, deliveryMode: 'direct',
+                      ...first.providerModelSelection } } }, scopedSessionRequester: requester });
+                await removeSessionMarker(trackingKey);
+                bornSession = { ...bornSession!, acceptedTeamCredentialBinding: replacement };
+                teamModelGrants = [await sealTeamModel(first, 'first-fixture-key')];
+                recordedBindingReadUnavailable = true;
+                await expect(reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).rejects.toMatchObject({
+                  code: 'server_unreachable', retryable: true,
+                });
+                recordedBindingReadUnavailable = false;
+                expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({
+                  ok: false, result: { errorDetail: { code: 'team_credential_provider_binding_unavailable' } },
+                });
+                teamModelGrants.push(await sealTeamModel(replacement, 'replacement-fixture-key'));
+                expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({
+                  ok: true, session: { sessionId, created: false, restrictedTeamModelMaterial: {
+                    resourceId: replacement.resourceId, material: { value: 'replacement-fixture-key' },
+                  }, options: { modelSelection: { ref: { resourceId: replacement.resourceId, modelId: 'model-b' } } } },
+                });
+
                 // The sign-in their device brings again is kept for a Session whose start had one, and only when its own key sealed it.
                 const home = { token, serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://home.test' };
                 const start = requester.start!;

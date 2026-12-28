@@ -3013,6 +3013,10 @@ compatible Agent, including while the source computer is offline. The recipient
 computer uses the sealed endpoint and key. Home and the picker receive model facts
 and an opaque material reference. The existing Team model and Session policies
 apply to the selection.
+For a Restricted Session, the daemon reads the stored model grant whenever the
+Agent reopens the Direct binding, including after `/clear`. If the member's
+device has yet to publish replacement material for that Session, the daemon
+continues with the grant it already opened.
 These checks add no idle timer or release retry loop.
 
 In 0.3 development, Home checks access to the Session's accepted Team model

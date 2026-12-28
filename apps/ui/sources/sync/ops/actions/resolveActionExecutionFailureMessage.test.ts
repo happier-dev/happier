@@ -1108,6 +1108,7 @@ describe('Action failure presentation', () => {
         const refused = (reason: string) => resolveActionExecutionFailureMessage({ ok: false, errorCode: 'session_team_credential_binding_rejected',
             error: 'Team credential binding refused during Session creation', details: { reason } }, 'fallback');
         expect(refused('access_removed')).toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
+        expect(refused('model_not_allowed')).toBe(t('session.pendingMessages.admissionRejected.modelNotGranted'));
         expect(refused('team_visibility_required')).toBe(t('session.startFailure.teamCredentialBinding.runTeamVisibilityRequired'));
     });
 

@@ -67,7 +67,6 @@ import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/op
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { readSessionTeamCredentialApplications } from '@/session/services/sessionTeamCredentialProviderCatalog';
 import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { createSpawnHappyCliEnvScope } from '@/testkit/process/spawnHappyCliHarness';
@@ -206,7 +205,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { type RequesterActionChoicesV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -5968,7 +5967,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
     pick?: 'account' | 'team direct' | 'team brokered'; runs?: true;
     openManagedSessionTarget?: Parameters<typeof executeSpawnSessionRequest>[0]['openManagedSessionTarget'];
     /** The start picks a Team's model; its Home records the pick unless it says otherwise. */
-    teamModel?: 'direct' | 'brokered'; recorded?: false; subscriptionEndsAtMs?: number;
+    teamModel?: 'direct' | 'brokered'; recorded?: false | 'unavailable'; subscriptionEndsAtMs?: number;
+    otherTeamModelAgent?: true;
+    plainAccount?: true;
     /** The person has Restricted access here, so their sign-in stays on their device. */
     restricted?: true;
     /** The start's Preset fills this name from a saved secret of the person who starts. */
@@ -5979,6 +5980,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     resolveRequesterSessionRuntimeContext?: Parameters<typeof executeSpawnSessionRequest>[0]['resolveRequesterSessionRuntimeContext'];
     modelSelection?: Parameters<typeof executeSpawnSessionRequest>[0]['options']['modelSelection'];
     resolveManagedPurposeBindingIntentSelection?: Parameters<typeof executeSpawnSessionRequest>[0]['resolveManagedPurposeBindingIntentSelection'] }>) {
+    const accountEncryptionMode = input.plainAccount ? 'plain' as const : 'e2ee' as const;
     const sessionId = 'cmemberpickedaccount00001';
     const homeId = 'srv_df38_owner';
     const machineId = 'df38-machine';
@@ -6002,14 +6004,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const envelope = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey, binding: paired, expected: recipient, accountMlDsa65Pk,
       scope: { purpose: 'session', sessionId }, randomBytes });
     if (!envelope) throw new Error('Expected the Session key sealed to this installation');
-    const binding = { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+    const binding = { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode,
       accountId: 'another-person', custodianAccountId, serverIdentityId: homeId, machineId, installationId: identity.installationId,
       requestId: 'another-person-picked-account', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
-      restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
-      // Full access on both sides: the start carries the person's sign-in.
-      ...(input.restricted ? {} : { sealsRequesterSignIn: true as const }),
+      restrictedTarget: true,
+      ...(input.plainAccount ? {} : { restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [],
+        ...(input.restricted ? {} : { sealsRequesterSignIn: true as const }) }),
     } as const;
-    const { requesterAccountContext } = sealManagedControllerActionCodecV1({
+    const { requesterAccountContext } = input.plainAccount ? { requesterAccountContext: undefined } : sealManagedControllerActionCodecV1({
       authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding }),
       material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, restrictedSessionBirth: birth,
       invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
@@ -6019,12 +6021,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
       [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: 'encoded-machine' };
     const authorization = { v: 1 as const, token: 'home-signed-spawn', binding, requesterAccountContext,
       requesterHttpProjection: { accountId: binding.accountId, serverId: 'df38-home', serverIdentityId: homeId,
-        serverHttpBaseUrl: configuration.serverUrl, accountEncryptionMode: 'e2ee' as const, isCurrent: async () => true,
+        serverHttpBaseUrl: configuration.serverUrl, accountEncryptionMode, isCurrent: async () => true,
         createRequestHeaders: async ({ path }: { path: string }): Promise<Readonly<Record<string, string>>> =>
           // The installation signs the Session's socket and its detail read; nothing else.
           [bindRestrictedSessionSocketSigningPathV1(sessionId), `/v2/sessions/${sessionId}`].includes(path)
             ? { ...socketProof, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: `installed-signature ${path}` } : { 'x-test-action-proof': 'member' } } };
-    retainRestrictedSessionBirthCarrier(authorization, { birth, ...(input.actionChoices ? { invocation: { surface: 'ui' as const, authority: 'present_user' as const,
+    if (!input.plainAccount) retainRestrictedSessionBirthCarrier(authorization, { birth, ...(input.actionChoices ? { invocation: { surface: 'ui' as const, authority: 'present_user' as const,
       caller: { kind: 'host' as const }, requesterPolicy: { actionId: 'session.spawn_new' as const, requestId: binding.requestId, approvalRequired: false,
         actionChoices: input.actionChoices } } } : {}) });
     // The member's device sealed their picked account to this installation for this Session, under the Session's own key.
@@ -6070,20 +6072,27 @@ describe('Custom ACP fresh daemon launch composition', () => {
       registry: runtime.registry, source: 'active', durableRevision: 1, release: async () => undefined } });
     if (!application) throw new Error('Expected a Provider the Claude Agent can use');
     const teamModelRow = { teamId: team.teamId, resourceId: team.resourceId, expectedResourceRevision: team.resourceRevision,
-      deliveryMode: input.teamModel ?? 'direct', agentTargetKey, modelId: 'team-claude' };
-    const teamModelBinding = { v: 1 as const, slot: { kind: 'provider_model' as const }, teamId: team.teamId, resourceId: team.resourceId,
-      expectedResourceRevision: team.resourceRevision, deliveryMode: teamModelRow.deliveryMode, providerModelSelection: { agentTargetKey, modelId: 'team-claude' } };
-    const sourceMember = { kind: 'provider_credential_slot' as const, connectionId: 'team-gateway', credentialSlotId: 'apiKey' };
+      deliveryMode: input.teamModel ?? 'direct', modelId: 'team-claude', agentTargetKey: input.otherTeamModelAgent
+        ? buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }) : agentTargetKey };
+    const teamModelSelection = { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, ...teamModelRow } };
+    const teamModelPick = readRestrictedSpawnTeamSelectionV1({ connectedServices: undefined, teamCredentialBindings: undefined,
+      modelSelection: teamModelSelection })?.[0];
+    if (!teamModelPick) throw new Error('Expected the Team model picked for the start');
+    const teamModelBinding = teamModelPick.pick;
+    const lenderAccountId = 'team-lender';
+    const sourceMember = { kind: 'provider_credential_slot' as const, connectionId: `${lenderAccountId}-gateway`, credentialSlotId: 'apiKey' };
     const credentialTransport = { id: 'api-key', protocols: [application.protocol], uses: ['runtime' as const],
       destination: { kind: 'httpHeader' as const, name: 'x-api-key', format: 'raw' as const } };
-    const teamModelGrant = await sealMachineSessionSecretGrantV1({ sessionCipher, issuer: { homeId, accountId: binding.accountId }, subject: teamSubject,
+    const teamModelGrant = teamModelPick.direct ? await sealMachineSessionSecretGrantV1({ sessionCipher: input.plainAccount ? null : sessionCipher,
+      issuer: { homeId, accountId: binding.accountId }, subject: { ...teamSubject, credential: teamModelPick.direct.credential },
       installationXWingPublicKey: decodeBase64(installationXWingPk, 'base64url'),
       content: { kind: 'teamCredential', payload: { v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: homeId,
         ...team, recipientAccountId: binding.accountId, sourceMember, sourceVersion: 'source-version-1',
         material: { kind: 'provider_api_key', value: teamKey, runtimeBinding: {
           provider: { identity: application.implementationIdentity, definitionRevision: 1 },
-          endpoints: [{ endpointTemplateId: application.endpointTemplateId, normalizedUrl: 'https://team-models.example.test/v1',
-            protocol: application.protocol, publicHeaders: {}, credentialTransport }] } } } }, randomBytes });
+          endpoints: [{ endpointTemplateId: application.endpointTemplateId,
+            normalizedUrl: 'https://team-models.example.test/v1',
+            protocol: application.protocol, publicHeaders: {}, credentialTransport }] } } } }, randomBytes }) : undefined;
     const teamPick = input.pick === 'team direct' || input.pick === 'team brokered';
     const presetKey = { resourceId: 'preset-key', revision: 7 };
     const presetGrant = await sealMachineSessionSecretGrantV1({ sessionCipher, issuer: { homeId, accountId: binding.accountId },
@@ -6106,6 +6115,10 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/sessions') {
         homeCalls.push('birth');
+        if (input.plainAccount) {
+          bornSession = createFixturePlainSession(body, sessionId);
+          return homeResponse({ created: true, session: bornSession });
+        }
         const created = body as { sharedMetadata: { ciphertext: string }; ownerMetadata: unknown; agentState: string | null };
         bornSession = createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', metadataLayoutVersion: 1, share: null,
           metadata: created.sharedMetadata.ciphertext, ownerMetadata: created.ownerMetadata as never, agentState: created.agentState });
@@ -6137,14 +6150,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
         resourceRevision: team.resourceRevision, readiness: { kind: 'available' }, recoveryAction: null,
         mayBroker: input.teamModel === 'brokered', mayReceiveDirect: input.teamModel === 'direct',
         directMaterialState: input.teamModel === 'direct' ? 'current' : 'never_delivered', sessionUsePolicy: 'personal_allowed',
-        sourcePresentation: null,
-        providerModels: [{ selection: { kind: 'team_credential_provider_model', ...teamModelRow }, application,
+        sourcePresentation: { kind: 'provider', provider: null },
+        providerModels: input.teamModel === 'direct' ? [] : [{ selection: { kind: 'team_credential_provider_model', ...teamModelRow }, application,
           descriptor: { id: 'team-claude', name: 'Team Claude' }, sourceRevision: 'source-1', availability: 'available',
           sourceFacts: { endpoint: { id: application.endpointTemplateId, protocol: application.protocol, capabilities: { streaming: 'supported',
             toolRoundTrips: 'supported', statefulResponses: 'supported', reasoningControls: 'supported' } },
             credential: { kind: 'apiKey', required: true, slotId: 'apiKey', transports: [credentialTransport] } },
-          ...(input.teamModel === 'direct' ? { direct: { sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(sourceMember),
-            sourceVersion: 'source-version-1' } } : {}) }],
+        }],
       };
       if (path === bindHomeDomainActionHttpRequestV1('teams.credentials.entitled.list', { teamId: team.teamId }).path) {
         return homeResponse({ nextCursor: null, resources: [resource] });
@@ -6165,15 +6177,16 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const path = new URL(String(url)).pathname;
       if (input.teamModel && path === `/v2/sessions/${sessionId}` && asWhom(config) !== `Bearer ${installed.token}`) {
         teamReads.push(`pick ${asWhom(config)}`);
+        if (input.recorded === 'unavailable') return { ...homeResponse({ error: 'unavailable' }), status: 503 };
         return homeResponse({ session: { ...bornSession, acceptedTeamCredentialBinding: input.recorded === false ? null : teamModelBinding } });
       }
       if (path === `/v2/sessions/${sessionId}`) {
         homeCalls.push('attach');
         // Only the signed start of this Session learns which Team model was recorded for it.
-        return homeResponse({ session: { ...bornSession, ...(input.restricted && input.teamModel && input.recorded !== false
+        return homeResponse({ session: { ...bornSession, ...((input.restricted || input.plainAccount) && input.teamModel && input.recorded !== false
           && AxiosHeaders.from(config?.headers as never).get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER) === `installed-signature ${path}`
           ? { acceptedTeamCredentialBinding: teamModelBinding } : {}) },
-          accessKey: { machineEnvelope: encodeBase64(envelope) }, restrictedRuntimeAdmission: { v: 1 } });
+          accessKey: { machineEnvelope: input.plainAccount ? null : encodeBase64(envelope) }, restrictedRuntimeAdmission: { v: 1 } });
       }
       // The Machine owner's connected accounts and Settings live here; this launch must not read them.
       if (/\/(?:settings|entity-rows|connect)(?:\/|$)/u.test(path)) ownerReads.push(path);
@@ -6213,7 +6226,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'sk-ant-machine-owner' },
         options: { ...prepared.options, agentTarget: claude, terminal: { mode: 'plain' },
           ...(input.openManagedSessionTarget ? { managedTargetPlacement: { managedId: 'picked-sandbox', workspaceRoot: '/workspace' } } : {}),
-          ...(input.teamModel ? { modelSelection: { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, ...teamModelRow } } } : {}),
+          ...(input.teamModel ? { modelSelection: teamModelSelection } : {}),
           ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
           connectedServices: { v: 2, bindingsByServiceId: input.teamModel ? {} : { [`happier.agent.claude/${pickedService}`]: teamPick ? teamSelection
             : { source: 'connected', selection: 'profile', profileId: 'member-work' } } },
@@ -6384,15 +6397,35 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach', 'attach'], ownerReads: [] });
   });
 
-  it.each(['direct', 'brokered'] as const)("launches a member's Session on their %s Team model, asked for with their own sign-in", async teamModel => {
-    const { result, launched, ownerReads, teamReads, teamModelMaterial } = await launchWithPickedAccount({ grant: 'served', teamModel, runs: true });
+  it.each([['plain', true], ['encrypted', undefined]] as const)(
+    "starts a member's %s Session with the picked direct Team model while the lender is offline",
+    async (_mode, plainAccount) => {
+      const { result, launched, ownerReads, teamReads, teamModelMaterial } = await launchWithPickedAccount({
+        grant: 'served', teamModel: 'direct', plainAccount, runs: true,
+      });
+      expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
+      expect(teamReads).toEqual(plainAccount ? [] : ['pick Bearer synthetic-person-sign-in']);
+      expect(ownerReads).toEqual([]);
+      expect(teamModelMaterial).toMatchObject({ recipientAccountId: 'another-person',
+        sourceMember: { connectionId: 'team-lender-gateway' }, material: { kind: 'provider_api_key', value: teamKey } });
+      expect(Object.values(launched ?? {})).not.toContain(teamKey);
+    },
+  );
+
+  it("refuses an encrypted Session whose direct Team model targets a different Agent", async () => {
+    const { result, launched } = await launchWithPickedAccount({
+      grant: 'served', teamModel: 'direct', otherTeamModelAgent: true,
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'provider_incompatible_with_agent' } });
+    expect(launched).toBeUndefined();
+  });
+
+  it("launches a member's Session on their brokered Team model, asked for with their own sign-in", async () => {
+    const { result, ownerReads, teamReads, teamModelMaterial } = await launchWithPickedAccount({ grant: 'served', teamModel: 'brokered', runs: true });
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
-    // Never as the Machine's owner.
     expect(new Set(teamReads)).toEqual(new Set(['models Bearer synthetic-person-sign-in', 'pick Bearer synthetic-person-sign-in']));
     expect(ownerReads).toEqual([]);
-    // A direct key stays in the daemon's memory until the Session's own Agent asks for it; a brokered one never comes here.
-    expect(teamModelMaterial?.material).toEqual(teamModel === 'direct' ? expect.objectContaining({ kind: 'provider_api_key', value: teamKey }) : undefined);
-    expect(Object.values(launched ?? {})).not.toContain(teamKey);
+    expect(teamModelMaterial).toBeUndefined();
   });
 
   it("launches a member's Session on their direct Team model with Restricted access, on the start they signed", async () => {
@@ -6411,9 +6444,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(Object.values(launched ?? {})).not.toContain(teamKey);
   });
 
-  it.each([{ teamModel: 'brokered' }, { teamModel: 'direct', restricted: true }, { teamModel: 'brokered', restricted: true }] as const)("starts no Agent on a Team model its member's Home has not recorded for the Session (%o)", async start => {
+  it.each([{ teamModel: 'brokered' }, { teamModel: 'direct' }, { teamModel: 'direct', plainAccount: true }, { teamModel: 'direct', restricted: true },
+    { teamModel: 'brokered', restricted: true }, { teamModel: 'direct', recorded: 'unavailable' }] as const)("starts no Agent when the member's Team model record is missing or unavailable (%o)", async start => {
     const { result, launched } = await launchWithPickedAccount({ grant: 'served', recorded: false, ...start });
-    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'team_credential_provider_binding_unavailable' } });
+    const code = 'recorded' in start ? 'server_unreachable' : 'team_credential_provider_binding_unavailable';
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code } });
     expect(launched).toBeUndefined();
   });
 

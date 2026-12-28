@@ -182,7 +182,7 @@ function withOpenCodeConfigLaunchEnvironment<
   const values = buildOpenCodeConfigLaunchEnvironment(
     { ...request.launchEnvironment?.values, OPENCODE_PERMISSION: '{}', ...(inheritedContent === undefined ? {} : {
       OPENCODE_CONFIG_CONTENT: mergeOpenCodeConfigContent([OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG,
-        withoutOpenCodePermissionRules(readOpenCodeConfigPart(inheritedContent))]) }) },
+        withoutOpenCodePermissionRules(providerConfig ?? readOpenCodeConfigPart(inheritedContent))]) }) },
     // OpenCode reads its default Agent's rules after the shared ones, so they come last there, as Session rules do on the server.
     [...(inheritedContent === undefined ? [OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG] : []), { permission, agent: { build: { permission } } }],
   );
@@ -246,7 +246,7 @@ async function openOpenCodeConversation(
     const launch = await withOpenCodeCliGeneration(prepared.request, context.services.settings);
     const mode = resolveOpenCodeBackendMode(readOpenCodeModeSelection(launch));
     const providerConfig = mode === 'acp'
-      ? readOpenCodeProviderConfigPart(launch.providerBinding, launch.launchEnvironment?.values) : undefined;
+      ? readOpenCodeProviderConfigPart(launch.providerBinding, launch.launchEnvironment?.values, launch.configuration?.options) : undefined;
     const openAcp = mode === 'acp' ? createAcpConversationOpener((request) => ({
       options: openCodeAcpOptions(request, prepared.catalogConfidence, providerConfig?.model),
       request: withOpenCodeConfigLaunchEnvironment(request, providerConfig),

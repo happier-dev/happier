@@ -355,11 +355,12 @@ describe('Session Team launch composition', () => {
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: error.code,
     }))).toMatchObject({ launchError: { code: 'update_required' } });
   });
-  it('asks for a Team model instead of reporting an unavailable provider when no model was selected', async () => {
+  it('requires an exact model for a Direct Team launch with only a resource binding', async () => {
     let reads = 0;
     const error = await normalizeSessionTeamCredentialLaunch({
-      options: { ...options, modelSelection: undefined }, agentId: 'codex', agentTargetKey: target,
-      contributions: readCurrentContributionRegistry(), applications,
+      options: { ...options, modelSelection: undefined, teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' },
+        resourceId: resource.id, teamId: resource.teamId, expectedResourceRevision: resource.resourceRevision, deliveryMode: 'direct' }] },
+      agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
       readCatalog: async () => { reads++; return [resource]; },
     }).catch((failure: unknown) => failure);
     expect(error).toMatchObject({ code: 'team_credential_model_selection_required', phase: 'model_selection' });

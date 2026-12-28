@@ -30,6 +30,7 @@ import { buildOpenCodeManagedServerSpawnSpec } from './spawnSpec.js';
 import {
   readOpenCodeProviderConfigPart, requireOpenCodeProviderRequestBodySupport, withOpenCodeProviderRequestBodySupport,
 } from '../../providerBinding/runtime.js';
+import { OPENCODE_CONFIG_CONTENT_ENV_KEY } from '../../providerBinding/adapter.js';
 import type { OpenCodeConfigPart } from './opencodeConfigContent.js';
 import {
   buildOpenCodeSessionMcpProjection,
@@ -174,7 +175,9 @@ async function resolveOpenCodeServer(params: Readonly<{
     healthPath: managedServerResolution.healthPath,
     systemToolId: params.systemToolId,
     workspaceWrites: params.workspaceWrites,
-    ...(params.env ? { env: params.env } : {}),
+    env: params.providerConfigPart
+      ? { ...params.env, [OPENCODE_CONFIG_CONTENT_ENV_KEY]: JSON.stringify(params.providerConfigPart) }
+      : params.env,
     ...(params.permissionMode === undefined
       ? {}
       : { permissionMode: params.permissionMode }),
@@ -269,7 +272,7 @@ export async function createOpenCodeServerRuntimeAssembly(
     await disposeBestEffort(params.ctx, 'managed service', managedService);
   };
   try {
-    const providerConfigPart = readOpenCodeProviderConfigPart(params.request.providerBinding, params.env);
+    const providerConfigPart = readOpenCodeProviderConfigPart(params.request.providerBinding, params.env, configuration?.options);
     const launchValues: Readonly<Record<string, unknown>> = {
       ...(params.ctx.config?.values ?? {}),
       ...(params.env ?? {}),

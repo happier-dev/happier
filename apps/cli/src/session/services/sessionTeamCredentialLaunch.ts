@@ -43,6 +43,7 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   executionMachineId?: string;
   contributions: AgentSpawnPurposeContributions & Pick<ResolvedContributionRegistry, 'providersByContributionKey'>;
   applications: readonly TeamCredentialProviderApplicationQueryV1[];
+  usesSessionGrants?: boolean;
   readCatalog(scope: Pick<Parameters<typeof readSessionTeamCredentialResourceCatalog>[0],
     'teamIds' | 'resourceId' | 'resourceIds' | 'applications' | 'brokerModel'>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]>;
   /** Opens the shared connection's private name for its recipient; null when it cannot be read here. */
@@ -135,6 +136,13 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
     && supportedApplications.some(application => matchesTeamCredentialProviderApplicationV1(application, selectedApplication))
     ? selectedApplication : undefined;
   const catalogApplications = exactApplication ? [exactApplication] : supportedApplications;
+  // A scoped start carries its selected direct model in an installation-bound Session grant.
+  if (input.usesSessionGrants && explicitModelBinding?.resourceId && explicitModelBinding.deliveryMode === 'direct') {
+    if (catalogApplications.length === 0) {
+      throw new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_requirements');
+    }
+    return { options, teamModelRow: null };
+  }
   const resourceIds = [...new Set([
     ...selectedPurposes.map(({ selection }) => selection.resourceId),
     ...managedSources.map(({ selection }) => selection.resourceId),

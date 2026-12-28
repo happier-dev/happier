@@ -1,6 +1,14 @@
 import axios, { AxiosHeaders } from 'axios';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { createSessionDataKeyCipher } from '@/api/encryption';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
+import { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { TeamCredentialDirectMaterialPayloadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { Agent, createServer, request as requestHttp } from 'node:http';
 import { join, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
@@ -505,13 +513,14 @@ it.each(['direct', 'brokered'] as const)('opens A, B and A again for the same re
 
 it.each(['direct', 'brokered'] as const)("reopens a guest's %s Team model with Restricted access from the retained start", async deliveryMode => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';
-  const lent = deliveryMode === 'direct' ? { teamId: 'team', resourceId: 'resource' } as never : undefined;
+  const token = 'e30.' + Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url') + '.signature';
   const opened: Record<string, unknown>[] = [];
   const offer = (resourceId: string, modelId: string) => ({
     resources: [{ id: resourceId, providerModels: [{ selection: { modelId } }] }], nextCursor: null,
   });
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', false, undefined, undefined, {
     reattachedFromDiskMarker: true,
+    credentials: { token, encryption: null },
     additionalPluginIds: ['happier.provider.cliproxyapi'],
     openTeamCredentialProviderBinding: async input => {
       opened.push({ lent: input.lentDirectMaterial, signIn: input.providerSettingsOperationContext, accountId: input.brokerAuthority?.accountId });
@@ -538,9 +547,44 @@ it.each(['direct', 'brokered'] as const)("reopens a guest's %s Team model with R
   });
   const { attribution, homeServerIdentityId } = h.requester.bootstrap;
   if (!homeServerIdentityId) throw new Error('Missing the Home of the guest');
-  const { installationId } = await readOrCreateInstallationIdentity();
+  const installation = await readOrCreateInstallationIdentity();
+  const { installationId } = installation;
+  await updateMachineRegistration(current => ({ ...current, accountId: 'custodian', machineId: 'machine',
+    machineIdByAccountId: { ...current.machineIdByAccountId, custodian: 'machine' }, confirmedByServer: true }), attribution.serverId);
+  const sessionKey = tweetnacl.randomBytes(32);
+  const installationXWingPk = await readInstallationXWingPublicKey(installation);
+  const machineEnvelope = await sealAdmittedMachineInstallationDataKeyEnvelopeV1({
+    dataKey: sessionKey, scope: { purpose: 'session', sessionId: h.sessionId }, randomBytes: tweetnacl.randomBytes,
+    installation: { homeId: homeServerIdentityId, accountId: 'custodian', machineId: 'machine', installationId, installationXWingPk },
+  });
+  const directMaterial = (value: string, resourceId = 'resource') => TeamCredentialDirectMaterialPayloadV1Schema.parse({
+    v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId,
+    teamId: 'team', resourceId, resourceRevision: 3, recipientAccountId: attribution.accountId,
+    sourceMember: { kind: 'provider_credential_slot', connectionId: 'pc_gateway', credentialSlotId: 'apiKey' },
+    sourceVersion: value,
+    material: { kind: 'provider_api_key', value, runtimeBinding: {
+      provider: { identity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' }, definitionRevision: 1 },
+      endpoints: [{ endpointTemplateId: 'responses', normalizedUrl: 'https://provider.test/v1',
+        protocol: 'openai-responses', publicHeaders: {}, credentialTransport: {
+          id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
+          destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
+        } }],
+    } },
+  });
+  const lent = deliveryMode === 'direct' ? directMaterial('previous-fixture-key') : undefined;
+  const rotated = deliveryMode === 'direct' ? directMaterial('rotated-fixture-key') : undefined;
+  const sealGrant = (payload: ReturnType<typeof directMaterial>) => sealMachineSessionSecretGrantV1({
+    sessionCipher: createSessionDataKeyCipher(sessionKey), issuer: { homeId: homeServerIdentityId, accountId: attribution.accountId },
+    subject: { v: 1, kind: 'session', sessionId: h.sessionId, machineId: 'machine', installationId,
+      credential: { kind: 'teamCredential', teamId: 'team', resourceId: payload.resourceId, resourceRevision: 3 } },
+    installationXWingPublicKey: Buffer.from(installationXWingPk, 'base64url'),
+    content: { kind: 'teamCredential', payload }, randomBytes: tweetnacl.randomBytes,
+  });
+  const replacement = deliveryMode === 'direct' ? directMaterial('replacement-fixture-key', 'replacement-resource') : undefined;
+  const grant = rotated && await sealGrant(rotated);
+  const replacementGrant = replacement && await sealGrant(replacement);
   const binding = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'resource', teamId: 'team', deliveryMode,
-    expectedResourceRevision: 3 };
+    expectedResourceRevision: 3, providerModelSelection: { agentTargetKey, modelId: 'team-model' } };
   const start = { v: 1 as const, token: 'signed-start', binding: { actionId: 'session.spawn_new' as const, authentication: { kind: 'account' as const, tokenEpoch: 1 },
     accountEncryptionMode: 'e2ee' as const, accountId: attribution.accountId, custodianAccountId: 'custodian', serverIdentityId: homeServerIdentityId, machineId: 'machine',
     installationId, requestId: 'guest-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine' as const, machineId: 'machine' },
@@ -551,7 +595,7 @@ it.each(['direct', 'brokered'] as const)("reopens a guest's %s Team model with R
       deliveryMode, agentTargetKey, modelId: 'team-model' } } });
   if (!respawn) throw new Error('Missing Team runner descriptor');
   await writeSessionMarker({ trackingKey: h.tracked.trackingKey, happySessionId: h.sessionId, pid: h.tracked.pid, respawn,
-    scopedSessionRequester: { attribution, homeServerIdentityId, start } });
+    scopedSessionRequester: { attribution, homeServerIdentityId, start, sessionKeyDigest: digestScopedSessionKey(h.sessionId, sessionKey) } });
   const marker = (await listSessionMarkers()).find(candidate => candidate.happySessionId === h.sessionId);
   if (!marker) throw new Error('Missing the Session marker');
   const restored = await restoreMarkerSpawnOptions({ marker });
@@ -563,17 +607,24 @@ it.each(['direct', 'brokered'] as const)("reopens a guest's %s Team model with R
     const sent = AxiosHeaders.from(headers as never);
     return { bearer: sent.get('Authorization'), start: sent.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER), signed: Boolean(sent.get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)) };
   };
-  const signedByThisComputer = { bearer: 'Bearer custodian-token', start: 'signed-start', signed: true };
+  const signedByThisComputer = { bearer: 'Bearer ' + token, start: 'signed-start', signed: true };
   const get = vi.mocked(axios.get).getMockImplementation()!;
   let recorded: typeof binding | null = binding;
   vi.mocked(axios.get).mockImplementation(async (url, options) => {
     if (!String(url).endsWith(`/v2/sessions/${h.sessionId}`)) return get(url, options);
     expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
     return { status: 200, data: { session: { ...createSessionRecordFixture({ id: h.sessionId, encryptionMode: 'e2ee', dataEncryptionKey: null }),
-      ...(recorded ? { acceptedTeamCredentialBinding: recorded } : {}) }, accessKey: { machineEnvelope: 'sealed' }, restrictedRuntimeAdmission: { v: 1 } } };
+      ...(recorded ? { acceptedTeamCredentialBinding: recorded } : {}) }, accessKey: { machineEnvelope: machineEnvelope && encodeBase64(machineEnvelope) }, restrictedRuntimeAdmission: { v: 1 } } };
   });
+  let storedGrants: NonNullable<typeof grant>[] = [];
   const post = vi.mocked(axios.post).getMockImplementation()!;
   vi.mocked(axios.post).mockImplementation(async (url, body, options) => {
+    if (String(url).endsWith('/v1/sessions/' + h.sessionId + '/machine-secret-grants')) {
+      expect(deliveryMode).toBe('direct');
+      expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
+      expect(body).toMatchObject({ operation: 'read', sessionId: h.sessionId, machineId: 'machine', installationId });
+      return { status: 200, data: { ok: true, grants: storedGrants } };
+    }
     if (String(url).endsWith(PROVIDER_BROKER_OPEN_HTTP_PATH_V1)) {
       expect(deliveryMode).toBe('brokered');
       expect(signedAs(options?.headers)).toEqual(signedByThisComputer);
@@ -586,8 +637,8 @@ it.each(['direct', 'brokered'] as const)("reopens a guest's %s Team model with R
     if (!recorded) throw new Error('Unaccepted resource was sent to the catalog');
     return { status: 200, data: offer(recorded.resourceId, recorded.resourceId === binding.resourceId ? 'team-model' : 'replacement-model') };
   });
-  const open = (resourceId = 'resource', modelId = 'team-model') => h.dispatch({ kind: 'provider_broker.binding.open',
-    requestId: `open-${resourceId}`, resourceId, expectedResourceRevision: 3, agentTargetKey, modelId });
+  const open = (resourceId = 'resource', modelId = 'team-model') => h.dispatch({ kind: 'provider_broker.binding.open', requestId: `open-${resourceId}`,
+    resourceId, expectedResourceRevision: 3, agentTargetKey, modelId });
   expect(await open()).toMatchObject({ ok: true, result: { kind: 'provider_broker.binding' } });
   expect(opened).toEqual([{ lent, signIn: undefined, accountId: attribution.accountId }]);
   await expect(open('another-resource')).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
@@ -600,9 +651,26 @@ it.each(['direct', 'brokered'] as const)("reopens a guest's %s Team model with R
     recorded = binding;
     await expect(open()).resolves.toMatchObject({ ok: true, result: { providerBinding: { model: { id: 'team-model' } } } });
   }
+  if (rotated && grant && replacement && replacementGrant) {
+    storedGrants = [grant];
+    await expect(open()).resolves.toMatchObject({ ok: true });
+    expect(opened.at(-1)?.lent).toEqual(rotated);
+    storedGrants = [];
+    await expect(open()).resolves.toMatchObject({ ok: true });
+    expect(opened.at(-1)?.lent).toEqual(rotated);
+
+    recorded = { ...binding, resourceId: replacement.resourceId, providerModelSelection: { agentTargetKey, modelId: 'replacement-model' } };
+    storedGrants = [grant];
+    await expect(open(replacement.resourceId, 'replacement-model')).resolves.toMatchObject({ ok: true });
+    expect(opened.at(-1)?.lent).toBeNull();
+    storedGrants = [grant, replacementGrant];
+    await expect(open(replacement.resourceId, 'replacement-model')).resolves.toMatchObject({ ok: true });
+    expect(opened.at(-1)?.lent).toEqual(replacement);
+  }
+  const lastOpenCount = opened.length;
   recorded = null;
   await expect(open()).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
-  expect(opened).toHaveLength(deliveryMode === 'brokered' ? 3 : 1);
+  expect(opened).toHaveLength(lastOpenCount);
 });
 
 it.each(['gateway', 'pool'] as const)('lets a surviving runner reopen the shared account behind its %s after a daemon restart', async choice => {

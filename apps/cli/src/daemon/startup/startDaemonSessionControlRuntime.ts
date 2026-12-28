@@ -1,7 +1,7 @@
 import { offersModelReasoningEffort } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { createScopedConnectedAccountGrantRefusal, readScopedSessionGrants } from '../spawn/readScopedSessionGrants';
 import { createSessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
-import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { bindRawSpawnStartCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { commitDaemonLaunchSession, type CommittedDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
 import { createScopedSessionTeamModelReads, readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
@@ -269,7 +269,7 @@ import type { ExternalActionExecutionAuthorizationV1, ComposerRefV1, ConnectedAc
 
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { TeamCredentialErrorCodeV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import type { TeamCredentialProviderModelSelectionV1, SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
 import type { TeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -15898,6 +15898,7 @@ export async function startDaemonSessionControlRuntime(
                     expectedResourceRevision: number;
                     nativeDelivery?: TeamCredentialProviderModelSelectionV1['nativeDelivery'];
                     application?: TeamCredentialProviderApplicationV1;
+                    acceptedDirect?: SessionTeamCredentialBindingIntentV1;
                   }> | null> => {
                     if (carriesRunSelection) {
                       return operation.consumer?.kind === 'execution_run'
@@ -15938,9 +15939,30 @@ export async function startDaemonSessionControlRuntime(
                     const application = teamBinding.deliveryMode === 'direct' ? teamBinding.providerModelSelection?.application : undefined;
                     return { teamId, deliveryMode: teamBinding.deliveryMode, expectedResourceRevision: teamBinding.expectedResourceRevision,
                       ...(application ? { application } : {}),
+                      ...(teamBinding.deliveryMode === 'direct' ? { acceptedDirect: { ...teamBinding, teamId,
+                        providerModelSelection: { agentTargetKey: operation.agentTargetKey, modelId: operation.modelId } } } : {}),
                       ...(teamBinding.nativeDelivery ? { nativeDelivery: teamBinding.nativeDelivery } : {}) };
                   })();
                   if (!binding) throw new SessionTeamCredentialLaunchUnavailableError();
+                  let lentDirectMaterial: typeof tracked.lentTeamModelMaterial | null;
+                  if (scoped && binding.acceptedDirect) {
+                    const accepted = binding.acceptedDirect;
+                    const teamSelection = readRestrictedSpawnTeamSelectionV1({
+                      connectedServices: undefined, modelSelection: undefined, teamCredentialBindings: [accepted],
+                    });
+                    const read = teamSelection && await readScopedSessionGrants({
+                      token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
+                    }, sessionId, scoped, { teamSelection, readRecordedTeamModel: async () => accepted }, signal, signedStart ?? undefined);
+                    if (read && ('refusal' in read || 'withheld' in read)) {
+                      const error = createScopedConnectedAccountGrantRefusal(read);
+                      if (error) throw error;
+                    }
+                    const material = read && 'grants' in read ? read.grants.teamModel?.material : undefined;
+                    if (material) tracked.lentTeamModelMaterial = material;
+                    const retained = tracked.lentTeamModelMaterial;
+                    lentDirectMaterial = retained?.teamId === accepted.teamId && retained?.resourceId === accepted.resourceId
+                      ? retained : null;
+                  }
                   const placedBroker = binding.deliveryMode === 'brokered'
                     && operation.consumer?.kind !== 'execution_run' && sessionAgentRunsInManagedTarget(tracked);
                   const providerTarget = placedBroker ? tracked.sessionProviderTarget : undefined;
@@ -15956,8 +15978,7 @@ export async function startDaemonSessionControlRuntime(
                   agentId: consumerAgentId,
                   agentTargetKey: operation.agentTargetKey,
                   modelId: operation.modelId,
-                  ...(tracked.scopedSessionRequester && !carriesRunSelection && binding.deliveryMode === 'direct'
-                    ? { lentDirectMaterial: tracked.lentTeamModelMaterial ?? null } : {}),
+                  ...(lentDirectMaterial !== undefined ? { lentDirectMaterial } : {}),
                   ...(signedReads ? { homeDomainAction: signedReads.homeDomainAction, brokerAuthority: signedReads.brokerAuthority } : {}),
                   ...(providerTarget ? { exposeEndpoint: input => exposeManagedTargetProviderConsumer({ ...input, target: providerTarget }) } : {}),
                   ...(operation.consumer?.kind === 'execution_run' ? {} : (() => {

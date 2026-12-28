@@ -18,7 +18,8 @@ import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetad
 import { keepSessionStartLimits } from '@/api/session/keepSessionStartLimits';
 import { RestrictedSessionSocketProofSchema, buildRestrictedSessionRuntime, type SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import type { StoredCredentials } from '@/persistence';
-import { findAssignedProviderModelCredentialBinding, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { findAssignedProviderModelCredentialBinding, readTeamCredentialProviderModelSelection, replaceProviderModelCredentialBinding,
+  type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import {
@@ -170,25 +171,49 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const connectedSelection = connectedServices.success
       ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: connectedServices.data })
       : null;
-    const teamSelection = connectedServices.success
-      ? readRestrictedSpawnTeamSelectionV1({ connectedServices: connectedServices.data,
-        teamCredentialBindings: options.teamCredentialBindings, modelSelection: options.modelSelection })
-      : null;
     if (!authority) return refuse('home_authorization');
     if (!selection) return refuse('secret_selection');
     if (!connectedSelection) return refuse('connected_service_selection');
-    if (!teamSelection) return refuse('team_selection');
     if (options.initialTriggers?.length || input.initialTriggerDrafts?.length) {
       return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult({
         kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED,
         code: SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE,
       }) };
     }
+    const { scopedSessionReopen } = options;
+    const readRecordedTeamModel = input.readRecordedTeamModel
+      ?? ((id, readSignal) => createScopedSessionTeamModelReads({ authority, token, sessionId: id }).readRecorded(readSignal));
+    let admittedOptions = options;
+    const retainedTeamModel = scopedSessionReopen && readTeamCredentialProviderModelSelection(options);
+    let readAcceptedTeamModel = readRecordedTeamModel;
+    if (scopedSessionReopen && retainedTeamModel?.deliveryMode === 'direct') {
+      // Resume reads grants for the accepted resource. The kept start describes the Agent and may name its old model.
+      const accepted = await readRecordedTeamModel(scopedSessionReopen.sessionId, signal);
+      const oldRecordOfSameResource = accepted?.resourceId === retainedTeamModel.resourceId && accepted.teamId === retainedTeamModel.teamId;
+      if (accepted?.slot.kind !== 'provider_model' || accepted.deliveryMode !== 'direct' || !accepted.resourceId || !accepted.teamId) {
+        return { ok: false, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
+      }
+      const { slot, ...binding } = accepted;
+      const selection = accepted.providerModelSelection ?? (oldRecordOfSameResource ? retainedTeamModel : undefined);
+      if (!selection || selection.agentTargetKey !== retainedTeamModel.agentTargetKey) {
+        return { ok: false, result: projectSpawnValidationFailure('team_credential_provider_binding_unavailable') };
+      }
+      admittedOptions = { ...options,
+        teamCredentialBindings: replaceProviderModelCredentialBinding(options.teamCredentialBindings, { ...binding, slot }),
+        modelSelection: { v: 2, updatedAt: options.modelSelection?.updatedAt ?? 0,
+          ref: { source: 'team_resource', teamId: accepted.teamId, resourceId: accepted.resourceId,
+            expectedResourceRevision: accepted.expectedResourceRevision, deliveryMode: accepted.deliveryMode,
+            agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } },
+      };
+      readAcceptedTeamModel = async () => accepted;
+    }
+    const teamSelection = readRestrictedSpawnTeamSelectionV1({ connectedServices: connectedServices.data,
+      teamCredentialBindings: admittedOptions.teamCredentialBindings, modelSelection: admittedOptions.modelSelection });
+    if (!teamSelection) return refuse('team_selection');
     // A picked connected account materializes under this new Session's own identity, as an ordinary birth's does.
     const mintedIdentity = connectedSelection.length > 0 || teamSelection.length > 0
       ? resolveConnectedServiceMaterializationIdentityForSpawn({ options }) : undefined;
-    const { scopedSessionReopen } = options;
-    const launchMetadata = buildCommittedLaunchMetadata({ options, directory: input.directory,
+    const launchMetadata = buildCommittedLaunchMetadata({ options: admittedOptions, directory: input.directory,
       agentModeId: input.agentModeId, agentModeUpdatedAt: input.agentModeUpdatedAt,
       ...(mintedIdentity ? { materializationIdentity: mintedIdentity } : {}) });
     // A reopening attaches to the Session its first start created. A move uses the Home's signed Session ID
@@ -240,8 +265,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
         ? { optionalSecretNames: listStartToolKeysV1(requester.startValues.mcp).map(({ name }) => name) } : {}),
       openSession: () => openRestrictedDaemonSession(sessionRead),
       onRefusal: noteRefusal,
-      readRecordedTeamModel: input.readRecordedTeamModel
-        ?? ((id, readSignal) => createScopedSessionTeamModelReads({ authority, token, sessionId: id }).readRecorded(readSignal)),
+      readRecordedTeamModel: readAcceptedTeamModel,
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
     if (!grants || 'refusal' in grants || 'connectedAccountMissing' in grants) return refuse('grants');
@@ -274,7 +298,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     if (!detailProof.success) return refuse('attach.detail_proof');
     const creationOutcome = { disposition: birth.created ? 'created' as const : 'rejoined' as const,
       organizationPlacement: birth.organizationPlacement };
-    const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = options;
+    const { secretReferenceOverlay: _selectedGrants, ...launchOptions } = admittedOptions;
     // A rejoined birth carries no identity here; the existing-Session identity owner refuses it visibly.
     const identity = birth.created || !scopedSessionReopen && movesSession ? mintedIdentity : undefined;
     const startSkills = requester?.startValues?.skillsIncomplete

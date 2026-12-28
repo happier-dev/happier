@@ -123,6 +123,51 @@ function createLegacyResponsesContext(onRequest?: (request: ManagedServiceReques
   });
 }
 
+it.each([
+  { name: 'applies the selected effort when the bound model has no description', effort: 'high', allowed: true },
+  { name: 'requires literal effort before launching the native config', effort: '{env:FIXTURE_VALUE}', allowed: false },
+])('$name', async ({ effort, allowed }) => {
+  const input = materializeInput();
+  const output = await OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize(input);
+  if (output.kind !== 'spawnEnv') throw new Error('Expected native launch configuration');
+  const env = Object.fromEntries(output.env.flatMap(({ name, value }) => value === null ? [] : [[name, value]]));
+  const ctx = createLegacyResponsesContext();
+  const metadata = applyAcpConfigOptionIntentSessionMetadata({}, {
+    v: 1, configId: PROVIDER_REASONING_EFFORT_OPTION_ID, value: effort, updatedAt: 2,
+  });
+  const configuration = projectAgentSessionConfigurationFromMetadataSnapshot({
+    metadata,
+    model: { value: null, updatedAtMs: 1 },
+    mode: { value: null, updatedAtMs: 1 },
+    permissionIntent: { value: null, updatedAtMs: 1 },
+  });
+  const open = createOpenCodeServerRuntimeAssembly({
+    ctx, env, directory: '/repo', happierSessionId: 'happy-unknown-effort', endpoint: { mode: 'managed-spawn' },
+    request: {
+      kind: 'create', sessionId: 'happy-unknown-effort', cwd: '/repo',
+      providerBinding: { connectionId, model: input.binding.selection.model, materialization: { v: 1, kind: 'spawnEnv' } },
+      configuration: {
+        ...configuration,
+        options: { ...configuration.options, opencodeCliGeneration: { value: 'stable', updatedAtMs: 1 } },
+      },
+    },
+  });
+  if (!allowed) {
+    await expect(open.then(async ({ runtime }) => await runtime.dispose()))
+      .rejects.toThrow('OpenCode Provider data cannot contain native config substitutions');
+    expect(ctx.managedServices.supervise).not.toHaveBeenCalled();
+    return;
+  }
+  const { runtime } = await open;
+  try {
+    const spec = vi.mocked(ctx.managedServices.supervise).mock.calls[0]?.[0];
+    if (spec?.mode.kind !== 'spawn') throw new Error('Expected managed spawn');
+    const config = JSON.parse(spec.mode.launch.env?.OPENCODE_CONFIG_CONTENT ?? '{}');
+    expect(config.provider[input.prepared.adapterBindingKey!].models['vendor/model'].variants)
+      .toEqual({ high: { reasoningEffort: 'high' } });
+  } finally { await runtime.dispose(); }
+});
+
 describe('OpenRouter Responses routing on managed OpenCode V1', () => {
   it.each([
     { kind: 'create', modelSettings: undefined, expected: 'opened' },

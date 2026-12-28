@@ -320,6 +320,8 @@ export function presentSessionTeamCredentialBindingRejection(reason: SessionTeam
         case 'resource_corrupt':
         case 'update_required':
             return resolveSessionStartupFailureCause(reason) ?? t('session.startFailure.cause.teamCredential');
+        case 'model_not_allowed':
+            return t('session.pendingMessages.admissionRejected.modelNotGranted');
         default:
             return t(`session.startFailure.teamCredentialBinding.${reason}`);
     }

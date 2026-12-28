@@ -52,7 +52,7 @@ export const PI_PROVIDER_BINDING_ADAPTER = {
           id: model.id,
           name: model.name,
           // Pi filters images unless the native model file lists the image modality.
-          ...(model.capabilities?.imageInput !== 'unsupported' ? { input: ['text', 'image'] } : {}),
+          ...(model.capabilities?.imageInput === 'supported' ? { input: ['text', 'image'] } : {}),
           ...(model.capabilities?.reasoningControls === 'supported' ? { reasoning: true }
             : model.capabilities?.reasoningControls === 'unsupported' ? { reasoning: false } : {}),
           ...(thinkingLevelMap ? { thinkingLevelMap } : {}),

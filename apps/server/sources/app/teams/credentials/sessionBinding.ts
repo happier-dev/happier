@@ -22,7 +22,7 @@ import { projectProviderBindingAuthorizationTicketReferenceV1 } from '@happier-d
 import { readTeamCredentialSessionUseRequirementV1, TeamCredentialRequestPolicyV1Schema, type PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { ProjectSourcesReadInputV1 } from '@happier-dev/protocol/projects/sources/projectSourceRefV1';
 import { readProjectSourceCustodyInTx, resolveProjectSourceAccessInTx } from '@/app/projects/sources/projectSourceService';
-import { projectTeamCredentialProviderModels } from './providerModelProjection';
+import { isTeamCredentialModelAllowed, projectTeamCredentialProviderModels } from './providerModelProjection';
 import { type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import { TEAM_CREDENTIAL_ROUTES_V1, type TeamCredentialRouteV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { readTeamConnectedAccountSessionGrantEnvelopeV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -391,6 +391,13 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
     if (!reuseNative && (input.replaceExisting || replacement)) {
         await publishNativeCredentialPolicyChangesInTx(tx, { sessionIds: [input.sessionId] });
     }
+    // The resource ID belongs to one Team, checked above when the intent names it.
+    const retainedDirect = replacement?.resourceId != null && replacement.deliveryMode === 'direct' && !replacement.providerModelSelection
+        ? await tx.sessionTeamCredentialBinding.findFirst({
+            where: { sessionId: input.sessionId, slotKind: persistedSlotKind(replacement.slot, 'direct'), slotKey: Buffer.from(key(replacement.slot)),
+                resourceId: replacement.resourceId, resourceRevision: replacement.expectedResourceRevision },
+            select: { nativeDeliveryJson: true },
+        }) : null;
     if (input.replaceExisting) {
         await tx.sessionTeamCredentialBinding.deleteMany({ where: { sessionId: input.sessionId,
             ...(reuseNative ? { slotKind: { not: 'provider_model:vendor-native' } } : {}) } });
@@ -425,7 +432,7 @@ export async function writeParsedSessionTeamCredentialBindingsInTx(
                 // Slot kind identifies the payload. Direct bindings retain just the person's exact model.
                 nativeDeliveryJson: native ? JSON.stringify(native) : intent.deliveryMode === 'direct' && intent.providerModelSelection
                     ? JSON.stringify({ agentTargetKey: intent.providerModelSelection.agentTargetKey, modelId: intent.providerModelSelection.modelId })
-                    : null,
+                    : intent === replacement ? retainedDirect?.nativeDeliveryJson ?? null : null,
             });
         }
     }
@@ -1584,6 +1591,20 @@ function validateResolvedSessionTeamCredentialBindingIntent(
     if (!result.ok) return result;
     if (intent.resourceId !== null && intent.teamId !== undefined && result.binding.teamId !== intent.teamId) {
         return { ok: false, reason: "invalid_input" };
+    }
+    // The member's picked Direct model is admitted here, before their device publishes the sealed key.
+    if (intent.slot.kind === "provider_model" && result.binding.deliveryMode === "direct"
+        && result.resource.requestPolicyJson !== null) {
+        let decoded: unknown;
+        try { decoded = JSON.parse(result.resource.requestPolicyJson); } catch { return { ok: false, reason: "resource_corrupt" }; }
+        const policy = TeamCredentialRequestPolicyV1Schema.safeParse(decoded);
+        if (!policy.success) return { ok: false, reason: "resource_corrupt" };
+        const allowed = policy.data.allowedModelIds;
+        // An intent that restates the resource names no model; there is nothing new to admit.
+        if (allowed !== null && intent.providerModelSelection
+            && !isTeamCredentialModelAllowed(allowed, intent.providerModelSelection.modelId)) {
+            return { ok: false, reason: "model_not_allowed" };
+        }
     }
     return { ok: true };
 }

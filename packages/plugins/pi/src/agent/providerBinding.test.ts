@@ -168,7 +168,7 @@ describe('Pi selected Provider binding', () => {
       api: 'openai-responses', baseUrl: input.binding.endpoint.normalizedUrl,
       apiKey: '${HAPPIER_PI_PROVIDER_API_KEY}', headers: { 'x-source': 'selected', 'x-literal': '$!do-not-execute $$HOME' },
       models: [{ id: modelId, name: 'Selected model', reasoning: true, contextWindow: 65536,
-        input: ['text', 'image'] }],
+        ...(imageInput === 'supported' ? { input: ['text', 'image'] } : {}) }],
     } } });
     expect(materialized.env).toContainEqual({ name: 'HAPPIER_PI_PROVIDER_API_KEY', value: 'fake-downstream-only', source: 'provider' });
     // The key stands in no other variable: one the program also signs in to its own service with would take it there.
@@ -185,7 +185,7 @@ describe('Pi selected Provider binding', () => {
     }
   });
 
-  it.each([undefined, 'unsupported'] as const)('materializes a manually added model with image evidence %s', async (imageInput) => {
+  it.each([undefined, 'unsupported', 'supported'] as const)('materializes a manually added model with image evidence %s', async (imageInput) => {
     const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     onTestFinished(() => fixture.dispose());
     const adapter = fixture.registration('agents', 'pi')?.providerBinding;
@@ -207,7 +207,7 @@ describe('Pi selected Provider binding', () => {
     if (materialized.kind !== 'configFile') throw new Error('Expected private configuration');
     const config = JSON.parse(materialized.files[0]!.utf8);
     expect(config.providers['happier-provider'].models[0].input)
-      .toEqual(imageInput === 'unsupported' ? undefined : ['text', 'image']);
+      .toEqual(imageInput === 'supported' ? ['text', 'image'] : undefined);
   });
 
   it.each([
@@ -225,7 +225,7 @@ describe('Pi selected Provider binding', () => {
       credential: { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [transport] },
       agent: AgentProviderRequirementsV1Schema.parse(PLUGIN_MANIFEST.contributes.agents[0]?.providerRequirements),
         model: { id: 'claude-selected', name: 'Selected model', capabilities: { toolRoundTrips: 'supported' } } }).result).toMatchObject({ status: 'experimental', selectedProtocol: 'anthropic' });
-    const model = { id: 'claude-selected', name: 'Selected model', capabilities: { reasoningControls: 'supported' as const },
+    const model = { id: 'claude-selected', name: 'Selected model', capabilities: { reasoningControls: 'supported' as const, imageInput: 'supported' as const },
       modelOptions: [{ id: 'reasoning_effort', name: 'Effort', type: 'select' as const, currentValue: 'high',
         options: efforts.map(value => ({ value, name: value })) }] };
     const materialized = await adapter.materialize({
@@ -280,7 +280,7 @@ describe('Pi selected Provider binding', () => {
     // Pi 1.11.0 api/openai-completions.js appends /chat/completions and leaves out a model without a key.
     expect(JSON.parse(materialized.files[0]!.utf8)).toEqual({ providers: { 'happier-provider': {
       api: 'openai-completions', baseUrl: 'http://127.0.0.1:11434/v1', apiKey: '${HAPPIER_PI_PROVIDER_API_KEY}', headers: {},
-      models: [{ id: 'chat-selected', name: 'Selected model', reasoning: true, input: ['text', 'image'], compat: { supportsDeveloperRole: false } }],
+      models: [{ id: 'chat-selected', name: 'Selected model', reasoning: true, compat: { supportsDeveloperRole: false } }],
     } } });
     expect(materialized.env).toContainEqual({ name: 'HAPPIER_PI_PROVIDER_API_KEY', value: sent, source: 'provider' });
   });

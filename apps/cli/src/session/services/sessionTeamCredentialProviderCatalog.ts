@@ -27,8 +27,6 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
   teamId: string;
   deliveryMode: TeamCredentialRouteV1;
   application?: TeamCredentialProviderApplicationV1;
-  /** Leaves out the applications a key that is already here can't serve. */
-  serves?: (application: TeamCredentialProviderApplicationQueryV1) => boolean;
   brokerModelId?: string;
   signal: AbortSignal;
 }>): Promise<TeamCredentialResourceCatalogEntryV1['providerModels']> {
@@ -39,14 +37,14 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
       : 'agent_unavailable';
     throw new SessionTeamCredentialLaunchUnavailableError(code, 'agent_requirements');
   }
-  const { application, serves, deliveryMode } = input;
+  const { application, deliveryMode } = input;
   const supported = readSessionTeamCredentialApplications(input, requirements).filter(candidate =>
     deliveryMode === 'direct' || 'implementationIdentity' in candidate);
   const applications = application
-    ? supported.some(candidate => matchesTeamCredentialProviderApplicationV1(candidate, application)) && (!serves || serves(application))
+    ? supported.some(candidate => matchesTeamCredentialProviderApplicationV1(candidate, application))
       ? [application] : []
-    : serves ? supported.filter(serves) : supported;
-  if ((application || serves) && applications.length === 0) {
+    : supported;
+  if (application && applications.length === 0) {
     throw new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_requirements');
   }
   const resources = await readSessionTeamCredentialResourceCatalog({

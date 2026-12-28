@@ -726,7 +726,8 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const { join } = await import('node:path');
         const { RPC_METHODS } = await import('@happier-dev/protocol/rpc/methods');
         const { sessionModelSelectionV2TeamBindingIntent } = await import('@happier-dev/protocol/providers/selection/v2');
-        const { grantRequiredTeamVisibilityAndValidateBindingInTx, writeSessionTeamCredentialBindingsInTx } = await import('./sessionBinding');
+        const { grantRequiredTeamVisibilityAndValidateBindingInTx, readAcceptedSessionTeamCredentialProviderModelBindingInTx,
+            writeSessionTeamCredentialBindingsInTx } = await import('./sessionBinding');
         const { TEST_AUTHENTICATION } = await import('./sessionBinding.testkit');
         const { createServerRpcForwarder } = await import('@/app/api/socket/serverRpcForwarder');
         const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
@@ -803,6 +804,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
         const application = { agentTargetKey: 'agent:happier.agent.codex/codex', implementationIdentity: identity,
             endpointTemplateId: 'openai-responses', protocol: 'openai-responses' } as const;
         const allowed = 'gpt-5.1';
+        const anotherAllowed = 'gpt-5.1-mini';
         const excluded = 'gpt-5.2';
         const connectionId = 'pc_direct_catalog' as ProviderConnectionId;
         const key = 'fixture-provider-catalog-secret';
@@ -868,7 +870,7 @@ describe("Team credential direct material consumed boundary (SQLite integration)
             teamId: team.id, custodianAccountId: owner!.id, displayName: storedPlainPrivateLabel('Shared Provider'),
             disclosureCeiling: 'direct_allowed', sessionUsePolicy: policy,
             sourceBindingJson: JSON.stringify(source),
-            requestPolicyJson: JSON.stringify({ allowedModelIds: [allowed], allowedProtocolKinds: [custom ? 'openai_chat_completions' : 'openai_responses'], reasoningEffort: null }),
+            requestPolicyJson: JSON.stringify({ allowedModelIds: [allowed, anotherAllowed], allowedProtocolKinds: [custom ? 'openai_chat_completions' : 'openai_responses'], reasoningEffort: null }),
             memberGrants: { create: { teamMembershipId: member.id, deliveryMode: 'direct' } },
         } });
         const serverIdentityId = await getOrCreateServerIdentityId(process.env);
@@ -1025,8 +1027,29 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                     ...sessionScope, intent: binding, consentTeamId: team.id,
                 }))).resolves.toEqual({ ok: true });
             }
+            const changeModel = (modelId: string) => sessionModelSelectionV2TeamBindingIntent({
+                v: 2, updatedAt: 2, ref: { source: 'team_resource', ...selection, modelId },
+            });
             await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
                 ...sessionScope, intents: [binding],
+            }))).resolves.toEqual({ ok: true });
+            const readAcceptedBinding = () => inTx(tx => readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, session.id));
+            const { providerModelSelection: _model, ...restatedBinding } = binding;
+            const acceptedBinding = { ...restatedBinding, providerModelSelection: { agentTargetKey: selection.agentTargetKey, modelId: allowed } };
+            await expect(readAcceptedBinding()).resolves.toEqual(acceptedBinding);
+            await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+                ...sessionScope, intents: [restatedBinding],
+            }))).resolves.toEqual({ ok: true });
+            await expect(readAcceptedBinding()).resolves.toEqual(acceptedBinding);
+            await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+                ...sessionScope, intents: [changeModel(excluded)],
+            }))).resolves.toEqual({ ok: false, reason: 'model_not_allowed' });
+            await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+                ...sessionScope, intents: [{ ...restatedBinding, expectedResourceRevision: restatedBinding.expectedResourceRevision + 1 }],
+            }))).resolves.toMatchObject({ ok: false, reason: 'resource_changed' });
+            await expect(readAcceptedBinding()).resolves.toEqual(acceptedBinding);
+            await expect(inTx(tx => writeSessionTeamCredentialBindingsInTx(tx, {
+                ...sessionScope, intents: [changeModel(anotherAllowed)],
             }))).resolves.toEqual({ ok: true });
             const signal = new AbortController().signal;
             const start = (modelId: string) => openSessionTeamCredentialProviderBinding({

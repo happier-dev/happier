@@ -227,7 +227,7 @@ import { releaseUnretainedRequesterSessionRuntimeContext } from '../sessionEncry
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readRequesterAgentStartPolicyV1 } from '../sessionEncryption/requesterAgentStartPolicy';
 import { resolveSessionMemoryCeilingBytes } from '../platform/linux/sessionMemoryCeiling';
-import { readRequesterHomeWithinActionLifetime } from '../sessionEncryption/requesterCurrentness';
+import { readRequesterHomeWithinActionLifetime, rethrowUnavailableRestrictedHomeRead } from '../sessionEncryption/requesterCurrentness';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { reportTemplateAcceptedVersionAfterLaunch } from '../sessions/reportTemplateAcceptedVersionAfterLaunch';
 import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
@@ -1051,6 +1051,7 @@ export async function executeSpawnSessionRequest(
                         lease: appliedPluginRuntimeLease, homeDomainAction, privateLabelOpen,
                         executionMachineId: options.machineId,
                         acceptedTeamCredentialBinding: retainedTeamBinding,
+                        usesSessionGrants: scopedSession,
                         readInstalledTeamCredentialProviderModel: params.readInstalledTeamCredentialProviderModel,
                         ...(params.signal ? { signal: params.signal } : {}),
                     });
@@ -1610,6 +1611,10 @@ export async function executeSpawnSessionRequest(
                     onRestrictedBirthReadiness: params.onRestrictedBirthReadiness,
                     ...(scopedTeamCredentials ? { readRecordedTeamModel: async (id, signal) => (await fetchSessionByIdCompat({
                         reason: 'session-control', token: scopedTeamCredentials!.token, sessionId: id, signal,
+                    }).catch(error => {
+                        signal?.throwIfAborted();
+                        rethrowUnavailableRestrictedHomeRead(error);
+                        throw error;
                     }))?.acceptedTeamCredentialBinding } : {}),
                     options: optionsWithProviderIsolation,
                     agentId: catalogAgentId,
@@ -1636,6 +1641,9 @@ export async function executeSpawnSessionRequest(
                 diagnosticSessionId = committed.session.sessionId;
                 launchSessionAttachPayload = committed.session.attachPayload;
                 launchOptions = committed.session.options;
+                if (options.scopedSessionReopen && committed.session.restrictedTeamModelMaterial) {
+                    modelSelection = launchOptions.modelSelection;
+                }
                 if (committed.session.restrictedEnvironment) {
                     const values = { ...committed.session.restrictedEnvironment };
                     // A Provider's keys and those of the person's own tool servers never reach the Agent.
