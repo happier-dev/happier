@@ -234,6 +234,7 @@ import { useTranscriptFirstPaintState, useTranscriptItemsPipeline, useTranscript
 import { useTranscriptItemRenderer, useTranscriptItemsEdgeSlots } from '@/components/sessions/transcript/rowHost/useTranscriptRowHost';
 import { useTranscriptExpansionState } from '@/components/sessions/transcript/rowHost/useTranscriptExpansionState';
 import { TranscriptMessageCursorHost } from './messageCursor/TranscriptMessageCursorHost';
+import { TranscriptMessageCursorAddressContext } from './messageCursor/transcriptMessageCursorStore';
 import { TranscriptPendingNavigationLanding } from '@/components/sessions/pendingNavigation/useTranscriptPendingNavigationLanding';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { TranscriptFindSurface } from '@/components/sessions/transcript/find/TranscriptFindSurface';
@@ -1980,7 +1981,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
             seqHint: message.seq ?? null }, { align: { kind: 'top-with-item-offset', itemOffsetPx: placement.itemOffsetPx } }),
         { tag: 'ChatList.revealNativeItem' });
     }, [jumpToTranscriptTarget, props.messagesById]);
-    // Rows key the message cursor by this same address (MessageView's transcript-source address).
     const messageCursorAddress = React.useMemo(() => transcriptSource.sessionId === props.sessionId
         ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null,
     [props.sessionId, transcriptSource.serverId, transcriptSource.sessionId]);
@@ -2357,6 +2357,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                     onClearanceChange={handleFindClearanceChange}
                     olderLoadFailed={olderPagination.loadFailed} onRetryOlderLoad={olderPagination.retryLoad}>
                 <TranscriptScreenContentDemand>
+                <TranscriptMessageCursorAddressContext.Provider value={messageCursorAddress}>
                 <MessageSelectionMarkPlacementHost listWidthPx={listLayoutWidthPx}>
                 <TranscriptListShell<ChatTranscriptListItem>
                     ref={commitListRef}
@@ -2399,6 +2400,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                     endRoomPx={floatingClearancePx}
                 />
                 </MessageSelectionMarkPlacementHost>
+                </TranscriptMessageCursorAddressContext.Provider>
                 <TranscriptNavigationRail
                     entries={props.transcriptNavigationEntries}
                     onHistoryDemandChange={props.onRailHistoryDemandChange}

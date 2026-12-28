@@ -31,6 +31,10 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
 const { ChatList } = await import('./ChatList');
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
+const { installBrowserClipboardBoundary } = await import('@/dev/testkit/harness/browserClipboardBoundary');
+const { readTranscriptMessageCursorActions } = await import('./messageCursor/transcriptMessageCursorStore');
 
 const initialState = storage.getState();
 let root: Root | undefined;
@@ -113,17 +117,58 @@ async function openFork(input: Readonly<{
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
-    await React.act(async () => root!.render(<AppPaneProvider>
-        <AppSessionTranscriptSourceProvider sessionId="child" serverId={child.serverId ?? null}>
-            <ChatList session={child} sessionSurfaceKey="fork-rewind" />
-        </AppSessionTranscriptSourceProvider>
-    </AppPaneProvider>));
+    await React.act(async () => root!.render(
+        <InjectedAuthProvider credentials={null}>
+            <KeyboardShortcutProvider handlers={{}}>
+                <AppPaneProvider>
+                    <AppSessionTranscriptSourceProvider sessionId="child" serverId={child.serverId ?? null}>
+                        <ChatList session={child} sessionSurfaceKey="fork-rewind" />
+                    </AppSessionTranscriptSourceProvider>
+                </AppPaneProvider>
+            </KeyboardShortcutProvider>
+        </InjectedAuthProvider>,
+    ));
     const element = (testID: string) => container!.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
     await vi.waitFor(() => expect(element(`transcript-message-${input.childMessages.at(-1)!.id}`)).not.toBeNull());
     return { element, row: (id: string) => element(`transcript-message-${id}`) };
 }
 
 describe('a forked Session', () => {
+    it.each(['linear', 'turns'] as const)('shows keyboard focus and copies inherited messages without offering Fork (%s)', async (transcriptGroupingMode) => {
+        vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel');
+        const writeText = vi.fn<(text: string) => Promise<void>>(async () => {});
+        installBrowserClipboardBoundary(writeText);
+        const serverId = await homes.addHome({ name: 'Fork Home', serverUrl: 'https://fork-home.example', accountId: null });
+        const { row } = await openFork({
+            transcriptGroupingMode,
+            child: { serverId },
+            parentMessages: [user('parent-ask', 1, 'Parent ask'), agent('parent-answer', 2, 'Parent answer')],
+            childMessages: [user('child-ask', 1, 'Child ask'), agent('child-answer', 2, 'Child answer')],
+        });
+        const press = async (key: string, code: string, metaKey = false) => {
+            await React.act(async () => {
+                document.body.dispatchEvent(new KeyboardEvent('keydown', { key, code, metaKey, bubbles: true, cancelable: true }));
+            });
+        };
+        const focusRing = (id: string) => row(id)?.querySelector('[data-testid="transcript-message-cursor"]');
+
+        await press('ArrowUp', 'ArrowUp', true);
+        expect(focusRing('child-answer')).toBeTruthy();
+        await press('ArrowUp', 'ArrowUp');
+        expect(focusRing('child-ask')).toBeTruthy();
+        await press('ArrowUp', 'ArrowUp');
+        expect(focusRing('parent-answer')).toBeTruthy();
+        expect(readTranscriptMessageCursorActions().map(action => action.id)).not.toContain('fork');
+        await press('c', 'KeyC');
+        expect(writeText).toHaveBeenLastCalledWith('Parent answer');
+
+        await press('ArrowUp', 'ArrowUp');
+        expect(focusRing('parent-ask')).toBeTruthy();
+        expect(readTranscriptMessageCursorActions().map(action => action.id)).not.toContain('fork');
+        await press('c', 'KeyC');
+        expect(writeText).toHaveBeenLastCalledWith('Parent ask');
+    });
+
     it.each(['linear', 'turns'] as const)('shows its parent’s messages normally although they carry its own rewound numbers (%s)', async (transcriptGroupingMode) => {
         const { row } = await openFork({
             transcriptGroupingMode,

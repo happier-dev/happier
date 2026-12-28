@@ -133,7 +133,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { TranscriptJumpAttention } from '@/components/sessions/transcript/navigation/TranscriptJumpHighlightOverlay';
-import { useTranscriptMessageCursorFocused } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
+import { TranscriptMessageCursorAddressContext, useTranscriptMessageCursorFocused } from '@/components/sessions/transcript/messageCursor/transcriptMessageCursorStore';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useManagerNoticeText } from './useManagerNoticeText';
 import { isHostSentLocalId, readManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
@@ -1096,8 +1096,7 @@ function UserTextBlock(props: {
   const handleActionsBlur = React.useCallback(() => setIsActionRowFocused(false), []);
   const isWeb = Platform.OS === 'web';
 	  const transcriptSource = useSessionTranscriptSource();
-  const cursorAddress = React.useMemo(() => transcriptSource.sessionId === props.sessionId
-    ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null, [transcriptSource.sessionId, transcriptSource.serverId, props.sessionId]);
+  const cursorAddress = React.useContext(TranscriptMessageCursorAddressContext);
   const cursorFocused = useTranscriptMessageCursorFocused(cursorAddress, buildMessageRouteId(props.message));
   const writeClipboard = useClipboardWrite(props.serverId ?? transcriptSource.serverId);
   const sourceCanSendMessages = transcriptSource.useInteraction().canSendMessages;
@@ -1533,8 +1532,7 @@ function AgentTextBlock(props: {
   const isWeb = Platform.OS === 'web';
   const fallbackTextSelectable = shouldEnableFallbackTextNativeSelection(Platform.OS);
 	  const transcriptSource = useSessionTranscriptSource();
-  const cursorAddress = React.useMemo(() => transcriptSource.sessionId === props.sessionId
-    ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null, [transcriptSource.sessionId, transcriptSource.serverId, props.sessionId]);
+  const cursorAddress = React.useContext(TranscriptMessageCursorAddressContext);
   const cursorFocused = useTranscriptMessageCursorFocused(cursorAddress, buildMessageRouteId(props.message));
   const writeClipboard = useClipboardWrite(props.serverId ?? transcriptSource.serverId);
   const sourceCanSendMessages = transcriptSource.useInteraction().canSendMessages;

@@ -8,6 +8,9 @@ import {
 
 import type { CommittedMessageActionId } from '../messageActions/useCommittedMessageActions';
 
+/** The containing transcript's address, including for rows rendered from an ancestor Session. */
+export const TranscriptMessageCursorAddressContext = React.createContext<SessionAddress | null>(null);
+
 /**
  * The keyboard message cursor (#1031): which committed user or agent message holds the transcript's keyboard
  * cursor, if any. One cursor exists at a time, as one keyboard focus does. Rows read it through
