@@ -1186,6 +1186,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const watches: string[] = [];
         let indexUnavailable = false;
         let indexChanged = false;
+        let indexWithdrawn = false;
         resourceBoundary.request.mockImplementation(async (request: { method: string; payload: Record<string, unknown>; signal?: AbortSignal }) => {
             if (request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
                 const ref = request.payload.resource as { localId: string };
@@ -1197,6 +1198,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 }
                 reads.push(request.payload);
                 const second = context.launchInput?.cursor === 'second';
+                if (indexWithdrawn && !second) return { ok: false, code: 'plugin_resource_not_found', reason: 'not_found' };
                 return { ok: true, resource: request.payload.resource, kind: 'config', contentType: 'application/json',
                     digest: `sha256:${(indexUnavailable ? 'c' : indexChanged ? 'd' : 'a').repeat(64)}`, bytesBase64: Buffer.from(JSON.stringify(indexUnavailable
                         ? { kind: 'unavailable', reason: 'denied' }
@@ -1302,7 +1304,17 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(model!.items.some(item => item.focus.id.startsWith('external-session-'))).toBe(false);
             expect(model!.showCaughtUp).toBe(false); // A denied producer is not a successful empty page.
             expect(model!.isComplete).toBe(false);
+            await act(async () => { await indexLease.store.getEntry('inbox').refresh(); });
+            expect.soft(model!.isComplete).toBe(false);
             indexUnavailable = false;
+            await act(async () => { await indexLease.store.getEntry('inbox').refresh(); });
+            await vi.waitFor(() => expect(model?.items.filter(item => item.source.kind === 'session')).toHaveLength(1_000));
+
+            indexWithdrawn = true;
+            await act(async () => { await indexLease.store.getEntry('inbox').refresh(); });
+            expect.soft(model!.items.some(item => item.focus.id.startsWith('external-session-'))).toBe(false);
+            expect(model!.isComplete).toBe(false);
+            indexWithdrawn = false;
             await act(async () => { await indexLease.store.getEntry('inbox').refresh(); });
             await vi.waitFor(() => expect(model?.items.filter(item => item.source.kind === 'session')).toHaveLength(1_000));
         } finally { indexLease.dispose(); }

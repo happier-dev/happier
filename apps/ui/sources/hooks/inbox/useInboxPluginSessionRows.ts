@@ -30,6 +30,7 @@ type Page = {
     nextCursor: string | null;
     loading: boolean;
     failed: boolean;
+    decodeFailed: boolean;
 };
 
 /** Paging is presentation demand over the incumbent Resource store, not another loader/watch owner. */
@@ -76,15 +77,16 @@ function observeIndex(input: Readonly<{
         if (!lease) return null;
         const entry = lease.store.getEntry(input.index.id);
         const page: Page = { cursor, entry, dispose: lease.dispose, release: () => {},
-            rows: [], next: null, nextCursor: null, loading: true, failed: false };
+            rows: [], next: null, nextCursor: null, loading: true, failed: false, decodeFailed: false };
         const update = () => {
             if (disposed) return;
             const snapshot = entry.getSnapshot();
             page.loading = snapshot.pending !== 'idle' && !snapshot.value;
-            page.failed = Boolean(snapshot.error);
-            if (snapshot.value && page.value !== snapshot.value) {
+            if (page.value !== snapshot.value) {
                 page.value = snapshot.value;
-                try {
+                page.decodeFailed = false;
+                let nextCursor: string | null = null;
+                if (snapshot.value) try {
                     if (snapshot.value.contentType !== 'application/json') throw new Error('invalid_content_type');
                     const value: unknown = JSON.parse(sharedFatalUtf8Decoder.decode(snapshot.value.bytes));
                     const parsed = PluginSessionInboxRowPageV1Schema.parse(value);
@@ -103,15 +105,22 @@ function observeIndex(input: Readonly<{
                         return next;
                     });
                     if (parsed.nextCursor !== null && [...ancestors, cursor].includes(parsed.nextCursor)) throw new Error('invalid_cursor');
-                    if (page.nextCursor !== parsed.nextCursor) {
-                        disposePage(page.next); page.next = null; page.nextCursor = parsed.nextCursor;
-                        if (parsed.nextCursor !== null) page.next = addPage(parsed.nextCursor, [...ancestors, cursor]);
-                    }
+                    nextCursor = parsed.nextCursor;
                 } catch {
-                    page.rows = []; page.failed = true;
-                    disposePage(page.next); page.next = null; page.nextCursor = null;
+                    page.rows = [];
+                    page.decodeFailed = true;
+                } else {
+                    page.rows = [];
+                }
+                if (page.nextCursor !== nextCursor) {
+                    const previousNext = page.next;
+                    page.next = null;
+                    page.nextCursor = nextCursor;
+                    disposePage(previousNext);
+                    if (nextCursor !== null) page.next = addPage(nextCursor, [...ancestors, cursor]);
                 }
             }
+            page.failed = Boolean(snapshot.error) || page.decodeFailed;
             publish();
         };
         page.release = entry.subscribe(update, true);
