@@ -26,6 +26,39 @@ function services(request: (request: { url: string; method: string; body?: Uint8
 const response = (status: number, value: unknown) => ({ status, body: new TextEncoder().encode(JSON.stringify(value)) });
 
 describe('Daytona preparation through public Actions', () => {
+  it.each(['base unavailable', 'lost create reply'] as const)('settles preparation according to the effect reached (%s)', async scenario => {
+    const calls: string[] = [];
+    let created = false;
+    const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: services(async request => {
+      const path = new URL(request.url).pathname;
+      calls.push(request.method + ' ' + path);
+      if (path === '/api/api-keys/current') return response(200, { organizationId: value.organizationId });
+      if (path === '/api/snapshots/selected-base') return scenario === 'base unavailable' ? response(503, { message: 'unavailable' })
+        : response(200, { id: 'base-id', name: 'selected-base', state: 'active', sandboxClass: 'container', ref: 'debian:bookworm-slim' });
+      if (request.method === 'POST' && path === '/api/snapshots') {
+        created = true;
+        throw new Error('reply lost');
+      }
+      if (created && path === '/api/snapshots/' + value.name) {
+        return response(200, { id: value.snapshotId, name: value.name, organizationId: value.organizationId, state: 'active' });
+      }
+      return response(404, { message: 'not found' });
+    }) });
+    try {
+      const result = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', input, { surface: 'plugin' }));
+      if (scenario === 'base unavailable') {
+        expect(result).toEqual({ kind: 'refused', code: 'daytona_http_503' });
+        expect(calls).toEqual(['GET /api/api-keys/current', 'GET /api/snapshots/selected-base']);
+      } else {
+        expect(result).toMatchObject({ kind: 'unknown', nativeOperationRef: { value: { name: value.name, organizationId: value.organizationId } } });
+        if (result.kind !== 'unknown') throw new Error('Missing recovery reference');
+        expect(await kit.invokeAction('prepare-inspect', { nativeOperation: result.nativeOperationRef }, { surface: 'plugin' }))
+          .toEqual({ kind: 'ready', artifact });
+        expect(calls.slice(2)).toEqual(['POST /api/snapshots', 'GET /api/api-keys/current', 'GET /api/snapshots/' + value.name]);
+      }
+    } finally { await kit.dispose(); }
+  });
+
   it('recovers by operation and launch in a fresh runtime without CLI or archive input', async () => {
     const calls: string[] = [];
     const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: services(async request => {
