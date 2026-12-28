@@ -8891,6 +8891,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.criticalIssues": "problemes crítics",
   "plugins.seo.ui.criticalWarnings": "{critical} crítics, {warning} avisos",
   "plugins.seo.ui.criticalWarningsInfo": "{critical} crítics, {warning} avisos, {info} informacions.",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "{critical} crítics, {warning} avisos, {info} informacions a les pàgines carregades fins ara. En queden més per carregar.",
   "plugins.seo.ui.cruxIsBusyRightNow": "CrUX està ocupat ara mateix. Torna-ho a provar d’aquí a un minut.",
   "plugins.seo.ui.ctr": "CTR del {percent}%",
   "plugins.seo.ui.cumulativeLayoutShift": "Desplaçament acumulat del disseny",

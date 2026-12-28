@@ -8891,6 +8891,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.criticalIssues": "重大な問題",
   "plugins.seo.ui.criticalWarnings": "重大 {critical} 件、警告 {warning} 件",
   "plugins.seo.ui.criticalWarningsInfo": "重大 {critical} 件、警告 {warning} 件、情報 {info} 件。",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "これまでに読み込んだページ：重大 {critical} 件、警告 {warning} 件、情報 {info} 件。まだ読み込んでいないページがあります。",
   "plugins.seo.ui.cruxIsBusyRightNow": "CrUX が混み合っています。1 分後にもう一度お試しください。",
   "plugins.seo.ui.ctr": "CTR {percent}%",
   "plugins.seo.ui.cumulativeLayoutShift": "累積レイアウトシフト",

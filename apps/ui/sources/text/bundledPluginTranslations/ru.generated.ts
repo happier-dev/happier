@@ -8891,6 +8891,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.seo.ui.criticalIssues": "критические проблемы",
   "plugins.seo.ui.criticalWarnings": "Критических: {critical}, предупреждений: {warning}",
   "plugins.seo.ui.criticalWarningsInfo": "Критических: {critical}, предупреждений: {warning}, сведений: {info}.",
+  "plugins.seo.ui.criticalWarningsInfoSoFar": "На загруженных страницах критических: {critical}, предупреждений: {warning}, сведений: {info}. Загружены не все страницы.",
   "plugins.seo.ui.cruxIsBusyRightNow": "CrUX сейчас перегружен. Повторите через минуту.",
   "plugins.seo.ui.ctr": "CTR {percent}%",
   "plugins.seo.ui.cumulativeLayoutShift": "Совокупный сдвиг макета",
