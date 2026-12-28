@@ -1,4 +1,3 @@
-import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import { BOT_TEMPLATES_BUNDLE_ID, bundledCrewContributions } from '@happier-dev/plugins-bot-templates/catalog';
 import type { PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
@@ -10,16 +9,33 @@ import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaem
 import { useAgentsAdministrationTargetSelection } from '@/components/settings/agents/collection/useAgentAdministrationCatalog';
 import { useRegistryItems } from '@/registries/useRegistryItems';
 import { useRegistryItem } from '@/registries/useRegistryItem';
+import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
+import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
+import { usePreferredLanguage } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 
 import { indexCrewStoreCopies, matchCrewStoreCopy } from './crewStoreCopy';
 import type { CrewSummary } from './crewEditorActions';
 
-type StarterCrew = Readonly<{ id: string; copy: PortableCrewV1 }>;
-type PluginCrew = StarterCrew & Readonly<{ pluginId: string; pluginName?: string }>;
-export const BUNDLED_CREW_STARTERS: readonly StarterCrew[] = Object.entries(bundledCrewContributions)
-    .map(([id, contribution]) => ({ id: `${BOT_TEMPLATES_BUNDLE_ID}/${id}`, copy: contribution.copy }));
+type CrewCopy = Readonly<{ id: string; copy: PortableCrewV1 }>;
+type PluginCrew = CrewCopy & Readonly<{ pluginId: string; pluginName?: string }>;
+const bundledStarters = Object.entries(bundledCrewContributions);
+
+export function useBundledCrewStarters() {
+    const locale = usePreferredLanguage();
+    return React.useMemo(() => bundledStarters.map(([id, { copy }]) => {
+        const localize = (field: 'name' | 'description', fallback: string) => resolvePluginLocalizedText({
+            projection: null, pluginId: BOT_TEMPLATES_BUNDLE_ID, locale,
+            value: { key: `bundledPlugins.botTemplates.crews.${id}.${field}`, fallback },
+        });
+        return {
+            id: `${BOT_TEMPLATES_BUNDLE_ID}/${id}`, copy,
+            title: localize('name', copy.crew.name),
+            description: copy.crew.description ? localize('description', copy.crew.description) : null,
+        };
+    }), [locale]);
+}
 const NO_PLUGIN_CREWS: readonly PluginCrew[] = [];
 const CREW_SECTIONS = ['familiesById.crews'] as const;
 
@@ -53,6 +69,7 @@ export function useCrewBrowse(input: Readonly<{
     saved: readonly CrewSummary[];
 }>) {
     const { scope, machineId, enabled, query, sourceIds, saved } = input;
+    const starters = useBundledCrewStarters();
     const store = useRegistryItems({ kind: 'crew', query, sourceIds }, enabled, scope);
     const pluginProjection = useDaemonMergedProjectionInputs({
         machineId, serverId: scope.serverId, enabled, sections: CREW_SECTIONS,
@@ -73,6 +90,6 @@ export function useCrewBrowse(input: Readonly<{
             return [{ item, pointer, copiedCrewId: copy?.crewId, updateAvailable }];
         });
     }, [saved, store.items]);
-    return { starters: BUNDLED_CREW_STARTERS, plugins, pluginPhase: pluginProjection.phase,
+    return { starters, plugins, pluginPhase: pluginProjection.phase,
         pluginFailureReason: pluginProjection.failureReason, listings, store };
 }

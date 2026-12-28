@@ -34,6 +34,16 @@ export const bundledContentRu = {
         botTemplates: {
             name: "Шаблоны ботов",
             description: "Готовые боты от Happier.",
+            crews: {
+                "dev-crew": {
+                    name: "Команда разработки",
+                    description: "Внесите изменение и попросите независимого рецензента проверить его.",
+                },
+                "release-review": {
+                    name: "Проверка релиза",
+                    description: "Просмотрите примечания к выпуску и отметьте всё, что может задержать релиз.",
+                },
+            },
         },
         cloudflareAiGateway: {
             description: "Использует Cloudflare AI Gateway с токеном шлюза аккаунта; для Claude нужен и ваш ключ API Anthropic.",
@@ -642,7 +652,8 @@ export const bundledContentRu = {
             description: "Проверяет части репозитория с доказательствами; проверку можно продолжить.",
             text: {
                 huntKind: "Тип поиска",
-                huntKindDescription: "Ищите дефекты или дублирующийся и лишний код. Оставьте поле пустым для поиска дефектов.",
+                huntKindDescription: "Ищите дефекты или дублирующийся и лишний код.",
+                wholeRepository: "Весь репозиторий",
                 findDefects: "Найти дефекты",
                 simplify: "Упростить",
                 includeDirty: "Включить изменения без коммита",

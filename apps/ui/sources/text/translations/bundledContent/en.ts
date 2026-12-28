@@ -38,6 +38,16 @@ export const bundledContentEn = {
         botTemplates: {
             name: "Bot templates",
             description: "Ready-made Bots from Happier.",
+            crews: {
+                "dev-crew": {
+                    name: "Dev crew",
+                    description: "Build a change and ask an independent reviewer to check it.",
+                },
+                "release-review": {
+                    name: "Release review",
+                    description: "Review the release notes and flag anything that could hold up the release.",
+                },
+            },
         },
         cloudflareAiGateway: {
             description: "Use Cloudflare AI Gateway with an account gateway token; Claude pass-through also uses your own Anthropic API key.",
@@ -646,7 +656,8 @@ export const bundledContentEn = {
             description: "Review repository slices with native evidence and resumable engine state.",
             text: {
                 huntKind: "Kind of Hunt",
-                huntKindDescription: "Look for defects or for duplicate and unnecessary code. Leave empty to look for defects.",
+                huntKindDescription: "Look for defects or for duplicate and unnecessary code.",
+                wholeRepository: "Whole repository",
                 findDefects: "Find defects",
                 simplify: "Simplify",
                 includeDirty: "Also uncommitted changes",

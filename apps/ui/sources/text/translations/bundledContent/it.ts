@@ -34,6 +34,16 @@ export const bundledContentIt = {
         botTemplates: {
             name: "Modelli di bot",
             description: "Bot pronti all’uso, da Happier.",
+            crews: {
+                "dev-crew": {
+                    name: "Squadra di sviluppo",
+                    description: "Implementa una modifica e chiedi a una persona indipendente di verificarla.",
+                },
+                "release-review": {
+                    name: "Revisione del rilascio",
+                    description: "Controlla le note di rilascio e segnala tutto ciò che potrebbe ritardare la pubblicazione.",
+                },
+            },
         },
         cloudflareAiGateway: {
             description: "Usa Cloudflare AI Gateway con un token del gateway dell’account; per Claude serve anche la tua chiave API Anthropic.",
@@ -642,7 +652,8 @@ export const bundledContentIt = {
             description: "Rivede parti di un repository con prove e può riprendere da dove si era fermato.",
             text: {
                 huntKind: "Tipo di caccia",
-                huntKindDescription: "Cerca difetti oppure codice duplicato e superfluo. Lascia vuoto per cercare difetti.",
+                huntKindDescription: "Cerca difetti oppure codice duplicato e superfluo.",
+                wholeRepository: "Tutto il repository",
                 findDefects: "Trova difetti",
                 simplify: "Semplifica",
                 includeDirty: "Includi le modifiche senza commit",

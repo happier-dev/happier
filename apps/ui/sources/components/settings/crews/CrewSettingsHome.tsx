@@ -25,17 +25,17 @@ import { crewRoute, crewSettingsHref, NEW_CREW_SEGMENT, newCrewRoute } from './c
 import type { CrewSummary } from './crewEditorActions';
 import { crewMarkAgentIds } from './crewMarks';
 import { preparePortableCrewDraft } from './preparePortableCrewDraft';
-import { BUNDLED_CREW_STARTERS } from './useCrewBrowse';
+import { useBundledCrewStarters } from './useCrewBrowse';
 import { useOpenCrewDraft } from './useOpenCrewDraft';
 import { crewRosterNames } from './crewRowPresentation';
 import { CrewCopyMark, crewCopyRosterNames } from './PortableCrewContents';
 import { useBrowseCrews } from './useBrowseCrews';
 
-type Starter = (typeof BUNDLED_CREW_STARTERS)[number];
+type Starter = ReturnType<typeof useBundledCrewStarters>[number];
 const starterProjection: RegistryShelfProjection<Starter> = {
     keyOf: starter => starter.id,
-    title: starter => starter.copy.crew.name,
-    description: starter => starter.copy.crew.description ?? null,
+    title: starter => starter.title,
+    description: starter => starter.description,
     testID: starter => starter.id,
 };
 
@@ -52,7 +52,8 @@ export function CrewSettingsHome() {
     const open = (item: CrewSummary) => router.push(crewSettingsHref(crewRoute(item.crewId), catalog?.serverId));
     const openDraft = useOpenCrewDraft();
     const browse = useBrowseCrews();
-    const starterRosters = React.useMemo(() => new Map(BUNDLED_CREW_STARTERS.map(({ id, copy }) => [id, crewCopyRosterNames(copy)])), []);
+    const starters = useBundledCrewStarters();
+    const starterRosters = React.useMemo(() => new Map(starters.map(({ id, copy }) => [id, crewCopyRosterNames(copy)])), [starters]);
     if (!catalog) return null;
     const { binding, leadProblem } = catalog;
     // A Crew that can't start says why where its description stands, and offers no Start.
@@ -99,9 +100,9 @@ export function CrewSettingsHome() {
         {binding && phone ? <>
             <CollectionListGroupLabel title={t('crews.fromHappier')} />
             <CollectionRows>
-                {BUNDLED_CREW_STARTERS.map(starter => <CollectionNavigationRow key={starter.id} surface="page" selected={false}
-                    testID={`settings.crews.starter.${starter.id}`} title={starter.copy.crew.name}
-                    subtitle={starter.copy.crew.description ?? starterRosters.get(starter.id)}
+                {starters.map(starter => <CollectionNavigationRow key={starter.id} surface="page" selected={false}
+                    testID={`settings.crews.starter.${starter.id}`} title={starter.title}
+                    subtitle={starter.description ?? starterRosters.get(starter.id)}
                     icon={<HappierCollectionListMark><CrewCopyMark copy={starter.copy} size={20} /></HappierCollectionListMark>}
                     onPress={() => makeOwn(starter)} />)}
                 {browse ? <CollectionNavigationRow key="store" surface="page" selected={false} testID="settings.crews.starters.browse"
@@ -110,8 +111,8 @@ export function CrewSettingsHome() {
             </CollectionRows>
         </> : null}
         {binding && !phone ? <RegistryShelf testID="settings.crews.starters" title={t('crews.fromHappier')}
-            description={t('crews.startersDescription')} count={BUNDLED_CREW_STARTERS.length}
-            items={BUNDLED_CREW_STARTERS} projection={starterProjection} loading={false}
+            description={t('crews.startersDescription')} count={starters.length}
+            items={starters} projection={starterProjection} loading={false}
             glyph={({ copy }) => <CrewCopyMark copy={copy} size={22} presentation="stack" />}
             where={starter => starterRosters.get(starter.id) ?? null} onOpen={makeOwn} columnTitle={t('crews.title')} showAll
             action={starter => <RoundButton testID={`settings.crews.starter.${starter.id}.own`} size="small"

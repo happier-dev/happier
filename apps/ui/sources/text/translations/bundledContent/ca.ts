@@ -34,6 +34,16 @@ export const bundledContentCa = {
         botTemplates: {
             name: "Plantilles de bots",
             description: "Bots a punt per fer servir, de Happier.",
+            crews: {
+                "dev-crew": {
+                    name: "Equip de desenvolupament",
+                    description: "Implementa un canvi i demana a una persona revisora independent que el comprovi.",
+                },
+                "release-review": {
+                    name: "Revisió de la versió",
+                    description: "Revisa les notes de la versió i assenyala tot allò que en pugui impedir la publicació.",
+                },
+            },
         },
         cloudflareAiGateway: {
             description: "Fa servir Cloudflare AI Gateway amb un testimoni de la passarel·la del compte; per a Claude també fa servir la teva clau d’API d’Anthropic.",
@@ -642,7 +652,8 @@ export const bundledContentCa = {
             description: "Revisa parts d’un repositori amb proves i es pot reprendre.",
             text: {
                 huntKind: "Tipus de cacera",
-                huntKindDescription: "Cerca defectes o codi duplicat i innecessari. Deixa-ho en blanc per cercar defectes.",
+                huntKindDescription: "Cerca defectes o codi duplicat i innecessari.",
+                wholeRepository: "Tot el repositori",
                 findDefects: "Cerca defectes",
                 simplify: "Simplifica",
                 includeDirty: "Inclou els canvis sense confirmar",

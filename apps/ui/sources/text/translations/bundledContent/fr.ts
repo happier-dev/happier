@@ -34,6 +34,16 @@ export const bundledContentFr = {
         botTemplates: {
             name: "Modèles de bots",
             description: "Des bots prêts à l’emploi, par Happier.",
+            crews: {
+                "dev-crew": {
+                    name: "Équipe de développement",
+                    description: "Réalisez une modification et demandez à une personne indépendante de la vérifier.",
+                },
+                "release-review": {
+                    name: "Revue de la version",
+                    description: "Relisez les notes de version et signalez tout ce qui pourrait retarder la publication.",
+                },
+            },
         },
         cloudflareAiGateway: {
             description: "Utilise Cloudflare AI Gateway avec un jeton de passerelle du compte ; pour Claude, votre propre clé API Anthropic est aussi utilisée.",
@@ -642,7 +652,8 @@ export const bundledContentFr = {
             description: "Relit des parties d’un dépôt avec des preuves et peut reprendre où elle s’est arrêtée.",
             text: {
                 huntKind: "Type de traque",
-                huntKindDescription: "Recherchez des défauts ou du code dupliqué et superflu. Laissez vide pour rechercher des défauts.",
+                huntKindDescription: "Recherchez des défauts ou du code dupliqué et superflu.",
+                wholeRepository: "Tout le dépôt",
                 findDefects: "Rechercher des défauts",
                 simplify: "Simplifier",
                 includeDirty: "Inclure les modifications non validées",

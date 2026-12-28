@@ -34,6 +34,16 @@ export const bundledContentJa = {
         botTemplates: {
             name: "ボットのテンプレート",
             description: "Happier が用意した、すぐ使えるボット。",
+            crews: {
+                "dev-crew": {
+                    name: "開発クルー",
+                    description: "変更を実装し、独立したレビュアーに確認を依頼します。",
+                },
+                "release-review": {
+                    name: "リリースレビュー",
+                    description: "リリースノートを確認し、リリースを妨げる可能性がある点を指摘します。",
+                },
+            },
         },
         cloudflareAiGateway: {
             description: "アカウントのゲートウェイトークンで Cloudflare AI Gateway を使います。Claude では自分の Anthropic API キーも使います。",
@@ -642,7 +652,8 @@ export const bundledContentJa = {
             description: "リポジトリの一部を根拠つきでレビューし、途中から再開できます。",
             text: {
                 huntKind: "ハントの種類",
-                huntKindDescription: "不具合、または重複したコードや不要なコードを探します。空欄の場合は不具合を探します。",
+                huntKindDescription: "不具合、または重複したコードや不要なコードを探します。",
+                wholeRepository: "リポジトリ全体",
                 findDefects: "不具合を探す",
                 simplify: "簡素化",
                 includeDirty: "未コミットの変更も含める",

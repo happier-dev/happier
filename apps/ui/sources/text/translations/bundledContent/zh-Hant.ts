@@ -34,6 +34,16 @@ export const bundledContentZhHant = {
         botTemplates: {
             name: "機器人範本",
             description: "Happier 提供的現成機器人。",
+            crews: {
+                "dev-crew": {
+                    name: "開發團隊",
+                    description: "實作一項變更，並請獨立審查員檢查。",
+                },
+                "release-review": {
+                    name: "發佈審查",
+                    description: "檢查發行說明，並指出任何可能阻礙發佈的問題。",
+                },
+            },
         },
         cloudflareAiGateway: {
             description: "使用帳號閘道權杖連接 Cloudflare AI Gateway；使用 Claude 時也會用到你自己的 Anthropic API 金鑰。",
@@ -642,7 +652,8 @@ export const bundledContentZhHant = {
             description: "審查儲存庫的各個部分並提供證據，可以繼續中斷的審查。",
             text: {
                 huntKind: "排查類型",
-                huntKindDescription: "尋找缺陷，或尋找重複和不必要的程式碼。留空時尋找缺陷。",
+                huntKindDescription: "尋找缺陷，或尋找重複和不必要的程式碼。",
+                wholeRepository: "整個儲存庫",
                 findDefects: "尋找缺陷",
                 simplify: "簡化",
                 includeDirty: "也包含未提交的變更",

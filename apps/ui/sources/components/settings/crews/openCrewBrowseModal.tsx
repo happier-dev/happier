@@ -33,7 +33,7 @@ import { useCrewBrowse, useCrewCatalogMachineId } from './useCrewBrowse';
 type Listing = ReturnType<typeof useCrewBrowse>['listings'][number];
 /** A crew whose copy is already here (Happier's own, an installed plugin's), or one the Store reads when it opens. */
 type Row =
-    | Readonly<{ kind: 'starter' | 'plugin'; key: string; copy: PortableCrewV1 }>
+    | Readonly<{ kind: 'starter' | 'plugin'; key: string; copy: PortableCrewV1; title: string; description?: string | null }>
     | Readonly<{ kind: 'listing'; key: string }> & Listing;
 
 type CrewBrowseParams = Readonly<{
@@ -52,8 +52,8 @@ export function openCrewBrowseModal(params: CrewBrowseParams): Readonly<{ close:
         { title: t('crews.addACrew'), subtitle: t('crews.addACrewHint'), testID: TEST_ID });
 }
 
-const rowTitle = (row: Row) => row.kind === 'listing' ? row.item.title : row.copy.crew.name;
-const rowDescription = (row: Row) => (row.kind === 'listing' ? row.item.description : row.copy.crew.description)?.trim() || null;
+const rowTitle = (row: Row) => row.kind === 'listing' ? row.item.title : row.title;
+const rowDescription = (row: Row) => (row.kind === 'listing' ? row.item.description : row.description)?.trim() || null;
 const rowMark = (row: Row, size: number) => row.kind === 'listing'
     ? <StoreItemMark facts={{ kind: 'crew', title: row.item.title, brand: row.item.brandMark, listing: true }} size={size} />
     : <CrewCopyMark copy={row.copy} size={size} />;
@@ -82,12 +82,15 @@ export function CrewBrowseModal({ binding, saved, onMakeOwn, onOpen, ...modal }:
 
     const { items, groups } = React.useMemo(() => {
         const every = slot.selection === 'all';
-        const matches = ({ copy: { crew } }: Readonly<{ copy: PortableCrewV1 }>) =>
-            `${crew.name} ${crew.description ?? ''}`.toLocaleLowerCase().includes(needle.toLocaleLowerCase());
-        const local = (kind: 'starter' | 'plugin', entries: typeof starters): Row[] => !every ? []
-            : entries.filter(matches).map(({ id, copy }) => ({ kind, key: `${kind}:${id}`, copy }));
-        const happier = local('starter', starters);
-        const community: Row[] = [...local('plugin', plugins), ...listings.map(listing => ({ kind: 'listing' as const,
+        const matches = (row: Row) =>
+            `${rowTitle(row)} ${rowDescription(row) ?? ''}`.toLocaleLowerCase().includes(needle.toLocaleLowerCase());
+        const happier = every ? starters.map(({ id, copy, title, description }) => ({
+            kind: 'starter' as const, key: `starter:${id}`, copy, title, description,
+        })).filter(matches) : [];
+        const installed = every ? plugins.map(({ id, copy }) => ({
+            kind: 'plugin' as const, key: `plugin:${id}`, copy, title: copy.crew.name, description: copy.crew.description,
+        })).filter(matches) : [];
+        const community: Row[] = [...installed, ...listings.map(listing => ({ kind: 'listing' as const,
             key: JSON.stringify([listing.pointer.sourceId, listing.pointer.itemId]), ...listing }))];
         return { items: [...happier, ...community], groups: [
             { key: 'happier', title: t('crews.fromHappier'), itemKeys: happier.map(row => row.key) },

@@ -22,7 +22,7 @@ import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow } from '@/d
 import { createLockedArtifactHttpHandler } from '@/dev/testkit/harness/lockedArtifactBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
-import { t } from '@/text';
+import { getPreferredLanguage, preloadTranslationsForSettings, t, type SupportedLanguage } from '@/text';
 
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { buildRoleArtifactHeaderV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -57,7 +57,7 @@ function Crews({ serverId, children }: React.PropsWithChildren<{ serverId: strin
 }
 
 async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' | 'view'; crew: CrewArtifactV1 }>[], onNew = () => {}, teams = false,
-    presets: readonly LaunchProfileV2[] = [], lockedItem?: Readonly<{ id: string; kindHint: string }>) {
+    presets: readonly LaunchProfileV2[] = [], lockedItem?: Readonly<{ id: string; kindHint: string }>, preferredLanguage?: SupportedLanguage) {
     onTestFinished(await installRealActionExecutorModuleLoader());
     const store = createArtifactStoreBoundary({ ownerAccountId: () => 'account', encryptionMode: 'plain' });
     rows.forEach(({ id, access, crew }, index) => store.replaceStoredRow({
@@ -78,9 +78,9 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
     for (const { id, access } of rows) if (access !== 'owner') store.seedAccountGrant(id, 'account', access);
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://crews-home.test', accountId: 'account', currentAccount: true,
-            ...(teams ? { settings: { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+            settings: { preferredLanguage, ...(teams ? { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
                 approvalWaivedSurfaces: { [CREW_CREATE_ACTION_ID_V1]: ['ui'] },
-            }) } } : {}) }],
+            }) } : {}) } }],
         route: async request => {
             if (lists.held && request.method === 'GET' && request.path === '/v1/artifacts') await lists.held;
             // Role overrides, without which no Role is known.
@@ -243,6 +243,26 @@ it('groups crews by whose they are and starts one as an ordinary New Session dra
     const { draftId } = navigation.push.mock.calls.at(-1)![0].params;
     expect(readNewSessionDraftFromRepository({ scope: { serverId, accountId: 'account' }, draftId }))
         .toMatchObject({ authoredAgentChoice: { kind: 'crew', crewId: 'release' } });
+});
+
+it('shows both bundled crew cards in the app language and keeps the original crew when copied', async () => {
+    await preloadTranslationsForSettings('de');
+    const { screen, serverId } = await openCrews([], undefined, false, [], undefined, 'de');
+    expect(getPreferredLanguage()).toBe('de');
+    await measureMountedCollections(screen);
+    await vi.waitFor(() => {
+        const content = screen.getTextContent();
+        expect(content).toContain('Entwicklungsteam');
+        expect(content).toContain('Setze eine Änderung um und lass sie unabhängig prüfen.');
+        expect(content).toContain('Release-Prüfung');
+        expect(content).toContain('Prüfe die Release-Hinweise und weise auf mögliche Hindernisse für die Veröffentlichung hin.');
+    });
+    const makeOwn = screen.findAll(node => typeof node.props.testID === 'string'
+        && node.props.testID.startsWith('settings.crews.starter.') && node.props.testID.endsWith('/dev-crew.own'))[0]!;
+    await screen.pressByTestIdAsync(makeOwn.props.testID);
+    const { params } = navigation.push.mock.calls.at(-1)![0];
+    const draft = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={null} crewDraftId={params.crewDraftId} />);
+    await vi.waitFor(() => expect(draft.findByTestId('crew.name')?.props.value).toBe('Dev crew'));
 });
 
 it('says who is in each crew under its name, and in a starter before it is yours', async () => {
