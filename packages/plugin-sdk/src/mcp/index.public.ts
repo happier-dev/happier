@@ -46,3 +46,4 @@ export type { McpToolCallResult } from './projections.js';
 export type { McpToolPage } from './projections.js';
 export type { McpToolPageOptions } from './projections.js';
 export { normalizeDetectedMcpServerV1 } from './projections.js';
+export { MCP_APP_TOOL_ITEM_META_KEY } from './projections.js';

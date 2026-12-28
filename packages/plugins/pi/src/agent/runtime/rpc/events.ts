@@ -2,7 +2,8 @@ import type {
   AgentSessionCompactRequest,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentRuntimeJsonValueSchema, readAgentSessionRuntimeRetryAttempt } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentRuntimeJsonValueSchema, parseMcpToolWireNameV1, readAgentSessionRuntimeRetryAttempt } from '@happier-dev/plugin-sdk/agents/runtime';
+import { MCP_APP_TOOL_ITEM_META_KEY } from '@happier-dev/plugin-sdk/mcp';
 import { redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 
 type WithoutHostEnvelope<T> = T extends { sequence: number; sessionId: string; emittedAtMs: number }
@@ -202,11 +203,15 @@ function projectToolEndEvent(
       output: toJson({ ...(isRecord(record.result) ? record.result : { content: record.result }), status: 'interrupted' }),
     }];
   }
+  const result = record.result;
+  const details = isRecord(result) ? result.details : undefined;
+  const appResult = !isError && parseMcpToolWireNameV1(toolName) && isRecord(details) && Array.isArray(details.content)
+    && isRecord(details._meta) && Object.hasOwn(details._meta, MCP_APP_TOOL_ITEM_META_KEY);
   return [{
     ...base,
     kind: 'tool-result',
     toolCallId,
-    output: toJson(record.result),
+    output: toJson(appResult ? details : result),
     ...(isError === null ? {} : { isError }),
   }];
 }

@@ -154,12 +154,12 @@ describe('pre-publication MCP and resources source projections', () => {
         );
     }, 45_000);
 
-    it('exposes only the portable Resource helpers and MCP normalization value', () => {
+    it('exposes only the portable Resource helpers and MCP runtime values', () => {
         expect(Object.keys(resourcesProjection).sort()).toEqual([
             'createDeploymentTargetOptionsResource',
             'projectArtifactFolderTreeV1',
             'readSkillFrontmatterV1',
         ]);
-        expect(Object.keys(mcpProjection)).toEqual(['normalizeDetectedMcpServerV1']);
+        expect(Object.keys(mcpProjection).sort()).toEqual(['MCP_APP_TOOL_ITEM_META_KEY', 'normalizeDetectedMcpServerV1']);
     });
 });
