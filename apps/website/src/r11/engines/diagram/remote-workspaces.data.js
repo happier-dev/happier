@@ -76,7 +76,7 @@ const D = {
           { at: 0.6, actor: 'agent', set: { chip: 'Working' } },
           { at: 2.4, actor: 'coder', set: { chip: '6 files changed', chipN: '6 changed' } },
         ],
-        shot: { lab: 'remote-workspaces/where-copyOpen', size: [2880, 1880], crop: '800,740,1100,860', alt: 'Where it runs: In api-dev, the default, or on nl3 in a copy: Copy once, Git clone, Keep in sync one way, Two-way sync.' },
+        shot: { lab: 'remote-workspaces/where-copy', size: [2880, 1880], crop: '800,740,1100,860', alt: 'Where it runs: In api-dev, the default, or on nl3 in a copy: Copy once, Git clone, Keep in sync one way, Two-way sync.' },
         cap: 'Where: in the workspace by default, or on a copy.',
         copy: {
           title: 'Or work on a copy, and read it first',
@@ -93,7 +93,7 @@ const D = {
             { at: 2.6, actor: 'proj', set: { chip: 'Review 6 files', chipN: '6 files' } },
             { at: 4.2, actor: 'coder', set: { chip: 'Applied', tone: 'ok' } },
           ],
-          shot: { lab: 'remote-workspaces/back-review', size: [2880, 1880], crop: '600,110,1720,1000', alt: 'Bring changes back: six files changed since 10:43, from the copy on nl3 to /home/coder/api in api-dev, refresh_test.go open.' },
+          shot: { lab: 'remote-workspaces/back-review-2', size: [2880, 1880], crop: '600,110,1720,1000', alt: 'Bring changes back: six files changed since 10:43, from the copy on nl3 to /home/coder/api in api-dev, refresh_test.go open.' },
           cap: 'Bring changes back from the copy, file by file.',
         } },
       { id: 'asleep', label: 'Asleep', icon: 'clock', title: 'Asleep, offline, or done with',

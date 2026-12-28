@@ -1,113 +1,367 @@
+/* Remote workspaces only. Each scene's rules carry its prefix: rdr drawer, rmb music boxes, rpf the Project, rta tattoos, rtu tug-of-war, rtw twins, rbe bear. */
+.ed--remote-workspaces :is(.rdr, .rmb, .rpf, .rta, .rtu, .rtw, .rbe) :is(p, ul, ol, figure, pre) { margin: 0; padding: 0; list-style: none; }
+.ed--remote-workspaces :is(.rdr, .rmb, .rpf, .rta, .rtu, .rtw, .rbe) :is(i, em) { font-style: normal; }
+.ed--remote-workspaces :is(.rdr, .rmb, .rpf, .rta, .rtu, .rtw, .rbe) b { font-weight: 500; }
+.ed--remote-workspaces :is(.rdr, .rmb, .rpf, .rta, .rtu, .rtw, .rbe) button:focus-visible { outline: 2px solid var(--azure); outline-offset: 3px; }
+.ed--remote-workspaces .rw-keys { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; width: fit-content; max-width: calc(100% - 2 * var(--gutter)); margin: 28px auto 0; padding: 5px; border-radius: 16px; background: var(--fill); }
+.ed--remote-workspaces .rw-keys button { min-height: 42px; padding: 0 18px; border-radius: 12px; font-size: 15.5px; font-weight: 500; color: var(--fg-2); transition: color .2s, background .2s; }
+.ed--remote-workspaces .rw-keys button:hover { color: var(--fg); }
+.ed--remote-workspaces .rw-keys button[aria-pressed="true"] { background: var(--fill-2); color: var(--fg); }
+.ed--remote-workspaces .rw-say { max-width: 74ch; margin: 18px auto 0 !important; padding: 0 var(--gutter) !important; font-size: 16.5px; line-height: 1.5; text-align: center; color: var(--fg-2); text-wrap: balance; }
+/* The one button of a scene */
+.ed--remote-workspaces :is(.rta__k, .rtu__k, .rbe__k) { position: relative; z-index: 3; display: flex; justify-content: center; margin-top: 28px; }
+.ed--remote-workspaces :is(.rta__k, .rtu__k, .rbe__k) button { min-width: 168px; height: 48px; padding: 0 22px; border-radius: 14px; font-size: 16px; font-weight: 500; color: var(--on-btn); background: var(--btn); transition: opacity .2s; }
+.ed--remote-workspaces :is(.rta__k, .rtu__k) button:disabled { opacity: .45; }
 
-/* Remote Workspaces only. */
-.ed--remote-workspaces .ed-hero__eyebrow { margin-bottom: 14px; }
+/* A chapter with a ground of its own. In the light theme the words on it are dark; in the dark it is evening there. */
+.ed--remote-workspaces :is(#how-it-works, #copy-back, #worker-pool, #sync-modes, #stopped) { margin-top: clamp(104px, 12vw, 184px); padding: clamp(80px, 7.2vw, 120px) 0 clamp(72px, 6.4vw, 108px); overflow: hidden; color: var(--fg); --fg: #1c1a22; --fg-2: rgba(28, 26, 34, .82); --fg-3: rgba(28, 26, 34, .74); --line: rgba(28, 26, 34, .2); --line-2: rgba(28, 26, 34, .4); --fill: rgba(255, 255, 255, .32); --fill-2: rgba(255, 255, 255, .85); }
+:root:not([data-theme="light"]) .ed--remote-workspaces :is(#how-it-works, #copy-back, #worker-pool, #sync-modes, #stopped) { --fg: #f8f3ea; --fg-2: rgba(248, 243, 234, .82); --fg-3: rgba(248, 243, 234, .7); --line: rgba(248, 243, 234, .17); --line-2: rgba(248, 243, 234, .34); --fill: rgba(248, 243, 234, .1); --fill-2: rgba(248, 243, 234, .2); }
+.ed--remote-workspaces :is(#how-it-works, #copy-back, #worker-pool, #sync-modes, #stopped) + .ed-sec { padding-top: clamp(96px, 9vw, 150px); }
+.ed--remote-workspaces .ed-sec--bleed .ed-head { position: relative; z-index: 1; margin-bottom: clamp(26px, 2.6vw, 40px); }
 
-/* Bespoke interactive #copy-back switcher */
-.ed--remote-workspaces .rw-cb__rail { margin-bottom: clamp(24px, 2.8vw, 36px); }
-.ed--remote-workspaces .rw-cb__stage { display: grid; }
-.ed--remote-workspaces .rw-cb__panel {
-  grid-area: 1 / 1;
-  align-self: start;
-  display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  column-gap: var(--gap);
-  row-gap: 28px;
-  align-items: center;
-  opacity: 0;
-  visibility: hidden;
-  transition: opacity .3s var(--ease-out), visibility 0s .3s;
-}
-.ed--remote-workspaces .rw-cb__panel[data-on] {
-  opacity: 1;
-  visibility: visible;
-  transition: opacity .3s var(--ease-out);
-}
-/* The panel's steps: the shared step rail (editorial.css "Step rail") across the panel, then the current step's words
-   (stacked in one cell, so the panel keeps its height) beside the figure. */
-.ed--remote-workspaces .rw-cb__panel > .ed-loop__rail { grid-column: 1 / -1; }
-.ed--remote-workspaces .rw-cb__says { display: grid; }
-.ed--remote-workspaces .rw-cb__say { grid-area: 1 / 1; visibility: hidden; opacity: 0; transition: opacity .3s var(--ease-out), visibility 0s .3s; }
-.ed--remote-workspaces .rw-cb__say[data-on] { visibility: visible; opacity: 1; transition: opacity .3s var(--ease-out); }
-.ed--remote-workspaces .rw-cb__say h3 { margin: 0; font-size: clamp(22px, 2vw, 28px); font-weight: 400; line-height: 1.15; letter-spacing: -0.026em; color: var(--fg); text-wrap: balance; }
-.ed--remote-workspaces .rw-cb__say p { margin: 12px 0 0; max-width: 44ch; font-size: var(--fs-lede); line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
-/* The two machines above the sheet; the lane between them shows what moves at the current step. */
-.ed--remote-workspaces .rw-cbf {
-  position: relative;
-  z-index: 1;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  width: min(100%, 640px);
-  margin: 0 auto 16px;
-}
-.ed--remote-workspaces .rw-cbf__node {
-  display: grid;
-  gap: 1px;
-  padding: 9px 14px;
-  border-radius: 14px;
-  background: radial-gradient(120% 70% at 50% 0, var(--sheen), transparent 62%), var(--glass-fill-strong);
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
-  border: 1px solid var(--edge);
-  border-top-color: var(--edge-top);
-  border-bottom-color: var(--edge-bottom);
-  box-shadow: inset 0 1px 0 var(--sheen), var(--shadow-card);
-  transition: box-shadow .3s var(--ease-out);
-}
-.ed--remote-workspaces .rw-cbf__node b { font-size: 14px; font-weight: 500; color: var(--fg); }
-.ed--remote-workspaces .rw-cbf__node small { font-size: 12px; color: var(--fg-3); white-space: nowrap; }
-.ed--remote-workspaces .rw-cbf__lane { position: relative; display: grid; justify-items: center; height: 44px; }
-.ed--remote-workspaces .rw-cbf__lane::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px dashed var(--line-2); }
-.ed--remote-workspaces .rw-cbf__lane i { position: absolute; top: calc(50% - 4px); width: 8px; height: 8px; border-radius: 50%; background: var(--sun); opacity: 0; }
-.ed--remote-workspaces .rw-cbf__lane em {
-  position: absolute;
-  top: calc(50% + 8px);
-  font-style: normal;
-  font-size: 12px;
-  color: var(--fg-2);
-  white-space: nowrap;
-}
-.ed--remote-workspaces [data-mode="controller-copy"][data-cb-at="copy"] .rw-cbf__out { animation: rw-out 1.4s var(--ease-out) infinite; }
-.ed--remote-workspaces [data-mode="controller-copy"][data-cb-at="apply"] .rw-cbf__in { animation: rw-back 1.4s var(--ease-out) infinite; }
-.ed--remote-workspaces [data-mode="in-workspace"][data-cb-at="review"] .rw-cbf__out { animation: rw-out 1.4s var(--ease-out) infinite; }
-.ed--remote-workspaces [data-mode="controller-copy"][data-cb-at="work"] [data-n="to"],
-.ed--remote-workspaces [data-mode="controller-copy"][data-cb-at="review"] [data-n="to"],
-.ed--remote-workspaces [data-mode="in-workspace"][data-cb-at="work"] [data-n="from"],
-.ed--remote-workspaces [data-mode="in-workspace"][data-cb-at="copy"] [data-n="from"] {
-  box-shadow: inset 0 1px 0 var(--sheen), 0 0 0 3px color-mix(in srgb, var(--sun) 16%, transparent), var(--shadow-card);
-}
-.ed--remote-workspaces .rw-cb__plate { display: flex; flex-direction: column; align-items: stretch; padding: clamp(18px, 2.2vw, 28px); }
-.ed--remote-workspaces .rw-cb__pic { width: min(100%, calc(var(--nat-w) * 1px)); margin-inline: auto; }
-.ed--remote-workspaces .rw-cb__pic .ed-shot { --cap-r: 14px; box-shadow: var(--shadow-float); }
-.ed--remote-workspaces .rw-cb__foot { margin-top: 10px; }
-@media (prefers-reduced-motion: reduce) {
-  .ed--remote-workspaces .rw-cbf__lane i { animation: none !important; }
-}
-@media (max-width: 560px) {
-  .ed--remote-workspaces .rw-cbf { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .ed--remote-workspaces .rw-cbf__lane { grid-column: 1 / -1; grid-row: 2; }
-  .ed--remote-workspaces .rw-cbf__node small { white-space: normal; }
-}
-.ed--remote-workspaces .rw-cb__visual { margin: 0; min-width: 0; }
-@media (max-width: 960px) {
-  .ed--remote-workspaces .rw-cb__panel { grid-template-columns: minmax(0, 1fr); }
+/* ── Opening: the drawer ── */
+.ed--remote-workspaces .ed-hero__scene { margin-inline: calc(-1 * var(--out)); }
+.ed--remote-workspaces .rdr { --hill: #8fbf8a; --hill-2: #a9cf9c; --sea: #7fc0dc; --wood: #b3764a; --wood-2: #8f5a36; --in: #6b4227; position: relative; height: 352px; overflow: hidden; }
+:root:not([data-theme="light"]) .ed--remote-workspaces .rdr { --hill: #23453f; --hill-2: #1b3733; --sea: #17405a; --wood: #8f5a36; --wood-2: #6d4227; --in: #43291a; }
+.ed--remote-workspaces .rdr__w { position: absolute; inset: 0; }
+.ed--remote-workspaces .rdr__sun { position: absolute; left: 35%; top: 14px; width: 82px; height: 82px; border-radius: 50%; background: #f6c667; }
+:root:not([data-theme="light"]) .ed--remote-workspaces .rdr__sun { background: #f0dfb0; scale: .7; }
+.ed--remote-workspaces .rdr__hills { position: absolute; left: 0; bottom: 52px; width: 100%; height: 140px; }
+.ed--remote-workspaces .rdr__hills .a { fill: var(--hill-2); }
+.ed--remote-workspaces .rdr__hills .b { fill: var(--hill); }
+.ed--remote-workspaces .rdr__sea { position: absolute; inset: auto 0 0; height: 74px; background: var(--sea); }
+.ed--remote-workspaces .rdr__waves { position: absolute; left: -150px; bottom: 8px; width: calc(100% + 150px); height: 56px; color: rgba(255, 255, 255, .28); animation: rdr-sea 7s linear infinite; }
+@keyframes rdr-sea { to { transform: translateX(150px); } }
+.ed--remote-workspaces .rdr__s { position: absolute; bottom: 22px; width: clamp(150px, 13.4vw, 250px); translate: -50% 0; }
+.ed--remote-workspaces .rdr__s.is-0 { left: 54%; }
+.ed--remote-workspaces .rdr__s.is-1 { left: 73%; }
+.ed--remote-workspaces .rdr__s.is-2 { left: 91%; }
+.ed--remote-workspaces .rdr__s > svg { display: block; width: 100%; height: 124px; }
+.ed--remote-workspaces .rdr .isle { fill: #e6cb8f; } .ed--remote-workspaces .rdr .shore { stroke: #fff; stroke-width: 5; opacity: .5; }
+.ed--remote-workspaces .rdr .rock { fill: #8d8aa3; } .ed--remote-workspaces .rdr .town { fill: #c9826a; } .ed--remote-workspaces .rdr .panes { fill: #ffe3a0; }
+:root:not([data-theme="light"]) .ed--remote-workspaces .rdr .isle { fill: #8f7a4f; } :root:not([data-theme="light"]) .ed--remote-workspaces .rdr .rock { fill: #4d4a66; } :root:not([data-theme="light"]) .ed--remote-workspaces .rdr .town { fill: #6d3f3a; }
+.ed--remote-workspaces .rdr__s > button { position: absolute; left: 50%; bottom: 104px; width: 68px; margin-left: -34px; border-radius: 8px; transition: transform .25s var(--ease-out); }
+.ed--remote-workspaces .rdr__s > button svg { display: block; width: 100%; }
+.ed--remote-workspaces .rdr__s > button:hover { transform: translateY(-5px); }
+.ed--remote-workspaces .rdr__s[data-to] .led { animation: rdr-led .4s steps(2) infinite; }
+@keyframes rdr-led { 50% { opacity: .3; } }
+.ed--remote-workspaces .rdr__s > p { position: absolute; left: 50%; bottom: 212px; width: max-content; translate: -50% 0; text-align: center; font-size: 15px; line-height: 1.3; color: var(--fg); }
+.ed--remote-workspaces .rdr__s small { display: block; font-size: 13px; color: var(--fg-2); }
+/* The desk, and what comes out of it */
+.ed--remote-workspaces .rdr__d { position: absolute; left: max(-60px, 50% - 890px); bottom: 0; width: 420px; height: 320px; }
+.ed--remote-workspaces .rdr__top { position: absolute; left: 0; bottom: 138px; width: 100%; height: 18px; border-radius: 6px; background: var(--wood); box-shadow: inset 0 5px 0 rgba(255, 255, 255, .12); }
+.ed--remote-workspaces .rdr__case { position: absolute; right: 14px; bottom: 78px; width: 250px; height: 60px; background: var(--wood-2); }
+.ed--remote-workspaces .rdr__leg { position: absolute; left: 16px; bottom: 0; width: 22px; height: 140px; background: var(--wood-2); }
+.ed--remote-workspaces .rdr__leg.is-b { left: auto; right: 14px; }
+.ed--remote-workspaces .rdr__cup { position: absolute; right: 26px; bottom: 155px; width: 40px; }
+.ed--remote-workspaces .rdr .rdr__l { position: absolute; left: 34px; bottom: 170px; width: 266px; height: 152px; padding: 12px 14px; border-radius: 12px; border: 6px solid #2a2d34; --aui-bg: #17181b; }
+:root[data-theme="light"] .ed--remote-workspaces .rdr .rdr__l { --aui-bg: #fff; border-color: #3a3f49; }
+.ed--remote-workspaces .rdr__base { position: absolute; left: 14px; bottom: 156px; width: 306px; height: 14px; border-radius: 3px 3px 9px 9px; background: #b9bfc9; }
+.ed--remote-workspaces .rdr__l > * { opacity: 0; }
+.ed--remote-workspaces .rdr__l[data-on] > * { opacity: 1; transition: opacity .3s; }
+.ed--remote-workspaces .rdr__l > p { display: flex; align-items: baseline; gap: 8px; font-size: 15px; }
+.ed--remote-workspaces .rdr__l small { font-size: 12px; color: var(--fg-3); }
+.ed--remote-workspaces .rdr__l ul { margin-top: 8px !important; }
+.ed--remote-workspaces .rdr__l li { display: flex; align-items: center; gap: 8px; height: 23px; font-size: 13px; }
+.ed--remote-workspaces .rdr__l li span { flex: 1; }
+.ed--remote-workspaces .rdr__t { position: absolute; z-index: 1; left: calc(max(-60px, 50% - 890px) + 404px); bottom: 82px; height: 52px; }
+.ed--remote-workspaces .rdr__b { position: absolute; left: 0; top: 0; height: 52px; background: linear-gradient(var(--in) 13px, var(--wood) 0); box-shadow: inset 0 -5px 0 rgba(0, 0, 0, .14); }
+.ed--remote-workspaces .rdr__k { position: absolute; left: -6px; top: -4px; width: 22px; height: 62px; border-radius: 5px; background: var(--wood-2); box-shadow: inset 4px 0 0 rgba(255, 255, 255, .1); }
+.ed--remote-workspaces .rdr__k::after { content: ""; position: absolute; left: 100%; top: 22px; width: 13px; height: 18px; border-radius: 3px 9px 9px 3px; background: #e2b04c; }
+.ed--remote-workspaces .rdr__f { position: absolute; left: 0; top: -36px; width: 62px; opacity: 0; }
+.ed--remote-workspaces .rdr__f svg { display: block; width: 100%; }
+@media (max-width: 1320px) { .ed--remote-workspaces .rdr__d { scale: .82; transform-origin: 0 100%; left: 20px; } .ed--remote-workspaces .rdr__t { left: 350px; bottom: 66px; scale: 1 .84; transform-origin: 0 100%; } .ed--remote-workspaces .rdr__s.is-0 { left: 52%; } .ed--remote-workspaces .rdr__s.is-2 { left: 92%; } }
+@media (max-width: 819px) {
+  .ed--remote-workspaces .rdr { height: 340px; }
+  .ed--remote-workspaces .rdr__d { scale: .6; left: 8px; }
+  .ed--remote-workspaces .rdr__t { left: 248px; bottom: 48px; scale: 1 .66; }
+  .ed--remote-workspaces .rdr__s.is-0, .ed--remote-workspaces .rdr__s.is-2 > p { display: none; }
+  .ed--remote-workspaces .rdr__s { width: 120px; }
+  .ed--remote-workspaces .rdr__s.is-1 { left: 88%; }
+  .ed--remote-workspaces .rdr__s.is-1 > p { translate: -70% 0; }
+  .ed--remote-workspaces .rdr__s.is-2 { display: none; }
+  .ed--remote-workspaces .rdr__sun { left: 60%; top: 20px; width: 60px; height: 60px; }
 }
 
-/* #worker-pool styles live in /r11/styles/components/worker-pool.css (shared with Machines). */
+/* ── The music boxes ── */
+.ed--remote-workspaces #how-it-works { background: #f0b9b0; }
+:root:not([data-theme="light"]) .ed--remote-workspaces #how-it-works { background: #461f2e; }
+.ed--remote-workspaces .rmb { position: relative; }
+.ed--remote-workspaces .rmb ul { display: flex; justify-content: center; gap: clamp(24px, 4.2vw, 84px); padding-top: 176px; }
+.ed--remote-workspaces .rmb li { flex: none; width: 230px; }
+.ed--remote-workspaces .rmb li > button { position: relative; display: block; width: 100%; height: 132px; }
+.ed--remote-workspaces .rmb__box { position: absolute; z-index: 2; inset: 14px 0 0; display: grid; align-content: center; justify-items: center; gap: 3px; border-radius: 6px 6px 10px 10px; background: var(--hue); box-shadow: inset 0 0 0 5px color-mix(in srgb, var(--hue) 78%, #000), inset 0 0 0 7px rgba(255, 224, 160, .5); color: #fff; }
+.ed--remote-workspaces .rmb__box b { font-size: 19px; }
+.ed--remote-workspaces .rmb__box small { font-size: 14px; }
+.ed--remote-workspaces .rmb__lid { position: absolute; z-index: 1; left: -5px; right: -5px; bottom: 116px; height: 122px; border-radius: 10px 10px 2px 2px; background: color-mix(in srgb, var(--hue) 72%, #000); box-shadow: inset 0 0 0 9px color-mix(in srgb, var(--hue) 88%, #000), inset 0 0 0 200px rgba(255, 236, 220, .12); transform-origin: 50% 100%; transform: scaleY(.14); transition: transform .42s cubic-bezier(.3, 1.3, .5, 1); }
+.ed--remote-workspaces .rmb li[data-open] .rmb__lid { transform: none; }
+.ed--remote-workspaces .rmb li > button:hover .rmb__lid { transform: scaleY(.24); }
+.ed--remote-workspaces .rmb li[data-open] > button:hover .rmb__lid { transform: scaleY(.95); }
+.ed--remote-workspaces .rmb__h { position: absolute; z-index: 1; left: 50%; bottom: 100px; width: 92px; margin-left: -46px; transform: translateY(120px) scale(.7); opacity: 0; transition: transform .4s .05s cubic-bezier(.3, 1.3, .5, 1), opacity .15s; }
+.ed--remote-workspaces .rmb li[data-open] .rmb__h { transform: none; opacity: 1; }
+.ed--remote-workspaces .rmb__h svg { display: block; width: 100%; animation: rmb-turn 1.5s linear infinite; animation-play-state: paused; }
+.ed--remote-workspaces .rmb li[data-open] .rmb__h svg { animation-play-state: running; }
+@keyframes rmb-turn { 0% { transform: scaleX(1); } 25% { transform: scaleX(.12); } 50% { transform: scaleX(-1); } 75% { transform: scaleX(-.12); } 100% { transform: scaleX(1); } }
+.ed--remote-workspaces .rmb__c { position: absolute; right: -17px; top: 62px; width: 18px; height: 40px; border: solid #e2b04c; border-width: 6px 6px 0 0; border-radius: 0 6px 0 0; }
+.ed--remote-workspaces .rmb__n { position: absolute; z-index: 3; left: 50%; bottom: 190px; }
+.ed--remote-workspaces .rmb__n i { position: absolute; left: calc((var(--i) - 1.5) * 46px); font-size: 26px; line-height: 1; color: var(--fg); opacity: 0; }
+.ed--remote-workspaces .rmb li[data-open] .rmb__n i { animation: rmb-note 2s ease-out calc(var(--i) * .45s) infinite; }
+@keyframes rmb-note { 0% { opacity: 0; transform: translateY(24px) rotate(-10deg); } 25% { opacity: .9; } 100% { opacity: 0; transform: translateY(-64px) rotate(16deg); } }
+.ed--remote-workspaces .rmb__shelf { display: block; height: 28px; background: #8f5a36; border-bottom: 11px solid #6d4227; }
+:root:not([data-theme="light"]) .ed--remote-workspaces .rmb__shelf { background: #6d4227; border-color: #4c2d1b; }
+@media (prefers-reduced-motion: reduce) { .ed--remote-workspaces .rmb__n i { opacity: .8; } }
+@media (max-width: 1400px) { .ed--remote-workspaces .rmb ul { gap: 34px; } .ed--remote-workspaces .rmb li { width: 188px; } }
+@media (max-width: 1100px) { .ed--remote-workspaces .rmb li.is-far { display: none; } }
+@media (max-width: 819px) { .ed--remote-workspaces .rmb ul { gap: 14px; } .ed--remote-workspaces .rmb li { width: 108px; } .ed--remote-workspaces .rmb__box b { font-size: 17px; } .ed--remote-workspaces .rmb__box small { max-width: 80px; font-size: 13px; line-height: 1.25; text-align: center; } .ed--remote-workspaces .rmb__c { display: none; } }
 
-/* Keep the portrait phone frame in Tab 1 compact and centered inside its plate */
-.ed--remote-workspaces #workspace-tabs-p-stopped-forget .ed-tabs__pic > .ed-fit {
-  width: min(100%, 280px);
-  margin-inline: auto;
-}
-@media (max-width: 760px) {
-  .ed--remote-workspaces #workspace-tabs-p-stopped-forget .ed-tabs__pic > .ed-fit {
-    width: min(100%, 236px);
-  }
+/* ── The Project, with nobody at work ── */
+.ed--remote-workspaces .rpf { width: min(980px, 100% - 2 * var(--gutter)); margin: 0 auto; }
+.ed--remote-workspaces .rpf__h { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; padding: 13px 16px; border-bottom: 1px solid var(--aui-hair); }
+.ed--remote-workspaces .rpf__h > p { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: 16px; white-space: nowrap; }
+.ed--remote-workspaces .rpf__h small { font-size: 13.5px; color: var(--fg-3); }
+.ed--remote-workspaces .rpf__b { display: inline-flex; align-items: center; gap: 5px; }
+.ed--remote-workspaces .rpf__h > div { display: flex; gap: 2px; }
+.ed--remote-workspaces .rpf__h button { min-height: 40px; padding: 0 15px; border-radius: 10px; font-size: 14.5px; font-weight: 500; color: var(--fg-2); transition: background .2s, color .2s; }
+.ed--remote-workspaces .rpf__h button:hover { color: var(--fg); }
+.ed--remote-workspaces .rpf__h button[aria-pressed="true"] { color: var(--fg); background: var(--aui-fill-2); }
+.ed--remote-workspaces .rpf__h > .aui-btn { justify-self: end; }
+.ed--remote-workspaces .rpf__p { display: grid; padding: 16px; }
+.ed--remote-workspaces .rpf__p > div { grid-area: 1 / 1; min-width: 0; min-height: 268px; opacity: 0; transform: translateY(6px); transition: opacity .22s, transform .3s var(--ease-out); }
+.ed--remote-workspaces .rpf__p > div[data-on] { opacity: 1; transform: none; }
+.ed--remote-workspaces .rpf__r li { display: grid; grid-template-columns: 20px 130px minmax(0, 1fr) auto; align-items: center; gap: 12px; height: 53px; padding: 0 12px; font-size: 15px; color: var(--fg-2); }
+.ed--remote-workspaces .rpf__r li + li { border-top: 1px solid var(--aui-hair); }
+.ed--remote-workspaces .rpf__r b { color: var(--fg); }
+.ed--remote-workspaces .rpf__r span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ed--remote-workspaces .rpf small { color: var(--fg-3); }
+.ed--remote-workspaces .rpf__d { overflow: hidden; border-radius: 12px; background: var(--aui-fill); }
+.ed--remote-workspaces .rpf__d > p { display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 16px; font-size: 14.5px; border-bottom: 1px solid var(--aui-hair); }
+.ed--remote-workspaces .rpf__d li { display: grid; grid-template-columns: 54px minmax(0, 1fr); align-items: center; min-height: 36px; font: 400 14px/1.4 var(--mono); }
+.ed--remote-workspaces .rpf__d li small { padding-right: 16px; font-size: 12.5px; text-align: right; }
+.ed--remote-workspaces .rpf__d code { font: inherit; white-space: pre-wrap; }
+.ed--remote-workspaces .rpf .is-del { background: rgba(229, 72, 77, .16); } .ed--remote-workspaces .rpf .is-add { background: rgba(48, 164, 108, .18); }
+.ed--remote-workspaces .rpf mark { padding: 0 2px; border-radius: 3px; color: inherit; background: rgba(245, 183, 60, .36); }
+.ed--remote-workspaces .rpf__s { min-height: 268px; padding: 14px 18px; border-radius: 12px; background: #101214; color: #d9e2d6; }
+.ed--remote-workspaces .rpf__s p { font-size: 13px; color: rgba(217, 226, 214, .6); }
+.ed--remote-workspaces .rpf__s pre { margin-top: 14px; font: 400 15px/1.8 var(--mono); white-space: pre-wrap; }
+.ed--remote-workspaces .rpf__s span { display: block; }
+.ed--remote-workspaces .rpf .rpf__f { display: flex; align-items: center; gap: 9px; padding: 13px 20px; border-top: 1px solid var(--aui-hair); font-size: 14.5px; color: var(--fg-2); }
+.ed--remote-workspaces .rpf__f i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--fg-3); }
+@media (max-width: 819px) {
+  .ed--remote-workspaces .rpf__h { grid-template-columns: minmax(0, 1fr) auto; }
+  .ed--remote-workspaces .rpf__h > p { flex-wrap: wrap; gap: 2px 8px; }
+  .ed--remote-workspaces .rpf__h > div { grid-row: 2; grid-column: 1 / -1; justify-content: space-between; }
+  .ed--remote-workspaces .rpf__h button { padding: 0 11px; }
+  .ed--remote-workspaces .rpf__p { padding: 10px; }
+  .ed--remote-workspaces .rpf__r li { grid-template-columns: 20px minmax(0, 1fr) auto; padding: 0 8px; }
+  .ed--remote-workspaces .rpf__r span { display: none; }
+  .ed--remote-workspaces .rpf__d li { grid-template-columns: 34px minmax(0, 1fr); padding: 5px 8px 5px 0; font-size: 12px; }
+  .ed--remote-workspaces .rpf__d li small { padding-right: 9px; font-size: 11px; }
+  .ed--remote-workspaces .rpf__s pre { font-size: 12.5px; }
+  .ed--remote-workspaces .rpf__d code { overflow-wrap: anywhere; }
 }
 
-/* Inline cross-link inside tab copy */
+/* ── The tattoos ── */
+.ed--remote-workspaces #copy-back { background: #a5cfc8; }
+:root:not([data-theme="light"]) .ed--remote-workspaces #copy-back { background: #123a3a; }
+.ed--remote-workspaces .rta { position: relative; }
+.ed--remote-workspaces .rta__a { position: relative; height: 172px; }
+.ed--remote-workspaces .rta__a.is-copy { margin-right: max(0px, 50% - 470px); }
+.ed--remote-workspaces .rta__a.is-real { margin: 34px 0 0 max(0px, 50% - 470px); }
+.ed--remote-workspaces .rta__a { --skin: #d5cab6; --crease: rgba(80, 66, 44, .3); }
+.ed--remote-workspaces .rta__a.is-real { --skin: #ebb692; --crease: rgba(120, 62, 34, .34); }
+.ed--remote-workspaces .rta__arm { position: absolute; inset: 0; display: flex; }
+.ed--remote-workspaces .is-real .rta__arm { transform: scaleX(-1); }
+.ed--remote-workspaces .rta__arm svg { flex: none; width: 238px; height: 185px; margin: -7px 0 0 -1px; overflow: visible; }
+.ed--remote-workspaces .rta .fore { position: relative; flex: 1; margin: 23px 0 24px; background: var(--skin); }
+.ed--remote-workspaces .rta .cuff { position: absolute; left: 0; top: -16px; bottom: -16px; width: calc(100% - 640px); min-width: 0; border-right: 9px solid #26406b; border-radius: 0 14px 14px 0; background: #2f4c7d; }
+.ed--remote-workspaces .rta .seam { position: absolute; left: 0; right: 0; top: 50%; border-top: 3px dashed rgba(80, 66, 44, .2); }
+.ed--remote-workspaces .rta :is(.skin, .thumb) { fill: var(--skin); }
+.ed--remote-workspaces .rta .line { fill: none; stroke: var(--crease); stroke-width: 4; stroke-linecap: round; }
+.ed--remote-workspaces .rta__a > p { position: absolute; top: 50%; translate: 0 -50%; font-size: 15px; line-height: 1.35; color: rgba(45, 28, 20, .82); }
+.ed--remote-workspaces .rta__a > p b { display: block; font-size: 18px; color: #2d1c14; }
+.ed--remote-workspaces .is-copy > p { right: 700px; text-align: right; }
+.ed--remote-workspaces .is-real > p { left: 700px; }
+.ed--remote-workspaces .rta ul { position: absolute; top: 28px; display: grid; grid-template-columns: repeat(4, 118px); }
+.ed--remote-workspaces .is-copy ul { right: 212px; }
+.ed--remote-workspaces .is-real ul { left: 212px; }
+.ed--remote-workspaces .rta li { display: grid; justify-items: center; align-content: center; }
+.ed--remote-workspaces .is-real li { height: 128px; }
+.ed--remote-workspaces .rta li > svg, .ed--remote-workspaces .rta li > button > svg { width: 84px; overflow: visible; clip-path: inset(-4px 104% -4px -4px); transition: clip-path .45s linear, opacity .25s; }
+.ed--remote-workspaces .rta li[data-ink] > svg, .ed--remote-workspaces .rta li[data-ink] > button > svg { clip-path: inset(-4px -4px -4px -4px); }
+.ed--remote-workspaces .is-real li > svg { width: 92px; }
+.ed--remote-workspaces .rta text { font: 600 19px/1 var(--sans); fill: #2c4a45; } .ed--remote-workspaces .rta text.is-s { font-size: 14px; }
+.ed--remote-workspaces .rta li > button { display: grid; justify-items: center; gap: 4px; width: 100%; border-radius: 12px; }
+.ed--remote-workspaces .rta li > button > svg { width: 78px; }
+.ed--remote-workspaces .rta li > button > span { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px 0 5px; border-radius: 9px; font: 500 12.5px/1 var(--mono); color: #2d1c14; background: rgba(255, 255, 255, .62); opacity: 0; transition: opacity .2s; }
+.ed--remote-workspaces .rta li[data-ink] > button > span { opacity: 1; }
+.ed--remote-workspaces .rta li > button > span i { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 6px; color: transparent; background: rgba(45, 28, 20, .2); }
+.ed--remote-workspaces .rta li[data-in] > button > span i { color: #fff; background: #2f7d52; }
+.ed--remote-workspaces .rta:not([data-at="draw"]) li:not([data-in]) > button > svg { opacity: .5; }
+.ed--remote-workspaces .rta[data-at="look"] li[data-bad]:not([data-in]) > button { box-shadow: 0 0 0 3px #c9443a; animation: rta-no .5s ease-in-out 2; }
+@keyframes rta-no { 25% { transform: rotate(-3deg); } 75% { transform: rotate(3deg); } }
+.ed--remote-workspaces .rta__me { position: absolute; z-index: 2; left: 0; top: 0; width: 104px; margin: -104px 0 0 -4px; pointer-events: none; transition: opacity .2s; }
+.ed--remote-workspaces .rta__me svg { display: block; width: 100%; overflow: visible; }
+.ed--remote-workspaces .rta__me i { position: absolute; left: 47%; top: 27%; width: 26px; height: 26px; color: #e58a63; }
+.ed--remote-workspaces .rta__me i svg { fill: currentColor; }
+@media (max-width: 819px) {
+  .ed--remote-workspaces .rta__a { height: 150px; }
+  .ed--remote-workspaces .rta__a.is-real { margin-top: 66px; }
+  .ed--remote-workspaces .rta__a.is-copy { margin-top: 36px; }
+  .ed--remote-workspaces .rta ul { grid-template-columns: repeat(4, 84px); top: 26px; }
+  .ed--remote-workspaces .is-copy ul { right: 44px; } .ed--remote-workspaces .is-real ul { left: 44px; }
+  .ed--remote-workspaces .rta__arm { right: -128px; } .ed--remote-workspaces .is-real .rta__arm { right: 0; left: -128px; } .ed--remote-workspaces .rta__arm svg { width: 206px; height: 160px; } .ed--remote-workspaces .rta .fore { margin: 19px 0 23px; } .ed--remote-workspaces .rta .cuff { display: none; }
+  .ed--remote-workspaces .rta li > button > svg, .ed--remote-workspaces .is-real li > svg { width: 62px; }
+  .ed--remote-workspaces .is-real li { height: 98px; }
+  .ed--remote-workspaces .rta li > button { position: relative; }
+  .ed--remote-workspaces .rta li > button > span { font-size: 11.5px; padding: 0 5px; }
+  .ed--remote-workspaces .rta li > button > span i { position: absolute; right: 4px; top: 0; }
+  .ed--remote-workspaces .rta__a > p, .ed--remote-workspaces .is-copy > p, .ed--remote-workspaces .is-real > p { left: 0; right: 0; top: -30px; translate: none; text-align: center; color: var(--fg-2); }
+  .ed--remote-workspaces .rta__a > p b { display: inline; margin-right: 7px; font-size: 16px; color: var(--fg); }
+}
+
+/* ── The tug-of-war ── */
+.ed--remote-workspaces #worker-pool { background: #a8d3ea; }
+:root:not([data-theme="light"]) .ed--remote-workspaces #worker-pool { background: #14324d; }
+.ed--remote-workspaces .rtu { --grass: #7dbb68; --grass-2: #6aa757; }
+:root:not([data-theme="light"]) .ed--remote-workspaces .rtu { --grass: #2c5a3c; --grass-2: #244c33; }
+.ed--remote-workspaces .rtu__w { position: relative; height: 380px; margin-top: -40px; overflow: hidden; }
+.ed--remote-workspaces .rtu__w::before { content: ""; position: absolute; inset: 236px 0 0; border-top: 10px solid var(--grass-2); background: var(--grass); }
+.ed--remote-workspaces .rtu__line { position: absolute; left: calc(50% - var(--back, 160px)); --back: 160px; top: 250px; width: 12px; height: 130px; margin-left: -6px; background: #fff; opacity: .85; transform: skewX(-14deg); }
+.ed--remote-workspaces .rtu__m { position: absolute; left: 50%; top: 0; width: 0; height: 100%; }
+.ed--remote-workspaces .rtu__rock { position: absolute; right: 250px; top: 90px; width: 300px; }
+.ed--remote-workspaces .rtu__rock svg { display: block; width: 100%; overflow: visible; }
+.ed--remote-workspaces .rtu__rock .a { fill: #7f8796; } .ed--remote-workspaces .rtu__rock .b { fill: #a3abb9; } .ed--remote-workspaces .rtu__rock .c { fill: #8f97a6; }
+.ed--remote-workspaces .rtu__rock b { position: absolute; left: 50%; top: 58%; width: max-content; padding: 9px 13px; border-radius: 10px; z-index: 2; translate: -54% -50%; rotate: -3deg; font: 500 17px/1 var(--mono); color: #f4f1ea; background: #15171b; }
+.ed--remote-workspaces .rtu__rope { position: absolute; left: -262px; top: 238px; width: 200vw; height: 12px; background: repeating-linear-gradient(115deg, #d9b26c 0 12px, #b98c46 12px 17px); border-radius: 6px; }
+.ed--remote-workspaces .rtu__flag { position: absolute; left: -12px; top: 236px; width: 25px; height: 46px; background: #e24a42; clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 76%, 0 100%); }
+.ed--remote-workspaces .rtu ol { position: absolute; left: 46px; top: 156px; display: flex; }
+.ed--remote-workspaces .rtu li { position: relative; flex: none; width: 134px; text-align: center; }
+.ed--remote-workspaces .rtu li > span { display: block; transform-origin: 50% 96%; }
+.ed--remote-workspaces .rtu li svg { display: block; width: 100%; overflow: visible; }
+.ed--remote-workspaces .rtu li > b { position: absolute; left: 50%; top: calc(100% + 9px); width: max-content; translate: -50% 0; font-size: 14.5px; color: var(--fg); }
+.ed--remote-workspaces .rtu .legs { animation: rtu-dig .34s ease-in-out infinite alternate; transform-origin: 75px 118px; }
+@keyframes rtu-dig { from { transform: rotate(-3deg); } to { transform: rotate(4deg); } }
+.ed--remote-workspaces .rtu[data-at="won"] .legs { animation: none; }
+.ed--remote-workspaces .rtu .ouch, .ed--remote-workspaces .rtu .sweat { opacity: 0; }
+.ed--remote-workspaces .rtu[data-at="alone"] .is-me .ouch, .ed--remote-workspaces .rtu[data-at="alone"] .sweat { opacity: 1; }
+.ed--remote-workspaces .rtu[data-at="alone"] .is-me .mouth { opacity: 0; }
+.ed--remote-workspaces .rtu .sweat { animation: rtu-sweat .7s ease-in infinite; }
+@keyframes rtu-sweat { from { transform: none; } to { transform: translate(8px, 34px); } }
+@media (max-width: 1320px) { .ed--remote-workspaces .rtu li { width: 104px; } .ed--remote-workspaces .rtu ol { left: 40px; top: 186px; } .ed--remote-workspaces .rtu li > b { font-size: 13px; } .ed--remote-workspaces .rtu__rope { left: -190px; } .ed--remote-workspaces .rtu__line { --back: 92px; } .ed--remote-workspaces .rtu__rock { width: 250px; right: 180px; top: 124px; } }
+@media (max-width: 819px) { .ed--remote-workspaces .rtu li { width: 74px; } .ed--remote-workspaces .rtu ol { left: 0; top: 206px; } .ed--remote-workspaces .rtu li > b { display: none; } .ed--remote-workspaces .rtu .is-me > b { display: block; font-size: 13px; } .ed--remote-workspaces .rtu__rock { width: 172px; right: 38px; top: 178px; } .ed--remote-workspaces .rtu__rock b { font-size: 13px; } .ed--remote-workspaces .rtu__rope { left: -46px; height: 9px; top: 246px; } .ed--remote-workspaces .rtu__line { --back: 24px; } }
+
+/* ── The twins ── */
+.ed--remote-workspaces #sync-modes { background: #f2d083; }
+:root:not([data-theme="light"]) .ed--remote-workspaces #sync-modes { background: #4a3414; }
+.ed--remote-workspaces .rtw { --field: #d9a94e; }
+:root:not([data-theme="light"]) .ed--remote-workspaces .rtw { --field: #38270f; }
+.ed--remote-workspaces .rtw__w { position: relative; height: 436px; overflow: hidden; }
+.ed--remote-workspaces .rtw__w::before { content: ""; position: absolute; inset: 282px 0 0; background: var(--field); }
+.ed--remote-workspaces .rtw__c { position: absolute; left: 50%; top: 152px; display: flex; gap: 44px; translate: -50% 0; opacity: .42; -webkit-mask-image: linear-gradient(90deg, #000 calc(50% - 460px), transparent calc(50% - 400px) calc(50% + 400px), #000 calc(50% + 460px)); mask-image: linear-gradient(90deg, #000 calc(50% - 460px), transparent calc(50% - 400px) calc(50% + 400px), #000 calc(50% + 460px)); }
+.ed--remote-workspaces .rtw__c > i { flex: none; display: flex; width: 142px; }
+.ed--remote-workspaces .rtw__c svg { width: 74px; margin-right: -4px; flex: none; }
+.ed--remote-workspaces .rtw__s { position: absolute; left: 50%; bottom: 12px; display: grid; grid-template-columns: 170px 178px 178px 170px; align-items: center; column-gap: 26px; translate: -50% 0; }
+.ed--remote-workspaces .rtw__s > p { font-size: 15px; line-height: 1.35; color: var(--fg-2); }
+.ed--remote-workspaces .rtw__s > p:first-child { text-align: right; }
+.ed--remote-workspaces .rtw__s > p b { display: block; font-size: 19px; color: var(--fg); }
+.ed--remote-workspaces .rtw__s small { font-size: inherit; }
+.ed--remote-workspaces .rtw__t { --jumper: #d8743f; position: relative; display: block; }
+.ed--remote-workspaces .rtw__t svg { display: block; width: 100%; overflow: visible; }
+.ed--remote-workspaces .rtw__t svg + svg { position: absolute; inset: 0; }
+.ed--remote-workspaces .rtw__t.is-r { transform: scaleX(-1); }
+.ed--remote-workspaces .rtw__t path { transition: fill .35s; }
+.ed--remote-workspaces .rtw :is(.hat, .scarf, .specs) { opacity: 0; transform: translateY(-46px) rotate(-14deg); transform-origin: 60px 60px; transition: transform .42s cubic-bezier(.3, 1.4, .5, 1), opacity .16s; }
+/* The left one puts the hat on, then the right one has it too. */
+.ed--remote-workspaces .rtw:not([data-step="0"]) .is-l .hat, .ed--remote-workspaces .rtw:not([data-step="0"], [data-step="1"]) .is-r .hat { opacity: 1; transform: none; }
+/* What only this Mac has: it stays with a replica, and goes with an exact one. */
+.ed--remote-workspaces .rtw[data-way="0"] .is-r .scarf, .ed--remote-workspaces .rtw[data-way="1"]:is([data-step="0"], [data-step="1"]) .is-r .scarf { opacity: 1; transform: none; }
+.ed--remote-workspaces .rtw[data-way="1"] .is-r .scarf { transition-timing-function: ease-in; }
+/* Editable: this time the right one begins. */
+.ed--remote-workspaces .rtw[data-way="2"] .is-l .hat, .ed--remote-workspaces .rtw[data-way="2"] .is-r .hat { opacity: 1; transform: none; }
+.ed--remote-workspaces .rtw[data-way="2"]:not([data-step="0"]) .is-r .specs, .ed--remote-workspaces .rtw[data-way="2"]:not([data-step="0"], [data-step="1"]) .is-l .specs { opacity: 1; transform: none; }
+.ed--remote-workspaces .rtw[data-way="2"][data-step="3"] .is-l, .ed--remote-workspaces .rtw[data-way="2"][data-step="4"][data-pick="0"] .rtw__t { --jumper: #3f9b6b; }
+.ed--remote-workspaces .rtw[data-way="2"][data-step="3"] .is-r, .ed--remote-workspaces .rtw[data-way="2"][data-step="4"][data-pick="1"] .rtw__t { --jumper: #8d6bd1; }
+.ed--remote-workspaces .rtw__q { position: absolute; left: 50%; top: -46px; display: flex; gap: 10px; padding: 8px; border-radius: 18px; translate: -50% 0; background: var(--card); box-shadow: var(--rise); opacity: 0; scale: .8; transition: opacity .2s, scale .3s var(--ease-out); pointer-events: none; }
+.ed--remote-workspaces .rtw[data-step="3"] .rtw__q { opacity: 1; scale: 1; pointer-events: auto; }
+.ed--remote-workspaces .rtw__q button { display: grid; place-items: center; width: 62px; height: 54px; border-radius: 12px; background: var(--fill); }
+.ed--remote-workspaces .rtw__q button:hover { background: var(--fill-2); }
+.ed--remote-workspaces .rtw__q i { width: 38px; height: 34px; background: var(--jumper); clip-path: polygon(24% 0, 38% 12%, 62% 12%, 76% 0, 100% 30%, 84% 52%, 78% 44%, 78% 100%, 22% 100%, 22% 44%, 16% 52%, 0 30%); }
+@media (max-width: 819px) {
+  .ed--remote-workspaces .rtw__s { grid-template-columns: 128px 128px; column-gap: 26px; row-gap: 10px; bottom: 10px; }
+  .ed--remote-workspaces .rtw__s > p { grid-row: 2; text-align: center !important; font-size: 13px; } .ed--remote-workspaces .rtw__s > p b { font-size: 16px; }
+  .ed--remote-workspaces .rtw__q { top: -58px; }
+}
+
+/* ── The bear ── */
+.ed--remote-workspaces #stopped { background: #b8c4e6; padding-bottom: clamp(56px, 5vw, 84px); }
+:root:not([data-theme="light"]) .ed--remote-workspaces #stopped { background: #1c2446; }
+.ed--remote-workspaces .rbe { --rock: #8b88a6; --cave: #35304a; --ground: #a9b6dc; --pine: #5f7f86; position: relative; }
+:root:not([data-theme="light"]) .ed--remote-workspaces .rbe { --rock: #3b3a58; --cave: #131226; --ground: #161c39; --pine: #223a48; }
+.ed--remote-workspaces .rbe__w { position: relative; height: 480px; overflow: hidden; }
+.ed--remote-workspaces .rbe__ground { position: absolute; inset: 420px 0 0; background: var(--ground); }
+.ed--remote-workspaces .rbe__moon { position: absolute; left: 11%; top: 26px; width: 58px; height: 58px; border-radius: 50%; background: #fff3cf; }
+.ed--remote-workspaces .rbe__hill { position: absolute; left: calc(50% - 760px); top: 30px; width: 940px; height: 400px; }
+.ed--remote-workspaces .rbe .rock { fill: var(--rock); } .ed--remote-workspaces .rbe .cave { fill: var(--cave); }
+.ed--remote-workspaces .rbe__p { position: absolute; bottom: 56px; width: 116px; fill: var(--pine); }
+.ed--remote-workspaces .rbe__p.is-a { left: 2%; } .ed--remote-workspaces .rbe__p.is-b { left: 8%; width: 86px; } .ed--remote-workspaces .rbe__p.is-c { right: 3%; width: 130px; } .ed--remote-workspaces .rbe__p.is-d { right: 11%; width: 92px; } .ed--remote-workspaces .rbe__p.is-e { right: 17%; width: 114px; } .ed--remote-workspaces .rbe__p.is-f { left: 56%; width: 84px; } .ed--remote-workspaces .rbe__p.is-g { left: -3%; width: 92px; } .ed--remote-workspaces .rbe__p.is-h { right: -2%; width: 90px; }
+.ed--remote-workspaces .rbe__den { position: absolute; left: calc(50% - 340px); bottom: 52px; width: 0; }
+.ed--remote-workspaces .rbe__a { position: absolute; left: -190px; bottom: 0; width: 330px; transition: opacity .22s; }
+.ed--remote-workspaces .rbe .breath { transform-origin: 170px 186px; animation: rbe-breath 3.2s ease-in-out infinite alternate; }
+@keyframes rbe-breath { from { transform: scaleY(.95); } to { transform: scaleY(1.03); } }
+.ed--remote-workspaces .rbe__b { position: absolute; left: -130px; bottom: 0; width: 210px; opacity: 0; transform: translateY(26px) scaleY(.7); transform-origin: 50% 100%; transition: opacity .16s, transform .5s cubic-bezier(.3, 1.4, .5, 1); }
+.ed--remote-workspaces .rbe[data-at="awake"] .rbe__b { opacity: 1; transform: none; }
+.ed--remote-workspaces .rbe[data-at="awake"] :is(.rbe__a, .rbe__z) { opacity: 0; }
+.ed--remote-workspaces .rbe .arm { transform-origin: 58px 160px; }
+.ed--remote-workspaces .rbe[data-at="awake"] .arm { animation: rbe-hi .7s ease-in-out 5 alternate; }
+@keyframes rbe-hi { from { transform: rotate(-12deg); } to { transform: rotate(14deg); } }
+.ed--remote-workspaces .rbe__h { position: absolute; left: 152px; bottom: -6px; width: 74px; }
+.ed--remote-workspaces .rbe__h svg { display: block; width: 100%; } .ed--remote-workspaces .rbe__h text { font: 600 14px/1 var(--sans); fill: #5a3a1c; }
+.ed--remote-workspaces .rbe__z { position: absolute; left: 60px; bottom: 196px; font-size: 30px; font-weight: 500; color: #cfd6f4; transition: opacity .2s; animation: rbe-z 2.6s ease-in-out infinite; white-space: nowrap; }
+.ed--remote-workspaces .rbe__z i { margin-left: 4px; font-size: .7em; vertical-align: 9px; }
+@keyframes rbe-z { 50% { transform: translateY(-10px); } }
+.ed--remote-workspaces .rbe__n { position: absolute; left: -330px; bottom: -6px; width: 128px; padding: 9px 0 10px; border-radius: 8px; font-size: 16px; line-height: 1.25; text-align: center; color: #2d1c10; background: #d9b27c; box-shadow: 0 34px 0 -26px #7a5230; }
+.ed--remote-workspaces .rbe__n small { display: block; font-size: 12.5px; }
+/* The phone, as the app draws a Project */
+.ed--remote-workspaces .rbe__ph { position: absolute; z-index: 2; left: calc(50% + 230px); top: -8px; width: 262px; }
+.ed--remote-workspaces .rbe__ph > .aui { height: 500px; padding: 0 14px; border: 7px solid #0d0e11; border-radius: 40px; --aui-bg: #171719; }
+:root[data-theme="light"] .ed--remote-workspaces .rbe__ph > .aui { --aui-bg: #fff; border-color: #24262c; }
+.ed--remote-workspaces .rbe .rbe__t { display: flex; justify-content: space-between; align-items: center; height: 40px; padding: 0 12px; font-size: 13px; font-weight: 500; }
+.ed--remote-workspaces .rbe__t i { width: 20px; height: 10px; border-radius: 3px; background: currentColor; }
+.ed--remote-workspaces .rbe__scr { transition: opacity .3s, transform .3s; }
+.ed--remote-workspaces .rbe[data-at="gone"] .rbe__scr { opacity: 0; transform: translateX(-24px); visibility: hidden; transition: opacity .25s, transform .3s, visibility 0s .3s; }
+.ed--remote-workspaces .rbe__hd b { display: block; font-size: 17px; line-height: 1.2; } .ed--remote-workspaces .rbe__hd small { font-size: 12.5px; color: var(--fg-3); }
+.ed--remote-workspaces .rbe .rbe__br { display: flex; align-items: center; gap: 5px; width: fit-content; height: 30px; margin-top: 9px; padding: 0 9px; border-radius: 9px; font-size: 12px; color: var(--fg-3); background: var(--aui-fill); } .ed--remote-workspaces .rbe__br b { color: var(--fg); }
+.ed--remote-workspaces .rbe .rbe__tb { display: flex; justify-content: space-between; margin: 10px -6px 0; font-size: 12px; color: var(--fg-3); } .ed--remote-workspaces .rbe__tb span { padding: 6px 5px; border-radius: 8px; } .ed--remote-workspaces .rbe__tb [data-on] { color: var(--fg); background: var(--aui-fill-2); }
+.ed--remote-workspaces .rbe .rbe__st { display: flex; align-items: center; gap: 9px; height: 58px; font-size: 13.5px; }
+.ed--remote-workspaces .rbe__st i { width: 9px; height: 9px; border-radius: 50%; background: var(--fg-3); } .ed--remote-workspaces .rbe__st span { flex: 1; }
+.ed--remote-workspaces .rbe[data-at="awake"] .rbe__st i { background: #30a46c; }
+.ed--remote-workspaces .rbe__st button { min-width: 64px; height: 42px; border-radius: 11px; font-size: 14px; font-weight: 500; color: var(--on-btn); background: var(--btn); transition: opacity .2s; }
+.ed--remote-workspaces .rbe[data-at="awake"] .rbe__st button { opacity: 0; visibility: hidden; }
+.ed--remote-workspaces .rbe__scr ul { overflow: hidden; border-radius: 13px; background: var(--aui-fill); }
+.ed--remote-workspaces .rbe__scr li { display: flex; align-items: center; gap: 9px; height: 49px; padding: 0 10px; color: var(--fg-3); } .ed--remote-workspaces .rbe__scr li + li { border-top: 1px solid var(--aui-hair); }
+.ed--remote-workspaces .rbe__scr li span { flex: 1; min-width: 0; } .ed--remote-workspaces .rbe__scr li b { display: block; font-size: 13px; line-height: 1.3; color: var(--fg); } .ed--remote-workspaces .rbe__scr li small { display: block; overflow: hidden; font-size: 11.5px; white-space: nowrap; text-overflow: ellipsis; } .ed--remote-workspaces .rbe__scr li em { font-size: 11.5px; }
+.ed--remote-workspaces .rbe .rbe__no { position: absolute; left: 20px; right: 20px; top: 46%; text-align: center; font-size: 13px; color: var(--fg-3); opacity: 0; transition: opacity .25s .15s; } .ed--remote-workspaces .rbe__no b { display: block; font-size: 15px; color: var(--fg); }
+.ed--remote-workspaces .rbe[data-at="gone"] .rbe__no { opacity: 1; }
+@media (max-width: 1320px) { .ed--remote-workspaces .rbe__hill { left: calc(50% - 680px); width: 800px; } .ed--remote-workspaces .rbe__n { left: -268px; } .ed--remote-workspaces .rbe__ph { left: calc(50% + 180px); } }
+@media (max-width: 819px) {
+  .ed--remote-workspaces .rbe__w { height: 880px; }
+  .ed--remote-workspaces .rbe__ground { top: 330px; }
+  .ed--remote-workspaces .rbe__hill { left: -60px; width: 520px; height: 330px; top: 10px; }
+  .ed--remote-workspaces .rbe__den { left: 50%; bottom: auto; top: 336px; scale: .76; transform-origin: 0 0; }
+  .ed--remote-workspaces .rbe__a, .ed--remote-workspaces .rbe__b, .ed--remote-workspaces .rbe__h { bottom: 0; }
+  .ed--remote-workspaces .rbe__n { left: -64px; bottom: 304px; box-shadow: none; }
+  .ed--remote-workspaces .rbe__p { display: none; }
+  .ed--remote-workspaces .rbe__ph { left: 50%; top: 370px; margin-left: -131px; }
+}
+/* A tablet held upright */
+@media (min-width: 820px) and (max-width: 1100px) {
+  .ed--remote-workspaces .rbe__ph { left: auto; right: 34px; }
+  .ed--remote-workspaces .rbe__hill { left: -150px; width: 720px; }
+  .ed--remote-workspaces .rbe__den { left: 222px; }
+  .ed--remote-workspaces .rbe__n { left: -210px; bottom: -44px; width: 118px; }
+}
+
+/* ── What stays: links and code in running words, and what the server needs ── */
 .ed--remote-workspaces .rw-inline-link {
   color: var(--fg);
   text-decoration: underline;
@@ -120,7 +374,7 @@
   text-decoration-color: var(--sun-ink);
 }
 
-/* Inline code tokens across interactive steps, extras, ledger, and FAQ */
+.ed--remote-workspaces .sc-facts code,
 .ed--remote-workspaces .rw-cb__say code,
 .ed--remote-workspaces .ed-ex code,
 .ed--remote-workspaces .ed-specs code,
@@ -133,96 +387,22 @@
   background: var(--fill-2);
 }
 
-/* Close eyebrow and dual CTA row */
-.ed--remote-workspaces .ed-close__in .ed-eyebrow { margin-bottom: 10px; }
-.ed--remote-workspaces .rw-close-acts {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: 14px 24px;
-  margin-top: 26px;
-}
-
-/* ── R14 #project-first: steps on a glass card beside a Project recreation (header with server, controller and branch, the
-   Code / Changes / Terminal switcher, folder rows with last commits, a Terminal strip, the no-session line). ── */
-.ed--remote-workspaces .rw-pf { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 20px; align-items: start; }
-.ed--remote-workspaces .rw-pf__flow { display: grid; gap: 4px; padding: 24px 24px 20px; }
-.ed--remote-workspaces .rw-pf__flow .ed-steps > li > span { display: block; }
-.ed--remote-workspaces .rw-pf__more { margin: 0 0 0 38px; font-size: 14px; color: var(--fg-2); }
-.ed--remote-workspaces .rw-pf__more a, .ed--remote-workspaces .rw-nd a { color: var(--fg); text-decoration: none; border-bottom: 1px solid var(--line); }
-.ed--remote-workspaces .rw-pf__app { margin: 0; padding: 16px 16px 14px; gap: 12px; }
-.ed--remote-workspaces .rw-pf__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
-.ed--remote-workspaces .rw-pf__id { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin-right: auto; }
-.ed--remote-workspaces .rw-pf__id b { font-size: 15px; font-weight: 600; }
-.ed--remote-workspaces .rw-pf__id small { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--fg-3); white-space: nowrap; }
-.ed--remote-workspaces .rw-pf__br svg, .ed--remote-workspaces .rw-pf__ic svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.ed--remote-workspaces .rw-pf__ic svg { width: 17px; height: 17px; }
-.ed--remote-workspaces .rw-pf__tabs > span { min-height: 26px; padding: 0 10px; font-size: 12.5px; }
-.ed--remote-workspaces .rw-pf__app .aui-row { min-height: 42px; padding-block: 7px; }
-.ed--remote-workspaces .rw-pf__app .aui-row__t { flex: 0 0 26%; }
-.ed--remote-workspaces .rw-pf__msg { flex: 1; min-width: 0; overflow: hidden; font-size: 12.5px; color: var(--fg-2); white-space: nowrap; text-overflow: ellipsis; }
-.ed--remote-workspaces .rw-pf__sh { display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px; background: var(--aui-pane); box-shadow: inset 0 0 0 1px var(--aui-hair); }
-.ed--remote-workspaces .rw-pf__k { font-size: 12px; font-weight: 500; color: var(--fg-3); }
-.ed--remote-workspaces .rw-pf__sh code { font: 12.5px/1.6 var(--mono); color: var(--fg-2); white-space: pre; overflow: hidden; }
-.ed--remote-workspaces .rw-pf__foot { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--fg-3); }
-.ed--remote-workspaces .rw-pf__dot { width: 7px; height: 7px; flex: none; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--fg-3); }
-@media (max-width: 860px) {
-  .ed--remote-workspaces .rw-pf { grid-template-columns: minmax(0, 1fr); }
-  .ed--remote-workspaces .rw-pf__flow { padding: 18px 16px 16px; }
-  .ed--remote-workspaces .rw-pf__app { padding: 14px 12px 12px; }
-  .ed--remote-workspaces .rw-pf__msg { display: none; }
-  .ed--remote-workspaces .rw-pf__app .aui-row__t { flex: 1; }
-  .ed--remote-workspaces .rw-pf__tabs { order: 3; }
-  .ed--remote-workspaces .rw-pf__id { flex: 1 1 0; flex-wrap: wrap; row-gap: 2px; }
-}
-
-/* ── R14 #needs: the path a remote folder is reached through (three numbered stops on one glass rail), then three cases
-   with the state chip the app shows. ── */
-.ed--remote-workspaces .rw-nd { display: grid; gap: 20px; }
-.ed--remote-workspaces .rw-nd__path { list-style: none; margin: 0; padding: 20px 24px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; position: relative; }
-.ed--remote-workspaces .rw-nd__path li { position: relative; display: grid; gap: 4px; align-content: start; padding-top: 34px; }
-.ed--remote-workspaces .rw-nd__path li + li::before { content: ""; position: absolute; top: 11.5px; left: -24px; width: 24px; height: 1px; background: var(--line); }
-.ed--remote-workspaces .rw-nd__path li:not(:last-child)::after { content: ""; position: absolute; top: 11.5px; left: 34px; right: 0; height: 1px; background: var(--line); }
-.ed--remote-workspaces .rw-nd__n { position: absolute; top: 0; left: 0; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; font-size: 12px; font-weight: 500; color: var(--fg-2); box-shadow: inset 0 0 0 1px var(--line); }
-.ed--remote-workspaces .rw-nd__path b { font-size: 15px; font-weight: 500; color: var(--fg); }
-.ed--remote-workspaces .rw-nd__path small { font-size: 13.5px; line-height: 1.5; color: var(--fg-2); }
-.ed--remote-workspaces .rw-nd__cases { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
-.ed--remote-workspaces .rw-nd__cases li { display: grid; gap: 8px; align-content: start; padding: 20px 22px 22px; }
-.ed--remote-workspaces .rw-nd__cases .ed-chip { justify-self: start; height: auto; min-height: 24px; padding-block: 4px; white-space: normal; line-height: 1.3; }
-.ed--remote-workspaces .rw-nd__cases b { margin-top: 4px; font-size: 16px; font-weight: 500; color: var(--fg); }
-.ed--remote-workspaces .rw-nd__cases li > span:last-child { font-size: 14px; line-height: 1.55; color: var(--fg-2); }
-@media (max-width: 860px) {
-  .ed--remote-workspaces .rw-nd__path, .ed--remote-workspaces .rw-nd__cases { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  .ed--remote-workspaces .rw-nd__path { padding: 18px 16px; }
-  .ed--remote-workspaces .rw-nd__path li { padding: 0 0 0 38px; }
-  .ed--remote-workspaces .rw-nd__path li::before, .ed--remote-workspaces .rw-nd__path li::after { display: none; }
-  .ed--remote-workspaces .rw-nd__n { top: -2px; }
-  .ed--remote-workspaces .rw-nd__cases li { padding: 18px 16px; }
-}
-
-/* R19 · Phones show each demo's one idea; the full demo stays on wider screens.
-   #needs: a remote folder needs nothing installed on a Linux server or Coder workspace. That first case keeps its
-   explanation; the Windows and offline-controller cases keep their state and title, and their explanations return on
-   wider screens. */
-@media (max-width: 720px) {
-  .ed--remote-workspaces .rw-nd__cases > li:not(:first-child) > span:not(.ed-chip) { display: none; }
-}
-
-/* R19 lane D · Phones, one idea per demo; desktop unchanged.
-   #project-first: a remote folder opens as a Project before any agent starts. The four step titles stay (the lede tells
-   the same story) beside the real Project; their explanations return on wider screens.
-   #workspace-tabs: a sleeping workspace keeps its files on screen with Start (phones crop the capture to that part, a
-   data `mcrop`); Fresh sandboxes: the picker's new-machine presets carry the idea (its mark row goes on phones in
-   components/machine-picker.css; the page's ecosystem wall names the same sandboxes). */
-@media (max-width: 720px) {
-  .ed--remote-workspaces .rw-pf__flow .ed-steps > li > span { display: none; }
-  .ed--remote-workspaces .rw-pf__flow .ed-steps > li { padding-bottom: 14px; }
-  /* Sleeping workspaces: the capture's phone crop (mcrop: the stopped line, Start and the first folders) takes the plate's
-     width, so it reads at a larger size than the whole portrait frame above. */
-  .ed--remote-workspaces #workspace-tabs-p-stopped-forget .ed-tabs__pic > .ed-fit { width: 100%; }
-  /* #copy-back: pick a step to see what moves where. Rail, the step's reserved words and the picture all stay; the
-     stack takes the page's phone rhythm instead of the desktop's wider gaps. */
-  .ed--remote-workspaces .rw-cb__rail { margin-bottom: 16px; }
-  .ed--remote-workspaces .rw-cb__panel { row-gap: 18px; }
+.ed--remote-workspaces .rw-nd :is(ol, ul) { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px 48px; }
+.ed--remote-workspaces .rw-nd ol { margin-bottom: 64px; }
+.ed--remote-workspaces .rw-nd ol li { position: relative; padding-top: 26px; font-size: 15px; line-height: 1.5; }
+.ed--remote-workspaces .rw-nd ol li::before { content: ""; position: absolute; left: 0; top: 0; width: 11px; height: 11px; border-radius: 50%; background: var(--live); }
+.ed--remote-workspaces .rw-nd ol li:not(:last-child)::after { content: ""; position: absolute; left: 22px; right: -38px; top: 5px; border-top: 1px solid var(--line-2); }
+.ed--remote-workspaces .rw-nd ol b { display: block; font-size: 17px; font-weight: 500; color: var(--fg); }
+.ed--remote-workspaces .rw-nd ol span { color: var(--fg-2); }
+.ed--remote-workspaces .rw-nd ul li { padding-top: 24px; border-top: 1px solid var(--line); }
+.ed--remote-workspaces .rw-nd h3 { font-size: 18px; font-weight: 500; line-height: 1.3; letter-spacing: -.015em; }
+.ed--remote-workspaces .rw-nd small { display: block; margin-top: 4px; font-size: 14.5px; color: var(--fg-3); }
+.ed--remote-workspaces .rw-nd p { margin: 12px 0 0; font-size: 15px; line-height: 1.55; color: var(--fg-2); }
+@media (max-width: 819px) {
+  .ed--remote-workspaces .rw-nd :is(ol, ul) { grid-template-columns: minmax(0, 1fr); gap: 26px; }
+  .ed--remote-workspaces .rw-nd ol { margin-bottom: 40px; }
+  .ed--remote-workspaces .rw-nd ol li { padding: 0 0 0 28px; } .ed--remote-workspaces .rw-nd ol li::before { top: 7px; }
+  .ed--remote-workspaces .rw-nd ol li:not(:last-child)::after { left: 5px; right: auto; top: 26px; bottom: -28px; border: 0; border-left: 1px solid var(--line-2); }
+  .ed--remote-workspaces .ed-walk__screen.ed-walk__screen { aspect-ratio: 1.24; }
+  .ed--remote-workspaces .ed-walk__screen.ed-walk__screen .ed-layer.ed-layer { padding: 0; }
 }
