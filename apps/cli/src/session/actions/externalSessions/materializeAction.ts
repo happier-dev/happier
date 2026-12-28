@@ -2133,6 +2133,9 @@ export function createExternalSessionMaterializeActionExecutor(
         },
       accountScope ? { accountSubject: accountScope.accountSubject } : undefined,
     );
+    if (acquired.status === 'converged' && operationKind === 'persisted_takeover') {
+      return success(current);
+    }
     if (acquired.status !== 'acquired') {
       return failure('operation_conflict', 'Materialization is already active.');
     }

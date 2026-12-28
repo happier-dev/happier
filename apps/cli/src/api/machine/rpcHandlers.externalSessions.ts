@@ -233,7 +233,9 @@ export async function executeExternalSessionOperationContinuation(input: Readonl
               ...context,
               deferTakeoverAdmissionCheckpoint: (publish) => { publishCheckpoint = publish; },
             });
-            const ready = imported.ok ? await input.readRecord() : null;
+            const ready = imported.ok && imported.progress.phase === 'admitting'
+              ? await input.readRecord()
+              : null;
             if (!ready || !isExternalSessionPersistedTakeoverAdmissionReady(ready)) return imported;
             const admitted = await takeoverAdmission.resume({
               sessionId: ready.request.sessionId, operationId: ready.operationId, revision: ready.revision,

@@ -5568,6 +5568,8 @@ describe('external session materialize action', () => {
   it.each([
     ['resume initial', false, false],
     ['discard initial', false, false],
+    ['discard after takeover Resume', false, false],
+    ['discard during takeover final catch-up', false, false],
     ['resume catch-up', true, false],
     ['resume catch-up before begin settles', true, true],
   ] as const)('settles Cancel and can %s', async (recovery, isCatchUp, cancelBeforeBegin) => {
@@ -5606,10 +5608,21 @@ describe('external session materialize action', () => {
     } as const;
     let discardCount = 0;
     let beginInterrupted = false;
-    const semanticRequest = {
+    const resumeDuringValidation = recovery === 'discard after takeover Resume';
+    let markPreparing!: () => void;
+    const preparing = new Promise<void>((resolve) => { markPreparing = resolve; });
+    let releasePreparation!: () => void;
+    const preparationReleased = new Promise<void>((resolve) => { releasePreparation = resolve; });
+    const duringFinalCatchUp = recovery === 'discard during takeover final catch-up';
+    const expectedPhase = duringFinalCatchUp ? 'final_catch_up' : 'importing';
+    const pausedTakeover = resumeDuringValidation || duringFinalCatchUp
+      ? persistedTakeoverValidatingRecord()
+      : null;
+    const semanticRequest = pausedTakeover?.request ?? {
       ...request(),
       idempotencyKey: 'materialize-import-cancel',
     };
+    const sourceRevision = pausedTakeover?.canonicalOwnerEvidence.sourceSnapshotEvidenceRef ?? 'revision-1';
     const dependencies: Parameters<typeof createExternalSessionMaterializeActionExecutor>[0] = {
       activeServerDir,
       operationExclusion,
@@ -5617,8 +5630,8 @@ describe('external session materialize action', () => {
       describeSource: async () => ({
         capturedSource: {
           sourceIdentity: 'source-identity-import-cancel',
-          sourceGeneration: 'source-1',
-          revision: 'revision-1',
+          sourceGeneration: semanticRequest.source.sourceGeneration,
+          revision: sourceRevision,
           boundary: 'boundary-1',
         },
         priorStableStorage: priorStorage,
@@ -5631,8 +5644,8 @@ describe('external session materialize action', () => {
           sourceRead: {
             availability: 'reachable',
             sourceIdentity: 'source-identity-import-cancel',
-            sourceGeneration: 'source-1',
-            revision: 'revision-1',
+            sourceGeneration: semanticRequest.source.sourceGeneration,
+            revision: sourceRevision,
             relationshipToCapture: 'same',
             eof: false,
           },
@@ -5643,14 +5656,33 @@ describe('external session materialize action', () => {
           sourceRead: {
             availability: 'reachable',
             sourceIdentity: 'source-identity-import-cancel',
-            sourceGeneration: 'source-1',
-            revision: 'revision-1',
+            sourceGeneration: semanticRequest.source.sourceGeneration,
+            revision: sourceRevision,
             relationshipToCapture: 'same',
             eof: true,
           },
         } as const;
       },
-      readFinalCatchUpPages: noFinalCatchUpPages,
+      readFinalCatchUpPages: duringFinalCatchUp
+        ? async function* () {
+          markImportInFlight();
+          await importRelease;
+          return;
+        }
+        : noFinalCatchUpPages,
+      ...(pausedTakeover ? {
+        preparePersistedTakeover: async () => {
+          if (resumeDuringValidation) {
+            markPreparing();
+            await preparationReleased;
+          }
+          return {
+            workingDirectory: activeServerDir,
+            destructiveQuiescence: createStoppedTakeoverQuiescenceFixture(pausedTakeover),
+            resumeFollowOnFailure: async () => undefined,
+          };
+        },
+      } : {}),
       sendHistoricalCommand: async (command) => {
         const authority = inspectAuthorityResponse(command, priorStorage);
         if (authority) return authority;
@@ -5675,7 +5707,7 @@ describe('external session materialize action', () => {
         }
         if (command.kind === 'batch') {
           const isSecondBatch = command.items[0]?.localId === 'history:accepted-during-cancel-second';
-          if (!cancelBeforeBegin && isSecondBatch && acceptedIds.size === 1) {
+          if (!cancelBeforeBegin && !duringFinalCatchUp && isSecondBatch && acceptedIds.size === 1) {
             markImportInFlight();
             await importRelease;
           }
@@ -5709,40 +5741,114 @@ describe('external session materialize action', () => {
     };
     const executor = createExternalSessionMaterializeActionExecutor(dependencies);
 
-    const runningPromise = executor.start({ request: semanticRequest });
+    if (pausedTakeover) await writeExternalSessionOperationRecord(activeServerDir, pausedTakeover);
+    const readTakeoverRecord = async () => pausedTakeover
+      ? await readExternalSessionOperationRecord(activeServerDir, pausedTakeover.operationId)
+      : null;
+    const takeoverPhaseRunner = createExternalSessionPersistedTakeoverPhaseRunner({ importExecutor: executor });
+    const resumeInput = pausedTakeover ? {
+      sessionId: semanticRequest.sessionId,
+      operationId: pausedTakeover.operationId,
+      revision: pausedTakeover.revision,
+    } : undefined;
+    const runningPromise = resumeInput
+      ? takeoverPhaseRunner.resume(resumeInput)
+      : executor.start({ request: semanticRequest });
+    let duplicateResume: Awaited<ReturnType<typeof executeExternalSessionOperationContinuation>> | undefined;
+    if (resumeDuringValidation) {
+      try {
+        await Promise.race([
+          preparing,
+          runningPromise.then(() => { throw new Error('Takeover settled before preparation.'); }),
+        ]);
+        duplicateResume = await executeExternalSessionOperationContinuation({
+          actionId: 'sessions.external.operation.resume',
+          raw: resumeInput,
+          readRecord: readTakeoverRecord,
+          materialize: executor,
+          takeoverPhaseRunner,
+          externalLinkedTakeoverPhaseRunner: null,
+          takeoverAdmission: null,
+        });
+      } finally {
+        releasePreparation();
+      }
+    }
     await Promise.race([
       importInFlight,
       runningPromise.then(() => { throw new Error('Import settled before the cancellation boundary.'); }),
     ]);
-    const observed = await executor.start({ request: semanticRequest });
+    const observedRecord = pausedTakeover
+      ? await readExternalSessionOperationRecord(activeServerDir, pausedTakeover.operationId)
+      : null;
+    if (pausedTakeover && !observedRecord) throw new Error('Expected resumed operation record.');
+    const observed = observedRecord
+      ? await executor.status({
+        sessionId: semanticRequest.sessionId,
+        operationId: observedRecord.operationId,
+        revision: observedRecord.revision,
+      })
+      : await executor.start({ request: semanticRequest });
     expect(observed).toMatchObject({
       ok: true,
       progress: {
         status: 'running',
-        phase: 'importing',
+        phase: expectedPhase,
         checkpoint: {
-          importedItemCount: cancelBeforeBegin ? 0 : 1,
-          ...(cancelBeforeBegin ? {} : { acceptedThroughServerSeq: baseSeq + 1 }),
+          importedItemCount: cancelBeforeBegin ? 0 : duringFinalCatchUp ? 2 : 1,
+          ...(cancelBeforeBegin ? {} : { acceptedThroughServerSeq: baseSeq + (duringFinalCatchUp ? 2 : 1) }),
         },
       },
     });
     if (!observed.ok) throw new Error('Expected importing operation claim.');
 
-    await expect(executor.cancel(operationReference(observed))).resolves.toMatchObject({
-      ok: true,
-      progress: { status: 'cancel_requested' },
-    });
-    releaseImport();
+    const reference = operationReference(observed);
+    const cancellationReference = pausedTakeover ? { ...reference, revision: reference.revision - 1 } : reference;
+    try {
+      if (pausedTakeover) {
+        await expect(executor.discard(reference)).resolves.toMatchObject({
+          ok: false, error: { code: 'operation_conflict' },
+        });
+      }
+      const cancellationResponse = await executeExternalSessionOperationContinuation({
+        actionId: 'sessions.external.operation.cancel',
+        raw: cancellationReference,
+        ...(observedRecord ? { record: observedRecord } : {}),
+        readRecord: async () => observedRecord,
+        materialize: executor,
+        takeoverPhaseRunner,
+        externalLinkedTakeoverPhaseRunner: null,
+        takeoverAdmission: null,
+      });
+      if (!cancellationResponse.ok) throw new Error('Expected Cancel to reach the import.');
+      const cancellation = cancellationResponse.result;
+      expect(cancellation).toMatchObject({
+        ok: true,
+        progress: { operationId: reference.operationId, status: 'cancel_requested' },
+      });
+      await expect(executor.cancel(cancellationReference)).resolves.toEqual(cancellation);
+    } finally {
+      releaseImport();
+    }
     const cancelled = await runningPromise;
+    if (resumeDuringValidation) {
+      expect(duplicateResume).toMatchObject({
+        ok: true,
+        result: {
+          ok: true,
+          progress: { operationId: reference.operationId, status: 'awaiting_user_resume', phase: 'validating' },
+        },
+      });
+    }
     expect(cancelled).toMatchObject({
       ok: true,
       progress: {
         status: 'awaiting_user_resume',
-        phase: 'importing',
+        phase: expectedPhase,
         currentStorageState: priorStorage.state === 'machine_only' ? 'server_partial' : 'snapshot_complete',
-        retryTargetPhase: 'importing',
+        retryTargetPhase: expectedPhase,
         checkpoint: {
-          importedItemCount: cancelBeforeBegin ? 0 : 1,
+          importedItemCount: cancelBeforeBegin ? 0 : duringFinalCatchUp ? 2 : 1,
           ...(cancelBeforeBegin ? {} : { acceptedThroughServerSeq: baseSeq + 2 }),
         },
         fence: isCatchUp
@@ -5758,7 +5864,7 @@ describe('external session materialize action', () => {
     // Reconstruct the daemon owner before making either recovery choice.
     const restarted = createExternalSessionMaterializeActionExecutor(dependencies);
     const ref = operationReference(cancelled);
-    if (recovery === 'discard initial') {
+    if (recovery === 'discard initial' || pausedTakeover) {
       await expect(restarted.discard(ref)).resolves.toMatchObject({
         ok: true, progress: { status: 'discarded' },
       });
