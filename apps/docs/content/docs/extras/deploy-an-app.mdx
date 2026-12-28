@@ -1083,6 +1083,8 @@ use the resulting WorkspaceRef in the Environment Create Action's folder
 definition. Run Deploy and check review for the file count, total size and
 excluded paths, including any listed as unsupported file types. A Git worktree
 includes tracked and nonignored working files.
+Only the person who added the folder can deploy this app. For others to deploy it too, put it in a repository.
+
 A plain folder follows its `.gitignore` files. To include files beginning with
 `.env`, explicitly enable that option in the folder definition. Docker applies
 its own context exclusions at build time. Deploy again reviews the current files.

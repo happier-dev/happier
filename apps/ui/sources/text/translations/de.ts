@@ -23281,7 +23281,7 @@ settingsSession: {
             },
             moveIncomplete: "Das Verschieben wurde nicht abgeschlossen. Einige Änderungen wurden gespeichert.",
             moveComputersUnavailable: "Das Team benötigt Zugriff auf die Computer, die diese App verwendet.",
-            moveDocumentsUnavailable: "Das Team konnte die für diese App benötigten Dokumente nicht öffnen.",
+            moveDocumentsUnavailable: "Das Team konnte die für diese App benötigten Dokumente nicht öffnen. Wenn jemand gerade erst beigetreten ist oder sich angemeldet hat, warte ein paar Minuten und verschiebe die App dann noch einmal.",
             moveDocumentsAwaitingSignIn: ({ names }: { names: string }) => `Nach der Anmeldung kann ${names} die Bereitstellungsdokumente öffnen.`,
             moveSecretsUnavailable: "Das Team konnte die für diese App benötigten gespeicherten Geheimnisse nicht verwenden.",
             moveFailed: "Diese Quelle konnte nicht verschoben werden.",

@@ -23266,7 +23266,7 @@ settingsSession: {
         },
         moveIncomplete: "A transferência não foi concluída. Algumas alterações foram salvas.",
         moveComputersUnavailable: "A equipe precisa de acesso aos computadores que este aplicativo usa.",
-        moveDocumentsUnavailable: "A equipe não conseguiu abrir os documentos de que este aplicativo precisa.",
+        moveDocumentsUnavailable: "A equipe não conseguiu abrir os documentos de que este aplicativo precisa. Se alguém acabou de entrar na equipe ou de iniciar sessão, espere alguns minutos e mova de novo.",
         moveDocumentsAwaitingSignIn: ({ names }: { names: string }) => `Os documentos da implantação ficarão disponíveis para ${names} após o login.`,
         moveSecretsUnavailable: "A equipe não conseguiu usar os segredos salvos de que este aplicativo precisa.",
         moveFailed: "Não foi possível mover esta origem.",

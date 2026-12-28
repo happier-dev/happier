@@ -111,7 +111,13 @@ type FolderSelection = Parameters<typeof captureDeploymentFolderSourceForHost>[0
 
 async function captureOwnedFolder(workspace: WorkspaceRefV1 | undefined, folder: FolderSelection,
     host: DeploymentSourceReadInput['host'], machineRead: Parameters<typeof readDeploymentMachineForHost>[2]) {
-    if (!workspace || isManagedWorkspaceRefV2(workspace)) return refuse('deployment_source_unavailable');
+    if (!workspace) {
+        // The requester's own folders were read; somebody else's stays with the person who added it.
+        const errorCode = 'deployment_folder_source_not_shared';
+        throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, effectAttempted: false,
+            details: projectDeploymentFailureRecoveryV1({}, errorCode) });
+    }
+    if (isManagedWorkspaceRefV2(workspace)) return refuse('deployment_source_unavailable');
     const { signal } = machineRead;
     if (workspace.machineId !== host.machineId) {
         const errorCode = 'deployment_folder_source_other_machine';

@@ -7360,7 +7360,9 @@ builder's Machine policy places their work on the daemon.
 An own-server build for another Account runs only when the Machine's custodian
 created the target link, and only from the Environment's saved repository, build
 selection and a commit published on its saved ref; everything else is refused
-with `deployment_build_requires_machine_owner` or the source codes.
+with `deployment_build_requires_machine_owner` or the source codes. A folder app
+builds only for the Account whose WorkspaceRef names the folder; everybody else
+gets `deployment_folder_source_not_shared`.
 Native and upload consumers propagate that refusal without another ownership
 check. Stored definitions and workspace-free provider Git paths do not acquire
 a checkout and are unchanged.

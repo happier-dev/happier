@@ -23171,7 +23171,7 @@ settingsSession: {
         },
         moveIncomplete: "Il trasferimento non è stato completato. Alcune modifiche sono state salvate.",
         moveComputersUnavailable: "Il team deve poter accedere ai computer usati da questa app.",
-        moveDocumentsUnavailable: "Il team non ha potuto aprire i documenti necessari per questa app.",
+        moveDocumentsUnavailable: "Il team non ha potuto aprire i documenti necessari per questa app. Se qualcuno è appena entrato nel team o ha appena effettuato l’accesso, attendi qualche minuto e riprova lo spostamento.",
         moveDocumentsAwaitingSignIn: ({ names }: { names: string }) => `Dopo l’accesso, ${names} avrà a disposizione i documenti del deployment.`,
         moveSecretsUnavailable: "Il team non ha potuto usare i segreti salvati necessari per questa app.",
         moveFailed: "Impossibile spostare questa origine.",

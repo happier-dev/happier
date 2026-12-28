@@ -136,6 +136,7 @@ const recoveries = {
     deployment_execution_format_error: recovery('An executable could not run in the image build. Check its architecture, executable format and interpreter in the Dockerfile before deploying again.', 'source', 'Review build executable'),
     native_build_failed: recovery('The image build failed. Read its build output to fix the reported command or executable before deploying again.', 'logs', 'Open build output'),
     deployment_folder_source_other_machine: recovery('This app’s files are on another computer. Build on the computer with the folder, or use a repository.', 'settings', 'Open Settings'),
+    deployment_folder_source_not_shared: recovery('This app is built from a folder that isn’t shared with you. The person who added the folder can deploy it, or put the app in a repository so that others can too.', 'settings', 'Open Settings'),
     deployment_source_unavailable: recovery('Open Source details and check the repository address and selected branch or revision. Then review the deployment again.', 'source', 'Open Source details'),
     deployment_source_checkout_required: recovery("The Environment's Machine has no checkout of this Source yet. Open the Source's checkout on that Machine, then deploy again.", 'source', 'Open checkout'),
     deployment_source_clone_failed: recovery('Happier could not clone the repository on the selected Machine. Open Source details and check the repository address and its access, then deploy again.', 'source', 'Open Source details'),

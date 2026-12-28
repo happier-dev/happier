@@ -624,6 +624,23 @@ it('names the other computer that owns a folder when the chosen builder cannot r
             remedy: 'This app’s files are only on Studio. Build on Studio, or use a repository.' } });
 });
 
+it("says who can deploy when the app's folder isn't among the requester's folders", async () => {
+    const environment = createDeploymentEnvironmentDetailV1();
+    environment.content.definition = { kind: 'folder', workspaceId: 'owner-folder' };
+    mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'admin-folder', serverId: 'home',
+        machineId: 'machine', rootPath: '/admin', createdAtMs: 1 })]);
+    const host = { credentials: { token: 'fixture', encryption: null }, serverId: 'home',
+        serverHttpBaseUrl: 'https://home.test', machineId: 'machine', async assertAuthority() {}, readMachine: async () => null,
+        async resolveRequesterIdentity() {
+            return { kind: 'owner_person' as const, requester: { serverId: 'home', accountId: 'admin',
+                machineId: 'machine', installationId: 'installation' } };
+        } };
+    const request = { environment, context: {}, retainFolderExport: true } as const;
+    const failure = await readDeploymentSourceIntentForHost({ request, host }).catch(projectDeploymentException);
+    expect(failure).toMatchObject({ ok: false, errorCode: 'deployment_folder_source_not_shared',
+        details: { remedy: expect.stringContaining('The person who added the folder can deploy it') } });
+});
+
 it('refuses a proven writable host folder in Duplicate using the selected Compose captured by folder preview', async () => {
     const runtime = await mountReviewedCheckoutGit();
     onTestFinished(() => runtime.dispose());

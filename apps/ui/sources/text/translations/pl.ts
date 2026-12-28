@@ -22984,7 +22984,7 @@ settingsSession: {
         },
         moveIncomplete: "Przenoszenie nie zostało zakończone. Niektóre zmiany zostały zapisane.",
         moveComputersUnavailable: "Zespół potrzebuje dostępu do komputerów, z których korzysta ta aplikacja.",
-        moveDocumentsUnavailable: "Zespół nie mógł otworzyć dokumentów potrzebnych tej aplikacji.",
+        moveDocumentsUnavailable: "Zespół nie mógł otworzyć dokumentów potrzebnych tej aplikacji. Jeśli ktoś dopiero co dołączył lub się zalogował, odczekaj kilka minut i przenieś ją ponownie.",
         moveDocumentsAwaitingSignIn: ({ names }: { names: string }) => `Po zalogowaniu dokumenty wdrożenia będą dostępne dla ${names}.`,
         moveSecretsUnavailable: "Zespół nie mógł użyć zapisanych sekretów potrzebnych tej aplikacji.",
         moveFailed: "Nie udało się przenieść tego źródła.",
