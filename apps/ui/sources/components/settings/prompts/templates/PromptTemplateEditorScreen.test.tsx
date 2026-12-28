@@ -250,7 +250,7 @@ describe('PromptTemplateEditorScreen', () => {
         expect(promptTemplatesRouterReplaceSpy).not.toHaveBeenCalled();
     });
 
-    it.each(['current', 'changed'] as const)('edits through the captured template revision when the saved template is %s', async state => {
+    it.each(['current', 'changed', 'other template added'] as const)('edits through the captured template revision when the saved template is %s', async state => {
         const scope = storage.getState().settingsScope;
         if (!scope) throw new Error('Missing admitted template Account');
         const { writePromptLibraryRecord } = await import('@/sync/api/account/apiPromptLibraryCatalog');
@@ -266,38 +266,58 @@ describe('PromptTemplateEditorScreen', () => {
         const { PromptTemplateEditorScreen } = await import('./PromptTemplateEditorScreen');
         const screen = await renderScreen(<PromptTemplateEditorScreen invocationId="saved" />);
         await act(async () => { screen.changeTextByTestId('promptTemplate.title', 'Weekly'); });
-        if (state === 'changed') {
+        if (state !== 'current') {
             const current = catalog.read();
             if (current.record.key !== 'invocations') throw new Error('Wrong template catalog fixture');
             const competingRecord = { ...current.record, value: {
                 ...current.record.value,
-                entries: current.record.value.entries.map(entry => ({ ...entry, title: 'Other client' })),
+                entries: state === 'changed' ? current.record.value.entries.map(entry => ({ ...entry, title: 'Other client' }))
+                    : [...current.record.value.entries, { ...current.record.value.entries[0]!, id: 'other', token: '/other', title: 'Other' }],
             } };
-            // A second client writes at the Home without updating this client's catalog projection.
+            // Deliver the peer write through the catalog projection while the local title is dirty.
             const response = await runtimeFetch(new URL(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/invocations`, catalogHomeUrl), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ expectedRevision: current.revision, content: { t: 'plain', v: competingRecord } }),
             });
             expect(await response.json()).toMatchObject({ status: 'updated', revision: 6 });
+            await act(async () => {
+                applyPromptLibraryCatalogSnapshot(scope, { catalog: { status: 'ready', rows: [catalog.read()],
+                    tombstones: catalog.tombstones, diagnostics: [] }, rawSettings: {}, sourceSettingsVersion: 7 }, true);
+            });
         }
+        const deleteTemplate = async () => {
+            storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
+                v: 1, approvalWaivedSurfaces: { 'prompts.invocation.delete': ['ui'] },
+            }) } });
+            const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'promptTemplate.header.menu');
+            if (!menu) throw new Error('Missing template operations menu');
+            await act(async () => { await menu.props.onSelect('delete'); });
+        };
         await screen.pressByTestIdAsync('promptTemplate.save');
         if (state === 'changed') {
             await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'approvals.conflictFailure'));
             expect(catalog.read().record.value).toMatchObject({ entries: [{ id: 'saved', title: 'Other client' }] });
             expect(catalog.read().revision).toBe(6);
             expect(screen.findByTestId('promptTemplate.title')?.props.value).toBe('Weekly');
+            vi.mocked(Modal.alert).mockClear();
+            await deleteTemplate();
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'approvals.conflictFailure'));
+            expect(catalog.read().revision).toBe(6);
+            expect(catalog.read().record.value).toMatchObject({ entries: [{ id: 'saved', title: 'Other client' }] });
+            expect(screen.findByTestId('promptTemplate.title')?.props.value).toBe('Weekly');
+            return;
+        }
+        if (state === 'other template added') {
+            await vi.waitFor(() => expect(catalog.read().record.value).toMatchObject({ entries: [
+                { id: 'saved', title: 'Weekly' }, { id: 'other', title: 'Other' }] }));
+            expect(Modal.alert).not.toHaveBeenCalled();
             return;
         }
         await vi.waitFor(() => expect(catalog.read().record.value).toMatchObject({ entries: [{ id: 'saved', title: 'Weekly',
             availableIn: 'session_only', target: { serverId: scope.serverId } }] }));
         expect(catalog.mutations).toEqual([{ key: 'invocations', expectedRevision: 5 }]);
-        storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({
-            v: 1, approvalWaivedSurfaces: { 'prompts.invocation.delete': ['ui'] },
-        }) } });
-        const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'promptTemplate.header.menu');
-        if (!menu) throw new Error('Missing template operations menu');
-        await act(async () => { await menu.props.onSelect('delete'); });
+        await deleteTemplate();
         await vi.waitFor(() => expect(catalog.read().record.value).toEqual({ v: 1, entries: [] }));
         expect(catalog.mutations).toEqual([{ key: 'invocations', expectedRevision: 5 }, { key: 'invocations', expectedRevision: 6 }]);
         expect(Modal.confirm).not.toHaveBeenCalled();

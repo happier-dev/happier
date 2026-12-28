@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
-import { validatePromptInvocationTokenV1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
+import { validatePromptInvocationTokenV1, type PromptInvocationEntryV1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { PromptInvocationCreateOutputSchema, PromptInvocationUpdateOutputSchema, PromptInvocationDeleteOutputSchema } from '@happier-dev/protocol/actions/promptInvocationCreateActionSpecs';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -16,6 +17,7 @@ import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEnti
 import { Modal } from '@/modal';
 import { useArtifacts } from '@/sync/domains/state/storage';
 import { usePromptLibraryCatalogValue } from '@/sync/store/usePromptLibraryCatalog';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -49,6 +51,7 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
   const scope = useAccountSettingsScope();
   const { executeForPresentation: executeAction, isCurrent: isActionCurrent, ready: actionReady } = useMountedActionExecution(scope);
   const { value: invocations, revision, status, stale } = usePromptLibraryCatalogValue('invocations', scope);
+  const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : null;
   const hasInvocations = invocations !== null;
   const canWriteInvocations = actionReady && hasInvocations && status === 'ready' && !stale;
 
@@ -78,79 +81,57 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
     value: title,
     setValue: setTitle,
     setPristineValue: setPristineTitle,
-    applyExternalValue: applyExternalTitle,
   } = titleField;
   const {
     value: token,
     setValue: setToken,
     setPristineValue: setPristineToken,
-    applyExternalValue: applyExternalToken,
   } = tokenField;
   const {
     value: targetArtifactId,
     setValue: setTargetArtifactId,
     setPristineValue: setPristineTargetArtifactId,
-    applyExternalValue: applyExternalTargetArtifactId,
   } = targetField;
   const {
     value: behavior,
     setValue: setBehavior,
     setPristineValue: setPristineBehavior,
-    applyExternalValue: applyExternalBehavior,
   } = behaviorField;
   const {
     value: allowArgs,
     setValue: setAllowArgs,
     setPristineValue: setPristineAllowArgs,
-    applyExternalValue: applyExternalAllowArgs,
   } = allowArgsField;
   const [saving, setSaving] = React.useState(false);
   const [tokenError, setTokenError] = React.useState<string | null>(null);
   // Where to go once the save that asked for it has rendered (so the draft is no longer dirty).
   const [pendingHref, setPendingHref] = React.useState<string | null>(null);
   const [targetMenuOpen, setTargetMenuOpen] = React.useState(false);
-  const loadedInvocationIdRef = React.useRef<string | null>(null);
+  const baselineRef = React.useRef<Readonly<{ entry: PromptInvocationEntryV1; revision: number; scopeKey: string }> | null>(null);
+  const changed = titleField.changed || tokenField.changed || targetField.changed || behaviorField.changed || allowArgsField.changed;
+  const adopt = React.useCallback((entry: PromptInvocationEntryV1 | null, revision: number | 'absent') => {
+    baselineRef.current = entry && entry.id === props.invocationId && typeof revision === 'number' && scopeKey
+      ? { entry, revision, scopeKey } : null;
+    setPristineTitle(entry?.title ?? '');
+    setPristineToken(entry?.token ?? '');
+    setPristineTargetArtifactId(entry?.target.artifactId ?? '');
+    setPristineBehavior(entry?.behavior ?? 'insert');
+    setPristineAllowArgs(entry?.allowArgs ?? false);
+  }, [props.invocationId, scopeKey, setPristineAllowArgs, setPristineBehavior, setPristineTargetArtifactId, setPristineTitle, setPristineToken]);
 
   React.useEffect(() => {
-    if (!invocations) return;
-    if (!existingEntry) {
-      if (loadedInvocationIdRef.current === null) return;
-      loadedInvocationIdRef.current = null;
-      setPristineTitle('');
-      setPristineToken('');
-      setPristineTargetArtifactId('');
-      setPristineBehavior('insert');
-      setPristineAllowArgs(false);
-      return;
+    if (!hasInvocations) return;
+    const baseline = baselineRef.current;
+    if (baseline && baseline.scopeKey === scopeKey && baseline.entry.id === props.invocationId) {
+      if (saving || (typeof revision === 'number' && revision < baseline.revision)) return;
+      if (changed) {
+        // The revision counts every template: a change to another one leaves this draft's review valid.
+        if (typeof revision === 'number' && sameStrictJsonValue(existingEntry, baseline.entry)) baselineRef.current = { ...baseline, revision };
+        return;
+      }
     }
-
-    const preserveDirty = loadedInvocationIdRef.current === existingEntry.id;
-    const applyOptions = { preserveDirty };
-    applyExternalTitle(existingEntry.title, applyOptions);
-    applyExternalToken(existingEntry.token, applyOptions);
-    applyExternalTargetArtifactId(existingEntry.target.artifactId, applyOptions);
-    applyExternalBehavior(existingEntry.behavior, applyOptions);
-    applyExternalAllowArgs(existingEntry.allowArgs, applyOptions);
-    loadedInvocationIdRef.current = existingEntry.id;
-  }, [
-    applyExternalAllowArgs,
-    applyExternalBehavior,
-    applyExternalTargetArtifactId,
-    applyExternalTitle,
-    applyExternalToken,
-    existingEntry?.allowArgs,
-    existingEntry?.behavior,
-    existingEntry?.id,
-    existingEntry?.target.artifactId,
-    existingEntry?.title,
-    existingEntry?.token,
-    hasInvocations,
-    setPristineAllowArgs,
-    setPristineBehavior,
-    setPristineTargetArtifactId,
-    setPristineTitle,
-    setPristineToken,
-  ]);
+    if (existingEntry || baseline) adopt(existingEntry, revision);
+  }, [adopt, changed, existingEntry, hasInvocations, props.invocationId, revision, saving, scopeKey]);
 
   const draftTitle = useCollectionDraftTitle();
   React.useEffect(() => {
@@ -159,7 +140,6 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
     return () => draftTitle.publish('');
   }, [draftTitle, isNew, title]);
 
-  const changed = titleField.changed || tokenField.changed || targetField.changed || behaviorField.changed || allowArgsField.changed;
   // Saving makes the fields pristine, so a saved draft opens in its place without asking.
   const dirty = changed;
   const complete = title.trim().length > 0 && token.trim().length > 0 && targetArtifactId.trim().length > 0;
@@ -172,6 +152,9 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
 
   const save = React.useCallback(async (): Promise<boolean> => {
     if (!canWriteInvocations || !invocations || !complete || saving) return false;
+    const baseline = baselineRef.current;
+    const updating = baseline && baseline.scopeKey === scopeKey && baseline.entry.id === props.invocationId ? baseline : null;
+    if (props.invocationId && !updating) return false;
 
     const validation = validatePromptInvocationTokenV1({ token, entries: invocations.entries,
       excludingInvocationId: props.invocationId,
@@ -187,18 +170,19 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
 
     try {
       setSaving(true);
+      const entry = updating?.entry;
       const fields = {
         token: rawToken,
         title: title.trim(),
-        target: existingEntry?.target.artifactId === targetArtifactId.trim()
-          ? existingEntry.target
+        target: entry?.target.artifactId === targetArtifactId.trim()
+          ? entry.target
           : { kind: 'doc' as const, artifactId: targetArtifactId.trim() },
         behavior,
         allowArgs,
-        availableIn: existingEntry?.availableIn ?? 'global',
+        availableIn: entry?.availableIn ?? 'global',
       };
-      const result = props.invocationId
-        ? await executeAction('prompts.invocation.update', { ...fields, invocationId: props.invocationId, expectedRevision: revision })
+      const result = updating
+        ? await executeAction('prompts.invocation.update', { ...fields, invocationId: updating.entry.id, expectedRevision: updating.revision })
         : await executeAction('prompts.invocation.create', fields);
       if (!result) return false;
       if (!result.ok) {
@@ -211,11 +195,7 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
         alertRejectedTemplateReceipt(receipt.status);
         return false;
       }
-      setPristineTitle(fields.title);
-      setPristineToken(receipt.token);
-      setPristineTargetArtifactId(fields.target.artifactId);
-      setPristineBehavior(fields.behavior);
-      setPristineAllowArgs(fields.allowArgs);
+      adopt({ ...fields, id: receipt.invocationId, token: receipt.token }, receipt.revision);
       if (!props.invocationId) setPendingHref(promptCollectionItemHref('template', receipt.invocationId));
       return true;
     } catch (error) {
@@ -224,7 +204,7 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
     } finally {
       setSaving(false);
     }
-  }, [allowArgs, behavior, canWriteInvocations, complete, executeAction, existingEntry, invocations, isActionCurrent, props.invocationId, revision, saving, setPristineAllowArgs, setPristineBehavior, setPristineTargetArtifactId, setPristineTitle, setPristineToken, targetArtifactId, title, token]);
+  }, [adopt, allowArgs, behavior, canWriteInvocations, complete, executeAction, invocations, isActionCurrent, props.invocationId, saving, scopeKey, targetArtifactId, title, token]);
 
   const leave = React.useCallback(() => setPendingHref(promptCollectionRoot('template')), []);
   React.useEffect(() => {
@@ -234,12 +214,8 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
   }, [pendingHref, router]);
   const discard = React.useCallback(() => {
     setTokenError(null);
-    setPristineTitle(existingEntry?.title ?? '');
-    setPristineToken(existingEntry?.token ?? '');
-    setPristineTargetArtifactId(existingEntry?.target.artifactId ?? '');
-    setPristineBehavior(existingEntry?.behavior ?? 'insert');
-    setPristineAllowArgs(existingEntry?.allowArgs ?? false);
-  }, [existingEntry, setPristineAllowArgs, setPristineBehavior, setPristineTargetArtifactId, setPristineTitle, setPristineToken]);
+    adopt(existingEntry, revision);
+  }, [adopt, existingEntry, revision]);
   useUnsavedDraftNavigationGuard({
     navigation,
     isDirty: dirty,
@@ -250,9 +226,11 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
   });
 
   const remove = React.useCallback(async () => {
-    if (!props.invocationId || !canWriteInvocations || !invocations) return;
+    const baseline = baselineRef.current;
+    if (!props.invocationId || !canWriteInvocations || !baseline
+        || baseline.scopeKey !== scopeKey || baseline.entry.id !== props.invocationId) return;
     try {
-      const result = await executeAction('prompts.invocation.delete', { invocationId: props.invocationId, expectedRevision: revision });
+      const result = await executeAction('prompts.invocation.delete', { invocationId: props.invocationId, expectedRevision: baseline.revision });
       if (!result) return;
       if (!result.ok) {
         if (!isActionApprovalDeclinedErrorCode(result.errorCode)) alertTemplateMutationFailure(result);
@@ -269,7 +247,7 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
     } catch (error) {
       if (isActionCurrent()) alertTemplateMutationFailure(error);
     }
-  }, [canWriteInvocations, discard, executeAction, invocations, isActionCurrent, leave, props.invocationId, revision]);
+  }, [canWriteInvocations, discard, executeAction, isActionCurrent, leave, props.invocationId, scopeKey]);
 
   const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => (props.invocationId
     ? [{ id: 'delete', testID: 'promptTemplate.delete', title: t('common.delete'), onSelect: remove }]
