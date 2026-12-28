@@ -607,6 +607,31 @@ describe('SessionCollaborationSurface', () => {
         await pane.unmount();
     });
 
+    it('names Share from the Session list row while the Session is still being read', async () => {
+        const home = await upsertServerProfile({ name: 'Slow Home', serverUrl: 'https://share-title-loading.example.test' });
+        credentials.serverId = home.id;
+        await publishFeatures(home.id, ['sharing.session'], ['sharing.public', 'sessions.conversations']);
+        const row = createSessionFixture({ id: 'same-id', serverId: home.id, metadata: { name: 'Release notes', path: '/work', host: 'home' } });
+        storage.setState((state) => ({
+            sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+                [home.id]: { 'same-id': row } as unknown as Record<string, SessionListRenderableSession> },
+        }));
+        homeFor(home.id).snapshotResponse = () => new Promise<never>(() => {});
+        publishSessionCollaborationIntent({ serverId: home.id, sessionId: 'same-id' }, 'access');
+        const pane = await renderScreen(<AppPaneProvider>
+            <SessionCollaborationSurface target={{ serverId: home.id, sessionId: 'same-id' }} />
+        </AppPaneProvider>);
+        const titles: React.ReactNode[] = [];
+        const sheet = await renderPresentedSessionShare(undefined, (chrome) => {
+            if (chrome?.kind === 'card' && chrome.title !== undefined) titles.push(chrome.title);
+        });
+        const expected = t('shareSheet.documents.shareTitle', { name: 'Release notes' });
+        await vi.waitFor(() => expect(titles.length).toBeGreaterThan(0));
+        expect(new Set([readPresentedSessionShare()?.chrome?.title, ...titles])).toEqual(new Set([expected]));
+        await sheet.unmount();
+        await pane.unmount();
+    });
+
     it('opens conversations-first: the present line, one Responsible row, the conversations, and the access card at the foot', async () => {
         const active = await upsertServerProfile({ name: 'Conversations first Home', serverUrl: 'https://collaboration-conversations-first.example.test' });
         credentials.serverId = active.id;
