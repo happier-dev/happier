@@ -49,6 +49,8 @@ export const TRIAGE_TASK_DRAFT_TITLE_TEST_ID_V1 = 'triage-task-draft-title';
 export const TRIAGE_TASK_DRAFT_CREATE_TEST_ID_V1 = 'triage-task-draft-create';
 /** The draft fills its pane: its document scrolls and its Create stays pinned at the foot. */
 const TASK_DRAFT_FILL_STYLE = Object.freeze({ flex: 1, minHeight: 0 });
+/** Cancel and Create end the foot's line, on whichever line they stand. */
+const TASK_DRAFT_ACTIONS_STYLE = Object.freeze({ marginLeft: 'auto' as const, maxWidth: '100%' as const });
 export { useTriageTaskCommit } from './taskWrite.js';
 
 /** List age and other sources' health do not decide whether this source can execute. */
@@ -808,12 +810,15 @@ export function TriageCreateTaskFields(props: Readonly<{
     {/* The crumb names the destination and Create is the only way it reaches it, so the foot says nothing more. No
         destination declares attachments, so there is no attach control (owner decision 10). */}
     <DetailsPaneFooter>
-      <Row gap="small" align="center">
+      {/* Where the notes' mode and the two actions do not fit one line (a phone in German), the actions take the next
+          line whole: a squeezed button broke its label inside the word. */}
+      <Row gap="small" align="center" wrap>
         {fields.includes('body') ? <MarkdownEditorModeToggle control={notesMode} /> : null}
-        <Stack grow />
-        <Button title={text('plugins.triage.tasks.cancel', 'Cancel')} variant="plain" size="small" disabled={write.busy} onPress={props.onClose} />
-        <Action.Control action={TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1} title={text('plugins.triage.tasks.create', 'Create task')} variant="primary"
-          disabled={held || title.trim().length === 0} controller={{ prepare: prepareCreate, onSettled: settleCreate }} />
+        <Row gap="small" align="center" style={TASK_DRAFT_ACTIONS_STYLE}>
+          <Button title={text('plugins.triage.tasks.cancel', 'Cancel')} variant="plain" size="small" disabled={write.busy} onPress={props.onClose} />
+          <Action.Control action={TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1} title={text('plugins.triage.tasks.create', 'Create task')} variant="primary"
+            disabled={held || title.trim().length === 0} controller={{ prepare: prepareCreate, onSettled: settleCreate }} />
+        </Row>
       </Row>
     </DetailsPaneFooter>
   </Stack>;
