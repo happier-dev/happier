@@ -515,10 +515,14 @@ describe('activated external conversation results', () => {
         });
     });
 
-    it('keeps one cancellable progress band above retained results while paging', async () => {
+    it.each([false, true])('resumes a stopped page with its retained cursor (wide=%s)', async wide => {
         const pending = createDeferred<typeof page>();
-        boundary.list.mockResolvedValueOnce(page).mockImplementationOnce(() => pending.promise);
+        boundary.list.mockResolvedValueOnce(page).mockImplementationOnce(() => pending.promise)
+            .mockResolvedValueOnce({ ...page, candidates: [{ ...hit, remoteSessionId: 'next-hit' }] });
         const screen = await renderScreen(<ExternalConversationSearchResults {...props()} />);
+        if (wide) {
+            await act(async () => screen.findByTestId('external-conversation-results')!.props.onLayout({ nativeEvent: { layout: { width: 800 } } }));
+        }
         await flushHookEffects({ cycles: 4, turns: 2 });
         await screen.pressByTestIdAsync(`external-conversation-more:${sourceKey()}`);
         await flushHookEffects();
@@ -529,6 +533,12 @@ describe('activated external conversation results', () => {
         expect(screen.findHostByTestId('external-session-candidate-match:hit')).not.toBeNull();
         pending.resolve(page);
         await flushHookEffects();
+        await screen.pressByTestIdAsync(`external-conversation-more:${sourceKey()}`);
+        await flushHookEffects({ cycles: 4, turns: 2 });
+        expect(boundary.list).toHaveBeenCalledTimes(3);
+        expect(boundary.list.mock.calls[2][0]).toMatchObject({ cursor: 'next' });
+        expect(screen.findHostByTestId('external-session-candidate-match:hit')).not.toBeNull();
+        expect(screen.findHostByTestId('external-session-candidate-match:next-hit')).not.toBeNull();
     });
 
     // Lab ST "Searching": hits stream in at full strength and Stop keeps them; only a retired Account blocks them.

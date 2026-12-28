@@ -503,14 +503,15 @@ function ContentSourceFooter({ source: model }: Readonly<{ source: ContentSource
         && results.candidates.some(candidate => candidate.searchMode === 'standard');
     // Rows only: the agent's mark on each row says whose conversation it is, so a source draws no heading,
     // and a source with nothing to show draws nothing.
+    const canLoadMore = results.nextCursor !== undefined && !busy;
     if (results.candidates.length === 0 && !results.nextCursor) return null;
     return <View testID={`external-conversation-source:${source.key}`}>
         {mixed ? <Text style={styles.status}>{t('conversationSearch.mixedResults')}</Text> : null}
-        {(results.nextCursor && !busy && !results.cancelled) || nothingNew || !props.wide ? <View style={styles.statusRow}>
+        {(canLoadMore) || nothingNew || !props.wide ? <View style={styles.statusRow}>
             {/* A source with no rows has no hit to explain it, so its line always says whose "Search more" this is. */}
             {props.namesSource || results.candidates.length === 0 ? <Text testID={`external-conversation-source-name:${source.key}`} style={[styles.statusInline, props.wide ? null : styles.sourceNameNarrow]}>{[props.showMachine ? props.machineLabel : null, source.label, source.detail].filter(Boolean).join(' · ')}</Text> : null}
             {nothingNew ? <Text testID={`external-conversation-more-result:${source.key}`} style={styles.statusInline}>{t(results.nextCursor ? 'conversationSearch.moreNothingNew' : 'conversationSearch.moreExhausted')}</Text> : null}
-            {results.nextCursor && !busy && !results.cancelled ? <TextLinkButton testID={`external-conversation-more:${source.key}`} size="meta" tone="strong" label={t('externalSessions.browseContentMore')} disabled={props.offline} onPress={searchMore} /> : null}
+            {canLoadMore ? <TextLinkButton testID={`external-conversation-more:${source.key}`} size="meta" tone="strong" label={t('externalSessions.browseContentMore')} disabled={props.offline} onPress={searchMore} /> : null}
             {/* Narrow cards have no preview: the source's full listing is one quiet link away. */}
             {!props.wide ? <TextLinkButton size="meta" label={t('externalSessions.browseContentShow')} onPress={props.onShow} /> : null}
         </View> : null}
