@@ -7,7 +7,7 @@ import type {
 import { LOCAL_SERVICE_LAUNCH_TARGET_TITLE_MAX_LENGTH, LOCAL_SERVICE_LAUNCH_TARGET_COMMAND_PREVIEW_MAX_LENGTH } from '@happier-dev/protocol/local/services/launcher/v1';
 import { isLocalServiceInventoryTargetV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 
-import type { LocalServiceLauncherRunTarget } from './runTargets';
+import { PACKAGE_RUN_TARGET_LAUNCHER_ID_PREFIX, type LocalServiceLauncherRunTarget } from './runTargets';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
 import { isWorkspacePathWithin } from '../inventory/provenance';
 import { resolveLocalServiceActionEligibility } from '../actions/policy';
@@ -265,7 +265,7 @@ function targetFromRunTarget(target: LocalServiceLauncherRunTarget, machineId: s
             serviceState: 'stopped', actions: [] };
     }
     return {
-        id: `package:${target.id}`,
+        id: `${PACKAGE_RUN_TARGET_LAUNCHER_ID_PREFIX}${target.id}`,
         source: 'package_script',
         sourceClass: {
             kind: 'package_script',
@@ -276,7 +276,7 @@ function targetFromRunTarget(target: LocalServiceLauncherRunTarget, machineId: s
         },
         machineId,
         cwd: target.cwd,
-        title: `${target.packageName}:${target.scriptName}`,
+        title: formatLocalServiceLauncherTitle(`${target.packageName}:${target.scriptName}`),
         subtitle: target.cwd,
         kind: 'package_script',
         commandPreview: `${target.packageManager} run ${target.scriptName}`,

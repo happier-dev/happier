@@ -73,7 +73,8 @@ function packageScriptSource(rootPath: string, cwd: string, scriptName: string) 
 }
 
 const SERVER_SCRIPT_PRIORITY = ['dev', 'serve', 'preview', 'start'] as const;
-const RUN_TARGET_ID_MAX_LENGTH = 256;
+export const PACKAGE_RUN_TARGET_LAUNCHER_ID_PREFIX = 'package:';
+const RUN_TARGET_ID_MAX_LENGTH = 256 - PACKAGE_RUN_TARGET_LAUNCHER_ID_PREFIX.length;
 const RUN_TARGET_ID_HASH_LENGTH = 12;
 
 function disambiguatedRunTargetId(baseId: string, cwd: string): string {
