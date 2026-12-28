@@ -107,21 +107,33 @@ async function createMultiFileFixture(fileCount: number, messagesPerFile: number
 }
 
 describe('Droid external sessions performance cost contracts', () => {
-  it('locate() uses bounded head reads instead of reading every multi-KB file in full', async () => {
+  it('resolves a session link by inventory without decoding any transcript bodies', async () => {
     const { contribution, baseRequest, files } = await createMultiFileFixture(25, 80, 1200);
     const target = files[files.length - 1]!;
-    const totalCorpusBytes = (await Promise.all(files.map(f => fsPromises.stat(f.path)))).reduce((s, st) => s + st.size, 0);
 
     counters.reset();
-    const t0 = performance.now();
     const resolved = await contribution.resolveLinkIdentity({ ...baseRequest, remoteSessionId: target.sessionId });
-    const elapsedMs = performance.now() - t0;
+    expect(resolved).toMatchObject({ ok: true, value: {
+      remoteSessionId: target.sessionId, linkData: { sessionFilePath: target.path },
+    } });
+    expect(counters.createHashCalls).toBe(0);
+    expect(counters.readFileBytes + counters.openReadBytes).toBeLessThanOrEqual(files.length * 16_384);
+  });
 
-    expect(resolved.ok).toBe(true);
-    const totalBytesRead = counters.readFileBytes + counters.openReadBytes;
-    console.info(JSON.stringify({ metric: 'droid.locate', totalCorpusBytes, totalBytesRead, createHashCalls: counters.createHashCalls, elapsedMs: +elapsedMs.toFixed(2) }));
-    // Should read only ~16KB head per non-matching file + 1 matching file, well under 35% of corpus
-    expect(totalBytesRead).toBeLessThan(totalCorpusBytes * 0.35);
+  it('reopens a supplied link from one header and rejects a different session ID', async () => {
+    const { contribution, baseRequest, files } = await createMultiFileFixture(2, 80, 1200);
+    const target = files[0]!;
+    const other = files[1]!;
+    const request = { ...baseRequest, remoteSessionId: target.sessionId, linkData: { sessionFilePath: target.path } };
+
+    counters.reset();
+    expect(await contribution.resolveLinkedIdentity(request)).toMatchObject({ ok: true, value: {
+      remoteSessionId: target.sessionId, linkData: { sessionFilePath: target.path },
+    } });
+    expect(counters.createHashCalls).toBe(0);
+    expect(counters.readFileBytes + counters.openReadBytes).toBeLessThanOrEqual(16_384);
+    expect(await contribution.resolveLinkedIdentity({ ...request, remoteSessionId: other.sessionId }))
+      .toMatchObject({ ok: false, code: 'source_invalid' });
   });
 
   it('listCandidates metadata mode skips full-file reads & SHA-256, and content mode prefilters via ripgrep once', async () => {
