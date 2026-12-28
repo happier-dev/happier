@@ -18,6 +18,7 @@ import { RpcHandlerManager } from '../../../../../cli/src/api/rpc/RpcHandlerMana
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { openSessionReadEncryptionContext, tryDecryptSessionOwnerMetadataView } from '../../../../../cli/src/session/transport/encryption/sessionEncryptionContext';
+import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { publishSessionPublisherReachability } from '@/app/presence/publishSessionPublisherReachability';
@@ -40,7 +41,7 @@ import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, projectSessionSharedMetadataV1, StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { inTx } from "@/storage/inTx";
 import { requireCurrentManagedMachineInTx, readMachineDevcontainerChildInTx, readMachineDevcontainerChildrenInTx, readManagedAcquisitionIdentity, storeOpaquePresetLaunch } from "./managedRows";
@@ -83,6 +84,7 @@ import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRp
 import { createFakeSocket, createSocketRoomDiscoveryHarness, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
 import { captureAccountStoredContentCompatibilityForHttpRequest, evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import * as managedMachineProjection from './managedMachineProjection';
 
@@ -906,6 +908,10 @@ describe("managed acquisition durable authority", () => {
         // Disposable fixture keys cross the real Account-currentness boundary;
         // an arbitrary public-key label cannot authorize E2EE registration.
         const plain = settlementAdmission === 'plain-new-policy';
+        if (plain) {
+            harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+            onTestFinished(() => harness.restoreEnv());
+        }
         const encryptionMode = plain ? 'plain' as const : 'e2ee' as const;
         const machineMetadata = plain ? encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux',
             happyCliVersion: 'test', homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }) : 'ciphertext';
@@ -1187,6 +1193,7 @@ describe("managed acquisition durable authority", () => {
             accessKeysRoutes(home);
             sessionPendingRoutes(home);
             registerSessionListingRoutes(home);
+            registerSessionPatchRoute(home);
             registerExternalActionRoutes(home);
             registerAccountEncryptionRoutes(home);
             onTestFinished(() => Promise.all([home.close(), closeHomeSocket()]));
@@ -1196,6 +1203,7 @@ describe("managed acquisition durable authority", () => {
             const method = RPC_METHODS.SPAWN_HAPPY_SESSION;
             const publisher = createSessionPublisherPresence();
             const attachOnSpawn = new Set<string>();
+            const launchWithUnconfirmedOutcome = new Set<string>();
             const launches = new Map<string, number>();
             const registerRunner = async (machineId: string, sessionId: string) => {
                 await ensureSessionMachineAccessKeyBinding({ serverUrl, token: terminalToken, sessionId, machineId });
@@ -1234,6 +1242,10 @@ describe("managed acquisition durable authority", () => {
                 // Stop at the native spawn boundary. The receiver proves what request reached its codec and handler.
                 manager.registerHandler(method, async options => {
                     launches.set(retainedSessionId, (launches.get(retainedSessionId) ?? 0) + 1);
+                    if (launchWithUnconfirmedOutcome.has(retainedSessionId)) {
+                        return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
+                            errorMessage: 'The runner did not report readiness' };
+                    }
                     if (attachOnSpawn.has(retainedSessionId)) await registerRunner(machine.id, retainedSessionId);
                     return { type: 'success', machineId: machine.id, options, sessionId: retainedSessionId };
                 });
@@ -1277,7 +1289,30 @@ describe("managed acquisition durable authority", () => {
                     operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
                     operationProtocolCapabilitiesRevision: 1,
                 } });
-                await db.session.update({ where: { id: retained.id }, data: { active: false, runtimeMachineTarget: {
+                const exercisesNamedModel = plain && publication === 'before Send' && label === 'ordinary';
+                const model = (modelId: string) => ({
+                    agentTargetKey: 'agent:happier.agent.claude/claude' as const, providerConnectionId: null, modelId,
+                });
+                let ownerMetadata: string | undefined;
+                let sharedMetadata = retained.metadata;
+                if (exercisesNamedModel) {
+                    const historical = JSON.parse(retained.metadata!);
+                    sharedMetadata = JSON.stringify(projectSessionSharedMetadataV1({ metadata: historical }));
+                    const converted = createSessionOwnerMetadataV1({ metadata: {
+                        ...historical,
+                        modelSelectionIntentV1: { v: 1, updatedAt: 10, selection: model('saved') },
+                    } });
+                    if (!converted.ok) throw new Error('Invalid owner metadata fixture');
+                    ownerMetadata = JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(converted.ownerMetadata));
+                }
+                const readSavedModel = async () => {
+                    const row = await db.session.findUniqueOrThrow({ where: { id: retained.id } });
+                    const envelope = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(JSON.parse(row.ownerMetadata!));
+                    return envelope.t === 'plain' ? envelope.v.runtime?.modelSelectionIntentV1?.selection : undefined;
+                };
+                await db.session.update({ where: { id: retained.id }, data: { active: false,
+                    ...(ownerMetadata ? { metadataLayoutVersion: 1, metadata: sharedMetadata, ownerMetadata } : {}),
+                    runtimeMachineTarget: {
                     homeId, accountId: account.id, sessionId: retained.id, machineId: predecessor.id,
                     installationId: predecessor.installationId!,
                 } } });
@@ -1299,10 +1334,12 @@ describe("managed acquisition durable authority", () => {
                         serverHttpBaseUrl: serverUrl, mode: encryptionMode, ctx: null,
                     }).sessionOpen!({ sessionId: retained.id, serverId: 'home', actionRequestId: crypto.randomUUID() },
                         { surface: 'cli', authority: 'present_user' }));
-                const sendFromCli = (localId: string, targetMachineId?: string) =>
+                const sendFromCli = (localId: string, targetMachineId?: string, waitsAtHome?: true) =>
                     runWithServerHttpBaseUrl(serverUrl, () => sendSessionMessage({
                         credentials, idOrPrefix: retained.id, message: 'Continue from CLI', localId,
                         ...(targetMachineId ? { targetMachineId } : {}),
+                        ...(waitsAtHome ? { waitsAtHome } : {}),
+                        ...(exercisesNamedModel && (!targetMachineId || waitsAtHome) ? { modelSelectionInput: model('named') } : {}),
                         explicitMessageSend: true, executionAuthority: 'present_user', wait: false, timeoutMs: 3000,
                         inputAdmission: buildTrustedHostSessionInputAdmissionV1('cli'),
                         serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
@@ -1313,6 +1350,20 @@ describe("managed acquisition durable authority", () => {
                     ok: false, admissionResult: { status: 'rejected', code: 'session_input_target_unavailable' },
                 });
                 expect(await db.sessionPendingMessage.count({ where: { sessionId: retained.id, localId: unrelatedInput } })).toBe(0);
+                const checkNamedSendRefusal = async (
+                    reason: string, rejection: { code: string; failureCause?: { errorCode: string } }, pinnedTarget?: string,
+                ) => {
+                    if (!exercisesNamedModel) return;
+                    const localId = crypto.randomUUID();
+                    expect(await sendFromCli(localId, pinnedTarget, pinnedTarget ? true : undefined), reason).toMatchObject({
+                        ok: false, admissionResult: { status: 'rejected', ...rejection },
+                    });
+                    expect(await db.sessionPendingMessage.count({ where: { sessionId: retained.id, localId } }), reason).toBe(0);
+                    const saved = await readSavedModel();
+                    expect.soft(saved, reason).toEqual(model('saved'));
+                    // Give each refusal and the accepted send its own starting model even when collecting RED evidence.
+                    await db.session.update({ where: { id: retained.id }, data: { ownerMetadata } });
+                };
                 if (label === 'ordinary') {
                     const outsider = await db.account.create({ data: { encryptionMode } });
                     const otherAccountsMachine = await db.machine.create({ data: {
@@ -1322,12 +1373,16 @@ describe("managed acquisition durable authority", () => {
                         await db.machine.update({ where: { id: predecessor.id }, data: { replacedByMachineId: invalidSuccessor } });
                         expect(await resumeFromCli())
                             .toMatchObject({ ok: false, errorCode: 'authority_unavailable', effectAttempted: false });
+                        await checkNamedSendRefusal('Unavailable replacement', { code: 'session_input_machine_binding_unavailable' });
                     }
                     await db.machine.update({ where: { id: predecessor.id }, data: { replacedByMachineId: successor.id } });
                     await db.machine.update({ where: { id: successor.id }, data: { accessClass: 'restricted' } });
                     expect(await resumeFromCli())
                         .toMatchObject({ ok: false, errorCode: 'requester_session_custody_unavailable', effectAttempted: false });
+                    await checkNamedSendRefusal('Restricted replacement', { code: 'session_input_target_unavailable',
+                        failureCause: { errorCode: 'requester_account_material_unavailable' } });
                     await db.machine.update({ where: { id: successor.id }, data: { accessClass: 'full' } });
+                    await checkNamedSendRefusal('Unrelated pinned target', { code: 'session_input_machine_binding_unavailable' }, unrelated.id);
                     expect(launches.get(retained.id) ?? 0).toBe(0);
                 }
                 const resume = await resumeFromCli();
@@ -1391,6 +1446,20 @@ describe("managed acquisition durable authority", () => {
                 const denied = await verify(sessionTarget, unrelatedKeys.secretKey, unrelatedGrant, unrelated.installationId!);
                 expect(denied.statusCode, label + ' unrelated signer').toBe(401);
                 await checkPendingRefusal(successor.id);
+                if (exercisesNamedModel) {
+                    const localId = crypto.randomUUID();
+                    const beforeTimeout = launches.get(retained.id) ?? 0;
+                    launchWithUnconfirmedOutcome.add(retained.id);
+                    const timedOut = await sendFromCli(localId);
+                    launchWithUnconfirmedOutcome.delete(retained.id);
+                    expect(launches.get(retained.id)).toBe(beforeTimeout + 1);
+                    expect(timedOut).toMatchObject({
+                        ok: false, admissionResult: { status: 'rejected', code: 'session_input_target_unavailable' },
+                    });
+                    expect(await db.sessionPendingMessage.count({ where: { sessionId: retained.id, localId } })).toBe(0);
+                    expect(await readSavedModel()).toEqual(model('named'));
+                    await db.session.update({ where: { id: retained.id }, data: { ownerMetadata } });
+                }
                 const beforeSend = launches.get(retained.id) ?? 0;
                 const localId = crypto.randomUUID();
                 if (publication !== 'before Send') {
@@ -1422,14 +1491,17 @@ describe("managed acquisition durable authority", () => {
                 } else {
                     attachOnSpawn.add(retained.id);
                     expect.soft(await sendFromCli(localId), label + ' CLI Send').toMatchObject({
-                        ok: true, admissionResult: { status: 'accepted' },
+                        ok: true, admissionResult: { status: 'accepted', localId },
                     });
                 }
                 expect.soft(launches.get(retained.id), label + ' Send awaited one ready reply').toBe(beforeSend + 1);
                 expect.soft(await db.sessionPendingMessage.count({ where: { sessionId: retained.id, localId } }), label + ' single durable input').toBe(1);
                 expect.soft((await pending(predecessor.id)).statusCode, label + ' former publisher').toBe(404);
                 expect(await db.accessKey.count({ where: { sessionId: retained.id, accountId: account.id } }), label).toBe(2);
-                expect(await db.session.findUniqueOrThrow({ where: { id: retained.id } })).toMatchObject({ metadata: retained.metadata });
+                expect(await db.session.findUniqueOrThrow({ where: { id: retained.id } })).toMatchObject({
+                    metadata: sharedMetadata,
+                });
+                if (exercisesNamedModel) expect(await readSavedModel()).toEqual(model('named'));
             }
         }
         if (sameRebuildAdmission) {

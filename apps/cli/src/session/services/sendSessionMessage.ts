@@ -2483,9 +2483,13 @@ export async function sendSessionMessage(
         ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}) });
       const continuation = usesAccountPending && sessionRole === 'owner' ? sessionTarget.rawSession.replacementContinuation : undefined;
       if (continuation && params.explicitMessageSend === true) {
-        if (continuation.status === 'restricted') return { ok: false, code: 'admission_rejected',
-          admissionResult: rejectUnavailableSessionInputV1('session.message.requester_resume', refuseActionOnSessionWithoutRequesterSignInV1()) };
+        if (continuation.status === 'restricted') {
+          await namedModel?.undo();
+          return { ok: false, code: 'admission_rejected',
+            admissionResult: rejectUnavailableSessionInputV1('session.message.requester_resume', refuseActionOnSessionWithoutRequesterSignInV1()) };
+        }
         if (continuation.status !== 'resume' || params.targetMachineId && params.targetMachineId !== continuation.machineId) {
+          await namedModel?.undo();
           return { ok: false, code: 'admission_rejected',
             admissionResult: { status: 'rejected', code: 'session_input_machine_binding_unavailable' } };
         }
@@ -2493,7 +2497,11 @@ export async function sendSessionMessage(
           const deadlineMs = Date.now() + (params.startTimeoutMs ?? params.timeoutMs);
           const resumed = await resumeInactiveSession(true);
           if (!resumed.ok) {
-            await namedModel?.undo();
+            // A start with an unresolved outcome may still consume the saved model.
+            const launchRefused = resumed.spawnErrorCode !== undefined
+              && resumed.runtimeFailureReason !== 'runner_presence_unproven'
+              && resumed.runtimeFailureReason !== 'rpc_failed' && resumed.runtimeFailureReason !== 'rpc_method_unavailable';
+            if (resumed.code !== 'timeout' && (resumed.effectAttempted === false || launchRefused)) await namedModel?.undo();
             return { ok: false, code: 'admission_rejected', admissionResult: rejectUnavailableSessionInputV1('session.message.requester_resume', {
               ok: false, errorCode: resumed.code, error: resumed.message, effectAttempted: resumed.effectAttempted, failureCause: resumed.failureCause,
             }) };
@@ -2517,10 +2525,16 @@ export async function sendSessionMessage(
           resumedOnReplacement = true;
         }
       }
-      if (!targetMachineId && usesAccountPending && sessionRole === 'owner') return { ok: false, code: 'admission_rejected',
-        admissionResult: { status: 'rejected', code: 'session_input_machine_binding_unavailable' } };
-      if (!targetMachineId && params.targetMachineId) return { ok: false, code: 'admission_rejected',
-        admissionResult: rejectUnavailableSessionInputV1('session.message.account_pending_target') };
+      if (!targetMachineId && usesAccountPending && sessionRole === 'owner') {
+        await namedModel?.undo();
+        return { ok: false, code: 'admission_rejected',
+          admissionResult: { status: 'rejected', code: 'session_input_machine_binding_unavailable' } };
+      }
+      if (!targetMachineId && params.targetMachineId) {
+        await namedModel?.undo();
+        return { ok: false, code: 'admission_rejected',
+          admissionResult: rejectUnavailableSessionInputV1('session.message.account_pending_target') };
+      }
       if (targetMachineId && usesAccountPending && shouldResumeInactiveSession && !resumedOnReplacement && params.explicitMessageSend === true
         && !params.machineResumeTransport && !params.spawnSession) {
         const { prepareOriginalAccountPendingSessionResume } = await import('@/api/externalActionExecutionAuthorization');
@@ -2544,10 +2558,13 @@ export async function sendSessionMessage(
           // As in the App, their message waits at the Home until that computer is back.
           offlineRequesterMachine = true;
         } else if (resume) {
-          if (!('deliver' in resume)) return { ok: false, code: 'admission_rejected',
-            // Nothing was accepted: the sender hears why the Session can't start.
-            admissionResult: rejectUnavailableSessionInputV1('session.message.requester_resume',
-              'errorCode' in resume ? resume : { ok: false, errorCode: 'admission_rejected', error: 'admission_rejected' }) };
+          if (!('deliver' in resume)) {
+            if ('errorCode' in resume && resume.errorCode !== 'timeout') await namedModel?.undo();
+            return { ok: false, code: 'admission_rejected',
+              // Nothing was accepted: the sender hears why the Session can't start.
+              admissionResult: rejectUnavailableSessionInputV1('session.message.requester_resume',
+                'errorCode' in resume ? resume : { ok: false, errorCode: 'admission_rejected', error: 'admission_rejected' }) };
+          }
           resumeOnRequesterMachine = resume;
         }
       }
