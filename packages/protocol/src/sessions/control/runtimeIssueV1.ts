@@ -646,6 +646,7 @@ export function readSessionRuntimeFailureCause(
   if ((phase === 'client_start' || phase === 'turn_start') && action.success && (
     action.data.phase === 'managed_service.establishment'
     || (action.data.phase === 'managed_service.health' && action.data.errorCode === 'plugin_managed_server_process_exited')
+    || (rawCode === 'plugin_managed_service_establishment_failed' && action.data.errorCode === 'plugin_exec_system_tool_unavailable')
   )) {
     const errorCode = action.data.errorCode;
     const serviceDetails = readDataField(providerError, 'details');
@@ -654,11 +655,14 @@ export function readSessionRuntimeFailureCause(
       case 'plugin_managed_server_process_exited': {
         const evidence = LocalServiceEstablishmentFailureV1Schema.safeParse(readDataField(serviceDetails, 'establishmentFailure'));
         const exit = evidence.data;
-        message = exit?.exitCode !== undefined ? `Managed server exited with code ${exit.exitCode}`
+        message = exit?.lastStderrLine ?? (exit?.exitCode !== undefined ? `Managed server exited with code ${exit.exitCode}`
           : exit?.signal !== undefined && /^SIG[A-Z0-9]+$/u.test(exit.signal) ? `Managed server exited on ${exit.signal}`
-            : 'Managed server exited during startup';
+            : 'Managed server exited during startup');
         break;
       }
+      case 'plugin_exec_system_tool_unavailable':
+        message = 'The program this Agent needs was not found on this computer. Install it, then try again.';
+        break;
       case 'plugin_managed_server_process_identity_unavailable':
         message = readDataField(serviceDetails, 'reason') === 'helper_missing'
           ? 'Managed server process identity helper is missing (helper_missing)'

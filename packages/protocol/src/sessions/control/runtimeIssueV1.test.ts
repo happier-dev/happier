@@ -168,14 +168,32 @@ describe('runtime authentication recovery', () => {
       const error = {
         code: 'plugin_managed_service_establishment_failed',
         failureCause: actionCause,
-        details: { establishmentFailure: { cause: 'process_exited', exitCode: 23, lastStderrLine: 'private launch output' } },
+        details: { establishmentFailure: { cause: 'process_exited', exitCode: 23, lastStderrLine: 'Error: invalid configuration ([REDACTED])' } },
+      };
+      const failure = {
+        phase: 'client_start', code: 'agent_startup_transport_failed', failureReason: 'unknown',
+        actionCause, providerErrorCode: 'plugin_managed_server_process_exited',
       };
       expect(readSessionRuntimeFailureCause(error, 'client_start')).toEqual({
-        phase: 'client_start', code: 'agent_startup_transport_failed', failureReason: 'unknown',
-        actionCause, providerErrorCode: 'plugin_managed_server_process_exited', providerErrorMessage: 'Managed server exited with code 23',
+        ...failure, providerErrorMessage: 'Error: invalid configuration ([REDACTED])',
+      });
+      expect(readSessionRuntimeFailureCause({
+        ...error, details: { establishmentFailure: { cause: 'process_exited', exitCode: 23 } },
+      }, 'client_start')).toEqual({
+        ...failure, providerErrorMessage: 'Managed server exited with code 23',
       });
     },
   );
+  it('explains a managed service refusal before an unavailable tool can start', () => {
+    const actionCause = { phase: 'dispatch', errorClass: 'Error',
+      errorCode: 'plugin_exec_system_tool_unavailable', httpStatus: null };
+    expect(readSessionRuntimeFailureCause({
+      code: 'plugin_managed_service_establishment_failed', failureCause: actionCause,
+    }, 'client_start')).toMatchObject({
+      code: 'agent_startup_transport_failed', actionCause,
+      providerErrorMessage: 'The program this Agent needs was not found on this computer. Install it, then try again.',
+    });
+  });
   it('retains a typed Action cause on a wrapper without its own recovery code', () => {
     const actionCause = { phase: 'providers.materialization', errorClass: 'TypeError', errorCode: 'ECONNRESET', httpStatus: null };
     expect(readSessionRuntimeFailureCause({ failureCause: actionCause }, 'client_start')).toEqual({

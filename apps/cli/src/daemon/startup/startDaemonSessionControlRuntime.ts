@@ -16906,45 +16906,51 @@ export async function startDaemonSessionControlRuntime(
                   'Managed Provider server launch has no exact operation-input authority',
               });
             }
-            const authorization = managedProviderAuthority
-              ? await authorizeRunnerManagedProviderServerSupervision({
-                  paths: resolvePluginStorePaths({
+            try {
+              const authorization = managedProviderAuthority
+                ? await authorizeRunnerManagedProviderServerSupervision({
+                    paths: resolvePluginStorePaths({
+                      happyHomeDir: configuration.happyHomeDir,
+                    }),
+                    sessionId,
+                    request: {
+                      ...request.operation,
+                      sourceCustody:
+                        managedProviderAuthority.bootstrap.scope.sourceCustody,
+                    },
+                    bootstrap: managedProviderAuthority.bootstrap,
+                    expectedLaunch: managedProviderAuthority.expectedLaunch!,
+                  })
+                : await withRetainedRunnerAgentServiceBinding(
+                  retainedAgent,
+                  runner.snapshotIdentity,
+                  async attested => await authorizeRunnerManagedServiceSupervision({
+                    attested,
                     happyHomeDir: configuration.happyHomeDir,
+                    processEnv: params.processEnv ?? process.env,
+                    ...(!executionRunSnapshotId && context.invocationContext.agentCliLaunch
+                      ? { agentCliLaunch: context.invocationContext.agentCliLaunch }
+                      : {}),
+                    request: {
+                      ...operation,
+                      sourceCustody: retainedAgent.sourceCustody,
+                    },
+                    ...(context.signal ? { signal: context.signal } : {}),
                   }),
-                  sessionId,
-                  request: {
-                    ...request.operation,
-                    sourceCustody:
-                      managedProviderAuthority.bootstrap.scope.sourceCustody,
-                  },
-                  bootstrap: managedProviderAuthority.bootstrap,
-                  expectedLaunch: managedProviderAuthority.expectedLaunch!,
-                })
-              : await withRetainedRunnerAgentServiceBinding(
-                retainedAgent,
-                runner.snapshotIdentity,
-                async attested => await authorizeRunnerManagedServiceSupervision({
-                  attested,
-                  happyHomeDir: configuration.happyHomeDir,
-                  processEnv: params.processEnv ?? process.env,
-                  ...(!executionRunSnapshotId && context.invocationContext.agentCliLaunch
-                    ? { agentCliLaunch: context.invocationContext.agentCliLaunch }
-                    : {}),
-                  request: {
-                    ...operation,
-                    sourceCustody: retainedAgent.sourceCustody,
-                  },
-                  ...(context.signal ? { signal: context.signal } : {}),
-                }),
-              );
-            return AgentRuntimeDaemonServiceResponseV1Schema.parse({
-              ok: true as const,
-              result: {
-                kind: 'managed_server.supervision' as const,
-                status: 'authorized' as const,
-                launch: authorization.launch,
-              },
-            });
+                );
+              return AgentRuntimeDaemonServiceResponseV1Schema.parse({
+                ok: true as const,
+                result: {
+                  kind: 'managed_server.supervision' as const,
+                  status: 'authorized' as const,
+                  launch: authorization.launch,
+                },
+              });
+            } catch (error) {
+              // The tool resolver settles this availability refusal before the runner can start a process.
+              if (!isPluginError(error) || error.code !== 'plugin_exec_system_tool_unavailable') throw error;
+              return { ok: false as const, error: projectRunnerDaemonPluginServicesFailure(error, 'dispatch') };
+            }
           }
           if (request.operation.kind === 'managed_server.endpoint.publish') {
             const projection = request.operation.projection;

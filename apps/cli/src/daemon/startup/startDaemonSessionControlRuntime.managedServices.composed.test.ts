@@ -25,7 +25,7 @@ import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecret
 import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { projectManagedServiceSpawnEnvironmentKeys } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { buildOpenCodeManagedServerSpawnSpec } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/spawnSpec';
-import { OPEN_CODE_SYSTEM_TOOL_ID } from '../../../../../packages/plugins/opencode/src/agent/systemTool';
+import { OPEN_CODE_SYSTEM_TOOL_ID, OPEN_CODE_V2_SYSTEM_TOOL_ID } from '../../../../../packages/plugins/opencode/src/agent/systemTool';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
 import { PluginConnectedAccountAuthenticationV2Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
@@ -53,7 +53,7 @@ it('resolves an OpenCode child Run CLI independently of its Codex carrier launch
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'codex', false,
     undefined, createPluginReloadController(), {
       additionalPluginIds: ['happier.agent.opencode'],
-      processEnv: { HAPPIER_OPENCODE_PATH: executable },
+      processEnv: { HAPPIER_OPENCODE_PATH: executable, PATH: join(cliRoot, 'empty-path') },
       resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_session_home', machineId: 'machine' }),
       agentIsolation: { managedHappierBinaryPath: process.execPath,
         read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
@@ -81,6 +81,16 @@ it('resolves an OpenCode child Run CLI independently of its Codex carrier launch
     }, snapshotId);
     expect(authorized, JSON.stringify(authorized)).toMatchObject({ ok: true, result: { kind: 'managed_server.supervision', status: 'authorized',
       launch: { kind: 'daemonResolved', value: { command: executable, args: [] } } } });
+    const v2 = buildOpenCodeManagedServerSpawnSpec({ id: spec.id, dialect: 'v2', systemToolId: OPEN_CODE_V2_SYSTEM_TOOL_ID });
+    if (v2.mode.kind !== 'spawn') throw new Error('Expected managed server launch');
+    const missing = await h.dispatch({ kind: 'managed_server.supervision.authorize', requestId: 'v2-child-launch',
+      operationClaimId: runId, contributionId: 'happier.agent.opencode/agents/opencode', serverId: v2.id,
+      executable: v2.mode.launch.executable, environmentKeys: projectManagedServiceSpawnEnvironmentKeys(v2),
+    }, snapshotId);
+    expect(missing).toMatchObject({ ok: false, error: {
+      code: 'plugin_exec_system_tool_unavailable', retryable: false,
+      cause: { code: 'plugin_exec_system_tool_unavailable', stage: 'dispatch' },
+    } });
   } finally {
     await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(runId) }, snapshotId);
     await h.dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId });
