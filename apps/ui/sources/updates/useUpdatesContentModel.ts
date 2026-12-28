@@ -191,11 +191,11 @@ export function useUpdatesContentModel(options: Readonly<{
     const { batch } = useUpdateBatch(updateScope, allItems, executeItem);
     const updateAll = React.useCallback(async () => {
         const itemIds = allItems.filter(isUpdateItemBatchEligible).map(item => item.id);
-        if (itemIds.length) await executeAction('updates.batch.start', { groupId: null, itemIds });
+        if (itemIds.length) await executeAction('updates.batch.start', { groupId: null, itemIds }, { retainEffectResult: true });
     }, [allItems, executeAction]);
     const updateGroup = React.useCallback(async (group: UpdatesGroup) => {
         const itemIds = group.items.filter(isUpdateItemBatchEligible).map(item => item.id);
-        if (itemIds.length) await executeAction('updates.batch.start', { groupId: group.id, itemIds });
+        if (itemIds.length) await executeAction('updates.batch.start', { groupId: group.id, itemIds }, { retainEffectResult: true });
     }, [executeAction]);
     const stopAfterCurrent = React.useCallback(() => { void executeAction('updates.batch.stop', {}); }, [executeAction]);
 

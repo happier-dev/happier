@@ -10,7 +10,9 @@ import type { UpdatesSummary } from '@/updates/items/buildUpdatesSummary';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import type { UpdatesContentModel } from '@/updates/useUpdatesContentModel';
+import { readUpdateBatch, refreshMachineUpdateFacts } from '@/updates/machineUpdateRuns';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { REMOTE_CLI_UPDATE_SYSTEM_TASK_KIND_V1 } from '@happier-dev/protocol/system/tasks/spec';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -51,6 +53,8 @@ vi.mock('@/components/ui/overlays/FloatingOverlay', () => ({
 const rpc = vi.hoisted(() => ({
     // Generic RPC response typing belongs to the adapter; this is its untyped wire boundary.
     machineRpc: vi.fn(),
+    detect: vi.fn<() => { protocolVersion: number; results: Record<string, unknown> }>(() => ({ protocolVersion: 1, results: {} })),
+    upgrade: vi.fn<() => Promise<void>>(async () => {}),
     invoke: vi.fn(async (_machineId: string, request: { method: string }, _options?: { serverId?: string | null }) => ({
         supported: true,
         response: {
@@ -64,13 +68,17 @@ const rpc = vi.hoisted(() => ({
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
     rpc.machineRpc.mockImplementation(async (request: { machineId: string; method: string; payload: unknown; serverId?: string | null }) => {
-        if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {} };
+        if (request.method === RPC_METHODS.CAPABILITIES_DETECT) return rpc.detect();
         // The Machine admits its own CLI update.
         if (request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE) return { status: 'accepted' };
         const payload = request.payload;
         if (request.method !== RPC_METHODS.CAPABILITIES_INVOKE || !payload || typeof payload !== 'object'
             || !('method' in payload) || typeof payload.method !== 'string') {
             return { error: 'Unsupported fixture RPC' };
+        }
+        if ('id' in payload && payload.id === 'dep.gh' && payload.method === 'upgrade') {
+            await rpc.upgrade();
+            return { ok: true, result: {} };
         }
         const result = await rpc.invoke(request.machineId, { ...payload, method: payload.method }, { serverId: request.serverId });
         return result.response;
@@ -237,6 +245,61 @@ describe('UpdatesPopoverButton', () => {
         // "Open Updates" stays the footer link to the full list.
         expect(screen.findAllByTestId('updates.open_full').length).toBeGreaterThan(0);
     });
+    it.each([
+        { group: false, stop: false },
+        { group: true, stop: false },
+        { group: false, stop: true },
+    ])('carries the batch across close and reopen (Machine group: $group, Stop: $stop)', async ({ group, stop }) => {
+        await activateAccount();
+        const machineId = group ? 'batch-group' : stop ? 'batch-stop' : 'batch-all';
+        seedMachines([{ ...updatableStudio(), id: machineId }]);
+        const machineRow = `updates.machine.machine:${machineId}`;
+        const start = group ? `${machineRow}.action` : 'updates.updateAll';
+        const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'account-a' };
+        const firstUpdate = Promise.withResolvers<void>();
+        rpc.machineRpc.mockClear();
+        rpc.upgrade.mockClear();
+        rpc.detect.mockClear();
+        rpc.upgrade.mockImplementationOnce(() => firstUpdate.promise);
+        const hasCliUpdate = () => rpc.machineRpc.mock.calls.some(([request]) => request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE);
+        const stopButton = 'updates.stopAfterThis';
+        try {
+            await rpc.detect.withImplementation(() => ({ protocolVersion: 1, results: {
+                'tool.systemTasks': { ok: true, checkedAt: Date.now(), data: { kinds: [REMOTE_CLI_UPDATE_SYSTEM_TASK_KIND_V1] } },
+                'dep.gh': { ok: true, checkedAt: Date.now(), data: {
+                    installed: true, installedVersion: '2.61.0', sourceKind: 'managed',
+                    lastInstallLogPath: null, lastBackgroundUpdateCheckAtMs: null,
+                    latestVersionCheck: { ok: true, latestVersion: '2.62.0', label: null },
+                } },
+            } }), async () => {
+                await refreshMachineUpdateFacts(scope.serverId, machineId, { accountScope: scope });
+                expect(rpc.detect).toHaveBeenCalled();
+
+                const screen = await renderScreen(<UpdatesPopoverButton summary={TWO} variant="pill" testID="pill" />);
+                await act(async () => { screen.findByTestId('pill')?.props.onPress({}); });
+                await vi.waitFor(() => expect(screen.findByTestId(machineRow)).not.toBeNull());
+                expect(screen.findByTestId(start), screen.getTextContent()).not.toBeNull();
+                await act(async () => { screen.pressByTestId(start); });
+                await vi.waitFor(() => expect(rpc.upgrade).toHaveBeenCalledOnce());
+                expect(hasCliUpdate()).toBe(false);
+
+                await screen.pressByTestIdAsync('updates.open_full');
+                expect(screen.findAllByTestId('updates.content.popover')).toHaveLength(0);
+                await act(async () => { screen.findByTestId('pill')?.props.onPress({}); });
+                await vi.waitFor(() => expect(screen.findByTestId(stopButton)).not.toBeNull());
+                if (stop) {
+                    await screen.pressByTestIdAsync(stopButton);
+                    await vi.waitFor(() => expect(screen.findAllByTestId(stopButton)).toHaveLength(0));
+                }
+                await act(async () => firstUpdate.resolve());
+                await vi.waitFor(() => expect(readUpdateBatch(scope)).toBeNull());
+                expect(hasCliUpdate()).toBe(!stop);
+            });
+        } finally {
+            firstUpdate.resolve();
+        }
+    });
+
     it('keeps the check and batch indicators visible for their full model lifetimes', async () => {
         const { UpdatesContent } = await import('./UpdatesContent');
         const model: UpdatesContentModel = {
