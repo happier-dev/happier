@@ -2,7 +2,6 @@
 
 import { describe, expect, it } from 'vitest';
 
-import agents from './data/agents.js';
 import bots from './data/bots.js';
 import browser from './data/browser.js';
 import computerUse from './data/computer-use.js';
@@ -16,7 +15,6 @@ import { cropAt } from './engines/diagram/crop.js';
 import { renderEditorialHtml } from './editorialRenderer';
 
 const PAGES = {
-  agents,
   bots,
   browser,
   'computer-use': computerUse,

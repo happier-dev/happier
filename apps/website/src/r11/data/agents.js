@@ -14,11 +14,10 @@ import { NAMED_AGENTS, REVIEW_ENGINES } from '../agentRoster';
 // Frames: R11's own 2× exports of the session-orchestration-1126 lab (media/agents, 2880×1840 and 780×1688, zero `leeroy`,
 // zero `new` badges), r4 real captures, phone chrome from r10/phone.js. Spotlight and card frames are 2× agent-browser exports
 // with names scrubbed (no `leeroy`, no Gemini, no `new` badges): app-surfaces abrowse B1 (local-history), walkthrough wt9 T1
-// with its checkpoint and session menus open (checkpoints, fork-share), notch ntconvo T (its open notch screen, cropped),
-// screen-capture an AN, bulk-compose results partial and compose perm, composer-references crpick P1, ideas-1118-picker r3
-// many, walkthrough wt5 R1 (review).
-import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, digest as auiDigest, composer as auiComposer, pop as auiPop, run as auiRun, tabs as auiTabs, step as auiStep, row as auiRow, group as auiGroup, toggle as auiToggle, btn as auiBtn, seg as auiSeg, field as auiField } from '../engines/aui.js';
-import R10_AGENTS from '../engines/diagram/agents.data.js';
+// with its checkpoint menu open (checkpoints), notch ntconvo T (its open notch screen, cropped),
+// bulk-compose results partial and compose perm, composer-references crpick P1, ideas-1118-picker r3
+// many, walkthrough wt5 R1 (review). A crop ends in a gap of the app, so nothing in it is cut in half.
+import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, digest as auiDigest, composer as auiComposer, pop as auiPop, run as auiRun, tabs as auiTabs, step as auiStep, row as auiRow, group as auiGroup } from '../engines/aui.js';
 import { theme } from '../engines/runtime.ts';
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { paintMarks } from '../engines/marks-r11.js';
@@ -26,15 +25,20 @@ import { pickerOrbitHTML } from '../engines/machine-picker.js';
 import { wireStage, armTabKeys, srcColHTML, TOOLS_HUB_CSS } from '../engines/tools-hub.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
 import { reserveHTML } from '../engines/reserve.js';
+import * as board from '../scenes/agents/board.js';
 import * as build from '../scenes/agents/build.js';
 import * as constellation from '../scenes/agents/constellation.js';
 import * as desk from '../scenes/agents/desk.js';
+import * as flaps from '../scenes/agents/flaps.js';
+import * as fold from '../scenes/agents/fold.js';
+import * as hang from '../scenes/agents/hang.js';
 import * as mirror from '../scenes/agents/mirror.js';
 import * as river from '../scenes/agents/river.js';
 import * as scrub from '../scenes/agents/scrub.js';
+import * as snap from '../scenes/agents/snap.js';
 import * as tracks from '../scenes/agents/tracks.js';
 
-const DESK = [2880, 1840];
+const DESK = [2880, 1840], WINDOW = [2880, 1880];
 const PHONE = [780, 1688];
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
@@ -674,36 +678,22 @@ function mountSubagents(sec) {
 
 /* ── Code Mode for agents (#code-mode): engines/code-mode.js, shared with /features/plugins. ───────────────────────────── */
 
-/* ── Orchestration setup (#orchestration-setup): Make coordinator and Put under on an existing session, then a saved Launch
-   Profile and a reusable Role with a per-session override. Shared .aui sheet rows (ItemGroup + Item, segmented, switch, field). ── */
-const coordinatorHTML = `<div class="aui aui--sheet" role="img" aria-label="Make coordinator on the release-train session: Project scope, it answers routine worker questions, and two existing sessions are put under it.">
+// A session's own menu. Drawn, because the capture cannot be cut without cutting the conversation behind the menu.
+const sessionMenuHTML = `<div class="aui aui--sheet" role="img" aria-label="A session’s menu: Fork, Move to another machine, Share with a teammate who can steer, and Run on a teammate’s computer.">
   <div class="aui-body">
-    <div class="aui-sheet__h"><b>Make coordinator</b><small>release-train · Claude Code</small></div>
+    <div class="aui-sheet__h"><b>Fix settings modal remount</b><small>happier · MacBook Pro</small></div>
     ${auiGroup({ rows: [
-      auiRow({ title: 'Scope', right: auiSeg(['Project', 'Home'], 0) }),
-      auiRow({ title: 'Answer worker questions', sub: 'Routine ones. Your decisions still come to you.', right: auiToggle(true) }),
+      auiRow({ g: 'branch', title: 'Fork…', sub: 'From any turn · native, replay or configure' }),
+      auiRow({ g: 'laptop', title: 'Move to another machine…', sub: 'vps-fra · keeps the id, history and worktree' }),
+      auiRow({ g: 'send', title: 'Share…', sub: 'Jules can steer · Northstar Studio can view' }),
+      auiRow({ g: 'user', title: 'Run on a teammate’s computer…', sub: 'Temporary Computer · they approve the Runner' }),
     ] })}
-    ${auiGroup({ title: 'Put under release-train', rows: [
-      auiRow({ g: 'm:codex', title: 'api-rate-limits', sub: 'Keeps its machine and transcript', meta: 'Working' }),
-      auiRow({ g: 'm:claude', title: 'changelog-draft', sub: 'Keeps its machine and transcript', meta: 'Idle' }),
-    ] })}
-    <div class="aui-acts">${auiBtn('Cancel')}${auiBtn('Make coordinator', 'primary')}</div>
+    ${auiGroup({ rows: [auiRow({ g: 'copy', title: 'Copy resume command', sub: 'happier resume sess_8f2c' })] })}
   </div>
 </div>`;
 
-const launchProfileHTML = `<div class="aui aui--sheet" role="img" aria-label="New session from the saved Preset Review on build-01: Codex on build-01, read-only, with the reusable Reviewer role adjusted for this session.">
-  <div class="aui-body">
-    <div class="aui-sheet__h"><b>New session</b><small>Payments API</small></div>
-    ${auiGroup({ rows: [
-      auiRow({ title: 'Preset', right: auiField('Review on build-01') }),
-      auiRow({ g: 'm:codex', title: 'Codex', sub: 'High reasoning', meta: 'From profile' }),
-      auiRow({ g: 'server', title: 'build-01', sub: 'Read-only', meta: 'From profile' }),
-    ] })}
-    ${auiGroup({ rows: [
-      auiRow({ g: 'user', title: 'Reviewer role', sub: 'Plus: check the migrations', meta: 'This session' }),
-    ] })}
-  </div>
-</div>`;
+/** What a scene leaves to say, in columns under it. */
+const points = (items) => `<ul class="ag-pts">${items.map((t) => `<li>${t}</li>`).join('')}</ul>`;
 
 const AGENT_WALL = [
   ['claude', 'Claude Code'], ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['opencode', 'OpenCode'], ['cursor', 'Cursor'], ['copilot', 'GitHub Copilot'], ['grok', 'Grok'], ['devin', 'Devin'], ['droid', 'Factory Droid'], ['auggie', 'Auggie'],
@@ -752,7 +742,7 @@ export default {
             '<strong>From anywhere</strong>: filter across machines and agents, or start a new Happier session from any Resume ID.',
           ],
           marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'opencode', label: 'OpenCode' }],
-          pic: { r11: 'agents/local-history', size: DESK, crop: [560, 160, 1760, 1400], alt: 'External sessions on a MacBook Pro: Claude Code sessions grouped by folder, one working, one already in Happier and one imported, with search and machine and agent filters.' },
+          pic: { r11: 'agents/local-history', size: WINDOW, crop: [682, 242, 1514, 1000], alt: 'External sessions on a MacBook Pro: Claude Code sessions grouped by folder, one working, one already in Happier and one imported, with search and machine and agent filters.' },
         },
       ],
     },
@@ -804,7 +794,7 @@ export default {
           pic: {
             r11: 'agents/work-W2-top',
             size: DESK,
-            crop: [700, 64, 2100, 1420],
+            crop: [710, 84, 2066, 1308],
             alt: 'Ship Channels v2, a Claude Code lead session, running four worker sessions on Claude Code and Codex. Its Work panel shows the goal at 2 of 4 and one question waiting in Needs you.',
             narrow: { r11: 'agents/work-W2-390', size: PHONE, crop: [0, 200, 780, 1160], alt: 'The Ship Channels v2 Work tab on a phone: the goal at 2 of 4 and one question from the Slack worker, answerable in place.' },
           },
@@ -813,51 +803,41 @@ export default {
     },
 
     {
-      type: 'loop',
+      type: 'custom',
       id: 'orchestrate',
       title: 'From a plan to a report, in&nbsp;five&nbsp;steps.',
       lede: 'Orchestrator sessions work the way you would: approve the plan first, let subagents build in parallel, then review the result. For crews inside crews, see <a href="/features/agent-swarms">Agent swarms →</a>',
-      gateLabel: 'Wait for me at this step',
-      stops: [
-        { id: 'plan', label: 'Plan', icon: 'plan', title: 'The lead proposes a plan', text: 'It reads the code and issues, then splits the work into ordered tasks, each with an agent and a worktree. Nothing starts yet.', pic: { r11: 'agents/plan-P1-open', size: DESK, crop: [748, 536, 1114, 690], alt: 'A plan of four tasks for Channels v2: Discord and Slack start now, Telegram after Discord, docs last.' } },
-        { id: 'approve', label: 'Approve & start', icon: 'check', gateDefault: true, title: 'You approve and start', text: 'Approve and start, request changes or reject. Hands-off by default: the lead waits here until you decide.' },
-        { id: 'workers', label: 'Workers', icon: 'subagents', marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }], title: 'Workers build side by side', text: 'Each task runs as its own session on Claude Code, Codex or Antigravity, never above the lead’s permissions. Independent changes get their own Git worktrees, or let workers share a folder. <b>Make coordinator</b> and <b>Put under</b> organize existing sessions into one work tree. <a href="/use-cases/orchestration">See the orchestration walkthrough →</a>', pic: { r11: 'agents/work-W2-top', size: DESK, crop: [740, 820, 1130, 580], alt: 'Four worker sessions under the lead: Slack thread replies, Discord rate limits, Telegram media uploads and Email threading.' } },
-        { id: 'questions', label: 'Needs you', icon: 'bell', title: 'The lead answers what it can', text: 'If you let it, the lead answers routine questions from its brief and passes the rest up. Lasting decisions come to you: answer on the worker’s row in Agents, in <a href="/features/decisions">Decisions</a> or on your phone.', pic: { r11: 'agents/work-W2-top', size: DESK, crop: [1916, 444, 844, 856], alt: 'Needs you in the Work tab: the Slack worker asks whether existing bindings keep channel replies or move to threads.' } },
-        { id: 'report', label: 'Report', icon: 'file', title: 'A report, then your review', text: 'Each worker hands back checks run, the PR, screenshots, a preview link and any deviation from the plan. When all are done, the lead marks the work ready for your review. <a href="/features/software-factory">Automate the loop in Software Factory →</a>', pic: { r11: 'agents/report-R1-lead', size: DESK, crop: [1072, 224, 1348, 1030], alt: 'Discord rate limits finished: 64 tests passed, PR #2493 with checks passed, two screenshots, a preview link and one deviation from the plan.' } },
-      ],
+      html: fold.html,
+      mount: fold.mount,
+      bleed: true,
     },
 
     {
-      type: 'spotlights',
+      type: 'custom',
       id: 'orchestration-setup',
-      label: 'Coordinators, presets and roles',
-      items: [
-        {
-          id: 'make-coordinator',
-          flip: false,
-          title: 'Turn a session you already have into the&nbsp;lead.',
-          text: 'Choose <b>Make coordinator</b> on any session, pick Project or Home scope, then <b>Put under</b> the sessions it should run. They keep their machine and transcript.',
-          points: [
-            '<strong>Routine answers stay with the lead.</strong> It replies to questions the brief settles; your decisions still reach you.',
-            '<strong>One tree.</strong> Open Agents to see every worker under its lead, as a list or a map, on desktop and phone.',
-            '<strong>Reuse a Crew.</strong> Save the lead and everyone under it, and start them together next time. <a href="/features/agent-swarms#crew-shape">See how crews nest</a>.',
-            '<strong>Consult a specialist.</strong> Ask a specialist for a second opinion, inspect what they used, and save the useful method or role instructions for later.',
-          ],
-          link: { href: '/use-cases/orchestration', label: 'Follow the orchestration walkthrough →' },
-          pic: { html: coordinatorHTML, ar: 1.05, w: 460 },
-        },
-        {
-          id: 'launch-profiles',
-          flip: true,
-          title: 'Set it up once. Start from it every&nbsp;time.',
-          text: 'A Session preset saves your agent, machine and permissions once. Pick a built-in or custom Agent and an eligible, reusable Role right from the composer on a personal or Team account, and show, group or hide controls while keeping essential status visible.',
-          points: [
-            '<strong>Review before you send.</strong> New Session shows every setting the Session preset filled in, and you can adjust a Role for one session without changing the saved one.',
-            '<strong>Update a role once.</strong> Apply the change to the workers under a lead in one step.',
-          ],
-          pic: { html: launchProfileHTML, ar: 1.12, w: 460 },
-        },
-      ],
+      title: 'Turn a session you already have into the&nbsp;lead.',
+      lede: 'Choose <b>Make coordinator</b> on any session, pick Project or Home scope, then <b>Put under</b> the sessions it should run. They keep their machine and transcript.',
+      html: `<article id="make-coordinator">${hang.html}${points([
+        '<strong>Routine answers stay with the lead.</strong> It replies to questions the brief settles; your decisions still reach you.',
+        '<strong>One tree.</strong> Open Agents to see every worker under its lead, as a list or a map, on desktop and phone.',
+        '<strong>Reuse a Crew.</strong> Save the lead and everyone under it, and start them together next time. <a href="/features/agent-swarms#crew-shape">See how crews nest</a>.',
+        '<strong>Consult a specialist.</strong> Ask a specialist for a second opinion, inspect what they used, and save the useful method or role instructions for later.',
+      ])}<p class="ed-more"><a href="/use-cases/orchestration">Follow the orchestration walkthrough →</a></p></article>`,
+      mount: hang.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'launch-profiles',
+      title: 'Set it up once. Start from it every&nbsp;time.',
+      lede: 'A Session preset saves your agent, machine and permissions once. Pick a built-in or custom Agent and an eligible, reusable Role right from the composer on a personal or Team account, and show, group or hide controls while keeping essential status visible.',
+      html: `${flaps.html}${points([
+        '<strong>Review before you send.</strong> New Session shows every setting the Session preset filled in, and you can adjust a Role for one session without changing the saved one.',
+        '<strong>Update a role once.</strong> Apply the change to the workers under a lead in one step.',
+      ])}`,
+      mount: flaps.mount,
+      bleed: true,
     },
 
     {
@@ -879,11 +859,13 @@ export default {
     },
 
     {
-      type: 'diagram',
+      type: 'custom',
       id: 'how-agents-work',
       title: 'Many machines.<br>Still one thread.',
       lede: 'Multi-agent coordination across your machines: delegate sub-tasks to other agents or remote machines, steer them while they work, and review every result in the same conversation.',
-      model: R10_AGENTS.model,
+      html: board.html,
+      mount: board.mount,
+      bleed: true,
     },
 
     {
@@ -911,7 +893,7 @@ export default {
             '<strong>Try another way</strong>: rewind a Claude turn, roll Codex back to an earlier prompt as an editable draft, or fork from any message.',
             '<strong>Keep the good part</strong>: safely discard a single unwanted hunk while keeping the rest of the edit.',
           ],
-          pic: { r11: 'agents/checkpoints', size: DESK, crop: [960, 160, 1680, 1400], alt: 'A finished turn that edited 4 files, with its checkpoint menu open: roll back code to this checkpoint, rewind the conversation, fork from this turn, or discard one hunk.' },
+          pic: { r11: 'agents/checkpoints', size: WINDOW, crop: [1052, 692, 1434, 778], mcrop: [1116, 922, 768, 540], alt: 'A finished turn that edited 4 files, with its checkpoint menu open: roll back code to this checkpoint, rewind the conversation, fork from this turn, or discard one hunk.' },
         },
       ],
     },
@@ -950,7 +932,7 @@ export default {
             '<strong>Always in sight</strong>: track active sessions and waiting prompts without switching windows.',
             '<strong>Next, please</strong>: jump straight to the next waiting session from anywhere with Cmd-Shift-J.',
           ],
-          pic: { r11: 'agents/notch', size: [1328, 1040], alt: 'The desktop notch open over a code editor: Flake hunter needs you to allow a file edit, with Always allow, Deny, Allow once and a reply field.' },
+          pic: { r11: 'agents/notch', size: [1328, 1040], crop: [0, 0, 1328, 720], mcrop: [172, 0, 984, 660], alt: 'The desktop notch open over a code editor: Flake hunter needs you to allow a file edit, with Always allow, Deny, Allow once and a reply field.' },
         },
       ],
     },
@@ -980,31 +962,31 @@ export default {
       title: 'From first prompt to merged&nbsp;PR.',
       lede: 'What every session brings along, whichever agent is in it: diffs, attachments, bulk actions, permissions and session sharing.',
       items: [
-        { id: 'review-changes', label: 'Diffs & PRs', icon: 'review', pic: { r11: 'agents/review', size: DESK, crop: [1230, 220, 1560, 1480], alt: 'A walkthrough of a session’s changes: a diff of SettingsSheet.tsx, a Codex finding with Accept, Defer and Reject, and a draft line comment for the agent.' }, title: 'Review diffs, comment on lines, and open PRs.', text: 'Inspect changes by turn or session, leave line comments for your agent to fix, and open pull requests on GitHub, GitLab, Bitbucket, or Azure DevOps.',
+        { id: 'review-changes', label: 'Diffs & PRs', icon: 'review', pic: { r11: 'agents/review', size: WINDOW, crop: [1216, 572, 1590, 1148], alt: 'A walkthrough of a session’s changes: a diff of SettingsSheet.tsx, a Codex finding with Accept, Defer and Reject, and a draft line comment for the agent.' }, title: 'Review diffs, comment on lines, and open PRs.', text: 'Inspect changes by turn or session, leave line comments for your agent to fix, and open pull requests on GitHub, GitLab, Bitbucket, or Azure DevOps.',
           points: [
             'Inspect diffs by turn or across the full session with side-by-side findings',
             'Leave line comments for your agent to fix in place',
             'Create, check out, and link pull requests on GitHub, GitLab, Bitbucket, or Azure DevOps',
           ] },
-        { id: 'context-prompts', label: 'Attachments & prompts', icon: 'bookmark', pic: { r11: 'agents/composer-refs', size: DESK, crop: [960, 700, 1600, 1160], alt: 'The composer’s @ picker listing recent sessions, files, a failed workflow run and a pull request, above a message with two attached images.' }, title: 'Attach files, issues, errors, and prompt templates.', text: 'Type @ for files, $ for reusable Skills, and / for saved prompt templates, or drop GitHub issues, Sentry errors, and logs straight into the composer.',
+        { id: 'context-prompts', label: 'Attachments & prompts', icon: 'bookmark', pic: { r11: 'agents/composer-refs', size: WINDOW, crop: [1008, 770, 1432, 1096], mcrop: [1406, 780, 970, 866], alt: 'The composer’s @ picker listing recent sessions, files, a failed workflow run and a pull request, above a message with two attached images.' }, title: 'Attach files, issues, errors, and prompt templates.', text: 'Type @ for files, $ for reusable Skills, and / for saved prompt templates, or drop GitHub issues, Sentry errors, and logs straight into the composer.',
           points: [
             'Type @ for files, recent sessions, or PRs, $ for Skills, and / for saved prompt templates',
             'Drop screenshots, logs, GitHub issues, and Sentry errors directly into the composer',
             'Reuse the same Skills and prompt templates across every installed agent',
           ] },
-        { id: 'bulk-compose', label: 'Bulk compose', icon: 'chat', pic: { r11: 'agents/bulk-compose', size: DESK, crop: [940, 100, 1760, 1360], alt: 'One message sent to six sessions: two not sent with Retry, one waiting for approval, one restarting, two sent and one skipped, with Retry failed.' }, title: 'Message and update dozens of sessions at once.', text: 'Select multiple sessions across different agents, send one follow-up or switch models and permissions in bulk, and retry any failed row individually.',
+        { id: 'bulk-compose', label: 'Bulk compose', icon: 'chat', pic: { r11: 'agents/bulk-compose', size: WINDOW, crop: [990, 140, 1596, 1340], alt: 'One message sent to six sessions: two not sent with Retry, one waiting for approval, one restarting, two sent and one skipped, with Retry failed.' }, title: 'Message and update dozens of sessions at once.', text: 'Select multiple sessions across different agents, send one follow-up or switch models and permissions in bulk, and retry any failed row individually.',
           points: [
             'Select dozens of sessions across different agents and machines at once',
             'Send one follow-up or update models and permission modes in a single pass',
             'Track per-row status and retry any failed or skipped session individually',
           ] },
-        { id: 'permission-modes', label: 'Permissions', icon: 'lock', pic: { r11: 'agents/perm-modes', size: DESK, crop: [960, 360, 1600, 1120], alt: 'The permission mode menu: Default asks before editing files or running commands, Read only, Auto edits without asking, and YOLO runs everything without asking.' }, title: 'Control every tool with permission modes and an AI reviewer.', text: 'Switch between Read-only, Default, Auto, YOLO, and Plan modes, or let an AI approval reviewer handle routine prompts and escalate only risky actions.',
+        { id: 'permission-modes', label: 'Permissions', icon: 'lock', pic: { r11: 'agents/perm-modes', size: WINDOW, crop: [1030, 490, 1436, 900], mcrop: [1258, 810, 894, 572], alt: 'The permission mode menu: Default asks before editing files or running commands, Read only, Auto edits without asking, and YOLO runs everything without asking.' }, title: 'Control every tool with permission modes and an AI reviewer.', text: 'Switch between Read-only, Default, Auto, YOLO, and Plan modes, or let an AI approval reviewer handle routine prompts and escalate only risky actions.',
           points: [
             'Switch per session between Read-only, Default, Auto, YOLO, and Plan modes',
             'Let an AI approval reviewer clear routine prompts while escalating risky actions',
             'Keep subagents strictly within their lead session’s permission ceiling',
           ] },
-        { id: 'fork-move-share', label: 'Fork, move & share', icon: 'branch', pic: { r11: 'agents/fork-share', size: DESK, crop: [1480, 110, 1380, 680], alt: 'A session’s menu: Fork, Move to another machine, Share with a teammate who can steer, and Run on a teammate’s computer.' }, title: 'Fork turns, move across machines, or share live.', text: 'Fork any conversation to test a second approach, move a live session to your VPS, share with Can view or Can steer, or run one session on a teammate\'s Temporary Computer.',
+        { id: 'fork-move-share', label: 'Fork, move & share', icon: 'branch', pic: { html: sessionMenuHTML, ar: 1.12, w: 480 }, title: 'Fork turns, move across machines, or share live.', text: 'Fork any conversation to test a second approach, move a live session to your VPS, share with Can view or Can steer, or run one session on a teammate\'s Temporary Computer.',
           points: [
             'Fork from any turn to explore an alternate approach without touching the original thread',
             'Move a live session onto another machine or VPS without losing its transcript',
@@ -1014,23 +996,13 @@ export default {
     },
 
     {
-      type: 'spotlights',
+      type: 'custom',
       id: 'capture-more',
-      label: 'Show the agent what you see',
-      items: [
-        {
-          id: 'capture',
-          flip: true,
-          title: 'Don’t describe it. Show&nbsp;it.',
-          text: 'Press Shift-Cmd-2 to capture a window, mark it up and send it. Your agent gets the visual context straight in the active session.',
-          points: [
-            '<strong>Any window or region</strong>: capture it with Shift-Cmd-2 and blur secrets and sensitive details before sending.',
-            '<strong>Point at the bug</strong>: draw numbered arrows, boxes, and notes directly onto it.',
-            '<strong>When it moves</strong>: record a clip with keyframes and drop it straight into your session.',
-          ],
-          pic: { r11: 'agents/screen-capture', size: DESK, alt: 'A captured checkout page being annotated: numbered arrows and a box point at the cut-off total, with a note and Send to the Fix checkout total clipping session.' },
-        },
-      ],
+      title: 'Don’t describe it.<br>Show&nbsp;it.',
+      lede: 'Press Shift-Cmd-2 to capture a window, mark it up and send it. Your agent gets the visual context straight in the active session.',
+      html: `<article id="capture">${snap.html}</article>`,
+      mount: snap.mount,
+      bleed: true,
     },
 
     {

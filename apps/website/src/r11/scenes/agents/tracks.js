@@ -22,7 +22,7 @@ export function mount(host) {
   const railAt = (x, t) => (STILL ? ys[on] : lerp(ys[from], ys[on], ease((x - (x0 + 30 - (t - moved) * speed)) / bend + 1)));
   const scene = {
     el, canvas: el.querySelector('canvas'), threshold: 0.2, still: 3,
-    layout(w, h, phone) { W = w; H = h; small = phone; speed = small ? 150 : 270; bend = small ? 260 : 560; x0 = small ? W * 0.5 : Math.min(W * 0.46, 760); unit = (W - x0 - (small ? 18 : 70)) / 100; length = engine.offsetWidth; tall = engine.offsetHeight; ys = ACCOUNTS.map((_, i) => H * ((i + 1) / 3) - (small ? 34 : 44)); marker.style.left = `${x0 + LIMIT * unit}px`; labels.forEach((b, i) => { b.style.top = `${ys[i] - (small ? 84 : 98)}px`; b.style.left = small ? '' : `${x0 + LIMIT * unit + 2}px`; }); },
+    layout(w, h, phone) { W = w; H = h; small = phone; speed = small ? 150 : 270; bend = small ? 260 : 560; x0 = small ? W * 0.5 : Math.min(W * 0.46, 760); unit = (W - x0 - (small ? 18 : 70)) / 100; length = engine.offsetWidth; tall = engine.offsetHeight; ys = ACCOUNTS.map((_, i) => H * ((i + 1) / 3) - (small ? 34 : 30)); marker.style.left = `${x0 + LIMIT * unit}px`; labels.forEach((b, i) => { b.style.top = `${ys[i] - (small ? 84 : 86)}px`; b.style.left = small ? '' : `${x0 + LIMIT * unit + 2}px`; }); },
     frame(c, t, dt) {
       now = t; const dark = isDark(), amber = dark ? '255,177,74' : '197,106,0', rose = dark ? '239,127,127' : '179,38,30';
       if (!STILL) {

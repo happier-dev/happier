@@ -45,7 +45,7 @@ export function mount(host) {
   const scene = {
     el, canvas: el.querySelector('canvas'), threshold: 0.15, still: 6,
     layout(w, h, phone) {
-      W = w; H = h; down = phone; long = down ? H : W; mid = down ? W * 0.5 : H * 0.5; reach = down ? W * 0.34 : H * 0.36; wide = down ? 38 : 84;
+      W = w; H = h; down = phone; long = down ? H : W; mid = down ? W * 0.5 : H * 0.5; reach = down ? W * 0.34 : H * 0.36; wide = down ? 38 : 66;
       // Each drop keeps its lane across the river and its own pace; the middle runs faster than the banks.
       drops = Array.from({ length: down ? 1100 : 2600 }, (_, i) => { const lane = (hash(i, 1) + hash(i, 2)) - 1; return { lane, start: hash(i, 3), pace: (0.05 + 0.05 * (1 - lane * lane)) * (0.8 + 0.4 * hash(i, 4)), size: 0.9 + hash(i, 5) * 1.7, long: 2 + hash(i, 6) * (down ? 9 : 16), who: i % 10 < 4 ? -1 : (i % 10) % 3, glow: 0.3 + 0.7 * hash(i, 7) }; });
     },
