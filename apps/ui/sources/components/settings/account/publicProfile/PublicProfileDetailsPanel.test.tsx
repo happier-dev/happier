@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
 import type { PublicProfileMetadataSelectionV1 } from '@happier-dev/protocol/account/publicProfileIntents';
@@ -42,6 +42,9 @@ function Harness(
 }
 
 describe('PublicProfileDetailsPanel', () => {
+  // The first address read loads the Action executor; on a fresh copy that alone takes longer than a wait allows.
+  beforeAll(async () => { await import('@/sync/ops/actions/defaultActionExecutor'); });
+
   it('keeps the words and complete https links in the draft, and says when an item is not shared', async () => {
     const seen: PublicProfileMetadataSelectionV1[] = [];
     const screen = await renderScreen(
