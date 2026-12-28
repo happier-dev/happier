@@ -767,7 +767,8 @@ its image retention policy; opaque codec metadata and Browser input results are 
 The direct HTTP start endpoint is not a complete live-stream carrier. It verifies signed grants,
 proofs and scope, then returns `direct_stream_channel_unavailable` before starting capture or
 consuming the grant. Frames, receipts, acknowledgements, control and stop must all have a connected
-consumer before a direct carrier can be admitted. The current product viewer uses the server relay.
+consumer before a direct carrier can be admitted. Home keeps the direct feature bit off for older
+clients and exposes the server relay as the live-stream delivery option.
 The direct refusal owner is `registerMachineLiveStreamRoutes` in
 `apps/cli/src/daemon/peer/mediation/stream/registerRoutes.ts`.
 

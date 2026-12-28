@@ -537,7 +537,6 @@ export const FEATURE_READER_DEFAULTS = {
     devicesEnabled: { ...ON, ...HOME },
     devicesSimulatorPreviewEnabled: { ...ON, ...HOME },
 
-    machinesLiveStreamDirectPeerEnabled: { ...ON, ...AT_STARTUP },
     machinesLiveStreamServerRoutedEnabled: {
         ...ON,
         ...AT_STARTUP,

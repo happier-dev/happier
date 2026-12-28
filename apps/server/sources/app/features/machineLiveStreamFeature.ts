@@ -10,9 +10,6 @@ export function resolveMachineLiveStreamFeature(env: NodeJS.ProcessEnv): Feature
                 enabled: true,
                 liveStream: {
                     enabled: true,
-                    directPeer: {
-                        enabled: featureConfig.directPeerEnabled,
-                    },
                     serverRouted: {
                         enabled: featureConfig.serverRoutedEnabled,
                     },

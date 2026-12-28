@@ -1224,7 +1224,6 @@ describe("direct voice_media peer mediation grant gating", () => {
     it("mints a direct voice_media grant on the tunnel direct-peer bit with live-stream direct peer disabled", async () => {
         const route = createDirectVoiceMediaRoute({
             [FEATURE_ENV_KEYS.machinesTunnelDirectPeerEnabled]: "true",
-            [FEATURE_ENV_KEYS.machinesLiveStreamDirectPeerEnabled]: "false",
         });
 
         const { response } = await route.invoke({ userId: "account_1" });
@@ -1239,7 +1238,7 @@ describe("direct voice_media peer mediation grant gating", () => {
     it("refuses a direct voice_media grant when the tunnel direct-peer bit is disabled", async () => {
         const route = createDirectVoiceMediaRoute({
             [FEATURE_ENV_KEYS.machinesTunnelDirectPeerEnabled]: "false",
-            [FEATURE_ENV_KEYS.machinesLiveStreamDirectPeerEnabled]: "true",
+            HAPPIER_FEATURE_MACHINES_LIVE_STREAM_DIRECT_PEER__ENABLED: "true",
         });
 
         const { response, reply } = await route.invoke({ userId: "account_1" });

@@ -365,7 +365,7 @@ const FEATURE_CATALOG_DEFINITION = {
     representation: 'client',
   },
   'machines.liveStream.directPeer': {
-    description: 'Direct peer machine live stream capability.',
+    description: 'Compatibility field for unavailable direct machine live stream delivery.',
     defaultFailMode: 'fail_closed',
     dependencies: ['machines.liveStream'],
     representation: 'server',

@@ -820,18 +820,19 @@ describe("resolveServerFeaturePayload", () => {
     it("advertises server-routed live stream by default without requiring optional operator caps", () => {
         const payload = resolveServerFeaturePayload({} as NodeJS.ProcessEnv, [resolveMachineLiveStreamFeature]);
 
-        expect(payload.features.machines.liveStream.directPeer.enabled).toBe(true);
+        expect(payload.features.machines.liveStream.directPeer).toEqual({ enabled: false });
         expect(payload.features.machines.liveStream.serverRouted.enabled).toBe(true);
         expect(payload.capabilities.machines.liveStream.serverRouted.caps).not.toBeNull();
         expect(payload.capabilities.machines.liveStream.serverRouted.disabledReason).toBeNull();
     });
 
-    it("keeps server-routed live stream disabled when explicitly denied even while direct live stream is server-allowed", () => {
+    it("keeps relay explicitly disabled and ignores the retired direct live stream switch", () => {
         const payload = resolveServerFeaturePayload({
             HAPPIER_FEATURE_MACHINES_LIVE_STREAM_SERVER_ROUTED__ENABLED: "false",
+            HAPPIER_FEATURE_MACHINES_LIVE_STREAM_DIRECT_PEER__ENABLED: "true",
         }, [resolveMachineLiveStreamFeature]);
 
-        expect(payload.features.machines.liveStream.directPeer.enabled).toBe(true);
+        expect(payload.features.machines.liveStream.directPeer).toEqual({ enabled: false });
         expect(payload.features.machines.liveStream.serverRouted.enabled).toBe(false);
         expect(payload.capabilities.machines.liveStream.serverRouted.caps).toBeNull();
         expect(payload.capabilities.machines.liveStream.serverRouted.disabledReason).toBe("relay_not_enabled");

@@ -256,7 +256,6 @@ export type LocalServicePublicRateLimitDependencyEnv =
   | Readonly<{ kind: 'fixed_window'; maxRequests: number; windowMs: number }>;
 
 export type MachineLiveStreamFeatureEnv = Readonly<{
-  directPeerEnabled: boolean;
   serverRoutedEnabled: boolean;
   serverRoutedCaps: MachineLiveStreamRelayCaps | null;
   serverRoutedDisabledReason: 'relay_not_enabled' | 'relay_caps_missing';
@@ -920,7 +919,6 @@ export function readMachineLiveStreamFeatureEnv(env: NodeJS.ProcessEnv): Machine
   const serverRoutedCaps = serverRoutedRequested && parsedCaps.success ? parsedCaps.data : null;
 
   return {
-    directPeerEnabled: readFeatureConfig(env, 'machinesLiveStreamDirectPeerEnabled'),
     serverRoutedEnabled: serverRoutedRequested && serverRoutedCaps !== null,
     serverRoutedCaps,
     serverRoutedDisabledReason: serverRoutedRequested ? 'relay_caps_missing' : 'relay_not_enabled',

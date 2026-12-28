@@ -84,7 +84,6 @@ function createRelayRoute(
         },
         registerRoutes: (app) => registerPeerMediationGrantRoutes(app, {
             env: {
-                [FEATURE_ENV_KEYS.machinesLiveStreamDirectPeerEnabled]: "true",
                 [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedEnabled]: "true",
                 [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxBitrateBps]: "64000",
                 [FEATURE_ENV_KEYS.machinesLiveStreamServerRoutedMaxFramesPerSecond]: "12",

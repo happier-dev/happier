@@ -327,11 +327,10 @@ describe('readMachineTransferFeatureEnv', () => {
 });
 
 describe('readMachineLiveStreamFeatureEnv', () => {
-  it('defaults direct peer and server relay enabled without imposing quality or lifetime caps', () => {
+  it('defaults server relay enabled without imposing quality or lifetime caps', () => {
     const env: NodeJS.ProcessEnv = {};
     const res = readMachineLiveStreamFeatureEnv(env);
 
-    expect(res.directPeerEnabled).toBe(true);
     expect(res.serverRoutedEnabled).toBe(true);
     expect(res.serverRoutedCaps).toEqual({});
   });
