@@ -70,6 +70,27 @@ describe('Session shared browser DOM picker boundary', () => {
         expect(screen.findAllByProps({ 'data-testid': 'repository-tree-upload-input-files' })).toHaveLength(1);
     });
 
+    it('carries literal picked folder and file names into upload preflight', async () => {
+        const { inputs } = await render();
+        const input = inputs.find(candidate => candidate.hasAttribute('webkitdirectory'));
+        if (!input) throw new Error('Expected mounted folder input');
+        expect(await invokeRepositoryUploadPick({ scope: { serverId: fixture.scope.serverId, accountId: 'alice' },
+            workspace: fixture.scope, kind: 'folder', destinationDir: '' })).toEqual({ status: 'requested' });
+        const pickedPaths = ['picked/notes', 'picked/notes ', 'picked/ nested/entry '];
+        const files = pickedPaths.map(path => {
+            const file = new File(['picked'], path.slice(path.lastIndexOf('/') + 1));
+            return Object.defineProperty(file, 'webkitRelativePath', { value: path });
+        });
+        Object.defineProperty(input, 'files', { configurable: true, value: files });
+        await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+        await vi.waitFor(() => {
+            const preflight = fixture.requests.filter(request => request.method === RPC_METHODS.STAT_FILE);
+            expect(preflight.map(request => request.payload)).toEqual(expect.arrayContaining(pickedPaths.map(path => ({
+                path: `${fixture.scope.rootPath}/${path}`, rootPath: fixture.scope.rootPath,
+            }))));
+        });
+    });
+
     it('keeps directory-selection attributes on the same input across parent rerenders', async () => {
         const { screen, inputs, body } = await render();
         const input = inputs.find(candidate => candidate.hasAttribute('webkitdirectory'));

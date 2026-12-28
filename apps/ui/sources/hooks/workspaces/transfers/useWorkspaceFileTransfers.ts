@@ -211,7 +211,7 @@ export async function buildUploadEntryPlan(input: UploadEntryPlanInput): Promise
 }
 
 async function planUploadEntries(input: UploadEntryPlanInput): Promise<UploadEntryPlan> {
-    const destinationDir = input.destinationDir.trim();
+    const destinationDir = input.destinationDir;
     const absoluteDestination = isAbsoluteLocalPath(destinationDir.replace(/\\/g, '/'));
     const tasks: Array<{ entry: WorkspaceUploadEntry; targetPath: string; overwrite: boolean; sizeBytes: number }> = [];
 
@@ -219,15 +219,15 @@ async function planUploadEntries(input: UploadEntryPlanInput): Promise<UploadEnt
     const validEntries: Array<{ entry: WorkspaceUploadEntry; targetPath: string; knownSizeBytes: number | null }> = [];
     for (const entry of input.entries) {
         if (input.signal?.aborted) return uploadCanceledPlan();
-        const relativePath = String(entry.relativePath ?? '').trim();
+        const relativePath = String(entry.relativePath ?? '');
         const entryPath = resolveUploadRelativePath(absoluteDestination ? '' : destinationDir, relativePath);
-        const targetPath = entryPath && absoluteDestination
-            ? resolveMachineAbsolutePath({ rootPath: destinationDir, requestPath: entryPath, pathKind: 'workspace_entry' })
-            : entryPath;
-        if (!targetPath) {
+        if (!entryPath || entryPath.split('/').some(part => !part.trim())) {
             invalidPaths.push(relativePath || '(empty)');
             continue;
         }
+        const targetPath = absoluteDestination
+            ? resolveMachineAbsolutePath({ rootPath: destinationDir, requestPath: entryPath, pathKind: 'workspace_entry' })
+            : entryPath;
         const knownSizeBytes = entry.kind === 'web'
             ? entry.file.size
             : (typeof entry.sizeBytes === 'number' && Number.isFinite(entry.sizeBytes) ? entry.sizeBytes : null);

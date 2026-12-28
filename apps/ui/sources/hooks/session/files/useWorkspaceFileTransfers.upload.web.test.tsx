@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -11,6 +15,8 @@ import {
 import { createDeferred, renderHook } from '@/dev/testkit';
 import { createWorkspaceFileDownloadHarness } from '@/dev/testkit/harness/workspaceFileDownloadHarness';
 import type { TransferFinalizeRecoveryAction } from '@/sync/domains/transfers/runtime/transferRuntime';
+
+import { resolveWorkspaceFileUploadTarget } from '../../../../../cli/src/transfers/targets/resolveWorkspaceFileUploadTarget';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ Platform: { OS: 'web' } }));
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
@@ -86,6 +92,95 @@ describe('useWorkspaceFileTransfers upload pipeline', () => {
             machineId: harness.scope.machineId, method: RPC_METHODS.STAT_FILE,
             payload: { rootPath: '/repo', path: '/repo/workspace/files/hello.txt' },
         }));
+    });
+
+    it('preserves a picked file name and the selected destination spelling', async () => {
+        const hook = await renderTransfers();
+        const file = new File(['picked bytes'], ' leading and trailing ');
+        await act(async () => {
+            await expect(hook.getCurrent().startUploads({
+                destinationDir: '/repo/ destination ',
+                entries: [{ kind: 'web', file, relativePath: file.name }],
+            })).resolves.toEqual({ ok: true });
+        });
+
+        expect(harness.uploads).toEqual([expect.objectContaining({
+            input: expect.objectContaining({ path: '/repo/ destination / leading and trailing ' }),
+            bytes: new TextEncoder().encode('picked bytes'),
+            finalized: true,
+        })]);
+    });
+
+    it.skipIf(process.platform === 'win32')('writes a picked folder with literal names and distinct bytes through the daemon upload finalizer', async () => {
+        await harness.reset();
+        const tempDir = await mkdtemp(join(tmpdir(), 'happier-workspace-folder-upload-'));
+        const rootPath = join(tempDir, 'workspace');
+
+        try {
+            await mkdir(rootPath);
+            harness = await createWorkspaceFileDownloadHarness({
+                // The in-process HTTP boundary passes the admitted path and received bytes to the real daemon writer.
+                preparedHttpResponse: async ({ path }, response) => {
+                    if (!path.endsWith('/finalize') || !response.ok) return response;
+                    const upload = harness.uploads.find(candidate => path.endsWith(`/${candidate.uploadId}/finalize`));
+                    if (!upload) throw new Error('Missing admitted upload');
+                    const target = resolveWorkspaceFileUploadTarget({
+                        workingDirectory: upload.input.rootPath,
+                        path: upload.input.path,
+                        sizeBytes: upload.input.source.sizeBytes,
+                        overwrite: upload.input.overwrite,
+                        accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] },
+                    });
+                    if (!target.success) throw new Error(target.error);
+                    const tempPath = join(tempDir, upload.uploadId);
+                    await writeFile(tempPath, upload.bytes);
+                    const sha256 = createHash('sha256').update(upload.bytes).digest('hex');
+                    const finalized = await target.target.finalizeUpload({
+                        uploadId: upload.uploadId, tempPath, sizeBytes: upload.bytes.byteLength, sha256,
+                    });
+                    return Response.json({ success: finalized.success, finalized, sha256 });
+                },
+            });
+            harness.setStatResponse({ success: true, exists: false });
+            // The test HTTP harness models one carrier grant at a time.
+            const hook = await renderHook(() => useWorkspaceFileTransfers({
+                workspaceScope: { ...harness.scope, rootPath },
+                maxConcurrentUploads: 1,
+            }));
+            const files = {
+                'picked/notes': 'plain bytes',
+                'picked/notes ': 'trailing-space bytes',
+                'picked/nested/entry': 'usual folder bytes',
+                'picked/ nested/entry ': 'leading-space folder bytes',
+            };
+            await act(async () => {
+                await expect(hook.getCurrent().startUploads({
+                    destinationDir: ' selected ',
+                    entries: Object.entries(files).map(([relativePath, content]) => ({
+                        kind: 'web', file: new File([content], basename(relativePath)), relativePath,
+                    })),
+                })).resolves.toEqual({ ok: true });
+            });
+
+            expect(Object.fromEntries(await Promise.all(
+                Object.keys(files).map(async path => [path, await readFile(join(rootPath, ' selected ', path), 'utf8').catch(() => null)]),
+            ))).toEqual(files);
+        } finally {
+            await rm(tempDir, { recursive: true, force: true });
+        }
+    });
+
+    it('refuses empty, blank and escaping entries before starting an upload', async () => {
+        const hook = await renderTransfers();
+        const file = new File(['never sent'], 'source');
+        await act(async () => {
+            await expect(hook.getCurrent().startUploads({
+                destinationDir: 'selected',
+                entries: ['', ' ', 'folder/  ', '../outside', 'folder/../../outside', '/outside', 'C:\\outside']
+                    .map(relativePath => ({ kind: 'web', file, relativePath })),
+            })).resolves.toMatchObject({ ok: false });
+        });
+        expect(harness.uploads).toEqual([]);
     });
 
     it('keeps cold upload preparation alive beyond the byte-request deadline', async () => {
