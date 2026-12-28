@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useSessionConversationsAvailability } from '@/components/sessions/conversations/useSessionConversationsAvailability';
 import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
@@ -66,7 +67,7 @@ export function useInboxDiscussionSource(serverId: string | null) {
         if (!repository || !binding?.isCurrent() || !item.discussion || item.source.serverId !== binding.scope.serverId
             || item.discussion.accountId !== binding.accountId) return;
         const result = await repository.setReadState(item.source.id, item.discussion.seq);
-        if (result.kind !== 'succeeded') throw new Error(result.errorCode);
+        if (result.kind !== 'succeeded') throw createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode });
     }, [binding, repository]);
     const refresh = React.useCallback(() => repository?.refreshAttention(), [repository]);
     const loadMore = React.useCallback(() => repository?.loadMoreAttention(), [repository]);
