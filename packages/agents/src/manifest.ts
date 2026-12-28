@@ -77,7 +77,7 @@ export const AGENTS_CORE = {
             inFlightSteerSupported: true,
             terminalPromptInjectionSupported: true,
         },
-        tools: { delivery: 'native_mcp', support: 'supported' },
+        tools: { delivery: 'native_mcp', support: 'supported', nativeQuestionTool: 'AskUserQuestion' },
         media: {
             acceptsImageInput: 'supported',
             emitsSessionMedia: GENERIC_SESSION_MEDIA_OUTPUT,

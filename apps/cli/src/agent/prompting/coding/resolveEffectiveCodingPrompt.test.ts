@@ -117,6 +117,25 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(prompt.includes('# Asking the user')).toBe(scenario.questionTool);
   });
 
+  it.each([
+    { tools: ['Read', 'Edit'], questionTool: false },
+    { tools: 'Read,Edit', questionTool: false },
+    { tools: [], questionTool: false },
+    { tools: ['Read', 'AskUserQuestion'], questionTool: true },
+    { tools: 'default', questionTool: true },
+    { tools: { type: 'preset', preset: 'claude_code' }, questionTool: true },
+  ])('keeps the options block when the Claude tool set $tools excludes the question tool', async ({ tools, questionTool }) => {
+    const prompt = await resolveEffectiveCodingPromptText({
+      credentials: createCredentials(),
+      settings: { claudeRemoteAdvancedOptionsJson: JSON.stringify({ tools }) },
+      profileId: null,
+      providerId: 'claude',
+      memoryRecallGuidanceEnabled: false,
+    });
+    expect(prompt.includes('# Asking the user')).toBe(questionTool);
+    expect(prompt.includes('<options>')).toBe(!questionTool);
+  });
+
   it('decrypts referenced prompt docs and caches artifact bodies across calls', async () => {
     const credentials = createCredentials();
 
