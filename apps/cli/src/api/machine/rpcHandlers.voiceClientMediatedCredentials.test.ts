@@ -1,10 +1,18 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
 import * as undici from 'undici';
 
 import { accountSettingsParse, VoiceProviderContributionSchema } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import {
+  getActiveAccountSettingsSnapshot,
+  resetActiveAccountSettingsSnapshotForTests,
+  setActiveAccountSettingsSnapshot,
+  type ActiveAccountSettingsSnapshot,
+} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import * as persistence from '@/persistence';
 import { createConnectedAccountPurposeBindingOwner, type ConnectedAccountPurposeBindingOwnerDependencies } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -444,11 +452,58 @@ describe('Voice client mediated Connected Account credential RPC', () => {
     expect(owner.materialize).not.toHaveBeenCalled();
   });
 
-  it('materializes a group selection the caller and this daemon both name', async () => {
-    const owner = connectedAccountsOwner({ resolvedAccountId: 'account-b', selectedTarget: groupTarget('group-a') });
+  it('loads the purpose catalog for a cold matching account and materializes that account', async () => {
+    const credentials = { token: 'voice-cold-purpose-fixture', encryption: null };
+    const selected = snapshot('account-a');
+    const owner = connectedAccountsOwner({ resolvedAccountId: 'account-a' });
+    const account = accountTarget('account-a');
+    const record = { key: 'purposes', value: { v: 1, bindings: [{ purpose: bindingPurpose, target: account }] } };
     const handler = await registerHandler({
       connectedAccounts: owner,
-      currentSnapshot: groupSnapshot('group-a'),
+      currentSnapshot: null,
+      getSnapshot: getActiveAccountSettingsSnapshot,
+    });
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+    vi.spyOn(axios, 'get').mockImplementation(async (input) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith('/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (path.endsWith('/connected-accounts/purposes')) return { status: 200, data: { status: 'present', revision: 4,
+        content: { t: 'plain', v: record } } };
+      throw new Error(`Unexpected Home read: ${path}`);
+    });
+    setActiveAccountSettingsSnapshot({
+      ...selected,
+      rawSettings: selected.settings,
+      scopeKey: resolveAccountSettingsScopeKey(credentials),
+      connectedPurposeCatalog: { status: 'loading' },
+    });
+    try {
+      await expect(handler({
+        contribution, platform: 'web', phase: 'prepare', operationId: 'client-auth', parameters: { body: {} },
+        declarationAuthority: projectedAuthority(),
+        expectedSelection: account,
+      })).resolves.toEqual({ ok: true, response: operationResponse });
+      expect(getActiveAccountSettingsSnapshot()?.connectedPurposeCatalog).toEqual({ status: 'ready', revision: 4, record });
+      expect(owner.calls).toEqual([{ expectedAccount: account.account }]);
+    } finally {
+      resetActiveAccountSettingsSnapshotForTests();
+    }
+  });
+
+  it('reads the selected group once and materializes it when the caller agrees', async () => {
+    const owner = connectedAccountsOwner({ resolvedAccountId: 'account-b', selectedTarget: groupTarget('group-a') });
+    const selected = groupSnapshot('group-a');
+    let selectionReads = 0;
+    const handler = await registerHandler({
+      connectedAccounts: owner,
+      currentSnapshot: {
+        ...selected,
+        get settings() {
+          selectionReads += 1;
+          return selected.settings;
+        },
+      },
     });
 
     await expect(handler({
@@ -463,5 +518,6 @@ describe('Voice client mediated Connected Account credential RPC', () => {
       response: operationResponse,
     });
     expect(owner.calls).toEqual([{ expectedAccount: undefined }]);
+    expect(selectionReads).toBe(1);
   });
 });
