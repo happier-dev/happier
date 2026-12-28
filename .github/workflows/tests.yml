@@ -260,6 +260,9 @@ jobs:
       run_packaged_cli: ${{ steps.pre_release.outputs.run_packaged_cli }}
       run_mobile_native: ${{ steps.pre_release.outputs.run_mobile_native }}
       base_sha: ${{ steps.baseline.outputs.base_sha }}
+      # Without a green manual run to compare with, everything runs, in the partitioned jobs below:
+      # one grouped host job reached GitHub's six-hour limit (runs 51213791647 and 51096163417).
+      whole_tree: ${{ !inputs.select_jobs_explicitly && github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3' && steps.baseline.outputs.base_sha == '' }}
     steps:
       - name: Checkout
         if: ${{ !inputs.select_jobs_explicitly }}
@@ -353,6 +356,7 @@ jobs:
         id: select
         env:
           BASE_SHA: ${{ needs.ci_plan.outputs.base_sha }}
+          WHOLE_TREE: ${{ needs.ci_plan.outputs.whole_tree }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -811,7 +815,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
       - name: Verify authored typecheck partitions
-        if: ${{ !cancelled() && matrix.package == 'group' && steps.gate-unit-install.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.part == 1 && steps.gate-unit-install.outcome == 'success' }}
         run: node --max-old-space-size=4096 --test scripts/testing/lib/uiTypecheckProjects.test.mjs
       - name: Run affected package integration suites
         # UI integration configs are not sharded: run them once, on its first partition.
@@ -849,7 +853,7 @@ jobs:
         if: ${{ !cancelled() && contains(matrix.packages, 'cli') && steps.gate-unit-install.outcome == 'success' }}
         env:
           HAPPIER_RUN_REAL_UID_INTEGRATION: "1"
-        run: |
+        run: &real-uid-isolation |
           test "$(id -u)" -gt 0
           sudo -n true
           # The CLI dependency step above already refreshed the package indices.
@@ -1245,7 +1249,7 @@ jobs:
   gate:
     name: Gate
     if: ${{ always() && !inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))) }}
-    needs: [gate-source-policy, native-runtime-policy, process-identity-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, self-host-schtasks-e2e, gate-prepare, gate-compiler, gate-protocol, gate-ui-smoke, voice-visual-mit-only, release-contracts, gate-unit, gate-build-artifacts, server-db-contract, installers-smoke-windows, journey-select, journey-ui, journey-agents, journey-providers, e2e-core-prepare, e2e-core]
+    needs: [gate-source-policy, native-runtime-policy, process-identity-windows, ci_plan, pre-release-packaged-cli, pre-release-mobile-native, self-host-schtasks-e2e, gate-prepare, gate-compiler, gate-protocol, gate-ui-smoke, voice-visual-mit-only, release-contracts, gate-unit, gate-build-artifacts, server-db-contract, installers-smoke-windows, journey-select, journey-ui, journey-agents, journey-providers, e2e-core-prepare, e2e-core, server, cli, stack, shared-packages-unit, plugin-workspaces-unit, e2e-core-slow]
     runs-on: ubuntu-24.04
     # Normally terminating aggregate: 6s; twice that sample rounded up.
     timeout-minutes: 1
@@ -1288,6 +1292,9 @@ jobs:
               'self-host-schtasks-e2e': 'run_self_host_schtasks',
             }[id];
             if (preReleaseSelection && needs.ci_plan.outputs[preReleaseSelection] === 'false' && job.result === 'skipped') continue;
+            // These carry a whole-tree run; an affected selection stays in gate-unit and e2e-core.
+            if (needs.ci_plan?.outputs.whole_tree !== 'true' && job.result === 'skipped'
+              && ['server', 'cli', 'stack', 'shared-packages-unit', 'plugin-workspaces-unit', 'e2e-core-slow'].includes(id)) continue;
             if (!manual && ['gate-protocol', 'gate-ui-smoke'].includes(id) && job.result === 'skipped') continue;
             if (!manual && id === 'gate-compiler' && (metadataOnly || !JSON.parse(needs['gate-prepare'].outputs.packages).includes('ui')) && job.result === 'skipped') continue;
             if (id === 'release-contracts' && metadataOnly && job.result === 'skipped') continue;
@@ -2198,7 +2205,8 @@ jobs:
         run: cargo test --locked -p happier-session-holder
 
   shared-packages-unit:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_shared_packages) }}
+    needs: [ci_plan]
+    if: ${{ needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_shared_packages)) }}
     name: Shared Package Unit Tests / part ${{ matrix.part }}/5
     strategy:
       fail-fast: false
@@ -2295,8 +2303,17 @@ jobs:
         if: ${{ !cancelled() && matrix.part == 1 }}
         run: pnpm --filter @happier-dev/tests run test:plugin-platform:source
 
+      - name: Run the plugin fixtures written outside this repository's tree
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        run: |
+          failed=0
+          pnpm --filter @happier-dev/tests run test:plugin-platform:out-of-tree-triage-source || failed=1
+          pnpm --filter @happier-dev/tests run test:plugin-platform:out-of-tree-channel-socket-provider || failed=1
+          exit $failed
+
   plugin-workspaces-unit:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_plugin_workspaces) }}
+    needs: [ci_plan]
+    if: ${{ needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_plugin_workspaces)) }}
     name: Plugin Workspace Unit Tests
     runs-on: ubuntu-24.04
     steps:
@@ -2336,7 +2353,8 @@ jobs:
         run: pnpm run typecheck:plugin-workspaces
 
   server:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_server) }}
+    needs: [ci_plan]
+    if: ${{ needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_server)) }}
     name: Server Tests (unit + integration) / part ${{ matrix.part }}/4
     permissions:
       contents: read
@@ -2553,7 +2571,8 @@ jobs:
         run: pnpm --dir apps/server run test:server:db-contract
 
   cli:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_cli) }}
+    needs: [ci_plan]
+    if: ${{ needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_cli)) }}
     name: CLI Tests (unit + integration) / part ${{ matrix.part }}/8
     permissions:
       contents: read
@@ -2754,6 +2773,12 @@ jobs:
           trap "kill $!" EXIT
           pnpm --filter @happier-dev/cli run test:integration
 
+      - name: Run real Linux UID isolation integration
+        if: ${{ !cancelled() && matrix.part == 1 }}
+        env:
+          HAPPIER_RUN_REAL_UID_INTEGRATION: "1"
+        run: *real-uid-isolation
+
       - name: Run slow tests
         if: ${{ !cancelled() && matrix.part == 1 }}
         env:
@@ -2761,7 +2786,8 @@ jobs:
         run: pnpm --filter @happier-dev/cli run test:slow
 
   stack:
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_stack) }}
+    needs: [ci_plan]
+    if: ${{ needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_stack)) }}
     name: Stack Tests (part ${{ matrix.part }})
     permissions:
       contents: read
@@ -3936,7 +3962,7 @@ jobs:
           overwrite: true
 
   e2e-core:
-    needs: [gate-prepare, journey-select, e2e-core-prepare]
+    needs: [ci_plan, gate-prepare, journey-select, e2e-core-prepare]
     # Ordinary and explicit calls have no journey plan. Manual candidates always run fast core.
     if: ${{ !cancelled() && !failure() && (!inputs.select_jobs_explicitly || inputs.run_e2e_core) }}
     name: Core E2E (selected SQLite + Triage PostgreSQL)
@@ -4021,7 +4047,8 @@ jobs:
           fi
 
       - name: Run selected slow core e2e files
-        if: ${{ !cancelled() && needs.journey-select.outputs.slow != '' }}
+        # A whole-tree run has them all in the ten parts of e2e-core-slow.
+        if: ${{ !cancelled() && needs.journey-select.outputs.slow != '' && needs.ci_plan.outputs.whole_tree != 'true' }}
         env:
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
@@ -4097,9 +4124,9 @@ jobs:
           path: .project/logs/e2e
 
   e2e-core-slow:
-    needs: [e2e-core-prepare]
+    needs: [ci_plan, e2e-core-prepare]
     # Explicit selections, and this workflow's own nightly schedule (a scheduled caller selects explicitly).
-    if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && ((inputs.select_jobs_explicitly && inputs.run_e2e_core_slow) || (!inputs.select_jobs_explicitly && github.event_name == 'schedule')) }}
+    if: ${{ needs.ci_plan.outputs.whole_tree == 'true' || ((!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && ((inputs.select_jobs_explicitly && inputs.run_e2e_core_slow) || (!inputs.select_jobs_explicitly && github.event_name == 'schedule'))) }}
     name: Core E2E (slow, packages/tests, server-light, sqlite) / part ${{ matrix.part }}/10
     strategy:
       fail-fast: false
