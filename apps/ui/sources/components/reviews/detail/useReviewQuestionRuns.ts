@@ -18,7 +18,9 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import type { ReviewFindingsMember } from '../finding/useReviewFindingsModel';
 import { reviewRoundReviewerName, reviewRoundRunReviewerId } from '../reviewRoundReviewers';
 
-type Reference = Extract<ReviewRunReferenceV1, { kind: 'execution' }>;
+export type ReviewQuestionRunReference = Extract<ReviewRunReferenceV1, { kind: 'execution' }>
+    | Readonly<{ kind: 'execution'; runId: string; sessionId: string; machineId?: never }>;
+type Reference = ReviewQuestionRunReference;
 type ReviewRunMember = ReviewFindingsMember & Readonly<{ overviewMarkdown: string; reviewerContentKey: string }>;
 export type ReviewQuestionRunsUnavailableReason = 'temporarily_unavailable' | 'run_missing' | 'read_failed';
 export type ReviewQuestionRunsState =
@@ -66,7 +68,7 @@ const referenceKey = (reference: Reference) => JSON.stringify([reference.machine
  * (Findings for questions, Runs and Activity for who ran and how it ended): one read per run serves all three.
  */
 export function useReviewQuestionRuns(params: Readonly<{
-    runs: readonly ReviewRunReferenceV1[] | undefined;
+    runs: readonly (ReviewRunReferenceV1 | ReviewQuestionRunReference)[] | undefined;
     round?: ReviewArtifactV1['rounds'][number];
     /** The whole Review's roster (`reviewRosterOf`), so a reviewer keeps the name its round card gives it. */
     roster?: Parameters<typeof reviewRoundReviewerName>[2];
@@ -141,9 +143,10 @@ export function useReviewQuestionRuns(params: Readonly<{
                 const requested = [...pending]; pending.clear();
                 const next = await Promise.all(requested.map(async (reference): Promise<Read> => {
                     try {
+                        const { machineId } = reference;
                         const response = await callWorkflowAction({ actionId: 'execution.run.get',
                             input: { sessionId: reference.sessionId ?? null, runId: reference.runId, includeStructured, includeLatestToolResult: false },
-                            context: { executionRunTargetMachineId: reference.machineId }, accountLifetime: lifetime,
+                            context: reference.machineId ? { executionRunTargetMachineId: reference.machineId } : {}, accountLifetime: lifetime,
                             signal: controller.signal, parseResult: value => ExecutionRunGetResponseSchema.parse(value) });
                         const payload = response.reviewFindings;
                         const normalized = payload ? normalizeReviewFindingsMessagePayload(payload) : null;
@@ -160,9 +163,9 @@ export function useReviewQuestionRuns(params: Readonly<{
                         } : null;
                         return { key: referenceKey(reference), runId: reference.runId, member, run: response.run,
                             findingsCount: normalized ? normalized.findings.length : null, unavailableReason: null,
-                            offers: response.questionOffers?.map(offer => ({
+                            offers: machineId === undefined ? undefined : response.questionOffers?.map(offer => ({
                                 key: JSON.stringify([referenceKey(reference), offer.requestId]),
-                                runId: reference.runId, machineId: reference.machineId, offer,
+                                runId: reference.runId, machineId, offer,
                             })),
                         };
                     } catch (error) {
@@ -195,7 +198,7 @@ export function useReviewQuestionRuns(params: Readonly<{
             schedule();
         };
         if (!reuseSettledRead) void load();
-        const activity = references.map(reference => subscribeExecutionRunActivity(reference.sessionId
+        const activity = references.map(reference => subscribeExecutionRunActivity(reference.sessionId !== undefined
             ? { serverId: lifetime.scope.serverId, sessionId: reference.sessionId }
             : { serverId: lifetime.scope.serverId, machineId: reference.machineId }, event => {
             if (event.runId === reference.runId || (running && event.runId === null)) {

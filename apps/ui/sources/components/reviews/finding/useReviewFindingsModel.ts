@@ -399,8 +399,9 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             if (result.ok) {
                 const started = readReviewRunActionPayload(result.result);
                 const runId = started && typeof started === 'object' && 'runId' in started && typeof started.runId === 'string' ? started.runId : null;
-                return { run: runId && params.machineId ? { kind: 'execution', runId, machineId: params.machineId,
-                    ...(params.sessionId ? { sessionId: params.sessionId } : {}) } : null };
+                if (!runId) return { run: null };
+                if (params.sessionId) return { run: { kind: 'execution', runId, sessionId: params.sessionId } };
+                return { run: params.machineId ? { kind: 'execution', runId, machineId: params.machineId } : null };
             }
             if (!accountLifetime.isCurrent() || !followUpExecution.isCurrent()) return null;
             const code = ReviewFollowUpFailureCodeSchema.safeParse('errorCode' in result ? result.errorCode : undefined);
@@ -567,20 +568,20 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const dockMembers = React.useMemo(() => replyToQuestion ? [replyToQuestion.member] : members, [members, replyToQuestion]);
     const followUp = React.useMemo(() => followUpOf(dockMembers), [dockMembers]);
     const dockRecipient = React.useMemo(() => recipientOf(dockMembers), [dockMembers]);
-    const askContextOf = React.useCallback((asked: readonly Member[], rowId: string): ReviewFindingAskContext | null => canAct && asked.length > 0 ? {
-        sessionId: asked[0]!.sessionId, serverId, accountLifetime, draftRunId: asked[0]!.runId,
+    const askContextOf = React.useCallback((asked: readonly Member[], rowId: string, runId?: string | null): ReviewFindingAskContext | null => asked.length > 0 ? {
+        sessionId: asked[0]!.sessionId, serverId, accountLifetime, draftRunId: runId ?? asked[0]!.runId,
         recipient: recipientOf(asked), waitingLabel: waitingLabelOf(asked), endedRun: endedRunByRowId.get(rowId),
-    } : null, [accountLifetime, canAct, endedRunByRowId, serverId]);
+    } : null, [accountLifetime, endedRunByRowId, serverId]);
     const settledFindingId = openedReviewers?.settledFindingId ?? null;
     const reviewerSessionId = openedReviewers?.reviewerSessionId ?? null;
     /** What the opened finding's own row adds: its reviewer's field, or why it can't be asked. */
     const openedConversation = React.useMemo(() => {
         if (settledFindingId === null) return null;
         const asked = openedSourcesByRowId.get(settledFindingId)?.map(source => source.member) ?? [];
-        return { rowId: settledFindingId, askContext: askContextOf(asked, settledFindingId), followUp: asked.length > 0 ? followUpOf(asked)
+        return { rowId: settledFindingId, askContext: canAct ? askContextOf(asked, settledFindingId) : null, followUp: asked.length > 0 ? followUpOf(asked)
             : reviewerSessionId !== null ? { available: false as const, reason: t('runs.openSession'), session: { sessionId: reviewerSessionId, serverId } }
             : { available: false as const, reason: describeReviewFollowUpFailure('review_follow_up_resume_unavailable') } };
-    }, [askContextOf, openedSourcesByRowId, reviewerSessionId, serverId, settledFindingId]);
+    }, [askContextOf, canAct, openedSourcesByRowId, reviewerSessionId, serverId, settledFindingId]);
     const scopeServerId = scope?.serverId;
     const baseRowViews = React.useMemo(() => {
         const reviewContextFor = (comment: ReviewCommentV1 | null | undefined) =>
@@ -615,7 +616,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             attribution: findingAttribution(reviewerCount, reviewers),
             original: noOriginal, followUp: rowMembers.length > 0 ? followUpOf(rowMembers) : null,
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
-            askContext: askContextOf(rowMembers, row.rowId),
+            askContext: canAct ? askContextOf(rowMembers, row.rowId) : null,
             appearance: projectReviewFindingRoundStatusV1(row.comment, record.round, record.rounds),
             reworded: (threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD).some(entry => entry.kind === 'comment'
                 && isReviewFindingFoundAgainReplyV1(entry.comment, record.round.roundOrdinal)),
@@ -643,14 +644,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             original: displayedSource?.member.originalByFindingId[row.finding.id] ?? null,
             followUp: followUpOf(rowMembers),
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
-            askContext: rowSessionId ? {
-                sessionId: rowSessionId,
-                serverId,
-                accountLifetime,
-                draftRunId: draftRunId ?? rowMembers[0]!.runId,
-                recipient: recipientOf(rowMembers),
-                waitingLabel: waitingLabelOf(rowMembers),
-            } satisfies ReviewFindingAskContext : null,
+            askContext: rowSessionId ? askContextOf(rowMembers, row.rowId, draftRunId) : null,
             appearance: noAppearance,
             reworded: false,
             reopened: false,

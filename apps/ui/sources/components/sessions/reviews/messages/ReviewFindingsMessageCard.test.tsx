@@ -213,7 +213,7 @@ beforeEach(async () => {
         homes: [
             { key: 'other', serverUrl: 'https://review-card-other.test', accountId: 'account-2' },
             { key: 'home', serverUrl: 'https://review-card-home.test', accountId: 'account-1', currentAccount: true, settings: {
-                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'execution.run.action': ['ui'] } },
+                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'execution.run.action': ['ui'], 'execution.run.get': ['ui'] } },
             } },
         ],
         route: async (request) => {
@@ -291,6 +291,35 @@ beforeAll(async () => {
 }, 600_000);
 
 describe('ReviewFindingsMessageCard', () => {
+    it('leads to the Session Run when a finding question ends without an answer', async () => {
+        serveComments([commentFor('f1')]);
+        const runId = 'answering-run';
+        sessionExecutionRunActionSpy.mockResolvedValue({ ok: true, result: { runId, threadId: 'finding-thread' } });
+        const answeringRun = {
+            runId, callId: 'answering-call', sidechainId: 'answering-side', intent: 'review',
+            backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'default',
+            retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming', startedAtMs: 2,
+        };
+        let status = 'running';
+        sessionExecutionRunGetSpy.mockImplementation(async (_sessionId: string, request: { runId: string }) =>
+            request.runId === runId ? { run: { ...answeringRun, status } } : { ok: false, error: 'not found' });
+        const screen = await renderScreen(<ReviewFindingsMessageCard serverId={home.serverId}
+            payload={payloadFor([finding('f1', 'high')])} sessionId="sess_1" canSendMessages presentation="page" />);
+        await act(async () => { await screen.pressByTestIdAsync('review-finding-toggle:f1'); });
+        await sendThroughComposer(screen, 'review-finding-ask-field:f1', 'Which case fails?');
+        await vi.waitFor(() => expect(sessionExecutionRunActionSpy).toHaveBeenCalledWith(
+            'sess_1', expect.objectContaining({ actionId: 'review.follow_up' }), expect.objectContaining({ serverId: home.serverId }),
+        ));
+        await vi.waitFor(() => expect(sessionExecutionRunGetSpy).toHaveBeenCalledWith(
+            'sess_1', expect.objectContaining({ runId }), expect.objectContaining({ serverId: home.serverId }),
+        ));
+        expect(screen.findByTestId('review-finding-open-answer-run:f1')).toBeNull();
+
+        status = 'succeeded';
+        await act(async () => notifyExecutionRunActivity({ serverId: home.serverId, sessionId: 'sess_1' }, { runId }));
+        await vi.waitFor(() => expect(screen.findByTestId('review-finding-open-answer-run:f1')).not.toBeNull());
+    });
+
     it('continues the comment window and retries its failed page before enabling the later finding decision', async () => {
         const first = commentFor('first');
         const second = commentFor('second');

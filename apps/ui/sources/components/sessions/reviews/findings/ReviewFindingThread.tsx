@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import type { ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import type { ReviewQuestionRunReference } from '@/components/reviews/detail/useReviewQuestionRuns';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { MarkdownView } from '@/components/markdown/MarkdownView';
@@ -72,7 +72,7 @@ export type ReviewFindingAskContext = Readonly<{
     /** "Waiting for Sonnet 5…" while a sent question has no answer yet. */
     waitingLabel: string;
     /** The Run that was asked, once it ended without an answer arriving here. */
-    endedRun?: Extract<ReviewRunReferenceV1, { kind: 'execution' }>;
+    endedRun?: ReviewQuestionRunReference;
 }>;
 
 /**
@@ -121,7 +121,9 @@ function MissingAnswer(props: Readonly<{ rowId: string; run: NonNullable<ReviewF
         <View style={styles.missing}>
             <Text style={styles.waiting}>{t('runPage.review.answerMissing')}</Text>
             <TextLinkButton size="meta" testID={`review-finding-open-answer-run:${props.rowId}`} label={t('runs.openRun')}
-                onPress={() => { void openRun({ sessionId: run.sessionId ?? null, serverId, machineId: run.machineId, runId: run.runId }); }} />
+                onPress={() => { void openRun(run.machineId === undefined
+                    ? { sessionId: run.sessionId, serverId, runId: run.runId }
+                    : { sessionId: run.sessionId ?? null, serverId, machineId: run.machineId, runId: run.runId }); }} />
         </View>
     );
 }
