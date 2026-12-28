@@ -24,6 +24,7 @@ export type ClaudeVendor = SimulatedVendor & {
   readPermissionMode(): string | null;
   readEffectivePermissionMode(): string | null;
   readLivePermissionModes(): readonly string[];
+  readSdkLaunchArgs(): readonly string[];
   runWithNativePermissionMode(tool: Parameters<SimulatedVendor['askForTool']>[0], run: () => Promise<void>): Promise<void>;
 };
 
@@ -38,6 +39,17 @@ const flag = (args: readonly string[], name: string) => {
 
 const readText = (content: unknown): string => typeof content === 'string' ? content
   : Array.isArray(content) ? content.flatMap((part: { type?: string; text?: string }) => part.type === 'text' ? [part.text ?? ''] : []).join('') : '';
+
+/** A normal answer followed by a complete native JSONL row beyond the scanner's 8 MiB bound. */
+export async function writeClaudeOversizedResumeHistory(configDir: string, cwd: string, sessionId: string): Promise<void> {
+  const project = join(configDir, 'projects', '-workspace');
+  await mkdir(project, { recursive: true });
+  const answer = { type: 'assistant', uuid: randomUUID(), sessionId, cwd, timestamp: new Date().toISOString(),
+    message: { role: 'assistant', model: 'recorded-gateway-model', content: [{ type: 'text', text: 'Previous answer' }] } };
+  const largeRow = { type: 'user', uuid: randomUUID(), parentUuid: answer.uuid, sessionId, cwd,
+    timestamp: new Date().toISOString(), message: { role: 'user', content: 'x'.repeat(8 * 1024 * 1024 + 1) } };
+  await appendFile(join(project, `${sessionId}.jsonl`), `${JSON.stringify(answer)}\n${JSON.stringify(largeRow)}\n`);
+}
 
 /** Claude Code's stream-json process. */
 export const withClaudeEngine = (
@@ -206,6 +218,7 @@ export const withClaudeEngine = (
     grantableTool: { name: 'mcp__workspace__read', input: { path: 'README.md' } }, vendor: {
     prompts, steers, get stops() { return stops; }, get running() { return running; },
     readPermissionMode: () => flag(args, '--permission-mode'),
+    readSdkLaunchArgs: () => args,
     readEffectivePermissionMode,
     readLivePermissionModes: () => (sdk.written as WireRecord[]).flatMap(({ request }) =>
       request?.subtype === 'set_permission_mode' && typeof request.mode === 'string' ? [request.mode] : []),

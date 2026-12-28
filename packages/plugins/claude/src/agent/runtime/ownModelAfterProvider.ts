@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { isRecord } from '@happier-dev/plugin-sdk';
+import { isPluginError, isRecord } from '@happier-dev/plugin-sdk';
 import { readJsonlFileBackwardPage } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 import { resolveClaudeConfigDir } from '../environment.js';
@@ -49,7 +49,11 @@ export async function resolveClaudeOwnModelAfterProvider(input: Readonly<{
   const configDir = resolveClaudeConfigDir(input.launchEnv);
   const file = await resolveClaudeJsonlSessionFile({ source: { kind: 'claudeConfig', configDir }, env: input.launchEnv,
     remoteSessionId: input.providerSessionId, signal: input.signal });
-  const lastModel = file && await readLastAnswerModel(file.filePath, input.signal);
+  const lastModel = file && await readLastAnswerModel(file.filePath, input.signal).catch((error: unknown) => {
+    if (!isPluginError(error) || error.code !== 'JSONL_RECORD_TOO_LARGE') throw error;
+    input.signal?.throwIfAborted();
+    return null;
+  });
   if (!lastModel || CLAUDE_MODEL_NAME.test(lastModel)) return null;
   const { model, env } = await readUserSettings(configDir);
   if (typeof model === 'string' && model.trim()) return model.trim();

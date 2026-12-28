@@ -25,8 +25,9 @@ import { createSessionHostServiceOwners } from '@/agent/runtime/registry/engineR
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
 import { mapPluginExternalTerminalSourceItem } from '@/session/external/pluginExternalSessionsAdapter';
 import type { ExternalSessionHostOperationPort } from '@/session/external/hostOperationOwner';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { pageClaudeExternalSessionTranscript, readAfterClaudeExternalSessionTranscript } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/transcript';
-import { withClaudeEngine } from './claude';
+import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
 import { openSession, type EngineConversation } from './host';
 import { describeEngine } from './engineContract';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
@@ -475,3 +476,24 @@ it('keeps terminal edits allowed in this and the next turn after the App allows 
       expect((await session.outcome()).status).toBe('completed');
     } finally { await session.dispose(); }
   }, true));
+
+it.each(['claude-opus-5-5', 'default'])('resumes through the Unified Terminal with model %s after an oversized history row', model =>
+  withTerminal(async engine => {
+    const sessionId = randomUUID();
+    const configDir = join(engine.cwd, '.claude');
+    await writeClaudeOversizedResumeHistory(configDir, engine.cwd, sessionId);
+    const session = await openSession({ ...engine, model },
+      'Continue from the previous answer.', createTestMetadata({
+        path: engine.cwd, flavor: 'claude', claudeSessionId: sessionId,
+      }));
+    try {
+      const createHost = vi.mocked(engine.sessionOwners!.terminalHost!.createOrAttachHost);
+      await vi.waitFor(() => expect(createHost).toHaveBeenCalled());
+      const args = createHost.mock.calls[0]?.[0].launch?.args ?? [];
+      expect(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2)).toEqual(['--resume', sessionId]);
+      if (model === 'default') expect(args).not.toContain('--model');
+      else expect(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2)).toEqual(['--model', model]);
+    } finally {
+      await session.dispose();
+    }
+  }));

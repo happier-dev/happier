@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
 import { deriveAgentTeamSubagents } from '../../../../ui/sources/sync/domains/session/providers/agent/team/subagents';
@@ -5,7 +6,7 @@ import { CLAUDE_UI_DESCRIPTOR } from '../../../../../packages/plugins/claude/src
 import { CLAUDE_CODE_STATIC_MODELS } from '../../../../../packages/plugins/claude/src/provider/catalog';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { openSession, startRun } from './host';
-import { withClaudeEngine } from './claude';
+import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
 import recording from './recordings/claude.json';
 import { describeEngine } from './engineContract';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -727,3 +728,23 @@ it('keeps a named Claude teammate sendable until the config edit succeeds, and r
     expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
   } finally { await conversation.dispose(); }
 }));
+
+it.each(['claude-opus-5-5', 'default'])('resumes through the SDK with model %s after an oversized history row', model =>
+  withClaudeEngine(async engine => {
+    const sessionId = randomUUID();
+    const configDir = engine.cwd;
+    await writeClaudeOversizedResumeHistory(configDir, engine.cwd, sessionId);
+    const session = await openSession({ ...engine, env: { ...engine.env, CLAUDE_CONFIG_DIR: configDir }, model },
+      'Continue from the previous answer.', createTestMetadata({
+        path: engine.cwd, flavor: 'claude', claudeSessionId: sessionId,
+      }));
+    try {
+      await vi.waitFor(() => expect(engine.vendor.readSdkLaunchArgs()).toContain('--resume'));
+      const args = engine.vendor.readSdkLaunchArgs();
+      expect(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2)).toEqual(['--resume', sessionId]);
+      if (model === 'default') expect(args).not.toContain('--model');
+      else expect(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2)).toEqual(['--model', model]);
+    } finally {
+      await session.dispose();
+    }
+  }));
