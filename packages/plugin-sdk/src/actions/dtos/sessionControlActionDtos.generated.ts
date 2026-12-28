@@ -617,7 +617,7 @@ export type SessionControlActionResultById = {
         ok: false;
         status: 'owner_unavailable';
         activeSelection: ActionDtoShape_23f3051d333a9a60;
-        requestedSelection: ActionDtoShape_6adc743b0420e6f3;
+        requestedSelection: ActionDtoShape_23f3051d333a9a60;
         reason?: string | undefined;
         failureCause?: ActionDtoShape_02d990f5c8450970;
         unsavedIntent?: ActionDtoShape_c38ebf2fc6c041b2;
