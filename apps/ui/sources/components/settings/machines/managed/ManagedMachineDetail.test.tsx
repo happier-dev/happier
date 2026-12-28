@@ -530,7 +530,7 @@ describe('managed Machine detail', () => {
             expect(keep.canWake).toBe(true);
             expect(keep.consequence(common.retention)).toBe(ownRule
                 ? `${t('managedOneOff.neverDeletedForYou')} ${t('managedRetention.consequence.untilDeleteBilled')}`
-                : t('managedRetention.deleteAfterUnused', { duration: t('managedRetention.hours', { count: 1 }) }));
+                : t('managedRetention.consequence.delete', { duration: t('managedRetention.hours', { count: 1 }) }));
             const wakes = await renderScreen(<ManagedMachineKeepControl {...keep} presentation="choices" testID="keep" capabilitiesAvailable
                 canWake policy={{ retention: { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }, wakeOnAcceptedMessage: true }} />);
             expect(wakes.getTextContent().includes(t('managedRetention.wakeFromYourDevices'))).toBe(ownRule);
@@ -2429,6 +2429,13 @@ describe('managed Machine detail', () => {
             const row = screen.tree.findAllByType(Item).find(item => item.props.testID === 'managed-machine.policy.whenUnused');
             const scopeRule = screen.tree.findByType(ManagedScopeRuleRow).props.rule;
             expect(scopeRule.waiting).toBe(!stopped);
+            if (intent === 'delete') {
+                const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+                const menu = screen.tree.findAllByType(DropdownMenu).find(node => node.props.selectedId === 'delete');
+                expect(menu?.props.items).toContainEqual(expect.objectContaining({
+                    id: 'delete', subtitle: t('managedRetention.consequence.deleteOnEnd'),
+                }));
+            }
             if (stopped) expect(screen.getTextContent()).toContain(t('managedPower.asleep'));
             const expected = stopped ? t('managedRetention.stopAfterUnused', { duration: t('managedRetention.hours', { count: 1 }) })
                 : afterMs === 60_000 ? t('managedRetention.deleteAfterUnused', { duration: t('managedRetention.minutes', { count: 1 }) })

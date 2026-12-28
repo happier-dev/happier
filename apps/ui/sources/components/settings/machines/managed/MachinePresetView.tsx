@@ -32,7 +32,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { describeRetention } from './managedRetentionPresentation';
+import { describeRetention, describeRetentionConsequence } from './managedRetentionPresentation';
 import { resolveHomeMadeMachineRetentionV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { MachinePresetDetail, managedPresetLimitRow, type MachinePresetDetailModel } from './MachinePresetDetail';
 import { ManagedReceiptPageLayout } from './ManagedReceiptPageLayout';
@@ -526,7 +526,16 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     const stopWhenQuiet = desiredEdit.stopWhenQuiet === undefined ? visiblePreset.stopWhenQuiet : desiredEdit.stopWhenQuiet;
     const quietStopChoice = stopWhenQuiet == null ? 'default' : stopWhenQuiet ? 'stop' : 'never';
     // What each choice does to a computer this preset makes, so the one in force reads as a fact.
-    const quietStopRule = (choice: boolean | null) => describeRetention(resolveHomeMadeMachineRetentionV1(visiblePreset.retention, choice));
+    const quietStopRule = (choice: boolean | null) => {
+        const retention = resolveHomeMadeMachineRetentionV1(visiblePreset.retention, choice);
+        return {
+            title: describeRetention(retention),
+            ...(retention.kind !== 'until-delete' && retention.effect === 'delete'
+                ? { subtitle: describeRetentionConsequence(retention, { location: 'local', stoppedBilling: 'unknown', provider: '' }) } : {}),
+        };
+    };
+    const defaultQuietStop = quietStopRule(null);
+    const currentQuietStop = quietStopRule(stopWhenQuiet ?? null);
     const model: MachinePresetDetailModel = {
         name: visiblePreset.name, mark, setup,
         // The page says what this preset makes and who may make it; the edit rule sits under Edit choices.
@@ -537,12 +546,12 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         ...(sessionSandbox ? {} : { audience }),
         ...(!archived && !visiblePreset.controller && !pooled ? { quietStop: {
             title: t('managedRetention.whenUnused'),
-            ...(canManage ? {} : { subtitle: quietStopRule(stopWhenQuiet ?? null) }),
+            ...(canManage ? {} : { subtitle: currentQuietStop.subtitle ?? currentQuietStop.title }),
             ...(canManage ? {
                 choices: [
-                    { id: 'default', title: t('teams.settings.memberDefaults.useDefault', { value: quietStopRule(null) }) },
-                    { id: 'stop', title: quietStopRule(true) },
-                    { id: 'never', title: quietStopRule(false) },
+                    { ...defaultQuietStop, id: 'default', title: t('teams.settings.memberDefaults.useDefault', { value: defaultQuietStop.title }) },
+                    { ...quietStopRule(true), id: 'stop' },
+                    { ...quietStopRule(false), id: 'never' },
                 ],
                 value: quietStopChoice,
                 disabled: approval.approvalPending,

@@ -136,7 +136,10 @@ function ScopeRuleSection(
           onOpen: props.disabled ? undefined : openMenu,
         }} />}
         items={['keep' as const, ...props.supportedEffects]
-          .map(effect => ({ id: effect, title: t(effect === 'keep' ? 'common.keep' : effect === 'stop' ? 'common.stop' : 'common.delete') }))}
+          .map(effect => ({
+            id: effect, title: t(effect === 'keep' ? 'common.keep' : effect === 'stop' ? 'common.stop' : 'common.delete'),
+            ...(effect === 'delete' ? { subtitle: t('managedRetention.consequence.deleteOnEnd') } : {}),
+          }))}
         onSelect={effect => { setOpen(false); if (effect === 'keep' || effect === 'stop' || effect === 'delete') props.onChange?.(effect); }} />
         : <ManagedScopeRuleRow testID="managed-machine.scope-rule" rule={{
           scope: source.kind === 'session' ? 'session' : 'task', summary, waiting: rule?.waiting,

@@ -40,6 +40,24 @@ describe('managed acquire review', () => {
     expect(projectApprovalReviewInput(spec, input)).toMatchObject({ wakeOnAcceptedMessage: false });
   });
 
+  it('names the selected Session-end Delete in pending and retained approval', () => {
+    const spec = getActionSpec('machines.managed.acquire');
+    const input = spec.inputSchema.parse({
+      selection: { kind: 'one-off', homeId: 'home',
+        launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1,
+          name: 'Session machine', choices: {} },
+        retention: { kind: 'unused', effect: 'delete', afterMs: 3_600_000 }, wakeOnAcceptedMessage: false },
+      enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
+      creationScopeRetention: { effect: 'delete' },
+    });
+    for (const [status, actionArgs] of [['pending', input], ['executed', projectApprovalReviewInput(spec, input)]] as const) {
+      const review = describeApprovalActionFields({ actionId: spec.id, actionArgs, status });
+      expect(review.unrepresentable).toBeNull();
+      expect(review.rows).toContainEqual(expect.objectContaining({ path: 'lifetime', value: expect.stringContaining('Delete') }));
+      expect(review.rows).toContainEqual(expect.objectContaining({ path: 'creationScopeRetention', value: 'Delete' }));
+    }
+  });
+
   it('reads the reviewed local Lima configuration without raw native records, in pending and retained review', () => {
     const spec = getActionSpec('machines.managed.acquire');
     const launch = { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1,

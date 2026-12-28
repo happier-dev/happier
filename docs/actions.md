@@ -11302,15 +11302,15 @@ example with a waiting command of theirs. The saved Allow also covers the
 computer's own retention rule. Everything else asks, and only a person may
 answer.
 
-The saved Allow holds only for the person's own computer. Delete always asks. So
-does a change without `acceptedWork` of a computer made for another Account, or
-of one that uses a Team credential or has no recorded launch. The computer is
-made for the Account in `enrollmentAccountId`, or for its custodian when that is
-absent.
+The saved Allow holds only for the person's own computer. A separate Delete
+request asks. So does a change without `acceptedWork` of a computer made for
+another Account, or of one that uses a Team credential or has no recorded
+launch. The computer is made for the Account in `enrollmentAccountId`, or for its
+custodian when that is absent.
 
-Three changes don't ask, because the person already decided them: the Stop or
-Suspend that an unused rule sets, the Delete that Archive starts for a computer
-kept only for that Session, and the cleanup after a cancelled creation.
+A saved retention rule authorizes its Delete at a deadline or after the computer
+has been unused, including when a Session ends. An unused rule also authorizes
+its Stop or Suspend. Cancelling creation authorizes its cleanup.
 
 What caused the start is the Home's word: a dishonest Home could start such a
 computer, or stop it under a saved Allow. That costs money or time; it opens no

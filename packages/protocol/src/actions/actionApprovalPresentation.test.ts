@@ -1553,6 +1553,33 @@ describe('approval field presentation', () => {
       selectedOptions: expect.arrayContaining([expect.objectContaining({ labelKey: 'managedMachines.identity.approvalServer' })]) }));
   });
 
+  it('names the Delete rule when changing machine retention or creating or updating a preset', () => {
+    const retention = { kind: 'unused', effect: 'delete', afterMs: 3_600_000 };
+    const homeId = 'home';
+    const launch = { provider: { pluginId: 'machine.example', localId: 'vm' }, schemaVersion: 1, name: 'Work VM', choices: {} };
+    for (const [actionId, args, path] of [
+      ['machines.managed.retention.update', { homeId, managedId: 'managed', expectedIntentRevision: 4, retention, wakeOnAcceptedMessage: false }, 'retention'],
+      ['machines.presets.create', { id: 'preset', homeId, owner: { kind: 'account', accountId: 'account' },
+        contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Preset', launch } },
+        recipients: [], retention }, 'retention'],
+      ['machines.presets.update', { homeId, id: 'preset', expectedRevision: 3, patch: { retention } }, 'patch.retention'],
+    ] as const) {
+      const actionArgs = getActionSpec(actionId).inputSchema.parse(args);
+      const review = describeApprovalActionFields({ actionId, actionArgs });
+      expect(review.unrepresentable).toBeNull();
+      const rule = review.rows.find(row => row.path === path);
+      if (rule?.kind !== 'value') throw new Error(`Missing Delete review for ${actionId}`);
+      expect(JSON.parse(rule.value)).toEqual(retention);
+    }
+    const actionId = 'machines.managed.retention.update';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({
+      homeId, managedId: 'managed', expectedIntentRevision: 4, creationScopeRetention: { effect: 'delete' },
+    });
+    expect(describeApprovalActionFields({ actionId, actionArgs }).rows).toContainEqual(
+      expect.objectContaining({ path: 'creationScopeRetention', value: 'Delete' }),
+    );
+  });
+
   it('reviews the captured setup-only preset request without inventing launch or controller context', () => {
     // MACH-QA-SETUP-83/resume-preset-confirmed-job.json, request c764601c-505b-41f8-a536-2027cf782ad8.
     const input = { id: 'preset', homeId: 'home', name: 'Script preset', owner: { kind: 'account', accountId: 'account' },

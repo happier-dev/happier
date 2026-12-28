@@ -4577,6 +4577,21 @@ describe('reachable preset detail', () => {
     });
   });
 
+  it('discloses disk deletion in the Home preset lifetime choice', async () => {
+    const serverId = await seed();
+    const wire = createPlainManagedMachinePresetFixture({ ...preset, controller: undefined,
+      retention: { kind: 'unused', effect: 'delete', afterMs: 3_600_000 } });
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: wire } });
+    const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId="preset" />);
+    const field = () => screen.findAllByType(DropdownMenu)
+      .find(menu => menu.props.itemTrigger?.itemProps?.testID === 'machine-preset.detail.stopWhenQuiet');
+    await waitForHomeGovernance(() => {
+      expect(field()?.props.items).toContainEqual(expect.objectContaining({
+        id: 'default', subtitle: t('managedRetention.consequence.delete', { duration: t('managedRetention.hours', { count: 1 }) }),
+      }));
+    });
+  });
+
   it('lets a Team manager turn member creation on and off through the revisioned update, and shows it read-only to everyone else', async () => {
     const serverId = await seed();
     const teamPreset = {

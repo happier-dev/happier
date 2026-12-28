@@ -3210,8 +3210,12 @@ describe('startDaemonSessionControlRuntime', () => {
     it.each(['allow', 'ask', 'reviewer-retired-after-ask', 'revoked', 'changed-root', 'revoked-after-ask', 'disconnect-after-admission'] as const)('runs shared finite wake RPC with requester custody (%s)', async scenario => {
         await runPrivateManagedRequesterFixture(true, false, scenario);
     });
-    async function runManagedPolicyFixture(policy: 'disabled' | 'approve' | 'reject' | 'cancel' | 'changed-policy' | 'explicit-delete-waiver' | 'event-driven-policy' | 'creation-cleanup' | 'resource-replacement' | 'wake-native-refused' | 'wake-native-unknown' | 'wake-approved-replay' | 'guard-cleanup-ask' | 'deferred-acquire', nativeExecEnvironment = false, opaqueCleanup = false) {
+    async function runManagedPolicyFixture(policy: 'disabled' | 'retained-delete' | 'approve' | 'reject' | 'cancel' | 'changed-policy' | 'explicit-delete-waiver' | 'event-driven-policy' | 'creation-cleanup' | 'resource-replacement' | 'wake-native-refused' | 'wake-native-unknown' | 'wake-approved-replay' | 'guard-cleanup-ask' | 'deferred-acquire', nativeExecEnvironment = false, opaqueCleanup = false) {
         const acceptedWake = policy === 'wake-native-refused' || policy === 'wake-native-unknown' || policy === 'wake-approved-replay';
+        const deadlineStop = policy === 'approve' || policy === 'reject' || policy === 'cancel'
+            || policy === 'changed-policy' || policy === 'event-driven-policy' || policy === 'resource-replacement';
+        const policyIntent = acceptedWake ? 'start' : deadlineStop ? 'stop' : 'delete';
+        const policyActionId = policyIntent === 'delete' ? 'machines.managed.delete' : 'machines.managed.power.set';
         const socketPolicy = policy === 'event-driven-policy' || policy === 'creation-cleanup' || policy === 'resource-replacement';
         if (policy === 'creation-cleanup') {
             const previousChanges = process.env.HAPPY_ENABLE_V2_CHANGES;
@@ -3256,7 +3260,8 @@ describe('startDaemonSessionControlRuntime', () => {
         } }));
         const publishPolicy = (settingsVersion: number, disabled: boolean) => {
             const settings = AccountSettingsSchema.parse({
-                actionsSettingsV1: { v: 1, actions: disabled ? { 'machines.managed.delete': { enabled: false } }
+                actionsSettingsV1: { v: 1, actions: disabled ? { [policyActionId]: { enabled: false } }
+                    : policy === 'retained-delete' ? { [policyActionId]: { approvalRequiredSurfaces: ['cli'] } }
                     // A typed command is the person's yes, so only their saved Ask holds this one.
                     : policy === 'deferred-acquire' ? { 'machines.managed.acquire': { approvalRequiredSurfaces: ['cli'] } } : {},
                     ...(policy === 'explicit-delete-waiver' ? { approvalWaivedSurfaces: { 'machines.managed.delete': ['cli'] } } : {}) },
@@ -3271,10 +3276,10 @@ describe('startDaemonSessionControlRuntime', () => {
             controller: policyController,
             launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
             allocation: 'bound', creationState: policy === 'creation-cleanup' ? 'canceled' : 'active', resource: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
-            // A due deadline still finds the running computer; only its admission turns the intent to Delete.
+            // A due deadline still finds the running computer. Admission records the scheduled intent.
             desired: policy === 'wake-approved-replay' ? 'stop' : policy === 'explicit-delete-waiver' || policy === 'creation-cleanup' ? 'delete' : 'start', desiredWhen: 'now', intentRevision: 1,
             retention: policy === 'wake-approved-replay' ? { kind: 'unused', afterMs: 3_600_000, effect: 'stop' }
-                : acceptedWake || policy === 'creation-cleanup' ? { kind: 'until-delete' } : { kind: 'deadline', at: 0, effect: 'delete' }, wakeOnAcceptedMessage: acceptedWake,
+                : acceptedWake || policy === 'creation-cleanup' ? { kind: 'until-delete' } : { kind: 'deadline', at: 0, effect: deadlineStop ? 'stop' : 'delete' }, wakeOnAcceptedMessage: acceptedWake,
             ...(policy === 'wake-approved-replay' ? { observation: { observedAt: 1, availability: 'present', power: 'stopped' } } : {}),
             ...(policy === 'creation-cleanup' ? { cleanup: { disposition: 'pending', reason: 'creation_canceled' } } : {}) });
         const childResource = (name: string) => ({ contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1,
@@ -3323,6 +3328,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     resolvePath: async () => process.cwd(),
                 } },
             } : {}),
+            ...(deadlineStop ? { supportedIntents: ['stop' as const], nativeRoleResults: { power: { kind: 'confirmed' } } } : {}),
             ...(acceptedWake ? { supportedIntents: ['start' as const], nativeRoleResults: {
                 inspect: () => ({ observedAt: 1, availability: 'present',
                     power: policy === 'wake-approved-replay' && nativeEffects.includes('power') ? 'running' : 'stopped', storage: 'retained' }),
@@ -3337,7 +3343,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(nativeExecObservations).toEqual([{ selected: 'selected-configuration', unrelated: null }]);
             }
             nativeEffects.push(role);
-            if (role === 'destroy') nativeInputs.push(input);
+            if (role === 'destroy' || deadlineStop && role === 'power') nativeInputs.push(input);
             if (role === 'destroy') notifyDeleteEffect();
         } };
         const baseNative = managedNativeFixture(nativeOptions);
@@ -3366,7 +3372,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const artifacts = new Map<string, Record<string, unknown>>();
         let exposePolicy = policy !== 'event-driven-policy';
         let policyCensusReads = 0;
-        // Home names the Delete it admitted, so a census before the native submission keeps it.
+        // Home names the policy it admitted, so a census before the native submission keeps it.
         let admittedRetention: { managedId: string; requestId: string } | undefined;
         const cleanupAdmissions: unknown[] = [];
         const observedTransport: Array<Readonly<{ method: 'GET' | 'POST'; path: string }>> = [];
@@ -3453,7 +3459,7 @@ describe('startDaemonSessionControlRuntime', () => {
             if (path.endsWith('/prepare-policy')) {
                 if (opaqueCleanup) throw new Error('Previously consented opaque cleanup needs no preparation');
                 return { status: 200, data: ManagedPolicyAdmissionOutputV1Schema.parse({
-                    machine: policy === 'creation-cleanup' ? machine : { ...machine, desired: acceptedWake ? 'start' : 'delete' },
+                    machine: policy === 'creation-cleanup' ? machine : { ...machine, desired: policyIntent },
                     requestId: ManagedPolicyAdmissionInputV1Schema.parse(body).requestId, replayed: false,
                 }) };
             }
@@ -3485,7 +3491,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 if (purpose.kind === 'retention') admittedRetention = { managedId, requestId };
                 if (acceptedWake) machine = ManagedMachineV1Schema.parse({ ...machine, desired: 'start', intentRevision: 2 });
                 if (!acceptedWake && policy !== 'creation-cleanup') machine = ManagedMachineV1Schema.parse({ ...machine,
-                    desired: 'delete', intentRevision: machine.intentRevision + 1 });
+                    desired: policyIntent, intentRevision: machine.intentRevision + 1 });
                 if (policy === 'creation-cleanup') {
                     const admission = ManagedPolicyAdmissionInputV1Schema.parse(body);
                     cleanupAdmissions.push(admission);
@@ -3712,8 +3718,8 @@ describe('startDaemonSessionControlRuntime', () => {
                         { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'human-replacement-answer' }))
                         .toMatchObject({ ok: true });
                     await vi.waitFor(() => expect(settledPolicies).toBe(2));
-                    expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(1);
-                    expect(nativeInputs).toEqual([{ resource: { name: 'native-replacement' } }]);
+                    expect(nativeEffects.filter(role => role === 'power')).toHaveLength(1);
+                    expect(nativeInputs).toMatchObject([{ resource: { name: 'native-replacement' }, intent: 'stop' }]);
                     expect(unavailable).toEqual([]);
                 } finally {
                     await policyRuntime.stop();
@@ -3800,7 +3806,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'human-event-policy-answer' }))
                         .toMatchObject({ ok: true });
                     expect(await executions.get(machine.id)).toMatchObject({ ok: true });
-                    expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(1);
+                    expect(nativeEffects.filter(role => role === 'power')).toHaveLength(1);
 
                     const { submittedNativeEffect: _submitted, ...currentMachine } = machine;
                     machine = ManagedMachineV1Schema.parse({ ...currentMachine, id: 'managed-policy-reconnected', desired: 'start', intentRevision: 2 });
@@ -3816,7 +3822,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         { surface: 'cli', serverId: configuration.activeServerId, actionRequestId: 'human-reconnected-policy-answer' }))
                         .toMatchObject({ ok: true });
                     expect(await executions.get(machine.id)).toMatchObject({ ok: true });
-                    expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(2);
+                    expect(nativeEffects.filter(role => role === 'power')).toHaveLength(2);
                     expect(unavailable).toEqual([]);
 
                     await policyRuntime.stop();
@@ -3825,7 +3831,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     expect(deliveredAccountEdges).toBe(2);
                     await Promise.resolve();
                     expect(policyCensusReads).toBe(stoppedReads);
-                    expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(2);
+                    expect(nativeEffects.filter(role => role === 'power')).toHaveLength(2);
                 } finally {
                     await policyRuntime.stop();
                     unobserveUpdates();
@@ -3868,6 +3874,14 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(machine.submittedNativeEffect).toBeUndefined();
                 return;
             }
+            if (policy === 'retained-delete') {
+                const result = await execution;
+                expect(result, JSON.stringify(boundaryDiagnostics())).toMatchObject({ ok: true });
+                expect(approvals).toEqual([]);
+                expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(1);
+                expect(nativeExecObservations).toEqual([{ selected: 'selected-configuration', unrelated: null }]);
+                return;
+            }
             const first = await Promise.race([approvalCreated.then(artifactId => ({ kind: 'approval' as const, artifactId })),
                 execution.then(result => ({ kind: 'settled' as const, result }))]);
             expect(first.kind, JSON.stringify({ first, ...boundaryDiagnostics() })).toBe('approval');
@@ -3877,15 +3891,14 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(settled).toBe(false);
             expect(nativeEffects).toEqual([]);
             expect(machine.submittedNativeEffect).toBeUndefined();
-            expect(approvals).toMatchObject([{ actionId: acceptedWake ? 'machines.managed.power.set' : 'machines.managed.delete',
+            expect(approvals).toMatchObject([{ actionId: policyActionId,
                 actionArgs: { homeId, managedId: machine.id, when: 'now', expectedRevision: 1 },
                 executionOriginV1: { authority: 'account_automation', caller: { kind: 'host' }, serverId: configuration.activeServerId,
                     requestId: expect.any(String), accountId: machine.custodianAccountId },
                 approval: { flow: 'blocking' },
             }]);
             const approval = ApprovalRequestV2Schema.parse(approvals[0]);
-            expect(approval.actionArgs).toEqual({ homeId, managedId: machine.id, intent: acceptedWake ? 'start' : 'delete', when: 'now', expectedRevision: 1,
-                ...(acceptedWake ? {} : { reviewedDependencies: true }) });
+            expect(approval.actionArgs).toEqual({ homeId, managedId: machine.id, intent: policyIntent, when: 'now', expectedRevision: 1 });
             const heldOperations = ActionOperationListV1ResponseSchema.parse(await apiMachine
                 .invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.list, {}));
             expect(heldOperations.items).toHaveLength(1);
@@ -3932,8 +3945,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     ? { kind: 'refused', code: 'provider_unavailable' } : policy === 'wake-approved-replay' ? { kind: 'confirmed' } : { kind: 'unknown' } }]);
                 expect(activationFailures).toEqual(policy === 'wake-native-refused' ? [{ target: wakeTarget, failureCode: 'managed_start_refused' }] : []);
             }
-            expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(policy === 'approve' ? 1 : 0);
-            if (nativeExecEnvironment) expect(nativeExecObservations).toEqual([{ selected: 'selected-configuration', unrelated: null }]);
+            if (deadlineStop) expect(nativeEffects.filter(role => role === 'power')).toHaveLength(policy === 'approve' ? 1 : 0);
+            expect(nativeEffects.filter(role => role === 'destroy')).toHaveLength(0);
             expect(approvals).toHaveLength(1);
             expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId)).toBe(0);
             expect(ActionOperationGetV1ResponseSchema.parse(await apiMachine
@@ -3965,8 +3978,8 @@ describe('startDaemonSessionControlRuntime', () => {
         'keeps automatic managed policy behind current %s Actions policy without terminal consent', async policy => runManagedPolicyFixture(policy),
     );
 
-    it('preserves selected native exec environment through installed daemon approval and native effect without ambient secret disclosure', async () => {
-        await runManagedPolicyFixture('approve', true);
+    it('runs retained Delete with Ask configured, preserving selected native exec environment without ambient secret disclosure', async () => {
+        await runManagedPolicyFixture('retained-delete', true);
     });
 
     it('reconstructs managed policy from real Account edges and reconnect', async () => {

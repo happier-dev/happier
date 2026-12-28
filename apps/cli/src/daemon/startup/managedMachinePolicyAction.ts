@@ -41,12 +41,13 @@ export async function executeManagedMachinePolicyAction<Machine extends ManagedM
     if (!operationId || !signal || !context.operationOwnerUpdate) {
         throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
     }
-    // Cancel commits cleanup intent. An unused Stop/Suspend consumes its configured rule.
-    // Fresh Session Delete consumes the user's retained choice when Archive ends that scope.
+    // Cancel commits cleanup intent, and Archive ends an unused Fresh target's scope.
     // Home admits the exact policy and revision before the controller submits native work.
+    const retainedDelete = input.purpose.kind === 'retention' && machine.retention.kind !== 'until-delete'
+        && machine.retention.effect === 'delete' && machine.desired === 'delete';
     if (input.purpose.kind === 'creation-cleanup'
         || (input.purpose.kind === 'retention'
-            && (machine.desired === 'delete' && hasEndedBoundSessionDeletion(machine)
+            && (retainedDelete && hasEndedBoundSessionDeletion(machine)
                 || machine.retention.kind === 'unused' && machine.retention.effect === 'stop'
                     && (machine.desired === 'stop' || machine.desired === 'suspend')))) {
         return await input.runApproved(context);
@@ -71,8 +72,8 @@ export async function executeManagedMachinePolicyAction<Machine extends ManagedM
     // Accepted work starts the computer unless the person whose daemon runs it saved Ask, also when they
     // made it for a Team member: who may send it work and whether work wakes it were decided before.
     // The person's saved Allow answers a power change of their own computer that they caused themselves; an
-    // idle rule is theirs. Delete, other changes of a Team's or another person's computer, and work somebody
-    // else caused or whose author isn't known stay a question that only a person may answer.
+    // idle rule is theirs. A separate Delete request, other changes of a Team's or another person's computer,
+    // and work somebody else caused or whose author isn't known still need a person's answer.
     const causedByOwner = input.purpose.kind === 'retention' || input.causedByCustodian === true;
     const ownSettings = (causedByOwner || input.acceptedWork) && actionId === MANAGED_POWER_SET_ACTION_ID_V1
         ? input.readOwnActionsSettings?.() : undefined;
@@ -103,7 +104,8 @@ export async function executeManagedMachinePolicyAction<Machine extends ManagedM
         },
     }).execute(actionId, actionInput, { ...context, surface, actionRequestId, authority: 'account_automation',
         actionCaller: { kind: 'host' }, serverId: input.serverId,
-        ...(allowedBySetting ? {} : { approvalDeciderRequirement: 'person' as const }),
+        // The previewed retention rule supplies consent. Keep the executor's Action enablement check.
+        ...(retainedDelete ? { bypassApprovals: true } : allowedBySetting ? {} : { approvalDeciderRequirement: 'person' as const }),
         ...(externalActionTarget ? { externalActionTarget } : {}) });
     if (!result.ok) {
         if (approvedFailure) throw approvedFailure.error;

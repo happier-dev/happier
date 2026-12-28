@@ -37,7 +37,7 @@ import { executeManagedMachinePolicyAction } from '@/daemon/startup/managedMachi
 import { bindPresetAcquiredMachine, createDaemonManagedMachinePolicyRuntime, readManagedMachinePolicyCensus } from '@/daemon/startup/managedMachinePolicyRuntime';
 import { createManagedGuestLocalStop } from '@/daemon/startup/createManagedGuestLocalStop';
 import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_INSPECT_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { createBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -2849,6 +2849,137 @@ describe('unused Stop through guest drain and controller operation custody', () 
             expect(test.post.mock.calls.filter(([url]) => String(url).endsWith('/admit-policy'))).toHaveLength(1);
         } finally { await runtime.stop(); }
     });
+    it.each(['ended Session', 'standalone', 'deadline', 'restarted controller'] as const)(
+        'deletes a computer under its %s retention rule even with Ask configured', async scope => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const test = setup();
+        const afterMs = 3_600_000;
+        test.setMachine({ desired: 'start',
+            retention: scope === 'deadline' ? { kind: 'deadline', at: Date.now() + afterMs, effect: 'delete' }
+                : { kind: 'unused', afterMs, effect: 'delete' },
+            ...(scope === 'ended Session' ? { creationScopeRetention: { effect: 'delete', afterMs,
+                endedAt: Date.now(), source: { kind: 'session', sessionId: 'source' } } } : {}) });
+        const inventory = createManagedActivityInventory({ now: Date.now, producers: [{
+            read: () => ({ coverage: 'complete', items: [] }), subscribe: () => () => {},
+        }] });
+        const drain = createDaemonAdmissionDrain();
+        const handlers = new Map<string, RpcHandler<unknown, unknown>>();
+        registerManagedActivityRpcHandlers({ activity: inventory, admissionDrain: drain,
+            rpcHandlerManager: { registerHandler<TRequest, TResponse>(method: string, handler: RpcHandler<TRequest, TResponse>) {
+                handlers.set(method, (raw, ingress) => handler(raw as TRequest, ingress));
+            } },
+            commitIdleEvidence: (_target, idle) => signedIdle(test.readMachine(), idle.since, Date.now()) });
+        const call = async (machine: ReturnType<typeof test.readMachine>, method: string, signal?: AbortSignal, action?: 'begin' | 'resume') => {
+            const handler = handlers.get(method);
+            if (!handler) throw new Error('Missing guest RPC handler');
+            return ManagedActivityBridgeResultV1Schema.parse(await handler({ homeId: machine.homeId, managedId: machine.id,
+                expectedRevision: machine.intentRevision, controller: machine.controller, ...(action ? { action } : {}) }, {
+                signal: signal ?? new AbortController().signal,
+                machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'guest',
+                    installationId: 'guest-installation', role: 'manage', encryptionMode: 'plain' },
+                verifyMachineAdmissionCurrent: async () => true,
+            }));
+        };
+        const driver = createManagedMachineAcquisitionDriver({ ...test.driverInput, managedGuestActivity: {
+            read: (machine, signal) => call(machine, MANAGED_ACTIVITY_READ_RPC_METHOD, signal),
+            confirmIdle: (machine, signal) => call(machine, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, signal, 'begin'),
+            reopen: async machine => call(machine, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD, undefined, 'resume'),
+            waitForChange: test.waitForChange,
+        } });
+        const settings = normalizeActionsSettingsV1({ v: 1, actions: {
+            [MANAGED_DELETE_ACTION_ID_V1]: { approvalRequiredSurfaces: ['cli'] },
+        } });
+        const approvals = createBlockingApprovalCoordinator();
+        let storedApproval: ReturnType<typeof StoredApprovalRequestSchema.parse> | undefined;
+        const oldArtifactId = 'retention-delete-ask';
+        const listOpenApprovals: NonNullable<Parameters<typeof createActionExecutor>[0]['approvalsList']> = async query => {
+            const request = storedApproval;
+            const subjectKey = request && buildApprovalRequestArtifactHeaderV1(request).approvalSubjectKey;
+            return { items: request?.status === 'open' && query.status === 'open'
+                && (!query.actionId || query.actionId === request.actionId)
+                && (!query.subjectKey || query.subjectKey === subjectKey)
+                ? [{ artifactId: oldArtifactId, status: request.status, actionId: request.actionId,
+                    summary: request.summary, serverId: 'home', updatedAtMs: request.updatedAtMs }] : [],
+                nextCursor: null, queryPlan: { kind: 'approval_artifact_header_scan', hydratedTranscripts: false } };
+        };
+        const inbox = createActionExecutor({ ...createUnavailableActionTransportDeps(), approvalsList: listOpenApprovals });
+        const readInbox = () => inbox.execute('approval.request.list', { status: 'open' }, { surface: 'ui', authority: 'present_user', serverId: 'home' });
+        const waiting = Promise.withResolvers<string>();
+        const settled = Promise.withResolvers<string>();
+        const failures: unknown[] = [];
+        const runtime = createDaemonManagedMachinePolicyRuntime({
+            readCensus: async () => ({ machines: [test.readMachine()], targets: [] }),
+            loadMachine: async id => ({ id, encryptionMode: 'plain', active: true, metadata: null, metadataVersion: 0,
+                daemonState: { status: 'running' }, daemonStateVersion: 1 }),
+            executePolicy: async ({ machine, purpose, signal }) => {
+                const context = { ...test.options.context, signal, actionRequestId: 'control', surface: 'cli' as const,
+                    runtimeAccountId: 'owner', serverIdentityId: machine.homeId, actionsSettings: settings };
+                const result = await driver.executePolicy(machine, purpose, { ...test.options, signal, context,
+                    runPolicyAction: (preview, runApproved, reviewedMachineRead) => executeManagedMachinePolicyAction({
+                        machine: preview, purpose, context, runApproved, reviewedMachineRead, serverId: 'home',
+                        readOwnActionsSettings: () => settings,
+                        createExecutor: overrides => createActionExecutor({ ...createUnavailableActionTransportDeps(), ...overrides,
+                            approvalsList: listOpenApprovals,
+                            approvalsGet: async ({ artifactId }) => artifactId === oldArtifactId ? storedApproval ?? null : null,
+                            approvalsCreate: async ({ request }) => {
+                                expect(storedApproval).toBeUndefined();
+                                storedApproval = StoredApprovalRequestSchema.parse(request);
+                                return { artifactId: 'retention-delete-ask' };
+                            },
+                            approvalsUpdate: async ({ artifactId, request, expectedStatus }) => {
+                                expect(artifactId).toBe(oldArtifactId);
+                                expect(storedApproval?.status).toBe(expectedStatus);
+                                storedApproval = StoredApprovalRequestSchema.parse(request);
+                                return { ok: true };
+                            },
+                            approvalsWaitForDecision: async args => {
+                                const decision = approvals.waitForDecision({ ...args, readRequest: async () => storedApproval ?? null });
+                                waiting.resolve(`waiting for ${storedApproval?.actionId}, drain=${drain.isQuiescing()}`);
+                                const result = await decision;
+                                return { ...result, request: StoredApprovalRequestSchema.parse(result.request) };
+                            },
+                        }),
+                    }),
+                });
+                return { ok: true, result };
+            },
+            onUnavailable: error => { failures.push(error); },
+            onSettled: () => settled.resolve('settled'),
+        });
+        try {
+            expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: Date.now() });
+            vi.setSystemTime(Date.now() + afterMs);
+            if (scope === 'restarted controller') {
+                const machine = test.readMachine();
+                storedApproval = StoredApprovalRequestSchema.parse({
+                    v: 2, status: 'open', createdAtMs: Date.now() - 1, updatedAtMs: Date.now() - 1,
+                    createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId: MANAGED_DELETE_ACTION_ID_V1,
+                    actionArgs: { homeId: machine.homeId, managedId: machine.id, when: 'now', intent: 'delete',
+                        expectedRevision: machine.intentRevision, reviewedDependencies: true },
+                    summary: 'Delete managed Machine', approval: { flow: 'blocking', result: 'required' },
+                    executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+                        actionId: MANAGED_DELETE_ACTION_ID_V1, serverId: 'home', serverIdentityId: machine.homeId,
+                        accountId: 'owner', requestId: 'previous-daemon' },
+                });
+                await expect(readInbox()).resolves.toMatchObject({ ok: true, result: { items: [{ artifactId: oldArtifactId }] } });
+            }
+            await runtime.notifyChanged();
+            expect(await Promise.race([settled.promise, waiting.promise])).toBe('settled');
+            expect(failures).toEqual([]);
+            if (scope === 'restarted controller') {
+                expect(storedApproval).toMatchObject({ status: 'canceled' });
+                await expect(readInbox()).resolves.toMatchObject({ ok: true, result: { items: [] } });
+            } else {
+                expect(storedApproval).toBeUndefined();
+            }
+            expect(test.effects.filter(role => role === 'destroy')).toEqual(['destroy']);
+            expect(test.readMachine()).toMatchObject({ desired: 'delete', allocation: 'confirmed-absent' });
+        } finally {
+            await runtime.stop();
+            approvals.dispose();
+            inventory.dispose();
+        }
+    });
     it('waits for the guest to become idle before resuming an admitted unused Delete', async () => {
         const test = setup({ kind: 'busy', reasons: ['finite'] });
         test.setMachine({ intentRevision: 2, retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
@@ -4733,7 +4864,7 @@ describe('managed native intent through the accepted Action', () => {
         await expect(test.run()).rejects.toMatchObject({ code: 'controller_unavailable' });
         expect(test.effects).toEqual(['destroy']);
     });
-    it.each([false, true])('rechecks installed Account policy after guest work interrupts an approved unused Delete (creation scope: %s)', async scopeEnded => {
+    it.each([false, true])('rechecks installed Account policy after guest work interrupts a retained unused Delete (creation scope: %s)', async scopeEnded => {
         const test = setup();
         test.setMachine({ desired: 'start', retention: { kind: 'unused', afterMs: scopeEnded ? 0 : 1, effect: 'delete' },
             ...(scopeEnded ? { creationScopeRetention: { effect: 'delete' as const, endedAt: Date.now(), source: { kind: 'session' as const, sessionId: 'source' } } } : {}),
@@ -4741,19 +4872,6 @@ describe('managed native intent through the accepted Action', () => {
         const lifetime = new AbortController();
         let enabled = true;
         let interrupted = false;
-        const coordinator = createBlockingApprovalCoordinator();
-        let stored: ReturnType<typeof StoredApprovalRequestSchema.parse> | undefined;
-        let waiting!: () => void;
-        const held = new Promise<void>(resolve => { waiting = resolve; });
-        const initialMachine = test.readMachine();
-        const initialNativeController = initialMachine.controller;
-        if (!initialNativeController) throw new Error('The native fixture requires its installed controller.');
-        const currentness = createDaemonApprovalExecutionOriginCurrentness({ accountId: 'owner', machineId: initialNativeController.machineId,
-            serverId: 'home', resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: initialMachine.homeId,
-                machineId: initialNativeController.machineId }),
-            resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'token', encryption: null } }),
-            isAccountCurrent: async () => true,
-            listAccountApiTokens: async () => ({ tokens: [] }) });
         const transport = test.post.getMockImplementation()!;
         test.post.mockImplementation(async (url, body, config) => {
             if (String(url).endsWith('/submit-intent') && !interrupted) {
@@ -4785,31 +4903,14 @@ describe('managed native intent through the accepted Action', () => {
                         actions: { 'machines.managed.delete': { enabled } },
                     }) },
                 createExecutor: overrides => createActionExecutor({ ...createUnavailableActionTransportDeps(), ...overrides,
-                    isApprovalExecutionOriginCurrent: currentness,
-                    // Approval persistence is a boundary; Ask admission and
-                    // its present-user decision continuation remain real.
-                    approvalsCreate: async ({ request }) => { stored = StoredApprovalRequestSchema.parse(request); return { artifactId: 'unused-delete-approval' }; },
-                    approvalsGet: async () => stored ?? null,
-                    approvalsUpdate: async ({ request }) => { stored = StoredApprovalRequestSchema.parse(request); return { ok: true }; },
-                    approvalsWaitForDecision: async args => {
-                        const pending = coordinator.waitForDecision({ ...args, readRequest: async () => stored ?? null });
-                        waiting();
-                        const decision = await pending;
-                        return { ...decision, request: StoredApprovalRequestSchema.parse(decision.request) };
+                    approvalsCreate: async ({ request }) => {
+                        throw new Error(`Unexpected approval for ${request.actionId}`);
                     },
-                    approvalsResolveBlockingDecision: args => coordinator.resolveBlockingDecision(args),
                 }),
             });
             } });
         const settled = work.then(value => ({ value }), error => ({ error }));
         try {
-            const initial = await Promise.race([held.then(() => 'held' as const), settled]);
-            expect(initial).toBe('held');
-            expect(test.effects).toEqual([]);
-            expect(test.post.mock.calls.some(([url]) => String(url).endsWith('/admit-policy'))).toBe(false);
-            if (!stored) throw new Error('Missing canonical unused Delete Ask');
-            await coordinator.resolveBlockingDecision({ artifactId: 'unused-delete-approval', request: stored,
-                decision: 'approve', decisionAuthority: 'present_user' });
             expect(await settled).toMatchObject({ error: { code: 'action_disabled' } });
             expect(interrupted).toBe(true);
             expect(enabled).toBe(false);
@@ -4818,7 +4919,6 @@ describe('managed native intent through the accepted Action', () => {
             expect(test.readMachine().submittedNativeEffect).toBeUndefined();
         } finally {
             lifetime.abort();
-            coordinator.dispose();
             await settled;
         }
     });

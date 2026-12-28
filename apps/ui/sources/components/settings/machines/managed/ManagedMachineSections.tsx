@@ -828,7 +828,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 ? describeRetentionConsequence(retention, { location: billing.location, stoppedBilling: billing.stoppedBilling, provider: providerName,
                     ...(billing.storageCharges ? { storageCharges: billing.storageCharges } : {}),
                     parking, ...(provisionerPresentation.kindTitle ? { kind: provisionerPresentation.kindTitle } : {}) })
-                : describeRetention(retention, undefined, parking);
+                : retention.kind !== 'until-delete' && retention.effect === 'delete'
+                    ? describeRetentionConsequence(retention, { location: 'local', stoppedBilling: 'unknown', provider: '' })
+                    : describeRetention(retention, undefined, parking);
         return stopDeletion && parking === 'stop' && retention.kind !== 'until-delete' && retention.effect === 'stop'
             ? `${description} ${stopDeletion}` : description;
     };

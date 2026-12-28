@@ -17,7 +17,7 @@ const retention = { path: 'retention', title: 'Retention policy', widget: 'json'
 const wake = { path: 'wakeOnAcceptedMessage', title: 'Wake on accepted message', widget: 'boolean', required: true } as const;
 const managedRetentionUpdateFields = [home, managed, intentRevision,
   { ...retention, required: false }, { ...wake, required: false }] satisfies ActionInputFieldHint[];
-const managedRetentionScopeField = {
+export const MANAGED_RETENTION_SCOPE_APPROVAL_FIELD = {
   path: 'creationScopeRetention', title: 'When the session ends', widget: 'select',
   options: [
     { value: 'stop', label: 'Stop', labelKey: 'actionPresentation.options.stop' },
@@ -26,7 +26,7 @@ const managedRetentionScopeField = {
   ],
 } satisfies ActionInputFieldHint;
 export const MANAGED_RETENTION_UPDATE_APPROVAL_INPUT_HINTS = {
-  fields: [...managedRetentionUpdateFields, managedRetentionScopeField],
+  fields: [...managedRetentionUpdateFields, MANAGED_RETENTION_SCOPE_APPROVAL_FIELD],
 };
 const owner = { path: 'owner', title: 'Owner', widget: 'json' } as const;
 const contribution = { path: 'contribution', title: 'Provisioner', widget: 'json', required: true } as const;
@@ -177,8 +177,8 @@ export const MANAGED_MACHINE_INPUT_FIELDS = {
     { path: 'kind', title: 'Requested effect', widget: 'text', required: true },
     { path: 'reviewedEffectDigest', title: 'Reviewed effect digest', widget: 'text', required: true }],
   'machines.managed.retention.update': [...managedRetentionUpdateFields, {
-    ...managedRetentionScopeField,
-    options: managedRetentionScopeField.options.map(({ value, ...option }) => ({
+    ...MANAGED_RETENTION_SCOPE_APPROVAL_FIELD,
+    options: MANAGED_RETENTION_SCOPE_APPROVAL_FIELD.options.map(({ value, ...option }) => ({
       ...option, value: value === 'keep' ? null : { effect: value },
     })),
   }],
