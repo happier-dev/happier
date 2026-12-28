@@ -129,7 +129,10 @@ describe('qualified usage day summaries', () => {
             };
             const prior = (await read(0)).nextCursor;
             await write(first);
-            const firstPublication = (await read(prior)).nextCursor;
+            const firstPage = await read(prior);
+            const firstPublication = firstPage.nextCursor;
+            const firstUsagePublication = readProviderAccountUsageDayChangeV1(firstPage.changes)?.throughCursor;
+            expect(firstUsagePublication).toBeLessThan(firstPublication);
             const change = (at: number, used: number) => {
                 const snapshot = createUsageSnapshot({ fetchedAt: at });
                 return { ...snapshot, meters: snapshot.meters.map(meter => ({ ...meter, used })) };
@@ -141,7 +144,7 @@ describe('qualified usage day summaries', () => {
             await write(third);
             const coalesced = await read(prior);
             expect(readProviderAccountUsageDayChangeV1(coalesced.changes)).toEqual({ recordId: first.recordId,
-                dayStartAtMs: nextDay, afterCursor: firstPublication, throughCursor: coalesced.nextCursor,
+                dayStartAtMs: nextDay, afterCursor: firstUsagePublication, throughCursor: coalesced.nextCursor,
                 publication: { kind: 'observation', afterCursor: secondPublication },
                 history: { fromAtMs: third.fetchedAtMs, afterCursor: secondPublication } });
             expect(firstPublication).toBeGreaterThan(prior);
