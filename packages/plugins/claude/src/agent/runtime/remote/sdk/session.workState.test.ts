@@ -440,10 +440,12 @@ describe('Claude agent-SDK session work-state ingress', () => {
       exec: exec.service,
     });
 
+    const readIdleReleaseMs = vi.fn(async () => 40);
     const sessionRuntime = createClaudeAgentSdkTurnOperations({
       ctx,
       directory: cwd,
       launchEnv: { CLAUDE_CONFIG_DIR: configDir },
+      readIdleReleaseMs,
       permissionMode: 'default',
       happierSessionId: 'happy-session-goal',
       publishTranscriptMessages: true,
@@ -465,9 +467,10 @@ describe('Claude agent-SDK session work-state ingress', () => {
       await vi.waitFor(() => {
         const workState = goalSnapshots.at(-1);
         const goalItem = workState?.items?.find((item) => item.id === 'goal:claude');
-        expect(goalItem?.kind).toBe('goal');
+        expect(goalItem).toMatchObject({ kind: 'goal', status: 'active' });
       });
 
+      const dispose = vi.spyOn(await exec.spawnClient.mock.results[0]!.value, 'dispose');
       await exec.emit({
         type: 'result',
         subtype: 'success',
@@ -479,6 +482,8 @@ describe('Claude agent-SDK session work-state ingress', () => {
         duration_api_ms: 8,
       });
       await runtime.waitForTurnCompletion();
+      await vi.waitFor(() => expect(readIdleReleaseMs.mock.calls.length).toBeGreaterThan(1));
+      expect(dispose).not.toHaveBeenCalled();
     } finally {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
@@ -685,6 +690,66 @@ describe('SDK workflow hook resumption', () => {
         expect(activityEvents.some(event => event.kind === 'runtime-ended')).toBe(false);
       }
     } finally { subscription.dispose(); await session.dispose(); }
+  });
+
+  it.each(['paused', 'attended'] as const)('replaces a failed transcript observer on the next prompt into the %s SDK process', async (mode) => {
+    const exec = createSdkExecFixture();
+    const sessionHooks = createSessionHooksFixture();
+    const terminal = createTerminalHostFixture();
+    const events = createEventsFixture();
+    const baseCtx = createPluginContextFixture(terminal.service, events.service);
+    const activeObservers = new Set<object>();
+    let failSource!: (error: Error) => void;
+    const failure = new Promise<Error>(resolve => { failSource = resolve; });
+    const firstObserver = {
+      failure,
+      dispose: async () => { activeObservers.delete(firstObserver); },
+    };
+    const nextObserver = {
+      dispose: async () => { activeObservers.delete(nextObserver); },
+    };
+    const followSource = vi.fn(async (_input: { providerSessionId: string }) => {
+      const observer = followSource.mock.calls.length === 1 ? firstObserver : nextObserver;
+      activeObservers.add(observer);
+      return observer;
+    });
+    const ctx = createPluginContextFixture(terminal.service, events.service, {
+      exec: exec.service, sessionHooks: sessionHooks.service,
+      transcripts: { ...baseCtx.agentRuntime.transcripts, followSource },
+    });
+    const runtime = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', happierSessionId: 'happy-sdk-rebind',
+      launchEnv: {}, permissionMode: 'default', enableSessionWorkState: true,
+    });
+    const sessionId = 'claude-provider-session-1';
+    try {
+      runtime.beginProviderTurn('first-turn');
+      await expect(runtime.sendProviderTurnPrompt('start work')).resolves.toEqual({ kind: 'accepted' });
+      const hook = sessionHooks.service.startServer.mock.calls[0]?.[0]?.onSessionHook;
+      if (!hook) throw new Error('session hook server was not started');
+      await hook(sessionId, {
+        hook_event_name: 'SessionStart', session_id: sessionId, source: 'resume',
+        transcript_path: '/tmp/claude-provider-session-1.jsonl',
+      });
+      await vi.waitFor(() => expect(activeObservers).toEqual(new Set([firstObserver])));
+      if (mode === 'attended') {
+        await exec.emit({ type: 'system', subtype: 'task_started', task_id: 'worker',
+          task_type: 'local_agent', is_backgrounded: true, session_id: sessionId });
+      }
+      await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'done',
+        session_id: sessionId, queued_turn_count: 0 });
+      await runtime.waitForProviderTurnCompletion();
+
+      failSource(new Error('source channel closed'));
+      runtime.beginProviderTurn('next-turn');
+      await expect(runtime.sendProviderTurnPrompt('continue work')).resolves.toEqual({ kind: 'accepted' });
+      await vi.waitFor(() => expect(activeObservers).toEqual(new Set([nextObserver])));
+      expect(followSource.mock.calls.map(([input]) => input.providerSessionId)).toEqual([sessionId, sessionId]);
+      expect(exec.spawnClient).toHaveBeenCalledTimes(1);
+      expect(exec.written.filter(row => row && typeof row === 'object' && Reflect.get(row, 'type') === 'user'))
+        .toEqual([expect.objectContaining({ message: expect.objectContaining({ content: 'start work' }) }),
+          expect.objectContaining({ message: expect.objectContaining({ content: 'continue work' }) })]);
+    } finally { await runtime.disposeProviderSession(); }
   });
 
   it('follows the conversation /branch copied into a new log as history', async () => {

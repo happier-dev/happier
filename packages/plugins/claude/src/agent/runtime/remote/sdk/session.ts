@@ -1148,7 +1148,8 @@ export function createClaudeAgentSdkTurnOperations(
             };
             if (isBusy()) return await releaseWhenIdle(retained);
             const isStillWanted = await params.readIdleReleaseMs?.() ?? null;
-            if (isStillWanted === null || runtimeDisposed || retainedIdleQuery !== retained || isBusy()) return;
+            if (isStillWanted === null || runtimeDisposed || retainedIdleQuery !== retained || isBusy()
+                || !readCurrentResumeProviderSessionId()) return;
             params.ctx.logger.info('[ClaudeAgentSdk] Ending the idle Claude process', { quietMs });
             await invalidateRetainedQueryReuse().catch(error => {
                 params.ctx.logger.warn('[ClaudeAgentSdk] Could not end the idle Claude process', { error });
@@ -1539,6 +1540,10 @@ export function createClaudeAgentSdkTurnOperations(
             currentBinding.handle = handle;
             const noteSourceLost = (): void => {
                 if (runtimeDisposed || orderedSourceBinding !== currentBinding || currentBinding.handle !== handle) return;
+                currentBinding.handle = null;
+                void handle.dispose().catch(error => {
+                    params.ctx.logger.warn('[ClaudeAgentSdk] could not dispose failed ordered source transcript follow', { error });
+                });
                 providerActivityLedger.noteSourceBaselinePending(currentBinding);
                 settleUnfollowedSourceHistory();
                 reconcileProviderTaskRuntimeActivityForCurrentQuery('source-follow-lost');
@@ -3693,6 +3698,15 @@ export function createClaudeAgentSdkTurnOperations(
                     const transportOutcome = await retainedQuery.sendUserMessage(promptContent, nativeUserMessageId);
                     const outcome = projectPromptTransportOutcome(transportOutcome);
                     if (outcome.kind === 'rejected_before_effect' && waitingTurn?.submission === submission) waitingTurn = null;
+                    // A retained process emits no new SessionStart. Retry observation after the
+                    // write outcome in either mode, independently of Claude opening the turn.
+                    const pendingSource = orderedSourceBinding;
+                    if (outcome.kind !== 'rejected_before_effect' && pendingSource
+                        && !pendingSource.handle && !pendingSource.acquisition) {
+                        void bindOrderedSourceHistory(pendingSource.providerSessionId, {}, true).catch(error => {
+                            params.ctx.logger.warn('[ClaudeAgentSdk] ordered source transcript baseline failed', { error });
+                        });
+                    }
                     if (outcome.kind !== 'rejected_before_effect' && await begun) {
                         // The reader reached the message in Claude's own order and opened its turn.
                         publishTransportOutcome(outcome, nativeUserMessageId);
@@ -3724,14 +3738,6 @@ export function createClaudeAgentSdkTurnOperations(
                         void consumeTurnMessages(
                             retainedQuery, completion, submittedTurnId, retained.unpublishedLaunchEffort, retained.mcpInventory,
                         );
-                        // A retained process emits no new SessionStart, which is where a relaunch
-                        // retried an unacquired ordered-source baseline; retry it at this prompt instead.
-                        const pendingSource = orderedSourceBinding;
-                        if (pendingSource && !pendingSource.handle && !pendingSource.acquisition) {
-                            void bindOrderedSourceHistory(pendingSource.providerSessionId, {}, true).catch(error => {
-                                params.ctx.logger.warn('[ClaudeAgentSdk] ordered source transcript baseline failed', { error });
-                            });
-                        }
                         return outcome;
                     }
                     // The retained process refused the prompt before any effect (it closed or

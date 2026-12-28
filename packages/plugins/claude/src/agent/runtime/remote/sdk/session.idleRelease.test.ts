@@ -10,19 +10,19 @@ describe('releasing an idle Claude process', () => {
     let close: (() => Promise<void>) | null = null;
     afterEach(async () => { await close?.(); close = null; });
 
-    function openClaude(readIdleReleaseMs?: () => Promise<number | null>) {
+    function openClaude(readIdleReleaseMs?: () => Promise<number | null>, enableSessionResumability = false) {
         const exec = createSdkExecFixture();
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
         const operations = createClaudeAgentSdkTurnOperations({
             ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default', happierSessionId: 'claude-idle',
-            publishTranscriptMessages: true, enableFileCheckpointing: true, readIdleReleaseMs,
+            publishTranscriptMessages: true, enableFileCheckpointing: true, readIdleReleaseMs, enableSessionResumability,
         });
         close = () => operations.disposeProviderSession();
         const emit = (row: Record<string, unknown>) => exec.processes.at(-1)!.emit({ session_id: PROVIDER_SESSION_ID, ...row });
         return {
             exec, operations, emit,
-            async turn(rows: ReadonlyArray<Record<string, unknown>> = []) {
-                await expect(operations.sendProviderTurnPrompt('work')).resolves.toEqual({ kind: 'accepted' });
+            async turn(rows: ReadonlyArray<Record<string, unknown>> = [], prompt = 'work', publishTurnTerminal = true) {
+                await expect(operations.sendProviderTurnPrompt(prompt, undefined, publishTurnTerminal)).resolves.toEqual({ kind: 'accepted' });
                 await emit({ type: 'system', subtype: 'init' });
                 for (const row of rows) await emit(row);
                 await emit({ type: 'result', subtype: 'success', is_error: false, result: 'Done', queued_turn_count: 0 });
@@ -42,6 +42,17 @@ describe('releasing an idle Claude process', () => {
         await claude.turn();
         expect(claude.exec.spawnClient).toHaveBeenCalledTimes(2);
         expect(claude.exec.spawnClient.mock.calls[1]![0].launch.args).toEqual(expect.arrayContaining(['--resume', PROVIDER_SESSION_ID]));
+    });
+
+    it('keeps the conversation available after a first Goal without a resumable transcript', async () => {
+        const claude = openClaude(async () => IDLE_MS, true);
+        await claude.turn([{ type: 'assistant', message: { role: 'assistant', content: [
+            { type: 'text', text: 'Goal set. Keep the tests passing.' },
+        ] } }], '/goal Keep the tests passing.', false);
+
+        await quietPeriod();
+        await claude.turn([], 'What is the goal?');
+        expect(claude.exec.spawnClient).toHaveBeenCalledTimes(1);
     });
 
     it.each([
