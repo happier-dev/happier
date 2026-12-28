@@ -164,6 +164,7 @@ describe('workspace recent places projection', () => {
                 } });
             let activation: Promise<WorkspaceActionOutcome> | null = null;
             const switcher = createRecentPlacesSwitcher({ read: () => places, restoreFocus: () => {}, activate: place => {
+                if (place.request.actionId !== 'workspace.tabs.activate') throw new Error('Expected to activate a workspace tab');
                 activation = execute.presented(place.request.actionId, place.request.input);
             } });
             switcher.cycle(1);

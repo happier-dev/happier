@@ -5,6 +5,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionOpenDestination } from '@happier-dev/protocol/actions/sessionOpenDestination';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hrefForDestinationRef, resolveDestinationRefFromHref, type CompactAppDestination, type DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import type { listPaneWindowTabs } from '@/components/appShell/panes/paneTabWindowTransfer';
 import type { WorkspaceAction, WorkspaceState, WorkspaceTab } from '@/components/appShell/workspace/workspaceState';
 import { reduceWorkspaceState, sameDestinationRef } from '@/components/appShell/workspace/workspaceState';
 import { parseWorkspaceLayout, serializeWorkspaceLayout, workspaceLayoutScopeKey } from '@/components/appShell/workspace/workspacePersistence';
@@ -30,6 +31,11 @@ import { isWorkflowAuthoringActionId, workflowDraftClientRpcMethod } from '@happ
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 export { useDesktopHomeResponder } from './useDesktopHomeResponder';
 
+type DesktopPaneTab = ReturnType<typeof listPaneWindowTabs>[number];
+type DesktopWindowWorkspaceLayout = Omit<WorkspaceTabsListOutput, 'tabs'> & {
+    tabs: (Extract<WorkspaceTabsListOutput['tabs'][number], { target: unknown }> | DesktopPaneTab)[];
+};
+
 type WorkspaceOwner = Readonly<{
     windowId: string | null;
     layoutId?: string;
@@ -39,7 +45,7 @@ type WorkspaceOwner = Readonly<{
     catalog: readonly CompactAppDestination[];
     activateTab: (tabId: string) => void;
     panes?: Readonly<{
-        list: (address: PaneTabAddress) => WorkspaceTabsListOutput['tabs'];
+        list: (address: PaneTabAddress) => DesktopPaneTab[];
         prepare: (address: PaneTabAddress) => Promise<boolean>;
         resolveTarget: (address: PaneTabAddress) => Extract<AppWindowRecord['selectedAddress'], { kind: 'paneTab' }> | null;
         setPresentation: (address: PaneTabAddress, windowId: string | null) => void;
@@ -291,9 +297,9 @@ export async function focusDesktopAppWindow(windowId: string, scope: Readonly<{ 
 
 /** Read the destination's existing layout; no-source tabs are never fabricated in main. */
 export function getDesktopAppWindowWorkspaceLayouts(scope?: Readonly<{ serverId: string; accountId: string }>): readonly Readonly<{
-    windowId: string; layout: WorkspaceTabsListOutput;
+    windowId: string; layout: DesktopWindowWorkspaceLayout;
 }>[] {
-    return [...records.values()].flatMap<{ windowId: string; layout: WorkspaceTabsListOutput }>(record => {
+    return [...records.values()].flatMap<{ windowId: string; layout: DesktopWindowWorkspaceLayout }>(record => {
         if (scope && (scope.serverId !== record.homeId || scope.accountId !== record.accountId)) return [];
         if (record.selectedAddress.kind === 'paneTab') {
             const selected = record.selectedAddress;

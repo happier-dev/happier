@@ -126,7 +126,11 @@ describe('app managed enrollment', () => {
         const remotePhases: string[] = [];
         if (declineAdministrator) {
             const backend: MachineSetupBackend = {
-                observe: async step => ({ stepId: step.id, status: 'drifted', facts: step.kind === 'user' ? { present: false } : {} }),
+                observe: async step => {
+                    const facts: Awaited<ReturnType<MachineSetupBackend['observe']>>['facts'] =
+                        step.kind === 'user' ? { present: false } : {};
+                    return { stepId: step.id, status: 'drifted', facts };
+                },
                 apply: async () => { throw new Error('Declined setup must not apply changes'); },
             };
             const availability = { available: true, platform: 'android', engine: 'russh', moduleVersion: '0.0.0',

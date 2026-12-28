@@ -20,7 +20,7 @@ it('names the destination move step when SSH fails without output after upload',
     auth: { mode: 'agent' }, knownHostsMode: 'app', channel: 'stable', mode: 'user',
     ensureRuntime: async () => {},
     transferPersonalHomeArchive: async () => {},
-    runPersonalHomeCommand: async ({ args }) => {
+    runPersonalHomeCommand: async ({ args }): Promise<SystemTaskJsonObject> => {
       if (args.includes('--prepare-upload')) return { operationId, uploadLocator: '/tmp/private-upload/archive.tar' };
       if (args.includes('status')) return { operationId, status: 'absent' };
       const code = 'ssh_command_failed';
@@ -33,7 +33,7 @@ it('names the destination move step when SSH fails without output after upload',
   await expect(destination.stage({
     operationId, archivePath: '/tmp/backup.tar', bundleSha256: 'a'.repeat(64),
     expectedHomeServerIdentityId: 'home-identity', expectedCanonicalServerUrl: 'http://127.0.0.1:41234',
-    sourceDescriptorRevision: 7, destinationStatus: 'aborted',
+    sourceDescriptorRevision: 7, destinationStatus: 'receiving',
   })).rejects.toMatchObject({
     code: 'ssh_command_failed',
     message: expect.stringMatching(/restoring the backup on the destination.*check.*ssh.*free space/iu),

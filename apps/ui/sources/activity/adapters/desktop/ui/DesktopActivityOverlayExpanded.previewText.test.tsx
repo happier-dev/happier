@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { DesktopActivityOverlaySessionSnapshot } from '../presentation/snapshot/desktopActivityOverlaySnapshotTypes';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -821,7 +822,12 @@ describe('DesktopActivityOverlayExpanded', () => {
         const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
         const statusRow = { sessionId: 'session-1', serverId: 'server-1', title: 'Review changes',
             subtitle: null, statusText: 'Needs you', previewText: null, tone: 'attention' as const };
-        const statusSession = { ...createSessionOverviewCard(), ...statusRow, askHeadline: undefined };
+        const statusSession: DesktopActivityOverlaySessionSnapshot = {
+            ...statusRow,
+            attentionState: 'permission_required',
+            active: true,
+            updatedAt: 1,
+        };
         const face = {
             serverId: 'server-1', accountId: 'account-1', sessionId: 'bot-1', face: { seed: 'bot-1', face: null },
             name: 'Docs Bot', activity: 'working' as const, currentLine: null, meaningfulActivityAt: 0,

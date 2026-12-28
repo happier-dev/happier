@@ -540,9 +540,12 @@ describe('RelayHostEngine (local health control)', () => {
 
     try {
       vi.useFakeTimers();
-      const firstHealthProbe = Promise.withResolvers<void>();
+      let markFirstHealthProbe = () => {};
+      const firstHealthProbe = new Promise<void>((resolve) => {
+        markFirstHealthProbe = resolve;
+      });
       globalThis.fetch = vi.fn(async () => {
-        firstHealthProbe.resolve();
+        markFirstHealthProbe();
         return { ok: false, status: 503, json: async () => ({}) };
       }) as unknown as typeof fetch;
 
@@ -613,7 +616,7 @@ describe('RelayHostEngine (local health control)', () => {
         action: 'restart',
       });
       const observed = controlPromise.catch((error: unknown) => error);
-      await Promise.race([firstHealthProbe.promise, observed.then((result) => { throw result; })]);
+      await Promise.race([firstHealthProbe, observed.then((result) => { throw result; })]);
       await vi.advanceTimersByTimeAsync(121_000);
 
       expect(await observed).toMatchObject({

@@ -399,7 +399,9 @@ describe('UI machine connection Actions', () => {
             mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0,
         }) });
         await activateSshAccount(serverId, 'alice');
-        const features = createRootLayoutFeaturesResponse({ features: { remoteHosts: { management: { enabled: true } } } });
+        const features = createRootLayoutFeaturesResponse({
+            features: { remoteHosts: { management: { enabled: true }, secretMaterial: { enabled: false } } },
+        });
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
         harness.answer(serverId, '/v1/features', { body: features });

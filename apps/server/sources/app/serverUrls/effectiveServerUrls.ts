@@ -1,7 +1,7 @@
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { buildConfigureServerLinks } from '@happier-dev/cli-common/links';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
-import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { readServerConfig, type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { HAPPIER_HOSTED_WEBAPP_URL_V1 } from '@happier-dev/protocol/server/urls/hostedWebappUrl';
 
 import { readHomeConfigValueSource } from "@/app/home/settings/homeConfigProvenance";
@@ -40,7 +40,7 @@ export function buildPublicHomeUrl(publicServerUrl: string, routePath: string): 
     return url;
 }
 
-export function resolveConfiguredCanonicalServerUrl(env: NodeJS.ProcessEnv): string | undefined {
+export function resolveConfiguredCanonicalServerUrl(env: ServerConfigEnv): string | undefined {
     const configured = normalizeHttpUrl(readServerConfig(env, SERVER_CONFIG.HAPPIER_CANONICAL_SERVER_URL) ?? "");
     if (configured) return configured;
 
@@ -59,7 +59,7 @@ export function isHappierCloudDeployment(env: NodeJS.ProcessEnv): boolean {
     return isHappierCloudServerUrl(resolveConfiguredCanonicalServerUrl(env) ?? '');
 }
 
-export function resolveConfiguredPublicServerUrl(env: NodeJS.ProcessEnv): string | undefined {
+export function resolveConfiguredPublicServerUrl(env: ServerConfigEnv): string | undefined {
     return normalizeHttpUrl(readServerConfig(env, SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL) ?? "") ?? undefined;
 }
 

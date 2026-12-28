@@ -1,5 +1,5 @@
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
-import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { readServerConfig, type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import type { BoundServerListener } from '@/app/runtime/startupReceipt';
 import type { HomeConnectionDescriptorContinuityStore } from '@/app/features/homeConnectionDescriptorContinuity';
@@ -29,7 +29,7 @@ import { readHomeIrohTopologyFailure } from './topology';
  * `env` is the Home's configuration at that moment, so exposure is judged by the current settings.
  * After an owner retirement the key is gone and the endpoint starts with a new identity.
  */
-export async function startComposedHomeIrohEndpoint(env: NodeJS.ProcessEnv): Promise<HomeIrohEndpointState> {
+export async function startComposedHomeIrohEndpoint(env: ServerConfigEnv): Promise<HomeIrohEndpointState> {
     const composition = readHomeIrohComposition();
     if (!composition) return readHomeIrohEndpointLifecycleState();
     if (readHomeIrohEndpointLifecycleState().status === 'retired') beginHomeIrohEndpointStartup();
@@ -46,7 +46,7 @@ export async function startComposedHomeIrohEndpoint(env: NodeJS.ProcessEnv): Pro
 }
 
 /** API roles prepare before listen so discovery never mistakes startup for retirement. */
-export function prepareHomeIrohStartup(env: NodeJS.ProcessEnv) {
+export function prepareHomeIrohStartup(env: ServerConfigEnv) {
     const topologyFailure = readHomeIrohTopologyFailure(env);
     const retired = readServerConfig(env, SERVER_CONFIG.HAPPIER_HOME_IROH_MODE) === 'disabled';
     if (readServerConfig(env, SERVER_CONFIG.HAPPIER_HOME_IROH_HOLDER) === true) {
@@ -60,7 +60,7 @@ export function prepareHomeIrohStartup(env: NodeJS.ProcessEnv) {
         listener: BoundServerListener | null;
         ingressPort: number | null;
         continuityStore: HomeConnectionDescriptorContinuityStore | null;
-        resolveCurrentEnv?: () => NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
+        resolveCurrentEnv?: () => ServerConfigEnv | Promise<ServerConfigEnv>;
     }>): Promise<void> => {
         const { continuityStore } = params;
         if (!continuityStore) {

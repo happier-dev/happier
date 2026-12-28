@@ -1,3 +1,4 @@
+import type { ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { rm, stat } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { IrohError } from '@happier-dev/iroh-native/node';
@@ -223,7 +224,7 @@ async function runRelease(owned: OwnedHomeIrohNativeEndpoint): Promise<void> {
 }
 
 export type EnsureHomeIrohEndpointParams = Readonly<{
-    env: NodeJS.ProcessEnv;
+    env: ServerConfigEnv;
     /** Actual bound Fastify port (`resolveHomeIrohAcceptorPort`), or null when unavailable. */
     apiPort: number | null;
     /** Canonical outer descriptor continuity selected by the server lifecycle. */
@@ -237,7 +238,7 @@ export type EnsureHomeIrohEndpointParams = Readonly<{
 }>;
 
 export type MaterializeHomeIrohEndpointDescriptorParams = Readonly<{
-    env: NodeJS.ProcessEnv;
+    env: ServerConfigEnv;
     /** Canonical outer descriptor continuity selected by the maintenance lifecycle. */
     continuityStore?: HomeConnectionDescriptorContinuityStore;
     /** Test-only native lifecycle boundary; production resolves the packaged binding. */
@@ -295,7 +296,7 @@ export function markHomeIrohEndpointStartupUnavailable(failureReason: HomeIrohEn
  * each start by `startComposedHomeIrohEndpoint` (startup.ts).
  */
 export type HomeIrohComposition = Readonly<{
-    env: NodeJS.ProcessEnv;
+    env: ServerConfigEnv;
     listener: BoundServerListener | null;
     apiPort: number | null;
     continuityStore: HomeConnectionDescriptorContinuityStore;
@@ -588,7 +589,7 @@ type ProvisionHomeIrohEndpointResult =
     | Readonly<{ kind: 'terminal'; state: HomeIrohEndpointState }>;
 
 async function provisionHomeIrohEndpoint(params: Readonly<{
-    env: NodeJS.ProcessEnv;
+    env: ServerConfigEnv;
     native: HomeIrohNativeLifecycle | null;
     config: HomeIrohEndpointEnvConfig;
     canonicalServerUrl: string;

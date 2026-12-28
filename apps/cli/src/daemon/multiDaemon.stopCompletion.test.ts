@@ -46,7 +46,8 @@ describe('stopAllDaemonsBestEffort completion', { concurrent: false }, () => {
           if (operation === 'logout-refused') return new Response(null, { status: 503 });
           if (operation === 'stop-sessions') {
             expect(JSON.parse(String(init?.body))).toEqual({ stopSessions: true });
-            await delay(350, undefined, { signal: init?.signal ?? undefined });
+            await delay(350);
+            init?.signal?.throwIfAborted();
             await daemon.kill();
             drained = true;
           } else {

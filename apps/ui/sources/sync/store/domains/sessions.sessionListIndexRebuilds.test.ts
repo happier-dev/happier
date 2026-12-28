@@ -431,7 +431,7 @@ describe('sessions domain: sessionListIndex rebuild gating', () => {
         } as const;
         const saved = buildSessionListRenderableFromSession(currentSession({
             id: 'legacy-inventory-row', encryptionMode: 'plain', metadataLayoutVersion: 0,
-            metadataVersion: 1, metadata: { name: 'Opened legacy metadata', path: '/work/legacy' },
+            metadataVersion: 1, metadata: { name: 'Opened legacy metadata', path: '/work/legacy', host: 'devbox' },
         }));
         const opened = { ...saved, [SESSION_LIST_DOCUMENT_ADMISSION]: admitOpenedSessionListDisplayMetadata(admission, saved) };
         const compact = { ...saved, updatedAt: saved.updatedAt + 1, metadata: null, metadataVersion: 0,

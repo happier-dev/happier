@@ -1,3 +1,4 @@
+import type { ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { HomeConnectionDescriptorV1Schema, HomeConnectionEndpointV1Schema, type HomeConnectionDescriptorV1, type HomeConnectionEndpointV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { IrohRelayUrlsV1Schema, type IrohEndpointDescriptorV1 } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
@@ -66,7 +67,7 @@ export type HomeDescriptorPublicationFacts = Readonly<{
  * env configuration fails closed on `machineRelayUrls` only so ordinary HTTPS
  * Home descriptor publication continues unaffected.
  */
-function resolveConfiguredMachineRelayUrls(env: NodeJS.ProcessEnv): readonly string[] | undefined {
+function resolveConfiguredMachineRelayUrls(env: ServerConfigEnv): readonly string[] | undefined {
     let relayConfig: ReturnType<typeof readHomeIrohEndpointConfigFromEnv>;
     try {
         relayConfig = readHomeIrohEndpointConfigFromEnv(env);
@@ -389,9 +390,9 @@ function sameContinuity(
  * reproduce would leave clients rejecting the Home's real descriptor as stale.
  */
 export async function readHomeConnectionDescriptor(params: Readonly<{
-    env?: NodeJS.ProcessEnv;
+    env?: ServerConfigEnv;
     /** Optional live environment resolver evaluated inside the serialized publication turn. */
-    resolveEnv?: () => NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
+    resolveEnv?: () => ServerConfigEnv | Promise<ServerConfigEnv>;
     continuityStore: HomeConnectionDescriptorContinuityStore;
     visibility: HomeConnectionDescriptorVisibility;
     tx?: Tx;
@@ -438,7 +439,7 @@ function projectMatchingCommittedDescriptor(
  * exactly match the durable generation, otherwise it fails closed.
  */
 export async function readCommittedHomeConnectionDescriptor(params: Readonly<{
-    env?: NodeJS.ProcessEnv;
+    env?: ServerConfigEnv;
     continuityStore: HomeConnectionDescriptorContinuityStore;
     resolveIrohEndpointState?: () => HomeIrohEndpointState | Promise<HomeIrohEndpointState>;
 }>): Promise<HomeConnectionDescriptorV1 | undefined> {
@@ -558,7 +559,7 @@ export async function readCommittedHomeConnectionDescriptor(params: Readonly<{
  * as a Home); continuity or publication failures throw a typed retryable error.
  */
 export async function readRequiredAuthenticatedHomeConnectionDescriptor(params: Readonly<{
-    env?: NodeJS.ProcessEnv;
+    env?: ServerConfigEnv;
     continuityStore: HomeConnectionDescriptorContinuityStore;
     tx?: Tx;
     resolveIrohEndpointState?: () => HomeIrohEndpointState | Promise<HomeIrohEndpointState>;
@@ -581,7 +582,7 @@ export async function readRequiredAuthenticatedHomeConnectionDescriptor(params: 
  * continuity alone cannot change the running Home's credential destination.
  */
 export function readPreparedHomeCredentialDestination(params: Readonly<{
-    env: NodeJS.ProcessEnv;
+    env: ServerConfigEnv;
     prepared: HomeConnectionDescriptorV1;
 }>): HomeConnectionDescriptorV1 | undefined {
     if (continuityPrime?.status !== "ready" || !revisionOwner || supersededLocalCandidate) {
@@ -615,7 +616,7 @@ export function readPreparedHomeCredentialDestination(params: Readonly<{
  * and persists the resulting descriptor generation.
  */
 export async function reserveRelocatedHomeConnectionDescriptor(params: Readonly<{
-    env: NodeJS.ProcessEnv;
+    env: ServerConfigEnv;
     continuityStore: HomeConnectionDescriptorContinuityStore;
     minimumOuterRevisionExclusive: number;
     irohEndpoint: IrohEndpointDescriptorV1 | null;
@@ -664,8 +665,8 @@ function commitDescriptorAndProject(
 }
 
 async function readHomeConnectionDescriptorTransaction(params: Readonly<{
-    env?: NodeJS.ProcessEnv;
-    resolveEnv?: () => NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
+    env?: ServerConfigEnv;
+    resolveEnv?: () => ServerConfigEnv | Promise<ServerConfigEnv>;
     continuityStore: HomeConnectionDescriptorContinuityStore;
     visibility: HomeConnectionDescriptorVisibility;
     tx?: Tx;

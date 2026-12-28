@@ -1,3 +1,4 @@
+import type { ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -65,7 +66,7 @@ const defaultStoreDependencies: HomeConnectionDescriptorContinuityStoreDependenc
 };
 
 export function createHomeConnectionDescriptorContinuityStoreForServer(
-    env: NodeJS.ProcessEnv,
+    env: ServerConfigEnv,
     dependencies: HomeConnectionDescriptorContinuityStoreDependencies = defaultStoreDependencies,
 ): HomeConnectionDescriptorContinuityStore | null {
     const managedPurpose = String(env.HAPPIER_MANAGED_RELAY_PURPOSE ?? '').trim();

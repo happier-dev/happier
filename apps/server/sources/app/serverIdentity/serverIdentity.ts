@@ -1,3 +1,4 @@
+import type { ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -39,7 +40,7 @@ function isServerIdentityStorageUnavailableError(error: unknown): boolean {
         || message.includes("sqlite_busy");
 }
 
-export function readPinnedServerIdentityId(env: NodeJS.ProcessEnv = process.env): string | null {
+export function readPinnedServerIdentityId(env: ServerConfigEnv = process.env): string | null {
     const value = env[SERVER_IDENTITY_ENV_KEY]?.trim();
     return value ? assertValidServerIdentityId(value, SERVER_IDENTITY_ENV_KEY) : null;
 }
@@ -233,7 +234,7 @@ export async function initializeServerIdentityCache(
 }
 
 export function readCachedServerIdentityIdForHotPath(
-    env: NodeJS.ProcessEnv = process.env,
+    env: ServerConfigEnv = process.env,
 ): string | null {
     if (cachedServerIdentityId) return cachedServerIdentityId;
     return readPinnedServerIdentityId(env);

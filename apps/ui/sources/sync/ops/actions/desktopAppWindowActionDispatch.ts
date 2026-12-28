@@ -7,6 +7,7 @@ import { ComposerSnapshotV1Schema, type ComposerSnapshotV1 } from '@happier-dev/
 import type { SessionComposerDocumentBinding } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionDraftFlushResult } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
 import { randomUUID } from '@/platform/randomUUID';
@@ -84,7 +85,7 @@ export function readDesktopSessionDraftWatchTarget(data: Record<string, unknown>
 async function withInactiveSessionDraft<T>(
     ref: { kind: 'session'; sessionId: string },
     account: LazyActionAccountContext,
-    operation: (binding: SessionComposerDocumentBinding, flush: () => Promise<void>) => Promise<T>,
+    operation: (binding: SessionComposerDocumentBinding, flush: () => Promise<void | SessionDraftFlushResult>) => Promise<T>,
 ): Promise<T | null> {
     const { runWithSessionDraftRepositoryScopedRuntime } = await import('@/sync/ops/sessionDrafts/runWithSessionDraftRepositoryScopedRuntime');
     const { ensureSessionDraftRepositoryHydrated, materializeExactSessionDraftWithScopedRuntime,

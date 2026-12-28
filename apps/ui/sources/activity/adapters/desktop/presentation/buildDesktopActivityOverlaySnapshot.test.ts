@@ -982,9 +982,9 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
             snapshot, policy: createDesktopPolicy(), sharedActivity: EMPTY_SHARED_ACTIVITY,
         }).expanded.cards?.find(card => card.kind === 'user_question');
 
-        expect(card?.actions.at(-1)?.actionIdentifier).toBe(snapshot.userQuestions[0]?.openActionIdentifier);
+        expect(card?.actions?.at(-1)?.actionIdentifier).toBe(snapshot.userQuestions[0]?.openActionIdentifier);
         if ('selection' in selection && selection.selection === 'single') {
-            expect(card?.actions.filter(action => action.actionIdentifier === 'session.user_action.answer'))
+            expect(card?.actions?.filter(action => action.actionIdentifier === 'session.user_action.answer'))
                 .toEqual(expect.arrayContaining([
                     expect.objectContaining({ label: 'East', data: expect.objectContaining({ answers: [{ question: 'Which regions?', answer: 'East' }] }) }),
                     expect.objectContaining({ label: 'West', data: expect.objectContaining({ answers: [{ question: 'Which regions?', answer: 'West' }] }) }),
