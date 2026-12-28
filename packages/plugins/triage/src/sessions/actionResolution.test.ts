@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { getActionSpec, type ActionId } from '@happier-dev/protocol';
+import { projectProjectListV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 
 import {
     TRIAGE_PROMPT_INVOCATION_RESOLVE_ACTION_ID_V1,
@@ -68,6 +69,28 @@ const PROFILES = {
 };
 
 describe('entry placement project reads', () => {
+    it('can place into the only reachable checkout when the registry also contains a managed checkout', async () => {
+        const forge = { kind: 'github', deployment: 'https://github.com', repository: 'example/target' } as const;
+        const projection = projectProjectListV1({ serverId: 'home', workspaceRefs: [
+            { id: 'target', serverId: 'home', machineId: 'machine', rootPath: '/work/target', createdAtMs: 1 },
+            { v: 2, kind: 'managed', id: 'managed', serverId: 'home', managedId: 'guest',
+                controller: { machineId: 'machine', installationId: 'controller' }, rootPath: '/work/managed', createdAtMs: 1 },
+        ] });
+        const items = projection.items.map(({ ref, ...item }) => ({
+            ...item, reachable: item.machineId === undefined ? null : true,
+            worktrees: null, ...(ref.id === 'target' ? { forge } : {}),
+        }));
+        const action = { workspaceMode: 'repository' } as const;
+        const place = (rows: unknown[]) => readTriageActionPlacementV1(createHost({
+            'projects.list': { items: rows, truncated: projection.truncated, coverage: projection.coverage },
+        }).host, action, undefined, forge);
+
+        await expect(place(items)).resolves.toMatchObject({ kind: 'launch', candidate: { rootPath: '/work/target' } });
+        const malformed = items.map((item) => item.machineId === undefined
+            ? { ...item, workspaceAddress: { kind: 'managed' } } : item);
+        await expect(place(malformed)).resolves.toMatchObject({ kind: 'prefill', reason: 'incompleteRegistry' });
+    });
+
     it.each([19, 200])('skips all %i unrelated projects for an entry without repository identity', async (count) => {
         const forge = { kind: 'github', deployment: 'https://github.com', repository: 'example/target' } as const;
         const unrelated = Array.from({ length: count }, (_, index) => ({
