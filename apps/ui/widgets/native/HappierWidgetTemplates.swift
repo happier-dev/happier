@@ -96,7 +96,7 @@ enum HomeWidgetData: Decodable {
   struct MeterData: Decodable { let meter: Meter; let rows: [Meter]? }
   struct Steps: Decodable { let steps: [Step]; let total: Double?; let fraction: Double?; let startedAt: Double? }
   struct Status: Decodable { let status: String; let detail: String?; let since: Double; let history: [History]? }
-  struct List: Decodable { let count: Count; let rows: [Row] }
+  struct List: Decodable { let count: Count; let rows: [Row]; let reachable: Int? }
 
   case figure(Figure)
   case line(Line)
@@ -460,7 +460,7 @@ extension HomeTileModel {
       if let detail = status.detail, !detail.isEmpty, !stale {
         stamps = [activitySentence([detail, clock ?? ""])] + stamps
       }
-    case let .list(list) where list.count.exact == 1 && list.rows.count == 1:
+    case let .list(list) where list.count.exact == 1 && list.rows.count == 1 && list.reachable == nil:
       // One record (a pinned Session): it reads as that record, its state node in the band, not as "1".
       let row = list.rows[0]
       form = .status(state: row.state, history: [])
@@ -483,8 +483,8 @@ extension HomeTileModel {
         }
       } else if kind == .status {
         // A fleet: how many answer, of how many.
-        let reachable = list.rows.filter { $0.state == "ok" || $0.state == "running" }.count
-        if exact == list.rows.count {
+        if let reachable = list.reachable ?? (exact == list.rows.count
+          ? list.rows.filter { $0.state == "ok" || $0.state == "running" }.count : nil) {
           let words = widgetString("list.reachable", Int64(reachable), Int64(count))
           measure = .words(words)
           countWords = words

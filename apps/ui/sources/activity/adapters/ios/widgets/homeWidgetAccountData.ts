@@ -56,6 +56,7 @@ export function projectHomeWidgetFleetData(
     return {
         template: 'list',
         count: { exact: counts.online + counts.offline + counts.unknown },
+        reachable: counts.online,
         rows: classes.filter(presence => counts[presence] > 0).map(presence => ({
             state: presence === 'online' ? 'ok' : 'unknown',
             title: `${counts[presence]} ${labels[presence]}`,
