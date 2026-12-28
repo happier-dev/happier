@@ -1,6 +1,8 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,13 +13,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { resolveRelayRuntimeDefaults } from '../relayRuntime.js';
 import { readSqlitePrismaMigrationLedger } from '../prismaMigrationLedger.js';
-import { renderPrismaCompatibleSqliteDatabaseUrl } from '../selfHostServerEnv.js';
+import { parseEnvText, renderPrismaCompatibleSqliteDatabaseUrl } from '../selfHostServerEnv.js';
+import { installOrUpdateRelayRuntimeLocal } from '../relayRuntimeInstall.js';
 import { PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY_ENV, RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS } from '../serverRuntimeContract.js';
 import { readSqliteMigrationCatalog } from '../sqliteMigrationCatalog.js';
 import { resolveInstalledPersonalHomeSqliteMigrationPaths } from './stagedMigrationFrontier.js';
 import { resolvePersonalHomeRuntimeLayout } from './layout.js';
 import { normalizePersonalHomeRestorableConfigurationV1 } from './configuration.js';
 import { assertPersonalHomeBootAdmission } from './bootAdmission.js';
+import { readPersonalHomeStartupReadiness } from './readiness.js';
 import {
   applyPersonalHomeSanitizedConfiguration,
   claimPersonalHomeOwnerWithServerCommand,
@@ -71,6 +75,122 @@ async function seedPersonalHome(params: Readonly<{ homeDir: string; homeServerId
 
 describe('Personal Home production adapters', () => {
   afterEach(() => vi.unstubAllEnvs());
+
+  it.skipIf(process.platform !== 'linux')('starts the installed preview Home from its service definition during restore', { timeout: 240_000 }, async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-home-live-restore-'));
+    const serverDir = fileURLToPath(new URL('../../../../../apps/server/', import.meta.url));
+    const serverMain = join(serverDir, 'sources/flavors/light/main.ts');
+    const childArgs = [
+      '--no-env-file', '--conditions=happier-source', '--tsconfig-override', join(serverDir, 'tsconfig.json'),
+      '-e', `await (await import(${JSON.stringify(serverMain)})).runLightServerMain(process.argv.slice(1))`, '--',
+    ];
+    const serviceEnvironment = {
+      PATH: process.env.PATH,
+      HOME: homeDir,
+      HAPPIER_HOME_DIR: join(homeDir, 'cli'),
+      TMPDIR: homeDir,
+      DOTENV_CONFIG_PATH: join(homeDir, 'unused.env'),
+      HAPPIER_HOME_IROH_MODE: 'disabled',
+    };
+    const channel = 'preview' as const;
+    const defaults = resolveRelayRuntimeDefaults({ mode: 'user', channel, homeDir });
+    const listener = createServer().listen(0, '127.0.0.1');
+    let child: ChildProcess | undefined;
+    let closed: Promise<unknown[]> | undefined;
+    const stop = async () => {
+      child?.kill();
+      await closed;
+      child = undefined;
+    };
+    try {
+      await once(listener, 'listening');
+      const { port } = listener.address() as import('node:net').AddressInfo;
+      await new Promise<void>((resolve, reject) => listener.close((error) => error ? reject(error) : resolve()));
+      const canonicalServerUrl = `http://127.0.0.1:${port}`;
+      const purpose = { kind: 'personal-home' as const, canonicalServerUrl };
+      const payloadRoot = join(homeDir, 'payload');
+      const serverBinaryPath = join(payloadRoot, 'bin', 'happier-server');
+      await mkdir(join(payloadRoot, 'bin', 'prisma', 'sqlite'), { recursive: true });
+      await cp(join(serverDir, 'prisma', 'sqlite', 'migrations'), join(payloadRoot, 'bin', 'prisma', 'sqlite', 'migrations'), { recursive: true });
+      await writeFile(serverBinaryPath, '#!/bin/sh\n', { mode: 0o700 });
+      await (await import('./artifactContract.js')).writePersonalHomeServerArtifactCapability(payloadRoot);
+      await installOrUpdateRelayRuntimeLocal({
+        serverBinaryPath,
+        version: '0.0.0-test',
+        mode: 'user',
+        channel,
+        homeDir,
+        purpose,
+        env: { PORT: String(port), HAPPIER_IROH_RELAY_POLICY: 'disabled', AUTH_ANONYMOUS_SIGNUP_ENABLED: '0' },
+        assertPersonalHomeStopped: async () => { expect(child).toBeUndefined(); },
+        runServiceCommands: false,
+        runMigrationCommand: async ({ args, cwd, env }) => {
+          await promisify(execFile)('bun', [...childArgs, ...args], { cwd, env: { ...serviceEnvironment, ...env } });
+        },
+      });
+      const layout = await resolveCanonicalPersonalHomeRuntimeLayout({ homeDir, mode: 'user', channel });
+      const receiptPath = join(layout.dataDir, 'startup-receipt.json');
+      const account = new DatabaseSync(layout.databasePath);
+      try {
+        account.exec("INSERT INTO Account (id, updatedAt) VALUES ('archived-account', CURRENT_TIMESTAMP)");
+      } finally {
+        account.close();
+      }
+      const serviceDir = join(homeDir, '.config', 'systemd', 'user');
+      const start = async () => {
+        await rm(receiptPath, { force: true });
+        const unit = await readFile(join(serviceDir, `${defaults.serviceName}.service`), 'utf8');
+        const cwd = unit.match(/^WorkingDirectory=(.+)$/mu)?.[1];
+        const envFile = unit.match(/^EnvironmentFile=(.+)$/mu)?.[1];
+        const command = unit.match(/^ExecStart=(.+)$/mu)?.[1];
+        expect(command).toBe(join(defaults.installRoot, 'bin', 'happier-server'));
+        const env = Object.fromEntries(Object.entries(parseEnvText(await readFile(envFile!, 'utf8')))
+          .map(([key, value]) => [key, value.slice(1, -1).replace(/\\([\\"$`])/gu, '$1')]));
+        const process = spawn('bun', childArgs, { cwd, env: { ...serviceEnvironment, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+        child = process;
+        closed = once(process, 'close');
+        let output = '';
+        process.stdout?.on('data', (chunk) => { output += String(chunk); });
+        process.stderr?.on('data', (chunk) => { output += String(chunk); });
+        await Promise.race([
+          vi.waitFor(async () => expect(await fetch(`${canonicalServerUrl}/health`).then((response) => response.ok)).toBe(true), { timeout: 45_000, interval: 100 }),
+          closed.then(() => { throw new Error(output); }),
+        ]);
+      };
+      await start();
+      const attest = () => readPersonalHomeStartupReadiness({ path: receiptPath });
+      const { homeServerIdentityId } = await attest();
+      const operations = await createCanonicalPersonalHomeOperations({
+        homeDir, mode: 'user', channel,
+        readHappierVersion: async () => '0.0.0-test',
+        readPurpose: async () => purpose,
+        lifecycle: {
+          isRunning: async () => child?.exitCode === null,
+          stop,
+          start,
+          healthCheck: async () => (await fetch(`${canonicalServerUrl}/health`)).ok,
+        },
+        attestActivatedHome: attest,
+        runMigrationProcess: async ({ args, env }) => {
+          await promisify(execFile)('bun', [...childArgs, ...args], { cwd: layout.installRoot, env: { ...serviceEnvironment, ...env } });
+        },
+      });
+      const archive = await operations.backup();
+      await writeFile(join(layout.publicFilesDir, 'newer.txt'), 'newer Home data');
+      const restored = await operations.restore({ archivePath: archive.path, confirmOverwrite: true });
+      if (restored.outcome === 'rolled_back') {
+        await expect(readFile(join(layout.publicFilesDir, 'newer.txt'), 'utf8')).resolves.toBe('newer Home data');
+        await expect(attest()).resolves.toMatchObject({ homeServerIdentityId });
+      }
+      expect(restored.outcome, restored.error).toBe('restored');
+      await expect(attest()).resolves.toMatchObject({ homeServerIdentityId, accountCount: 1 });
+      await expect(stat(join(layout.publicFilesDir, 'newer.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await stop();
+      if (listener.listening) listener.close();
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
 
   it('restores a pre-boundary archive through the real migrate-only child before promotion', { timeout: 120_000 }, async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-home-migrate-restore-'));

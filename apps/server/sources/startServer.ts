@@ -209,10 +209,10 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         // block PostgreSQL/S3 configurations before any backend, listener, or Iroh owner opens.
         const {
             assertPersonalHomeBootAdmission,
-            resolvePersonalHomeRuntimeLayout,
+            resolveServingPersonalHomeRuntimeLayout,
         } = await import('@happier-dev/cli-common/firstPartyRuntime/server');
         await assertPersonalHomeBootAdmission(
-            resolvePersonalHomeRuntimeLayout({ env: process.env }),
+            resolveServingPersonalHomeRuntimeLayout({ env: process.env, workingDirectory: process.cwd() }),
             { kind: 'ordinary', startupNonce: process.env.HAPPIER_SERVER_STARTUP_RECEIPT_NONCE },
         );
     }

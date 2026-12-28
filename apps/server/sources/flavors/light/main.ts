@@ -70,8 +70,8 @@ export async function runLightServerMain(argv: readonly string[] = process.argv.
         process.env.HAPPIER_DB_PROVIDER = databaseProvider;
         process.env.HAPPY_DB_PROVIDER = databaseProvider;
         if (!isPersonalHomeRuntimePurpose(process.env.HAPPIER_MANAGED_RELAY_PURPOSE)) return;
-        const { assertPersonalHomeBootAdmission, resolvePersonalHomeRuntimeLayout } = await import('@happier-dev/cli-common/firstPartyRuntime/server');
-        const layout = resolvePersonalHomeRuntimeLayout({ env: process.env });
+        const { assertPersonalHomeBootAdmission, resolveServingPersonalHomeRuntimeLayout } = await import('@happier-dev/cli-common/firstPartyRuntime/server');
+        const layout = resolveServingPersonalHomeRuntimeLayout({ env: process.env, workingDirectory: process.cwd() });
         if (action === 'ordinary') {
             await assertPersonalHomeBootAdmission(layout, {
                 kind: 'ordinary',

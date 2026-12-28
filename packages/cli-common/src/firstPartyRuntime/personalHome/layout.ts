@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { normalize, posix, resolve, win32 } from 'node:path';
 
-import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { resolveRelayRuntimeDefaults } from '../relayRuntime.js';
 import { expandHomeDirPath } from '../../path/expandHomeDirPath.js';
@@ -96,6 +96,29 @@ export function resolvePersonalHomeRuntimeLayout(params: HomeRuntimeLayoutOption
     authKeyringPath: api.resolve(api.join(dataDir, 'server-auth-keyring.json')),
     backupsDir: api.resolve(api.join(dataDir, 'backups')), derivedDataDir: api.resolve(api.join(dataDir, 'derived')), logsDir,
     irohEndpointKeyPath: resolveHomeIrohEndpointKeyPath(params), mode, platform });
+}
+
+/** Managed service definitions start the server in the install root, including older definitions. */
+export function resolveServingPersonalHomeRuntimeLayout(params: Readonly<{
+  env?: HomeRuntimeLayoutOptions['env'];
+  workingDirectory: string;
+  homeDir?: string;
+  platform?: NodeJS.Platform;
+}>): PersonalHomeRuntimeLayout {
+  const platform = params.platform ?? process.platform;
+  const homeDir = params.homeDir ?? homedir();
+  const api = platform === 'win32' ? win32 : posix;
+  const pathKey = (path: string) => platform === 'win32' ? api.resolve(path).toLowerCase() : api.resolve(path);
+  const workingDirectory = pathKey(params.workingDirectory);
+  for (const mode of ['user', 'system'] as const) {
+    for (const channel of PUBLIC_RELEASE_RING_IDS) {
+      const defaults = resolveRelayRuntimeDefaults({ platform, homeDir, mode, channel });
+      if (pathKey(defaults.installRoot) === workingDirectory) {
+        return resolvePersonalHomeRuntimeLayout({ ...params, platform, homeDir, mode, channel });
+      }
+    }
+  }
+  return resolvePersonalHomeRuntimeLayout(params);
 }
 
 export function resolvePersonalHomeRuntimeArtifactPaths(layout: PersonalHomeRuntimeLayout): PersonalHomeRuntimeArtifactPaths {

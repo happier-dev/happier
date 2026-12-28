@@ -27,7 +27,7 @@ export {
     RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS,
 } from './serverRuntimeContract.js';
 
-export { resolvePersonalHomeRuntimeLayout, resolveHomeIrohEndpointKeyPath } from './personalHome/layout.js';
+export { resolvePersonalHomeRuntimeLayout, resolveServingPersonalHomeRuntimeLayout, resolveHomeIrohEndpointKeyPath } from './personalHome/layout.js';
 export type { PersonalHomeRuntimeLayout } from './personalHome/layout.js';
 export {
     resolveManagedServerLightPathEnvValue,

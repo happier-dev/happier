@@ -401,8 +401,8 @@ function sanitizeRemotePathSegment(value: string): string {
   return sanitized || 'payload';
 }
 
-async function readRecentLocalRelayStderr(stderrPath: string): Promise<string> {
-  const text = await readFile(stderrPath, 'utf8').catch(() => '');
+async function readRecentLocalRelayLog(path: string): Promise<string> {
+  const text = await readFile(path, 'utf8').catch(() => '');
   const lines = text
     .split(/\r?\n/u)
     .map((line) => line.trimEnd())
@@ -414,6 +414,8 @@ async function assertLocalRelayRuntimeHealthy(params: Readonly<{
   relayUrl: string;
   healthPath: string;
   stderrPath: string;
+  stdoutPath: string;
+  serviceStartTime: number;
 }>): Promise<void> {
   const healthy = await resolveLocalRelayHealth({
     baseUrl: params.relayUrl,
@@ -424,9 +426,23 @@ async function assertLocalRelayRuntimeHealthy(params: Readonly<{
     return;
   }
 
-  const tailText = await readRecentLocalRelayStderr(params.stderrPath);
+  const [tailText, stdout] = await Promise.all([
+    readRecentLocalRelayLog(params.stderrPath),
+    readRecentLocalRelayLog(params.stdoutPath),
+  ]);
+  let startupCause: string | undefined;
+  for (const line of stdout.split('\n').reverse()) {
+    const event = tryParseJsonObject(line);
+    if (typeof event?.time !== 'number' || event.time < params.serviceStartTime || !event.error || typeof event.error !== 'object') continue;
+    const error = event.error as Record<string, unknown>;
+    if (error.code === 'PERSONAL_HOME_BOOT_ADMISSION_BLOCKED' && typeof error.message === 'string') {
+      startupCause = error.message;
+      break;
+    }
+  }
   const message = [
     `The Home on this computer did not become healthy at ${params.relayUrl}.`,
+    startupCause,
     tailText ? `Recent stderr:\n${tailText}` : '',
   ].filter(Boolean).join('\n');
   throw new Error(message);
@@ -2513,7 +2529,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
             ? (await readCanonicalPersonalHomeIdentity(personalHomeLayout)).homeServerIdentityId
             : '';
           if (requiresFreshPersonalHomeReceipt) await rm(lifecycleReceiptPath, { force: true });
-          const ensureLocalRelayHealthy = async (): Promise<void> => {
+          const ensureLocalRelayHealthy = async (serviceStartTime: number): Promise<void> => {
             if (parsed.action !== 'start' && parsed.action !== 'restart' && parsed.action !== 'activate') {
               return;
             }
@@ -2525,6 +2541,8 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
               relayUrl: baseUrl,
               healthPath: defaults.healthPath,
               stderrPath: join(defaults.logDir, 'server.err.log'),
+              stdoutPath: join(defaults.logDir, 'server.out.log'),
+              serviceStartTime,
             });
             if (requiresFreshPersonalHomeReceipt) {
               const baseUrlObject = new URL(baseUrl);
@@ -2570,8 +2588,9 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
             taskName: `Happier\\${serviceName}`,
             persistent: parsed.action === 'activate' || parsed.action === 'quarantine',
           });
+          const serviceStartTime = Date.now();
           await applyServicePlan(plan, { runCommands: true, signal: parsed.signal });
-          await ensureLocalRelayHealthy();
+          await ensureLocalRelayHealthy(serviceStartTime);
           if (parsed.action === 'stop') {
             const terminalServiceState = resolveLocalServiceState({ backend, label: serviceName });
             const terminalState = classifyLocalServiceTerminalState(terminalServiceState);

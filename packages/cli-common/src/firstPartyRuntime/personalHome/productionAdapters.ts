@@ -693,6 +693,7 @@ export async function attestPersonalHomeRelocationDestinationWithServerCommand(p
   const { stdout } = await execFileWithDeadline(params.serverBinary, [
     '--attest-personal-home-readiness',
   ], {
+    cwd: params.layout.installRoot,
     env: {
       ...(params.processEnv ?? process.env),
       ...parseEnvText(envText),
@@ -734,6 +735,7 @@ export async function materializePersonalHomeRelocationEndpointWithServerCommand
     '--materialize-iroh-endpoint-descriptor',
     `--source-descriptor-revision=${params.sourceDescriptorRevision}`,
   ], {
+    cwd: params.layout.installRoot,
     env: {
       ...(params.processEnv ?? process.env),
       ...parseEnvText(envText),
@@ -782,6 +784,7 @@ export async function claimPersonalHomeOwnerWithServerCommand(params: Readonly<{
     ({ stdout, stderr } = await execFileWithDeadline(params.serverBinary, [
       `${HOME_OWNER_CLAIM_COMMAND_ARGUMENT_V1}=${params.targetAccountId}`,
     ], {
+      cwd: params.layout.installRoot,
       env: {
         ...(params.processEnv ?? process.env),
         ...parseEnvText(envText),
