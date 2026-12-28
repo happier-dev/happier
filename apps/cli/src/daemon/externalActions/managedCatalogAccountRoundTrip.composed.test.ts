@@ -3514,7 +3514,8 @@ describe('managed catalog original Account transport', () => {
     }
     const serverId = configuration.activeServerId;
     const serverUrl = 'https://workflow-vitals-home.example';
-    const target = { serverId: homeId, machineId: receiver.id };
+    const receiverServerId = 'installed-vitals-home-profile';
+    const target = { machineId: receiver.id };
     const steps = [
       { id: 'snapshot', actionId: MACHINE_VITALS_GET_ACTION_ID_V1, input: { ...target, view: 'summary' } },
       { id: 'history', actionId: MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1, input: { ...target, range: '1h' } },
@@ -3580,7 +3581,7 @@ describe('managed catalog original Account transport', () => {
       target: () => ({ serverId: homeId, machineId: receiver.id,
       installationId: receiver.installationId, custodianAccountId: ownerB.id }) });
     const receiverExecutor = createCliActionExecutorHarness({ credentials: receiverCredentials, token: receiverCredentials.token,
-      mode: 'dataKey', ctx: ownerB.cliEncryption.machineKey, sessionId: 'cli-global', serverId, serverIdentityId: homeId,
+      mode: 'dataKey', ctx: ownerB.cliEncryption.machineKey, sessionId: 'cli-global', serverId: receiverServerId, serverIdentityId: homeId,
       serverHttpBaseUrl: serverUrl, externalActionMachineInstallationId: receiver.installationId,
       externalActionMachineRequestPrivateKey: receiver.keys.secretKey,
       actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1(undefined) },
@@ -3604,7 +3605,7 @@ describe('managed catalog original Account transport', () => {
         installationXWing: installationXWingFixture(receiver.keys.secretKey), includeInvocation: true })).toBeNull();
       const outcome = await executeExternalAction({ receivingCustody: testAccountActionCustody, actionId: delivery.actionId,
         envelope: delivery.envelope, principal: delivery.principal, executionAuthorization: delivery.executionAuthorization,
-        currentMachineId: receiver.id, currentInstallationId: receiver.installationId, currentServerId: serverId,
+        currentMachineId: receiver.id, currentInstallationId: receiver.installationId, currentServerId: receiverServerId,
         currentServerHttpBaseUrl: serverUrl, currentAccountId: ownerB.id, machineAdmission: request.machineAdmission, signal: new AbortController().signal,
         externalActionMachineRequestPrivateKey: receiver.keys.secretKey,
         verifyExecutionAuthorization: input => verifyExternalActionExecutionAuthorizationCurrent({ ...input,

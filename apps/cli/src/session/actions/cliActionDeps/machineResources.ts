@@ -288,11 +288,11 @@ export function createCliMachineResourceActionDeps(
           throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
         }
       };
-      const read = async (machineId: string, method: string, request: unknown, effectActionId = actionId) => {
+      const read = async (machineId: string, method: string, request: unknown, effectActionId = actionId, workflowActionInput?: unknown) => {
         const { executeCapturedMachineAction } = await import('@/api/machine/capturedMachineAction');
         return executeCapturedMachineAction({ actionId, assertCurrent,
           invoke: options => callMachineAction({ machineId, serverId, method, request, authority: context.authority,
-            context, effectActionId, exactMachine: true, ...(effectActionId === actionId ? { workflowActionInput: request } : {}),
+            context, effectActionId, exactMachine: true, workflowActionInput,
             ...(signal ? { signal } : {}), ...options }) });
       };
       const execute = async () => {
@@ -300,7 +300,8 @@ export function createCliMachineResourceActionDeps(
           const target = actionId === MACHINE_VITALS_GET_ACTION_ID_V1
             ? MACHINE_VITALS_ACTION_INPUT_SCHEMAS[MACHINE_VITALS_GET_ACTION_ID_V1].parse(input)
             : MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.history.get'].parse(input);
-          return await read(target.machineId, getActionSpec(actionId).bindings!.rpcMethod!, { ...target, serverId });
+          return await read(target.machineId, getActionSpec(actionId).bindings!.rpcMethod!, { ...target, serverId }, actionId,
+            { ...target, serverId: params.serverIdentityId });
         }
         const { listCurrentAccountMachines } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
         const { ApiClient } = await import('@/api/api');
