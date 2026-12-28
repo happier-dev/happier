@@ -277,7 +277,7 @@ function OpenProjectTasksList({
             footer={query.rows.length > 0 && query.status !== 'error' ? (
                 <Stack gap="medium">
                     {query.hasMore ? (
-                        <Button title="Load more tasks" variant="secondary" onPress={query.loadMore} />
+                        <Button title="Next page of tasks" variant="secondary" onPress={query.loadMore} />
                     ) : null}
                     {refreshAction}
                 </Stack>

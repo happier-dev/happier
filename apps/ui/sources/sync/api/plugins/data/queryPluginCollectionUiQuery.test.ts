@@ -483,13 +483,17 @@ describe('queryActivePluginCollectionUiQuery', () => {
         const client = await loadClient();
         const firstPage = {
             ...response,
+            rows: Array.from({ length: descriptor.pageSize }, (_, index) => ({
+                ...response.rows[0]!,
+                context: { ...response.rows[0]!.context, rowId: `task-${index + 1}` },
+            })),
             nextCursor: 'next_page',
         };
         const secondPage = {
             ...response,
             rows: [{
                 ...response.rows[0]!,
-                context: { ...response.rows[0]!.context, rowId: 'task-2', revision: 4 },
+                context: { ...response.rows[0]!.context, rowId: 'task-51', revision: 4 },
             }],
             changeCursor: 43,
         };
@@ -498,10 +502,8 @@ describe('queryActivePluginCollectionUiQuery', () => {
                 status: 200,
                 headers: { 'Content-Type': 'application/json' },
             }))
-            .mockResolvedValueOnce(new Response(JSON.stringify(secondPage), {
-                status: 200,
-                headers: { 'Content-Type': 'application/json' },
-            }));
+            .mockResolvedValueOnce(Response.json(secondPage))
+            .mockResolvedValueOnce(Response.json(firstPage));
         const pager = client.createActivePluginCollectionUiQueryPager({
             descriptor,
             request,
@@ -524,6 +526,14 @@ describe('queryActivePluginCollectionUiQuery', () => {
             status: 'ready',
             rows: secondPage.rows,
             hasMore: false,
+        });
+
+        await pager.refresh();
+        expect(JSON.parse(String(client.transport.mock.calls[2]?.[1]?.body))).toEqual(request);
+        expect(pager.getSnapshot()).toEqual({
+            status: 'ready',
+            rows: firstPage.rows,
+            hasMore: true,
         });
         pager.dispose();
     });
