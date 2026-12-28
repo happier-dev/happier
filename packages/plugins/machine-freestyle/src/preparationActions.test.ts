@@ -22,6 +22,7 @@ function vendor() {
   const uploads: Uint8Array[] = [];
   let builder = false, snapshot = false, loseCreate = false, loseCapture = false, refuseCapture = false, keepBuilder = false, keepSnapshot = false;
   let hideBuilder = false, hideSnapshot = false;
+  let snapshotReadUnavailable = false;
   let snapshotOwner = name;
   let sourceVmId: string | null = 'vm-builder';
   const vm = () => ({ id: 'vm-builder', slug: name, state: 'running', createdAt: '2026-11-16T00:00:00Z',
@@ -62,6 +63,7 @@ function vendor() {
     }
     if (url.pathname.startsWith('/v5/snapshots/')) {
       if (method === 'DELETE') { if (!keepSnapshot) snapshot = false; return new Response(null, { status: 204 }); }
+      if (snapshotReadUnavailable) return Response.json({ code: 'UNAVAILABLE' }, { status: 503 });
       return snapshot && !hideSnapshot ? Response.json(image()) : missing();
     }
     if (method === 'DELETE') { if (!keepBuilder) builder = false; return new Response(null, { status: 204 }); }
@@ -84,6 +86,8 @@ function vendor() {
     deferBuilderDelete() { keepBuilder = true; }, deferSnapshotDelete() { keepSnapshot = true; },
     changeSnapshotOwner() { snapshotOwner = 'another-image'; }, changeSource() { sourceVmId = 'another-vm'; },
     forgetSource() { sourceVmId = null; },
+    failSnapshotReads() { snapshotReadUnavailable = true; },
+    restoreSnapshotReads() { snapshotReadUnavailable = false; },
     cleanup() { rmSync(home, { recursive: true, force: true }); rmSync('/tmp/.' + name, { recursive: true, force: true }); } };
 }
 
@@ -144,7 +148,13 @@ describe('Freestyle preparation through public Actions', () => {
       expect(JSON.stringify(result)).not.toContain('secret-test-token');
       expect(v.calls.some(call => call.path.endsWith('/snapshot'))).toBe(false);
       if (result.kind !== 'unknown') throw new Error('Missing cleanup identity');
+      v.failSnapshotReads();
+      const beforeCleanup = v.calls.length;
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: result.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
+      const cleanup = v.calls.slice(beforeCleanup);
+      expect(cleanup.some(call => call.path.startsWith('/v5/snapshots/'))).toBe(false);
+      expect(cleanup).toContainEqual(expect.objectContaining({ method: 'DELETE', path: '/v5/vms/vm-builder' }));
+      expect(cleanup.at(-1)).toMatchObject({ method: 'GET', path: '/v5/vms/vm-builder' });
     } finally { await kit.dispose(); v.cleanup(); }
   });
 
@@ -169,6 +179,13 @@ describe('Freestyle preparation through public Actions', () => {
     try {
       const built = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', v.input, { surface: 'plugin' }));
       if (built.kind !== 'unknown') throw new Error('Missing unresolved operation');
+      if (phase === 'capture') {
+        v.failSnapshotReads();
+        expect(await kit.invokeAction('prepare-destroy', { nativeOperation: built.nativeOperationRef }, { surface: 'plugin' }))
+          .toMatchObject({ kind: 'unknown', nativeOperationRef: { value: { vmId: 'vm-builder', captureRequested: true } } });
+        expect(v.calls.some(call => call.method === 'DELETE')).toBe(false);
+        v.restoreSnapshotReads();
+      }
       v.hideReads();
       expect(await kit.invokeAction('prepare-inspect', { nativeOperation: built.nativeOperationRef }, { surface: 'plugin' }))
         .toMatchObject({ kind: 'unknown', nativeOperationRef: { value: { name: v.name } } });

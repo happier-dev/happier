@@ -165,6 +165,10 @@ export function createFreestylePreparationClient(request: typeof fetch, signal?:
     let operation: Operation = artifact ? { name: artifact.name, managedId: artifact.managedId, vmId: artifact.vmId, snapshotId: artifact.snapshotId }
       : FreestylePreparationOperationSchema.parse(input.nativeOperation);
     try {
+      if (operation.snapshotId === undefined && !unresolved(operation)) {
+        const retained = await deleteBuilder(operation);
+        return retained ? { kind: 'pending', nativeOperationRef: reference(retained) } : { kind: 'confirmed' };
+      }
       const builder = await readBuilder(operation);
       if (builder) operation = { ...operation, vmId: builder.vmId };
       const native = await readSnapshot(operation);
