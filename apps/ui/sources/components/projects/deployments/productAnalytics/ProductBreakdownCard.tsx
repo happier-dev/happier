@@ -203,7 +203,7 @@ export function ProductBreakdownCard(
       component: ProductBreakdownDrawer,
       props: {
         list,
-        readPage: readBreakdown ? (offset: number, signal: AbortSignal) => readBreakdown(segment, signal, false, offset) : undefined,
+        readPage: loaded ? (offset, signal) => loaded.read(loaded.segment, signal, false, offset) : undefined,
         mono: card.mono(segment),
         dimension,
         locale,

@@ -220,6 +220,9 @@ function productReads(options: Readonly<{
   omitFunnelMeasurements?: boolean;
   readPath?: (input: Omit<Parameters<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>[0], 'partition' | 'dimension'>)
     => ReturnType<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>;
+  readEntry?: (
+    input: Omit<Parameters<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>[0], 'partition' | 'dimension'>,
+  ) => ReturnType<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>;
   beforeRead?: (actionId: string, input: unknown) => Promise<void>;
   compare?: (funnelId: string | undefined) => unknown;
   recordedRelease?: string;
@@ -253,6 +256,7 @@ function productReads(options: Readonly<{
     if (actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1) {
       const { dimension, limit, offset, filters, since, until } = schemas.breakdown.input.parse(input);
       if (dimension.kind === 'path' && options.readPath) return options.readPath({ since, until, limit, offset, filters });
+      if (dimension.kind === 'entry' && options.readEntry) return options.readEntry({ since, until, limit, offset, filters });
       if (dimension.kind === 'property' && dimension.key === 'billing' && dimension.scalarValues) {
         const rows = [
           { key: '2', propertyValue: 2, events: 3, uniqueActors: 2 },
@@ -1078,6 +1082,77 @@ describe('ProductAnalyticsView', () => {
     }
   });
 
+  it('pages the visible breakdown while its refreshed ranking is still loading', async () => {
+    const fixture = createCaptureSqliteFixture();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    const refresh = createDeferred<void>();
+    const refreshedAt = PRODUCT_ANALYTICS_NOW + 2_000;
+    try {
+      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
+      const partition = 'entry-pages';
+      const paths = Array.from({ length: 10 }, (_, index) => `/article-${index}`);
+      const promoted = paths[9]!;
+      await store.ingest(partition, paths.map((path, index) => ({
+        id: `page-${index}`, name: '$pageview', path, at: PRODUCT_ANALYTICS_NOW - 1_000, actorId: `reader-${index}`,
+      })));
+      const { reads, calls } = productReads({
+        readEntry: async (input) => {
+          if (input.until === refreshedAt && !input.offset) await refresh.promise;
+          return store.queryBreakdown({ ...input, partition, dimension: { kind: 'entry' } });
+        },
+      });
+      const screen = await renderScreen(productTab(reads, PRODUCT_ANALYTICS_NOW));
+      const card = 'project-deployments.telemetry.product.pages';
+      const drawer = `${card}.drawer`;
+      const entryReads = () => calls
+        .filter(({ actionId }) => actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)
+        .map(({ input }) => database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(input))
+        .filter(({ dimension }) => dimension.kind === 'entry');
+      try {
+        await screen.pressByTestIdAsync(`${card}.segment:entry`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${card}.row.${paths[0]}`)).toBeTruthy());
+
+        await store.ingest(partition, [{
+          id: 'later-page', name: '$pageview', path: promoted, at: refreshedAt - 1_000, actorId: 'new-reader',
+        }]);
+        now.mockReturnValue(refreshedAt);
+        await screen.update(productTab(reads, refreshedAt));
+        await vi.waitFor(() => expect(entryReads().at(-1)?.until).toBe(refreshedAt));
+        expect(screen.findByTestId(`${card}.row.${promoted}`)).toBeNull();
+
+        const beforeOpen = entryReads().length;
+        await screen.pressByTestIdAsync(`${card}.all`);
+        expect(entryReads()).toHaveLength(beforeOpen);
+        expect(screen.findByTestId(`${drawer}.row.${paths[0]}`)).toBeTruthy();
+        await act(async () => refresh.resolve(undefined));
+        await vi.waitFor(() => expect(screen.findByTestId(`${card}.row.${promoted}`)).toBeTruthy());
+        await screen.pressByTestIdAsync(`${drawer}.more`);
+        for (const path of paths) {
+          expect(screen.findByTestId(`${drawer}.row.${path}`), path).toBeTruthy();
+        }
+
+        const modalId = modal.spies.show.mock.results.at(-1)?.value;
+        expect(modalId).toBeDefined();
+        await act(async () => { modal.module.Modal.hide(modalId!); });
+        expect(screen.findByTestId(`${drawer}.search`)).toBeNull();
+        await screen.pressByTestIdAsync(`${card}.all`);
+        expect(screen.findByTestId(`${drawer}.row.${promoted}`)).toBeTruthy();
+        await screen.pressByTestIdAsync(`${drawer}.more`);
+        for (const path of paths) {
+          expect(screen.findByTestId(`${drawer}.row.${path}`), path).toBeTruthy();
+        }
+      } finally {
+        refresh.resolve(undefined);
+        await act(async () => { modal.module.Modal.hideAll(); });
+        await screen.unmount();
+      }
+    } finally {
+      now.mockRestore();
+      fixture.close();
+    }
+  });
+
   it('selects a Page filter from an All drawer row beyond the initial Analytics page', async () => {
     const fixture = createCaptureSqliteFixture();
     try {
@@ -1110,6 +1185,7 @@ describe('ProductAnalyticsView', () => {
         await vi.waitFor(() => expect(screen.findByTestId(`${drawer}.row.${lastPath}`), 'persisted last-page path').toBeTruthy());
         expect(screen.findByTestId(`${drawer}.more`)).toBeNull();
         await screen.pressByTestIdAsync(`${drawer}.row.${lastPath}`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${drawer}.search`)).toBeNull());
         const queries = calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1);
         expect(database.TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.parse(queries.at(-1)?.input).filters).toEqual([
           { kind: 'path', operator: 'is', value: lastPath },
