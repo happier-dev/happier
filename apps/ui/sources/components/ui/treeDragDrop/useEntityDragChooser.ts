@@ -20,13 +20,16 @@ export function isComposerEntityDropDestination(destination: EntityDropDestinati
         : destination.label === t('entityDragDrop.composer.mentionInComposer');
 }
 
+const EMPTY_OPTIONS: readonly EntityDropDestination[] = Object.freeze([]);
+
 /** Keep one staged carry through async admission and selection; dismiss never dispatches it. */
 export function useEntityDragChooser(runtime: EntityDragDropRuntime, sourceId: string, onApplied?: () => void, query?: EntityDropDestinationQuery) {
     const [open, setOpen] = useState(false);
     const state = useEntityDragSourceState(runtime, sourceId);
     const currentDestinations = useEntityDragDestinations(runtime, sourceId, open && state.phase === 'carrying', query);
     const destinations = useMemo(() => {
-        if (query || !open || state.phase !== 'carrying' || currentDestinations.some(isComposerEntityDropDestination)) return currentDestinations;
+        if (!currentDestinations || query || !open || state.phase !== 'carrying'
+            || currentDestinations.some(isComposerEntityDropDestination)) return currentDestinations;
         const item = runtime.getSnapshot().item;
         if (!item || !COMPOSER_MENTIONABLE_ENTITY_KINDS.has(item.kind)) return currentDestinations;
         return [...currentDestinations, { targetId: 'unavailable-composer', label: t('entityDragDrop.composer.mentionInComposer'),
@@ -44,6 +47,9 @@ export function useEntityDragChooser(runtime: EntityDragDropRuntime, sourceId: s
             carry.current?.cancel('chooser-dismissed'); carry.current = null;
         }
     }, [runtime, sourceId]);
+    useEffect(() => {
+        if (open && state.phase === 'carrying' && destinations?.length === 0) onOpenChange(false);
+    }, [open, state.phase, destinations, onOpenChange]);
     useEffect(() => () => { carry.current?.cancel('chooser-unmounted'); carry.current = null; }, [runtime, sourceId]);
     const select = useCallback(async (destination: EntityDropDestination | undefined) => {
         const active = carry.current;
@@ -62,5 +68,5 @@ export function useEntityDragChooser(runtime: EntityDragDropRuntime, sourceId: s
         onOpenChange(true);
         return true;
     }, [onOpenChange]);
-    return { open: open && state.phase === 'carrying', destinations, onOpenChange, select, onMenuKeyDown };
+    return { open: open && state.phase === 'carrying', destinations: destinations ?? EMPTY_OPTIONS, onOpenChange, select, onMenuKeyDown };
 }

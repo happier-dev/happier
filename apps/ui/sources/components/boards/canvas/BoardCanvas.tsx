@@ -515,7 +515,7 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
             onFocusChange={focused => { setFocused(focused); if (focused) props.onFocused(member.key); }}
             // A widget's body has its own controls, so no card-wide button: its grip takes focus, the grid moves and the drag.
             {...(member.kind === 'widget' ? { controlRef: ref, accessibilityActions: moveActions, onAccessibilityAction: onMoveAction } : {})}
-            onPress={toggle} onKeyDown={onKeyDown} expanded={chooserOpen} active={state.active}
+            onPress={toggle} onKeyDown={onKeyDown} expanded={chooserOpen && sections.some(section => section.options.length > 0)} active={state.active}
                 revealed={member.kind === 'widget' || !hoverCapablePrimaryPointer || hovered || focused || chooserOpen}
             /></GestureDetector>} />;
     const width = memberWidthPx(member.span);

@@ -16,6 +16,7 @@ import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import type { WorkBoardEntityBinding } from '../model/workBoardEntityBinding';
 import { BoardCanvas } from './BoardCanvas';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { EntityDragGripChooser } from '@/components/ui/treeDragDrop/ui/EntityDragGripChooser';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 
@@ -204,6 +205,12 @@ describe('WorkBoard mounted canvas carry', () => {
             chooser.props.onSelect(String(choices.indexOf(right!)));
         });
         await vi.waitFor(() => expect(persistence.acknowledged().boards[0]!.positionsByItemRef[key]).toEqual({ x: 72, y: 24 }));
+    });
+
+    it('keeps an Organize grip menu closed when it has no destinations', async () => {
+        const screen = await renderScreen(<EntityDragGripChooser open onOpenChange={() => {}} sections={[]}
+            onSelect={() => {}} trigger={() => null} />);
+        expect(screen.findByType(DropdownMenu).props.open).toBe(false);
     });
 
     it('uses current scrolled bounds, preserves grab offset, and snaps once while Shift is held', async () => {

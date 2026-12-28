@@ -741,7 +741,7 @@ function MountedFlatRow(props: React.ComponentProps<typeof EntityFlatReorderRow>
     };
     const rawDestinations = useEntityDragDestinations(runtime, sourceId, chooserOpen && reorderable);
     const destinations = React.useMemo(
-        () => chooserOpen && reorderable
+        () => chooserOpen && reorderable && rawDestinations
             ? rawDestinations.filter(destination => context.rowTargetIds.has(destination.targetId))
             : [],
         [chooserOpen, context.rowTargetIds, rawDestinations, reorderable],
