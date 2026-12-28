@@ -91,7 +91,7 @@ import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/f
 import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedMachineDefinitelyAbsent, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, buildManagedInstallationRetryInput, isAssignedManagedController, readManagedDeletionController, type ManagedCreationContext } from './managedCreationPresentation';
 import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from '@/hooks/inbox/useInboxMachineSignInItems';
 import type { InboxMachineSignInTarget } from '@/components/inbox/inboxItems';
-import { describeMachineSignInRefusal, useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
+import { describeMachineSignInRefusal } from '@/components/inbox/cards/MachineSignInConfirm';
 import { ManagedMachineFullAccessSection } from './ManagedMachineFullAccessSection';
 import { useManagedMachineActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { useManagedMachineOperationRead } from './useManagedMachineOperationRead';
@@ -992,8 +992,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     } : undefined;
     const installationPrompt = readManagedInstallationPrompt(installationOperation);
     // Someone who can't read the managing computer's task still has the sign-in the Home keeps waiting for them.
-    const waitingSignIn = useInboxMachineSignInItems(props.binding ?? null).find(item => item.openTarget.managedId === machine.id)?.openTarget;
-    const signIn = useMachineSignInConfirmation(waitingSignIn, confirmSignIn);
+    const waitingSignIn = useInboxMachineSignInItems(props.binding ?? null).find(item => item.openTarget.managedId === machine.id);
     // A computer that already works is asked again only for full access: the question's one answer is that button.
     const fullAccessQuestion = creatorScoped && machine.enrolledMachineId && installationPrompt?.kind === 'auth.approveRemoteProvisioning'
         ? installationPrompt : null;
@@ -1130,7 +1129,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             {...(!pendingDeleteApprovalId ? { reviewApproval: (artifactId: string) => router.push(
                 `/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(props.serverId)}` as never) } : {})}
             answerPrompt={answerPrompt}
-            {...(waitingSignIn && !installationPrompt && !worksWithoutKey ? { signIn } : {})}
+            {...(waitingSignIn && !installationPrompt && !worksWithoutKey ? { signIn: waitingSignIn, confirmSignIn } : {})}
             checking={pending === 'machines.managed.inspect' && inspectPurpose === 'check'}
             starting={pending === 'machines.managed.power.set'}
             providerAvailable={creationContext.providerAvailable}

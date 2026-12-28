@@ -412,9 +412,10 @@ describe('managed Machine detail', () => {
         } finally { await screen.unmount(); }
     });
     it.each([
-        { requester: 'viewer', deletable: true, signIn: true },
-        { requester: 'other-member', deletable: false, signIn: false },
-    ] as const)('offers Delete and the waiting sign-in to the member who created a Team container, never power or Archive (requester: $requester)', async ({ requester, deletable, signIn }) => {
+        { requester: 'viewer', deletable: true, signIn: true, replacesPrompt: false },
+        { requester: 'other-member', deletable: false, signIn: false, replacesPrompt: false },
+        { requester: 'viewer', deletable: true, signIn: true, replacesPrompt: true },
+    ] as const)('offers Delete and the current sign-in on a Team container (requester: $requester, new prompt: $replacesPrompt)', async ({ requester, deletable, signIn, replacesPrompt }) => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-member-delete.test', scope: 'tab' });
         const homeId = 'srv_managed_member_delete';
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
@@ -436,15 +437,30 @@ describe('managed Machine detail', () => {
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
         storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: 'member-guest',
             managedMachineRef: { homeId, managedId: machine.id } })] } });
+        let taskId = 'bootstrap';
+        let delayConfirmationRead = false;
+        const confirmationReadStarted = createDeferred<void>();
+        const confirmationRead = createDeferred<Response>();
+        const replacementRead = createDeferred<void>();
         setRuntimeFetch(async input => {
             const path = new URL(String(input)).pathname;
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
-            if (path === '/v1/machines/managed/actions/get') return Response.json(machine);
+            if (path === '/v1/machines/managed/actions/get') {
+                if (delayConfirmationRead) {
+                    delayConfirmationRead = false;
+                    confirmationReadStarted.resolve();
+                    return confirmationRead.promise;
+                }
+                return Response.json(machine);
+            }
             if (path === '/v1/machines/managed/actions/list') return Response.json({ machines: [machine] });
-            if (path === MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1) return Response.json(ManagedMachineSignInOccurrencesV1Schema.parse({
-                occurrences: signIn ? [{ operationId: 'member-acquire', taskId: 'bootstrap', promptKind: 'auth.approveRemoteProvisioning', state: 'pending', homeId, managedId: machine.id,
-                    requesterAccountId: requester }] : [] }));
+            if (path === MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1) {
+                if (taskId !== 'bootstrap') replacementRead.resolve();
+                return Response.json(ManagedMachineSignInOccurrencesV1Schema.parse({
+                    occurrences: signIn ? [{ operationId: 'member-acquire', taskId, promptKind: 'auth.approveRemoteProvisioning', state: 'pending', homeId, managedId: machine.id,
+                        requesterAccountId: requester }] : [] }));
+            }
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
         const screen = await renderScreen(<ManagedEnrolledMachineSections serverId={target.id} enrolledMachineId="member-guest" />);
@@ -473,6 +489,30 @@ describe('managed Machine detail', () => {
                 expect(screen.tree.findAllByType(RoundButton).find(button => button.props.testID === 'managed-machine.sign-in')?.props.title)
                     .toBe(t('machineSignIn.confirm'));
             });
+            if (replacesPrompt) {
+                const confirmButton = () => screen.tree.findAllByType(RoundButton)
+                    .find(button => button.props.testID === 'managed-machine.sign-in');
+                delayConfirmationRead = true;
+                await pressTestInstanceAsync(confirmButton());
+                await confirmationReadStarted.promise;
+                expect(confirmButton()?.props.loading).toBe(true);
+
+                await act(async () => {
+                    taskId = 'bootstrap-replacement';
+                    publishHomeAccountChange(target.id);
+                    await replacementRead.promise;
+                });
+                await flushHookEffects();
+                expect.soft(confirmButton()?.props.disabled).toBe(false);
+
+                await act(async () => {
+                    confirmationRead.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));
+                });
+                await flushHookEffects();
+                expect(confirmButton()?.props.title).toBe(t('machineSignIn.confirm'));
+                expect(screen.findByTestId('managed-machine.sign-in.failure')).toBeNull();
+                return;
+            }
             expect(page).not.toContain(t('managedMachines.controller.requiredUnnamed'));
             await act(async () => { remove?.props.onPress(); });
             await flushHookEffects({ cycles: 30 });

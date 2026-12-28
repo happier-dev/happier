@@ -29,9 +29,20 @@ import { describeActionOperationStatusLabel, resolveActionOperationStatus } from
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { describeManagedObservationDiagnostic, describeManagedOperationDiagnostic } from './managedNativeFailurePresentation';
-import { MachineSignInAction, MachineSignInFailureLine, type MachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
+import { MachineSignInAction, MachineSignInFailureLine, useMachineSignInConfirmation,
+    type MachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
+import type { InboxMachineSignInItem } from '@/components/inbox/inboxItems';
 import { confirmSshHostKey } from '@/components/ssh/SshHostKeyTrustSheet';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+
+function InstallationRow(props: Readonly<{
+    signIn?: InboxMachineSignInItem;
+    confirmSignIn?: Parameters<typeof useMachineSignInConfirmation>[1];
+    children: (confirmation: MachineSignInConfirmation | undefined) => React.ReactNode;
+}>) {
+    const confirmation = useMachineSignInConfirmation(props.signIn?.openTarget, props.confirmSignIn);
+    return props.children(props.signIn ? confirmation : undefined);
+}
 
 /** Only durable allocation/enrollment observations; task stages are supplied by their operation owner. */
 export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachineFullV1; handlers?: ManagedLifecycleHandlers;
@@ -53,7 +64,8 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     /** Answers the installer task's current trust, sign-in or service-replacement question. */
     answerPrompt?: (approved: boolean) => void;
     /** The Home's own record that this computer waits for the person's sign-in, answered as on its Inbox row. */
-    signIn?: MachineSignInConfirmation;
+    signIn?: InboxMachineSignInItem;
+    confirmSignIn?: Parameters<typeof useMachineSignInConfirmation>[1];
     /** The page's name for this resource (its enrolled Machine's name); the launch name is only what Create was given. */
     title?: string;
     /** Opens the exact Ask the shared executor holds this operation on (Inbox). */
@@ -225,10 +237,11 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
             {failedOperation ? <FailedInstallationCard operation={failedOperation} title={failure.title} detail={cardDetail}
                 action={failureAction} /> : <SurfaceStateCard kind="error" size="details" layout="inline" title={failure.title}
                 diagnosticCode={cardDetail} testID="managed-machine.installation-error" action={failureAction} />}
-        </SectionContentRow> : <Item title={recoveryRow && recoveryLine ? recoveryLine : name}
+        </SectionContentRow> : <InstallationRow key={props.signIn?.key} signIn={props.signIn} confirmSignIn={props.confirmSignIn}>
+            {signIn => <Item title={recoveryRow && recoveryLine ? recoveryLine : name}
             subtitle={recoveryRow ? recoverySubtitle : prompt ? promptMessage
-            : props.signIn?.failure ? <MachineSignInFailureLine failure={props.signIn.failure} testID="managed-machine.sign-in.failure" />
-            : props.signIn && props.signIn.phase !== 'confirmed' || heldAsk ? t('approvals.waitingForYou')
+            : signIn?.failure ? <MachineSignInFailureLine failure={signIn.failure} testID="managed-machine.sign-in.failure" />
+            : signIn && signIn.phase !== 'confirmed' || heldAsk ? t('approvals.waitingForYou')
             : status ? describeActionOperationStatusLabel(status.label) : lifecycle.line}
             mode="info" showChevron={false} testID="managed-machine.installation" subtitleLines={prompt || recoveryRow ? 0 : undefined}
             accessoryLayout={prompt && props.answerPrompt ? 'adaptive' : undefined}
@@ -243,8 +256,9 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
                     testID="managed-machine.installation-prompt-decline" onPress={() => props.answerPrompt?.(false)} />
                 <RoundButton title={t('common.continue')} size="small"
                     testID="managed-machine.installation-prompt-approve" onPress={() => props.answerPrompt?.(true)} />
-            </View> : props.signIn && props.signIn.phase !== 'failed'
-                ? <MachineSignInAction confirmation={props.signIn} testID="managed-machine.sign-in" /> : installationRetry} />}
+            </View> : signIn && signIn.phase !== 'failed'
+                ? <MachineSignInAction confirmation={signIn} testID="managed-machine.sign-in" /> : installationRetry} />}
+        </InstallationRow>}
         {operationTells && !recoveryRow && !foldedObservation ? observationRow : null}
     </> : null;
     const operationGroup = operationRows ? <ItemGroup>{operationRows}</ItemGroup> : null;
