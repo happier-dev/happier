@@ -83,18 +83,21 @@ it('keeps a live socket through a 44-second Home restart that starts just before
 });
 
 // Keeps one lease by the rules of the Home's claim, heartbeat and close routes, the 30 seconds to come back included.
-async function lostNetworkFixture() {
+async function lostNetworkFixture(limits?: Partial<bridgeModule.VoiceBridgeLimits>) {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
   cleanup.push(() => vi.useRealTimers());
   const exp = (Date.now() + 600_000) / 1000;
-  const home = { socket: null as string | null, endedAt: null as number | null, seconds: 0, claims: 0, closes: [] as number[],
+  const home = { socket: null as string | null, endedAt: null as number | null, seconds: 0, claims: 0, claimAttempts: 0, closes: [] as number[],
     answersCloses: Promise.resolve() };
   // Another bridge process of the same Home.
   const another = async () => {
     const bridge = bridgeModule.createVoiceRealtimeBridge({
+      limits,
       verifyLease: token => token === 'lease-token' ? { leaseId: 'lease', exp }
+        : token === 'other-token' ? { leaseId: 'other-lease', exp }
         : token === 'expired-token' ? { leaseId: 'lease', exp: Date.now() / 1000 - 1 } : null,
       async claimLease({ sessionId }) {
+        home.claimAttempts++;
         if (home.socket !== null && home.endedAt === null) return { ok: false, reason: 'already_claimed' };
         if (home.endedAt !== null && home.endedAt + 30_000 <= Date.now()) return { ok: false, reason: 'not_found' };
         Object.assign(home, { socket: sessionId, endedAt: null, claims: home.claims + 1 });
@@ -131,8 +134,8 @@ async function lostNetworkFixture() {
 const realTurns = async () => { for (let turn = 0; turn < 40; turn++) await new Promise(resolve => setImmediate(resolve)); };
 const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await realTurns(); };
 
-it('lets the App back into its call at once when its network was lost without a close', async () => {
-  const { home, dial, open } = await lostNetworkFixture();
+it('lets the App back into its call at capacity when its network was lost without a close', async () => {
+  const { home, dial, open } = await lostNetworkFixture({ maxConcurrentSessions: 1 });
   const lost = await open();
   await pass(4_000);
   lost.send('{"type":"input_audio_buffer.clear"}');
@@ -140,16 +143,26 @@ it('lets the App back into its call at once when its network was lost without a 
   lost.pause(); // Reads and answers nothing from here on, and says no goodbye.
   await pass(3_000);
 
+  await expect(once(dial('other-token'), 'open')).rejects.toThrow('503');
   await open();
   expect(home.closes).toEqual([7]);
   await pass(5_000);
-  await open();
+  const current = await open();
   expect(home).toMatchObject({ claims: 3, endedAt: null, seconds: 12 });
 
-  // Both ask at once: one gets the call, the other one is refused and the call goes on.
+  let settlePrevious!: () => void;
+  home.answersCloses = new Promise<void>(resolve => { settlePrevious = resolve; });
+  const closed = once(current, 'close');
   const both = [dial(), dial()].map(socket => once(socket, 'message').then(() => 'in', () => 'refused'));
+  try {
+    expect(await closed).toEqual([4001, Buffer.from('voice_lease_expired')]);
+    await expect(once(dial('other-token'), 'open')).rejects.toThrow('503');
+    expect(home.claimAttempts).toBe(3);
+  } finally {
+    settlePrevious();
+  }
   expect((await Promise.all(both)).sort()).toEqual(['in', 'refused']);
-  expect(home).toMatchObject({ claims: 4, endedAt: null });
+  expect(home).toMatchObject({ claims: 4, claimAttempts: 4, endedAt: null, closes: [7, 12, 12] });
 });
 
 it('tells a replaced App that is still there with the final close, so that it does not come back in turn', async () => {
