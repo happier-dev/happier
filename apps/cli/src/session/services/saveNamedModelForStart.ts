@@ -29,20 +29,22 @@ export async function saveNamedModelForStart(input: Readonly<{
   /** Puts the earlier choice back after a refused start, unless a newer one was saved since. Never replaces the start's own result. */
   undo: () => Promise<void>;
 }> | null> {
-  const { target, metadata, named } = input;
+  const { metadata, named } = input;
+  const { currentness, ...target } = input.target;
   if (readSessionMetadataLayoutVersion(target.rawSession.metadataLayoutVersion) === 0) return null;
   const before = readSessionModelSelectionV2FromMetadata(metadata)?.ref
     ?? resolveModelSelectionIntentFromSessionMetadata(metadata, named.agentTargetKey)?.selection ?? null;
   if (isDeepStrictEqual(before, named)) return null;
-  const write = async (rawSession: WriteTarget['rawSession'], intent: Parameters<typeof createSessionModelIntentCandidate>[0]) => {
+  const write = async (rawSession: WriteTarget['rawSession'], intent: Parameters<typeof createSessionModelIntentCandidate>[0],
+    mutationCurrentness?: WriteTarget['currentness']) => {
     const candidate = createSessionModelIntentCandidate(intent, undefined);
-    const written = await updateSessionMetadataWithRetry({ ...target, rawSession, updater: candidate.update,
+    const written = await updateSessionMetadataWithRetry({ ...target, rawSession, updater: candidate.update, currentness: mutationCurrentness,
       sessionExpectation: { kind: 'inactive_model_intent' } });
     return { ...candidate.readState(), metadata: written.metadata };
   };
   let saved: Awaited<ReturnType<typeof write>>;
   try {
-    saved = await write(target.rawSession, { selection: named, notBefore: 0 });
+    saved = await write(target.rawSession, { selection: named, notBefore: 0 }, currentness);
   } catch (error) {
     // It was started meanwhile: the running Session switches with the message itself.
     if (isInactiveModelIntentSessionActiveError(error)) return null;
@@ -55,9 +57,11 @@ export async function saveNamedModelForStart(input: Readonly<{
     selection: 'source' in named ? { v: 2, updatedAt, ref: named } : { v: 1, updatedAt, ref: named },
     undo: async () => {
       try {
+        // A cancelled send can still need to undo its completed metadata write.
+        const { signal: _signal, ...rollbackCurrentness } = currentness ?? {};
         const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: target.token, sessionId: target.sessionId });
         if (rawSession) await write(rawSession, { selection: before, notBefore: 0,
-          expected: { selection: projectSessionModelTransitionRequestedSelectionV1(named), updatedAt } });
+          expected: { selection: projectSessionModelTransitionRequestedSelectionV1(named), updatedAt } }, rollbackCurrentness);
       } catch (error) {
         logger.debug('[SessionResume] The model saved before a refused start could not be put back', serializeAxiosErrorForLog(error));
       }

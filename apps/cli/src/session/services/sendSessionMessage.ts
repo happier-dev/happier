@@ -2345,6 +2345,7 @@ export async function sendSessionMessage(
         ...(admittedMachineId ? { targetMachineId: admittedMachineId } : {}),
       });
       if (params.signal?.aborted) {
+        await namedModel?.undo();
         return {
           ok: false,
           code: 'cancelled',
@@ -2353,6 +2354,7 @@ export async function sendSessionMessage(
         };
       }
       if (!admissionTransport || !targetMachineId) {
+        await namedModel?.undo();
         const transportError = !admissionTransport
           ? new MachineAdmissionTransportUnavailableError()
           : null;
@@ -2391,6 +2393,7 @@ export async function sendSessionMessage(
         ...(params.callerInputAuthorization ? { callerInputAuthorization: params.callerInputAuthorization } : {}),
       });
       if (result.status === 'rejected') {
+        await namedModel?.undo();
         return {
           ok: false,
           code: 'admission_rejected',

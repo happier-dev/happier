@@ -2,13 +2,15 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionModelSelectionV2FromMetadata, resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { sendSessionMessage } from './sendSessionMessage';
+import { buildWorkflowSessionInputAdmissionV2 } from './sessionInputAdmissionIdentity';
 
-const { fetchSessionById, patchSessionMetadataEnvelopeTuple, fetchAccountEncryptionCurrentness, post } = vi.hoisted(() => ({
-  fetchSessionById: vi.fn(), patchSessionMetadataEnvelopeTuple: vi.fn(), fetchAccountEncryptionCurrentness: vi.fn(), post: vi.fn(),
+const { fetchSessionById, patchSessionMetadataEnvelopeTuple, fetchAccountEncryptionCurrentness, get, post } = vi.hoisted(() => ({
+  fetchSessionById: vi.fn(), patchSessionMetadataEnvelopeTuple: vi.fn(), fetchAccountEncryptionCurrentness: vi.fn(), get: vi.fn(), post: vi.fn(),
 }));
 // The Home's HTTP answers and the launch of a process are the boundaries; saving, reading and resuming stay real.
 vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => ({
@@ -20,7 +22,7 @@ vi.mock('@/api/client/accountEncryptionCurrentness', async importOriginal => ({
 }));
 vi.mock('axios', async importOriginal => {
   const actual = await importOriginal<typeof import('axios')>();
-  return { ...actual, default: { ...actual.default, post } };
+  return { ...actual, default: { ...actual.default, get, post } };
 });
 
 const sessionId = 'cmwdryqwk00inmcwxg5822z0k';
@@ -62,6 +64,10 @@ beforeEach(() => {
     raw = { ...raw, ownerMetadata: patch.ownerMetadata, metadataVersion: version, ownerMetadataVersion: version };
     if (patch.teamCredentialBindings) binding = patch.teamCredentialBindings[0];
     return { success: true, sharedMetadata: { version }, ownerMetadata: { version }, agentState: { version: 0 } };
+  });
+  get.mockImplementation(async (url: string) => {
+    if (url.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
+    throw new Error(`Unexpected HTTP request: ${url}`);
   });
   post.mockImplementation(async (url: string) => {
     if (url.endsWith('/pending')) return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
@@ -115,6 +121,52 @@ it.each(['saved', 'inherited', 'newer', 'lost'] as const)('keeps the right model
   expect(await send(named, start)).toMatchObject({ ok: false, code: mode === 'lost' ? 'timeout' : 'admission_rejected' });
   expect(start).not.toHaveBeenCalled();
   expect(readSaved()).toEqual(mode === 'lost' ? named : mode === 'newer' ? newer : prior);
+});
+
+it.each([
+  ['accepted', { ok: true, admissionResult: { status: 'accepted' } }],
+  ['outcomeUnknown', { ok: false, code: 'timeout', admissionResult: { status: 'outcomeUnknown' } }],
+  ['rejected', { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_idempotency_conflict' } }],
+  ['cancelled', { ok: false, code: 'cancelled', admissionResult: { status: 'rejected', code: 'session_input_cancelled' } }],
+  ['no transport', { ok: false, code: 'machine_admission_transport_unavailable', admissionResult: { status: 'rejected', code: 'session_input_target_unavailable' } }],
+  ['no matching target', { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_target_unavailable' } }],
+] as const)('keeps the right saved model after Computer admission (%s)', async (mode, expected) => {
+  const prior = team('prior');
+  const named = own('temporary');
+  stopOn(prior);
+  const workflow = { purpose: 'invocation', runId: '018f2c43-8b7f-7f31-a8ee-7c0ac1ef3da2', invocationRecordId: 'named-model' } as const;
+  const cancellation = new AbortController();
+  const machineAdmissionTransport = vi.fn<NonNullable<Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']>>(async request => {
+    expect(readSaved()).toEqual(named);
+    if (mode === 'rejected') return { status: 'rejected', code: 'session_input_idempotency_conflict' };
+    if (mode === 'outcomeUnknown') return { status: 'outcomeUnknown', localId: request.localId, code: 'machine_socket_disconnected' };
+    return { status: 'accepted', localId: request.localId };
+  });
+  const start = vi.fn<Parameters<typeof send>[1]>().mockResolvedValue({ type: 'success', sessionId });
+
+  expect(await sendSessionMessage({
+    credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId, message: 'continue',
+    explicitMessageSend: true, wait: false, timeoutMs: 1000, modelSelectionInput: named,
+    localId: deriveWorkflowSessionInputLocalIdV2(workflow),
+    inputAdmission: buildWorkflowSessionInputAdmissionV2(workflow, { replyIntent: { mode: 'wait' } }),
+    requestedAction: { v: 1, kind: 'enqueue' },
+    targetMachineId: mode === 'no matching target' ? 'different-machine' : 'machine-1',
+    ...(mode !== 'no transport' ? { machineAdmissionTransport } : {}),
+    ...(mode === 'cancelled' ? {
+      signal: cancellation.signal,
+      canAdmitPendingInput: () => {
+        // The caller cancels after the metadata write and before offering the input.
+        expect(readSaved()).toEqual(named);
+        cancellation.abort();
+        return true;
+      },
+    } : {}),
+    spawnSession: start,
+  })).toMatchObject(expected);
+
+  if (mode === 'cancelled' || mode === 'no matching target') expect(machineAdmissionTransport).not.toHaveBeenCalled();
+  if (mode !== 'accepted') expect(start).not.toHaveBeenCalled();
+  expect(readSaved()).toEqual(mode === 'accepted' || mode === 'outcomeUnknown' ? named : prior);
 });
 
 it('still delivers a message that names a model to a stopped Session from 0.2', async () => {
