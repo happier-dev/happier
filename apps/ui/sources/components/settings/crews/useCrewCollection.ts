@@ -111,10 +111,10 @@ export function useCrewDetail(api: Pick<CrewEditorActions, 'get'>, crewId: strin
     React.useEffect(() => {
         if (crewId === null || !enabled) return;
         let active = true;
-        // An open Crew stays on screen while it is read again, and when that read fails.
+        // Keep an open Crew on screen through transient refresh failures.
         const isOpen = (previous: typeof opened) => previous?.api === api && previous.crewId === crewId && previous.result.ok;
         const settle = (result: Result) => {
-            if (active) setOpened(previous => !result.ok && isOpen(previous) ? previous : { api, crewId, result });
+            if (active) setOpened(previous => !result.ok && result.errorCode !== 'crew_not_found' && isOpen(previous) ? previous : { api, crewId, result });
         };
         setOpened(previous => isOpen(previous) ? previous : null);
         void api.get(crewId).then(settle, error => settle({ ok: false, errorCode: 'action_failed', error: String(error) }));

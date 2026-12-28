@@ -150,11 +150,17 @@ it('rereads an open Crew after its own or a coarse wake, and skips a different C
     };
     putCrew(crewId, 'Delivery', 1);
     putCrew(otherCrewId, 'Release', 1);
+    let temporarilyUnavailable = false;
     const served = await serveActionHomes({
         homes: [{ key: 'current', serverUrl: 'https://crew-detail-wake.test', accountId, currentAccount: true }],
-        route: request => boundary.handle(request.path, {
-            method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
-        }) ?? undefined,
+        route: request => {
+            if (temporarilyUnavailable && request.method === 'GET' && request.path === `/v1/artifacts/${crewId}`) {
+                return Response.json({ error: 'unavailable' }, { status: 503 });
+            }
+            return boundary.handle(request.path, {
+                method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
+            }) ?? undefined;
+        },
     });
     onTestFinished(served.dispose);
     const { id: serverId } = served.homes.current!;
@@ -186,6 +192,21 @@ it('rereads an open Crew after its own or a coarse wake, and skips a different C
     await act(async () => { publishHomeAccountChange(serverId, undefined, { source: 'snapshot' }); });
     await vi.waitFor(() => expect(name()).toBe('Delivery recovered'));
     expect(detailReads()).toBe(3);
+
+    temporarilyUnavailable = true;
+    await wake(crewId);
+    await vi.waitFor(() => expect(detailReads()).toBe(4));
+    expect(name()).toBe('Delivery recovered');
+
+    temporarilyUnavailable = false;
+    const removed = await boundary.handle(`/v1/artifacts/${crewId}`, { method: 'DELETE' });
+    expect(removed?.ok).toBe(true);
+    await wake(crewId);
+    await vi.waitFor(() => {
+        expect(name()).toBeUndefined();
+        expect(screen.findByTestId('settings.crews.detail.state')).toBeTruthy();
+        expect(screen.getTextContent()).toContain(t('common.retry'));
+    });
 });
 
 it('says why an Account with Home-managed storage cannot open a Team Crew, and opens it when the Home serves it', async () => {
