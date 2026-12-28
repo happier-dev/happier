@@ -136,6 +136,7 @@ function useBoardStore(bodyDemand = 'headers') {
                 if (context) void context.then(account => account.dispose(), () => {});
             });
             let refresh: (() => void) | null = null;
+            let observedArtifacts = storage.getState().artifactWorkBoardArtifacts;
             mounted = { ...domain, isCurrent: shouldContinue, retain(demand) {
                 // Another reader of a held demand shares its answer, a failure included: a page that swaps its
                 // loading and failed scenes would otherwise read again on every swap. Retry and reconnect re-read.
@@ -154,10 +155,10 @@ function useBoardStore(bodyDemand = 'headers') {
                     };
                     refresh = () => invalidate(false);
                     // Existing Artifact socket and catch-up materialization own publication; observe only the work-board projection.
-                    const unsubscribeArtifacts = storage.subscribe((state, previous) => {
-                        if (!shouldContinue() || state.artifactWorkBoardArtifacts === previous.artifactWorkBoardArtifacts) return;
-                        const nextArtifacts = state.artifactWorkBoardArtifacts;
-                        const prevArtifacts = previous.artifactWorkBoardArtifacts;
+                    const reconcileArtifacts = (nextArtifacts: typeof observedArtifacts) => {
+                        if (!shouldContinue() || nextArtifacts === observedArtifacts) return;
+                        const prevArtifacts = observedArtifacts;
+                        observedArtifacts = nextArtifacts;
                         const changedBoards: string[] = [];
                         const changedHeaders: Parameters<typeof domain.applyArtifactHeaders>[0][number][] = [];
                         const observed = new Map<string, Readonly<{ headerVersion: number; bodyVersion: number }>>();
@@ -195,7 +196,10 @@ function useBoardStore(bodyDemand = 'headers') {
                             domain.invalidateBodies(changedBoards, observed);
                             invalidate(structural);
                         }
-                    }, { artifactWorkBoardArtifacts: true });
+                    };
+                    const unsubscribeArtifacts = storage.subscribe(state => reconcileArtifacts(state.artifactWorkBoardArtifacts),
+                        { artifactWorkBoardArtifacts: true });
+                    reconcileArtifacts(storage.getState().artifactWorkBoardArtifacts);
                     // Board changes made while the socket was down reach `storage.artifacts` through the changes
                     // catch-up above; a reconnect re-reads only a read that did not succeed.
                     const unsubscribeReconnect = apiSocket.onReconnected(() => invalidate(false));
