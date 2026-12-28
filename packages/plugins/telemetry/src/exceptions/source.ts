@@ -77,7 +77,7 @@ export const TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1 =
           { kind: 'shared', id: 'overview' },
           { kind: 'source', id: 'stack-trace', title: 'Stack trace', titleKey: 'plugins.telemetry.exceptions.tab.stackTrace' },
           { kind: 'source', id: 'occurrences', title: 'Occurrences', titleKey: 'plugins.telemetry.exceptions.tab.occurrences',
-            summaryFact: 'events', scrollOwner: 'list' },
+            scrollOwner: 'list' },
         ],
       },
     ],
@@ -251,12 +251,23 @@ function grantCollectionRef() {
 }
 
 type EnvironmentCollectorAddress = Readonly<{ serverId: string; environmentId: string; collector: string }>;
+type IssueCollectorAccess = EnvironmentCollectorAddress & Readonly<{ canDeploy: boolean }>;
+
+function collectorAddressForEnvironment(environmentId: string, environment: Readonly<{
+  serverId: string;
+  telemetryMachineId?: string | null;
+  capabilities?: { deploy: boolean };
+}>): IssueCollectorAccess | undefined {
+  return environment.telemetryMachineId ? {
+    serverId: environment.serverId, environmentId, collector: environment.telemetryMachineId,
+    canDeploy: environment.capabilities?.deploy === true,
+  } : undefined;
+}
 
 async function readFixVerification(
   record: EnvironmentIssueRecord,
-  shared: boolean,
   issueId: string,
-  { accountScope, invokedAtMs, services: { actions }, signal }: IssueDetailContext,
+  { invokedAtMs, services: { actions }, signal }: IssueDetailContext,
   collectorAddress?: EnvironmentCollectorAddress,
 ): Promise<Pick<ExceptionDetailDataV1, 'fixVerification' | 'fixVerificationCoverage'>> {
   const resolution = record.resolution;
@@ -265,21 +276,14 @@ async function readFixVerification(
   if (record.regressed) return { fixVerification: { status: 'recurred' } };
   if (!resolution.version) return {};
   const unavailable = { fixVerification: { status: 'inconclusive', reason: 'history_unavailable' } } as const;
-  // Sharing the Account issue does not authorize a collector read.
-  if (!accountScope || (shared && !collectorAddress)) return unavailable;
+  if (!collectorAddress) return unavailable;
   try {
-    if (!collectorAddress) {
-      const loaded = await actions.execute(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
-        { serverId: accountScope.serverId, environmentId: record.environmentId }, { signal });
-      if (!('ok' in loaded) || !loaded.ok || !loaded.environment.telemetryMachineId) return unavailable;
-      collectorAddress = { serverId: accountScope.serverId, environmentId: record.environmentId, collector: loaded.environment.telemetryMachineId };
-    }
-    const { collector, ...address } = collectorAddress;
+    const { collector, serverId, environmentId } = collectorAddress;
     const read = await actions.execute({
       pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
       localId: databaseActionLocalIdV1(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1),
     }, {
-      ...address, issueId, verifyUntil: invokedAtMs,
+      serverId, environmentId, issueId, verifyUntil: invokedAtMs,
     }, { machineId: collector, signal, machineAvailability: 'current' });
     const parsed = exceptionOccurrencesReadResultSchema.safeParse(read);
     if (!parsed.success || parsed.data.status !== 'verification') return unavailable;
@@ -292,11 +296,22 @@ async function readFixVerification(
 }
 
 async function exactReadProjection(record: Parameters<typeof detailData>[0], issueId: string, shared: boolean, revision: number,
-  context: IssueDetailContext, collectorAddress?: EnvironmentCollectorAddress) {
-  const verification = await readFixVerification(record, shared, issueId, context, collectorAddress);
+  context: IssueDetailContext, collectorAddress?: IssueCollectorAccess) {
+  if (!shared && context.accountScope && record.environmentId) {
+    try {
+      const loaded = await context.services.actions.execute(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+        { serverId: context.accountScope.serverId, environmentId: record.environmentId }, { signal: context.signal });
+      if ('ok' in loaded && loaded.ok) collectorAddress = collectorAddressForEnvironment(record.environmentId, loaded.environment);
+    } catch (error) {
+      if (context.signal.aborted) throw error;
+      // The Account's retained issue still opens without Home.
+    }
+  }
+  const verification = await readFixVerification(record, issueId, context, collectorAddress);
   return {
     detailData: { ...detailData(record, shared, revision), ...verification,
-      ...(collectorAddress ? { memberCollectorId: collectorAddress.collector } : {}) },
+      ...(shared && collectorAddress ? { memberCollectorId: collectorAddress.collector } : {}),
+      ...(collectorAddress?.canDeploy ? { canDeploy: true as const } : {}) },
     ...(record.applicationOrigin === 'browser'
       ? { investigationDefaults: { permissionMode: 'default' as const } }
       : {}),
@@ -526,8 +541,8 @@ async function readMemberIssue(input: TriageGetInputV1, environmentId: string, c
     { serverId: context.accountScope.serverId, environmentId }, { signal: context.signal });
   if (!('ok' in loaded)) return unresolved(UNAVAILABLE.code);
   if (!loaded.ok) return unresolved(loaded.error);
-  if (!loaded.environment.telemetryMachineId) return unresolved('deployment_target_role_unavailable');
-  const collectorAddress = { serverId: loaded.environment.serverId, environmentId, collector: loaded.environment.telemetryMachineId };
+  const collectorAddress = collectorAddressForEnvironment(environmentId, loaded.environment);
+  if (!collectorAddress) return unresolved('deployment_target_role_unavailable');
   const result = await readEnvironmentIssues(context, collectorAddress, { selection: 'exact', issueId: localRef.entryId });
   if (result.kind === 'absent') return { kind: 'absent', localRef };
   if (result.kind !== 'present' || result.item.id !== localRef.entryId || result.item.environmentId !== environmentId) return unresolved(UNAVAILABLE.code);

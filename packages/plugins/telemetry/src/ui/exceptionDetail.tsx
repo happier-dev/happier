@@ -901,6 +901,7 @@ function ExceptionWrites({
 }>): React.ReactElement {
   const { execution, execute } = useExecutePluginAction(TRANSITION_ACTION);
   const writes = React.useMemo((): readonly TriageSourceWriteV1[] => {
+    if (data.canDeploy !== true) return [];
     // Whole keys, never built from the id: the translation check reads the ones written in the source.
     const write = (
       id: 'resolve' | 'reopen' | 'ignore' | 'unignore',
@@ -933,9 +934,9 @@ function ExceptionWrites({
         ['Reopened', 'plugins.telemetry.exceptions.write.reopen.applied'])];
     return [write('unignore', ['Stop ignoring', 'plugins.telemetry.exceptions.write.unignore'],
       ['No longer ignored', 'plugins.telemetry.exceptions.write.unignore.applied'])];
-  }, [data.environmentId, data.status, issueId, serverId]);
+  }, [data.canDeploy, data.environmentId, data.status, issueId, serverId]);
   return <TriageSourceWrites writes={writes} sourceName="Happier" readResult={readTransition}
-    {...(header ? { headerWrite: writes[0]!.id } : {})}
+    {...(header && writes[0] ? { headerWrite: writes[0].id } : {})}
     {...(children === undefined ? {} : { children: ({ held, settle }) => children({
       busy: held || execution.status === 'pending',
       commit: async (edit) => !held && settle(edit.action, await execute({
@@ -1042,7 +1043,7 @@ function ExceptionDetailBody({
       ),
     // Lifecycle writes go through the collector's single writer, which holds the owner's record.
     actions:
-      writeServerId === undefined ? null : (
+      writeServerId === undefined || data.canDeploy !== true ? null : (
         <ExceptionWrites
           data={data}
           issueId={issueId}
@@ -1069,7 +1070,7 @@ function ExceptionDetailBody({
         <ExceptionGrantFailure data={data} issueId={issueId} serverId={serverId} signal={signal} />
       ) : null}
       {/* The header's own write: Resolve beside Investigate, one press. The actions panel keeps every write. */}
-      {panel === 'actions' || writeServerId === undefined ? renderPanel() : (
+      {panel === 'actions' || writeServerId === undefined || (shared && data.canDeploy !== true) ? renderPanel() : (
         <ExceptionWrites data={data} issueId={issueId} serverId={writeServerId} header>
           {shared ? () => renderPanel() : renderPanel}
         </ExceptionWrites>

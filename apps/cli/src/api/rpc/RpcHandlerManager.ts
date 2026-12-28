@@ -1,5 +1,5 @@
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { DATABASE_DESCRIBE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_DESCRIBE_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
@@ -2406,15 +2406,14 @@ export class RpcHandlerManager {
         if (request.method === this.getPrefixedMethod(MANAGED_ACTIVITY_READ_RPC_METHOD)) return ManagedActivityReadRequestV1Schema.safeParse(request.params).success;
         return request.method === this.getPrefixedMethod(MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD)
             && ManagedAdmissionDrainConfirmRequestV1Schema.safeParse(request.params).success
-            || this.isEnvironmentMemberRead(request);
+            || this.isEnvironmentInstallationAction(request);
     }
 
     /**
-     * An Environment member's read, sealed to this installation. Home's Environment
-     * admission decides it (docs/encryption-machines.md). The Action executor refuses a sealed input that isn't the
-     * read its signed root names.
+     * An Environment Action sealed to this installation, admitted by Home's Environment policy.
+     * The Action executor checks the sealed input against Home's signed selection.
      */
-    private isEnvironmentMemberRead(request: RpcRequest): boolean {
+    private isEnvironmentInstallationAction(request: RpcRequest): boolean {
         const followsResource = request.method === this.getPrefixedMethod(RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW);
         if (request.method !== this.getPrefixedMethod(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)
             && !followsResource
@@ -2429,7 +2428,12 @@ export class RpcHandlerManager {
         if (readRecord(params.envelope).v !== 2 || (followsResource && !(isSelectedDeploymentDatabaseReadV1(read.data)
             && formatQualifiedPluginActionId(read.data.action) === DATABASE_DESCRIBE_ACTION_ID_V1))) return false;
         const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(params.executionAuthorization);
-        return authorization.success && isRestrictedDeploymentCarrierCodecV1(authorization.data.binding);
+        if (!authorization.success) return false;
+        const { binding: signedBinding } = authorization.data;
+        return isRestrictedDeploymentCarrierCodecV1(signedBinding)
+            || (!followsResource && 'telemetryCollector' in read.data
+                && formatQualifiedPluginActionId(read.data.action) === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1
+                && signedBinding.telemetryCollectorCodec === true && signedBinding.deploymentTelemetryRead !== undefined);
     }
 
     private readServerOriginRpcFamily(request: RpcRequest) {

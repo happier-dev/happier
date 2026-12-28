@@ -384,7 +384,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       && detail.runtimeTargetLink?.targetKind === 'ownServer'
       && Boolean(detail.runtimeTargetLink.activeDeploymentId);
     const redactedDataRead = useDeploymentDataServicePage(
-      redactedOwnServer ? props.controller : null,
+      redactedOwnServer && tab !== 'telemetry' ? props.controller : null,
       props.demand,
       { environmentId: props.environmentId },
     );
@@ -771,16 +771,18 @@ export const DeploymentEnvironmentDetail = React.memo(
             alwaysShowTitle
             leading={<DeploymentEnvironmentMark platform={null} />}
           />
-          <DeploymentDataCard
-            scope={{ serverId: props.serverId, accountId: props.accountId }}
-            detail={detail}
-            lifetime={props.lifetime}
-            presented={props.demand.mounted && props.demand.visible}
-            images={redactedOwnServer ? activeReceipt?.content?.images : undefined}
-            onOpen={props.onOpenDatabase}
-            {...(discoveredDatabases ? { discoveredDatabases } : {})}
-            {...(discoveredState ? { discoveredState } : {})}
-          />
+          {tab !== 'telemetry' ? (
+            <DeploymentDataCard
+              scope={{ serverId: props.serverId, accountId: props.accountId }}
+              detail={detail}
+              lifetime={props.lifetime}
+              presented={props.demand.mounted && props.demand.visible}
+              images={redactedOwnServer ? activeReceipt?.content?.images : undefined}
+              onOpen={props.onOpenDatabase}
+              {...(discoveredDatabases ? { discoveredDatabases } : {})}
+              {...(discoveredState ? { discoveredState } : {})}
+            />
+          ) : null}
           {detail.environment.telemetryMachineId && detail.environment.deletedAtMs === undefined ? (
             <TelemetryExceptionSummary
               active={props.demand.mounted && props.demand.visible}

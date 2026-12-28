@@ -5276,13 +5276,13 @@ describe('Account Action placement through the executable dispatcher', () => {
         expect(daemonRpc).not.toHaveBeenCalled();
     });
 
-    it('sends a mounted issue member’s pressed status control to its Environment collector as the viewer', async () => {
+    it('sends a mounted Environment deployer’s pressed status control to its collector', async () => {
         const { TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } =
             await import('@happier-dev/protocol/actions/actionIdsDatabaseV1');
         const { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema } =
             await import('@happier-dev/protocol/actions/externalActionApi');
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/triage/src/manifest');
-        const home = await network.addHome('https://mounted-issue-status.test', 'environment-viewer',
+        const home = await network.addHome('https://mounted-issue-status.test', 'environment-deployer',
             { serverIdentityId: 'srv_mounted_issue_status' });
         const controller = await mountCollectorIssueAccount(home, PLUGIN_MANIFEST, 'entry-detail');
         const controls = controller.actionControls;
@@ -5291,7 +5291,9 @@ describe('Account Action placement through the executable dispatcher', () => {
         const collectorId = 'environment-status-collector';
         const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment', serverId: home.serverIdentityId,
             projectSourceId: 'project', contentArtifactId: 'environment-artifact',
-            owner: { kind: 'account', accountId: 'environment-owner' }, telemetryMachineId: collectorId });
+            owner: { kind: 'account', accountId: 'environment-owner' }, telemetryMachineId: collectorId, deployerMode: 'chosen',
+            capabilities: { role: 'deployer', read: true, deploy: true, editData: false, manage: false,
+                manageBindings: false, manageTargets: false, delete: false } });
         const { AUTHORITY_CEILING_HEADER_V1 } = await import('@happier-dev/protocol/actions/invocationAuthority');
         const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1('action.invoke');
         const admissions: unknown[] = [];

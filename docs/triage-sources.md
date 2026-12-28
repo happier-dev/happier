@@ -685,8 +685,7 @@ observers' checkpoint save uses. Its event config is the commit-published arm
 (no `checkPeriodMs`), and no native poller exists. A Team-owned Environment's
 records are shared with that Team through Collection sharing (`view`) when the
 writer creates them. Grants are not re-armed when a Project changes Teams, and
-lifecycle Actions are admitted by Environment telemetry read access, not by the
-grant (see [Native exception issues](encryption-account.md#native-exception-issues-03-development)).
+Home admits issue status changes using the Environment's deploy capability (see [Native exception issues](encryption-account.md#native-exception-issues-03-development)).
 The portable Account Actions discover the source and read issue metadata while
 the collector is offline. The scan lists the reader's own records first, then
 records shared with them, using owner-relative refs for the shared records.

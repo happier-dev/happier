@@ -4,6 +4,7 @@ import { buildAccountEncryptionPluginDataDirectives } from '../../../../../apps/
 import { CORPUS_USER_MARKS_COLLECTION } from '../../../triage/src/corpus/collections/definitions.js';
 import { setPinned } from '../../../triage/src/corpus/marks/setPinned.js';
 import { PLUGIN_MANIFEST as TRIAGE_MANIFEST } from '../../../triage/src/manifest.js';
+import { planTriageDetailTabsV1 } from '../../../triage/src/ui/detail/tabs.js';
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -28,6 +29,7 @@ import {
   exceptionLocalRefV1,
   getTelemetryException,
   scanTelemetryExceptions,
+  TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1,
   TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1,
   TELEMETRY_EXCEPTION_SOURCE_V1,
 } from './source.js';
@@ -541,6 +543,18 @@ describe('built-in Happier exceptions Triage source', () => {
       { query: expect.objectContaining({ limit: 2 }) }, { signal: expect.any(AbortSignal) },
     );
     await expect(done).resolves.toMatchObject({ kind: 'complete', evidence: { kind: 'walkFinished' } });
+  });
+  it('keeps the saved issue estimate off the live Occurrences tab', async () => {
+    const issue = await getTelemetryException({ v: 1, instance, localRef: exceptionLocalRefV1('a') }, context());
+    if (issue.kind !== 'present') throw new Error('Expected the saved issue');
+    const [kind] = TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1.kinds;
+    const detail = planTriageDetailTabsV1({ workflowSubject: 'errorIssue',
+      entryTabs: kind.detailTabs, entryFacts: issue.snapshot.facts, fixPullRequest: null });
+    if (detail.kind !== 'tabs') throw new Error('Expected the issue tabs');
+    expect(issue.snapshot.facts).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'events' })]));
+    const occurrences = detail.tabs.find(tab => tab.id === 'occurrences');
+    expect(occurrences).toBeDefined();
+    expect(occurrences).not.toHaveProperty('summary');
   });
   it('hands the detail surface what its occurrence and stack reads need, on the exact read only', async () => {
     const got = TriageGetResultV1Schema.parse(

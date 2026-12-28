@@ -15,7 +15,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createDeploymentReadScopeV1 } from '@happier-dev/protocol/actions/specs/deploymentReadScope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DATABASE_CAPTURE_STATUS_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1, isTelemetryIssueActionV1,
-    TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+    TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '@happier-dev/protocol/automations/automationApiV3';
@@ -28,7 +28,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, readDeploymentDatabasePolicyInTx, readDeploymentPreviewTemplateEnvironmentId, readSharedDeploymentRuntimeLinksInTx } from './deploymentEnvironmentService';
 import { readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
 import { resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
-import { canEditDeploymentEnvironmentData, projectDeploymentRuntimeInstallationReplacedFailure, projectDeploymentTelemetryNotSetUpFailure, type DeploymentAuthentication } from './deploymentAdmission';
+import { canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData, projectDeploymentSourceAdmission, projectDeploymentRuntimeInstallationReplacedFailure, projectDeploymentTelemetryNotSetUpFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import type { DeploymentContentReference } from './deploymentStoredContent';
 import type { RetainedDeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { admitDeploymentStoredContentsInTx } from './deploymentStoredContent';
@@ -38,6 +38,7 @@ import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/source
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { hasReceiptLinkGrantInTx } from '@/app/artifacts/artifactSourceReaders';
 
+import { deploymentEnvironmentPrincipalSelect, type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
 import { deploymentTelemetryCapabilitiesSelect, projectDeploymentTelemetryCapabilities } from './deploymentPublication';
 
 type DeploymentTargetAuthorization = Readonly<{ ok: true; artifactIds: readonly string[]; receiptTargetLinkId?: string;
@@ -275,13 +276,15 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                         contentBodyVersion: row.contentBodyVersion },
                 }] };
             }
+            const changesIssueStatus = actionId === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1;
             const includeAssignment = actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1;
             const isRegressionCompare = actionId === TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1;
             const includeEnvironmentContent = actionId === TELEMETRY_FUNNEL_READ_ACTION_ID_V1 || isRegressionCompare;
             const rows = new Map<string, Parameters<typeof projectDeploymentTelemetryCapabilities>[0]
                 & { projectSourceId: string; revision: number; telemetryMachineId: string | null; telemetryTokenHash?: string | null;
                     telemetryPendingTokenHash?: string | null; telemetryPendingTargetLinkId?: string | null;
-                    runtimeTargetLinkId?: string | null; runtimeTargetLink?: { activeDeploymentId: string | null } | null }
+                    runtimeTargetLinkId?: string | null; runtimeTargetLink?: { activeDeploymentId: string | null } | null;
+                    deployerMode?: string; principals?: DeploymentEnvironmentPrincipalRow[] }
                 & Partial<RetainedDeploymentArtifactContentReferenceV1>>();
             for (const ids of portableQueryChunks({ values: environmentIds, bindingsPerValue: 1 })) {
                 for (const row of await tx.deploymentEnvironment.findMany({
@@ -291,7 +294,8 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                         telemetryPendingTokenHash: includeAssignment, telemetryPendingTargetLinkId: includeAssignment,
                         contentArtifactId: includeEnvironmentContent, contentHeaderVersion: includeEnvironmentContent,
                         contentBodyVersion: includeEnvironmentContent,
-                        runtimeTargetLinkId: !includeEnvironmentContent,
+                        runtimeTargetLinkId: !includeEnvironmentContent && !changesIssueStatus,
+                        deployerMode: changesIssueStatus, principals: changesIssueStatus && deploymentEnvironmentPrincipalSelect,
                         runtimeTargetLink: isRegressionCompare && { select: { activeDeploymentId: true } } },
                 })) rows.set(row.id, row);
             }
@@ -307,7 +311,14 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
             const facts = environmentIds.map(environmentId => {
                 const row = rows.get(environmentId);
                 const source = row && sources.get(row.projectSourceId);
-                if (!row || (!source?.ok && !(row.runtimeTargetLinkId && sharedRuntimeLinks.has(row.runtimeTargetLinkId)))) return null;
+                if (!row) return null;
+                if (changesIssueStatus) {
+                    if (!source?.ok || row.deployerMode === undefined || !canDeployDeploymentEnvironment(
+                        projectDeploymentSourceAdmission(source), { deletedAt: null, deployerMode: row.deployerMode, principals: row.principals },
+                    )) return null;
+                } else if (!source?.ok && !(row.runtimeTargetLinkId && sharedRuntimeLinks.has(row.runtimeTargetLinkId))) {
+                    return null;
+                }
                 // Compare admits an Environment-wide receipt scan. Exact Link reads use receipt admission.
                 if (isRegressionCompare && !(source?.ok && source.canDeployMember)) return null;
                 const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = row;

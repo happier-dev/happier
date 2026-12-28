@@ -483,13 +483,11 @@ Team keeps `view` on the records that already exist. Those records keep updating
 until the owner revokes the grants with the existing sharing Actions; this is an
 accepted, visible glitch. New records follow the current owner.
 
-Lifecycle authority is separate from the grant (D34). Resolve, Reopen, Ignore
-and Refresh are Actions admitted per request by the Environment's R16 telemetry
-read admission, and the single writer executes them. Anyone who can read the
-Environment's telemetry can therefore change an issue's lifecycle, and the
-Action results show its status, count and last-seen, but not its title.
-Revoking a record's grant withdraws reading the record, not lifecycle edits.
-Grantees never write the row, and a readable issue grants no collector access.
+Home admits each Resolve, Reopen, and Ignore request using the Environment's
+deploy capability (D34). The collector executes these requests and writes the
+issue record. The Action results show its status, count and last-seen. A
+Collection grant gives the recipient read access to the record. Revoking that
+grant withdraws record access.
 The collector looks up an opened exception stack and source excerpt by
 Environment, issue fingerprint, and occurrence ID. If the occurrence has
 expired, the stack and excerpt are unavailable even while the issue remains.

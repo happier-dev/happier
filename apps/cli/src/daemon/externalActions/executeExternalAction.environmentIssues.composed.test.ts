@@ -1,6 +1,7 @@
 import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { beforeEach, afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
+import { isDeepStrictEqual } from 'node:util';
 import { definePlugin, type PluginApi, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
@@ -10,14 +11,16 @@ import {
     createActionExecutor,
     openExternalActionResponseV2,
     sealExternalActionRequestV2,
+    parseExternalActionDaemonDispatchResult,
 } from '@happier-dev/protocol/actions';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
 import { db } from '../../../../server/sources/storage/db';
+import { resolveExternalActionExecutionMachineAdmissionInTx } from '../../../../server/sources/app/auth/externalActionExecutionAuthorization';
 import { auth } from '../../../../server/sources/app/auth/auth';
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { artifactsRoutes } from '../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
@@ -29,10 +32,14 @@ import { createArtifact } from '../../../../server/sources/app/artifacts/artifac
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1, TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { readTelemetryCollectorKeyPinsV1 } from '@happier-dev/deployments/telemetry';
+import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -50,6 +57,11 @@ import { localCaptureBackground } from '../../../../../packages/plugins/telemetr
 import { captureMigrations } from '../../../../../packages/plugins/telemetry/src/store/capture.js';
 import { telemetryPartition } from '../../../../../packages/plugins/telemetry/src/telemetry/assignments.js';
 import { createCaptureSqliteFixture } from '../../../../../packages/plugins/telemetry/src/testing/sqlite.js';
+import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc/socket';
+import { socketRpcCodec } from '@happier-dev/sync-client';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
@@ -80,10 +92,12 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
     const installationId = 'collector-installation';
     const [environmentId, otherEnvironmentId] = ['shared-environment', 'private-environment'];
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
-    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(32) };
     const ownerId = 'collector-owner';
     const guestId = 'plain-environment-member';
     const outsiderId = 'outside-environment';
+    const deployerId = 'encrypted-environment-deployer';
+    const deployerSecret = nacl.randomBytes(32);
+    const deployerKeys = resolveAccountProofKeys({ token: '', encryption: { type: 'legacy', secret: deployerSecret } });
     const recipient = installationRecipientFixture(installation, installationId);
     const home = await createLightSqliteHarness({ tempDirPrefix: 'plain-shared-issues-', initAuth: true, initEncrypt: true,
         env: { HAPPIER_SERVER_IDENTITY_ID: serverId } });
@@ -92,8 +106,10 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
     registerDeploymentRoutes(app);
     registerExternalActionRoutes(app);
     artifactsRoutes(app);
-    const bearers = new Map(await Promise.all([ownerId, guestId, outsiderId].map(async id => {
-        await db.account.create({ data: { id, encryptionMode: 'plain' } });
+    const bearers = new Map(await Promise.all([ownerId, guestId, outsiderId, deployerId].map(async id => {
+        await db.account.create({ data: { id, encryptionMode: id === deployerId ? 'e2ee' : 'plain',
+            ...(id === deployerId && deployerKeys.contentKey
+                ? { contentPublicKey: Buffer.from(nacl.box.keyPair.fromSecretKey(deployerKeys.contentKey).publicKey) } : {}) } });
         const bearer = await auth.createToken(id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
         return [id, bearer] as const;
     })));
@@ -106,24 +122,34 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
         metadata: encodePlainMachineStoredContent({}),
         dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
     } });
+    await makeShareEligibleForTest(ownerId, deployerId);
     const project = await inTx(tx => createProjectSourceInTx(tx, ownerId, {
-        serverId, requestKey: 'shared-issues-project', name: 'Checkout', audience: [],
+        serverId, requestKey: 'shared-issues-project', name: 'Checkout', audience: [{ principal: { kind: 'account', accountId: deployerId }, level: 'view' }],
     }));
     if (!project.ok) throw new Error(project.error);
-    const content = async (artifactId: string, kind: string) => {
+    const content = async (artifactId: string, kind: string, body?: string) => {
         const artifact = await createArtifact({ actorUserId: ownerId, artifactId,
             header: Buffer.from(encodePlainArtifactStoredContent({ kind, title: 'Checkout' }), 'base64'),
-            body: Buffer.from(encodePlainArtifactStoredContent({}), 'base64'),
+            body: Buffer.from(encodePlainArtifactStoredContent(body === undefined ? {} : { body }), 'base64'),
             dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'),
         });
         if (!artifact.ok) throw new Error(artifact.error);
         return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
     };
+    const environmentContent = await content('environment-content', DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, JSON.stringify({
+        ...createDeploymentEnvironmentDetailV1().content,
+        telemetryCollector: { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) },
+    }));
+    const contentShare = await app.inject({ method: 'PUT', url: `/v1/artifacts/${environmentContent.contentArtifactId}/access/grants`,
+        headers: headers(ownerId), payload: { artifactId: environmentContent.contentArtifactId,
+            principal: { kind: 'account', accountId: deployerId }, accessLevel: 'view' } });
+    expect(contentShare.statusCode, contentShare.body).toBe(200);
     await db.deploymentEnvironment.create({ data: {
         id: environmentId, projectSourceId: project.source.id, createdByAccountId: ownerId,
-        protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+        protection: 'nonProduction', purpose: 'standard', deployerMode: 'chosen',
+        principals: { create: { purpose: 'deploy', principalKind: 'account', principalId: deployerId, createdByAccountId: ownerId } },
         controllerMachineId: machineId, telemetryMachineId: machineId, telemetryExceptionsEnabled: true,
-        ...await content('environment-content', DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1),
+        ...environmentContent,
     } });
     const linkContent = await content('running-app-link', DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1);
     const artifactId = linkContent.contentArtifactId;
@@ -208,24 +234,51 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
                 durableRevision: -1, release: async () => {} }) }) });
 
     const ownerCredentials = { ...credentials, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(22) } };
+    const prepareRequesterAccountContext: Parameters<typeof executeExternalAction>[0]['prepareRequesterAccountContext'] =
+        ({ authorization }) => prepareRequesterAccountActionContext({ authorization,
+            purpose: { kind: 'external_action' }, machineId, installationId, installationPrivateKey: installation.secretKey,
+            serverId, serverIdentityId: serverId, serverHttpBaseUrl: 'http://127.0.0.1:1', ownCredentials: credentials,
+            isCurrent: async () => true, isCustodyCurrent: async () => true, isRetainedCustodyCurrent: async () => true,
+            createExecutor: () => executor });
+    const readCollectorPinsAsDeployer = () => readTelemetryCollectorKeyPinsV1([environmentId], {
+        listEnvironments: async ids => {
+            const query = new URLSearchParams({ serverId });
+            for (const id of ids) query.append('environmentIds', id);
+            const response = await app.inject({ method: 'GET', url: `/v1/deployments/environments?${query}`, headers: headers(deployerId) });
+            const page = DeploymentEnvironmentListResultV1Schema.parse(response.json());
+            if (!page.ok) throw new Error('Expected the deployer Environment from Home');
+            return page;
+        },
+        readArtifacts: async ids => Promise.all(ids.map(async id => {
+            const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: headers(deployerId) });
+            if (response.statusCode !== 200) return null;
+            const artifact = response.json<{ id: string; header: string; headerVersion: number; body: string; bodyVersion: number }>();
+            const body = readRecord(decodePlainArtifactStoredContent(artifact.body)).body;
+            if (typeof body !== 'string') return null;
+            return { artifactId: artifact.id,
+                revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
+                header: readRecord(decodePlainArtifactStoredContent(artifact.header)), body };
+        })),
+    });
     const execute = async (accountId: string, selection: object, sealedInstead?: { action: typeof action; input: object }, proveAccount = false, mode: 'plain' | 'e2ee' = 'e2ee', invokedAction = action, selectedMachineId = machineId) => {
         const evidence = 'source' in selection;
         const signedInput = { action: invokedAction, input: evidence ? selection : { serverId, environmentId, ...selection } };
         const input = sealedInstead ?? signedInput;
         const deploymentReadAdmission = projectDeploymentReadAdmissionV1(ACTION_INVOKE_ACTION_ID_V1, signedInput);
         const target = { kind: 'machine' as const, machineId: selectedMachineId };
-        const authentication = { kind: mode === 'plain' ? 'account' as const : 'terminal' as const, tokenEpoch: 0 };
-        const surface = mode === 'plain' ? 'ui' as const : 'cli' as const;
+        const useHome = bearers.has(accountId) && (mode === 'plain' || accountId === deployerId);
+        const authentication = { kind: useHome ? 'account' as const : 'terminal' as const, tokenEpoch: 0 };
+        const surface = useHome ? 'ui' as const : 'cli' as const;
         // The App requests automation for issue reads and present-user authority for a pressed transition.
         const authority = formatQualifiedPluginActionId(invokedAction) === TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1
             ? 'present_user' as const : 'account_automation' as const;
         const binding = { serverIdentityId: serverId, accountId, authentication,
             actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: crypto.randomUUID(), target };
+        const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
         const envelope = { ...sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
             binding, input, material, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes }),
             deploymentReadAdmission, telemetryCollectorCodec: true as const };
-        // Plain readers use the real Home admission and its installed collector binding.
-        const admission = mode === 'plain' ? await app.inject({
+        const admission = useHome ? await app.inject({
             method: 'POST', url: `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}/execution-authorization`,
             headers: { ...headers(accountId), ...(authority === 'account_automation' ? { [AUTHORITY_CEILING_HEADER_V1]: authority } : {}) },
             payload: { v: 1, machineId: selectedMachineId, envelope },
@@ -237,10 +290,11 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
         if (!collector) throw new Error('Home did not identify the admitted collector');
         const authorization = sealManagedControllerActionCodecV1({ material, ...collector,
             randomBytes: nacl.randomBytes,
-            ...(proveAccount ? { accountProofKeys: resolveAccountProofKeys(ownerCredentials) } : {}),
+            ...(accountId === deployerId ? { accountProofKeys: deployerKeys } : proveAccount ? { accountProofKeys: resolveAccountProofKeys(ownerCredentials) } : {}),
             invocation: { caller: { kind: 'host' }, surface, authority },
-            ...(mode === 'e2ee' ? { collectorKeyPins: [{ environmentId, collector: { machineId,
-                installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) } }] } : {}),
+            collectorKeyPins: accountId === deployerId ? await readCollectorPinsAsDeployer() : mode === 'e2ee'
+                ? [{ environmentId, collector: { machineId,
+                    installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installation.publicKey) } }] : undefined,
             authorization: homeAuthorization ?? ExternalActionExecutionAuthorizationV1Schema.parse({
                 v: 1, token: 'fixture-signed-home-proof', binding: {
                 ...binding, custodianAccountId: 'collector-owner', machineId, installationId, accountEncryptionMode: mode,
@@ -248,6 +302,48 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
                 deploymentReadAdmission,
                 deploymentTelemetryRead: [{ environmentId, revision: 7, capabilities: { exceptions: true } }],
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } }) });
+        const open = (response: Parameters<typeof openExternalActionResponseV2>[0]['envelope']) =>
+            openExternalActionResponseV2({ envelope: response, binding, material, request: envelope });
+        if (accountId === deployerId) {
+            const carrier = await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId: accountId, carrier: 'home_relay', machineId: selectedMachineId,
+                actionId: binding.actionId, envelope, executionBinding: authorization.binding,
+            }));
+            if (carrier.kind !== 'admitted') throw new Error(`Home refused the Action carrier: ${carrier.code}`);
+            const { actorAccountId, custodianAccountId, machineId: admittedMachineId, installationId: admittedInstallationId,
+                role, encryptionMode } = carrier;
+            const manager = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId,
+                encryptionMode: 'e2ee', encryptionKey: nacl.randomBytes(32), encryptionVariant: 'dataKey', logger: () => {},
+                authorizeRequest: (rpc, source) => authorizeMachineRpcRequest(rpc, {
+                    machineId, resolveInstallationId: () => installationId, resolveCustodianAccountId: async () => ownerId,
+                    resolveHomeServerIdentityId: async () => serverId,
+                    verifyMachineAdmission: async () => { throw new Error('Expected the signed Action ingress'); },
+                    readOwnerShareCustody: () => ({ installed: credentials, read: async () => ({
+                        accountId: ownerId, contentRoot: nacl.randomBytes(32), statement: undefined,
+                    }) }),
+                }, source) });
+            registerExternalActionRpcHandler(manager, {
+                machineId, currentServerId: serverId, resolveAccountId: async () => ownerId, resolveInstallationId: () => installationId,
+                verifyExecutionAuthorization: async ({ authorization: proof }) =>
+                    isDeepStrictEqual(await auth.verifyExternalActionExecutionAuthorization(proof.token), proof.binding),
+                prepareRequesterAccountContext,
+                resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor,
+                receivingCustody: { ...testAccountActionCustody, readInstalledAccountKeys: async () => ownerCredentials },
+                externalActionMachineRequestPrivateKey: installation.secretKey,
+            });
+            const method = `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`;
+            const result = await manager.handleRequest({ method, authorization: ACTION_API_SERVER_ORIGIN, callerAuthority: authority,
+                machineAdmission: { actorAccountId, custodianAccountId, machineId: admittedMachineId, installationId: admittedInstallationId,
+                    role, encryptionMode },
+                params: await socketRpcCodec.encodeParams({ mode: 'plain' }, {
+                    actionId: binding.actionId, envelope, executionAuthorization: authorization,
+                    principal: { accountId, authentication: binding.authentication, authority }, placement: { machineId, target },
+                }, { method, callId: '0123456789abcdef0123456789abcdef' }),
+            }, undefined, 'authenticated_home_socket');
+            const reply = parseExternalActionDaemonDispatchResult(result);
+            return { result: reply?.kind === 'response' ? { kind: 'response' as const, response: reply.prepared.response }
+                : reply ?? result, open };
+        }
         const result = await executeExternalAction({ actionId: binding.actionId, envelope, executionAuthorization: authorization,
             principal: { accountId, authentication: binding.authentication, authority },
             currentMachineId: machineId, currentAccountId: 'collector-owner', currentInstallationId: installationId, currentServerId: serverId,
@@ -256,13 +352,8 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
             verifyExecutionAuthorization: async ({ authorization }) => mode === 'e2ee' ||
                 (await auth.verifyExternalActionExecutionAuthorization(authorization.token))?.requestId === binding.requestId,
             resolveTarget: createDaemonExternalActionTargetResolver({ credentials }), executor,
-            prepareRequesterAccountContext: ({ authorization }) => prepareRequesterAccountActionContext({ authorization,
-                purpose: { kind: 'external_action' }, machineId, installationId, installationPrivateKey: installation.secretKey,
-                serverId, serverIdentityId: serverId, serverHttpBaseUrl: 'http://127.0.0.1:1', ownCredentials: credentials,
-                isCurrent: async () => true, isCustodyCurrent: async () => true, isRetainedCustodyCurrent: async () => true,
-                createExecutor: () => executor }) });
-        return { result, open: (response: Parameters<typeof openExternalActionResponseV2>[0]['envelope']) =>
-            openExternalActionResponseV2({ envelope: response, binding, material, request: envelope }) };
+            prepareRequesterAccountContext });
+        return { result, open };
     };
     const read = async (accountId: string, selection: object, proveAccount = false, mode: 'plain' | 'e2ee' = 'e2ee', invokedAction = action, selectedMachineId = machineId) => {
         const { result, open } = await execute(accountId, selection, undefined, proveAccount, mode, invokedAction, selectedMachineId);
@@ -362,14 +453,19 @@ it('serves a retained issue to an admitted Environment member from the owner\'s 
     const transition = parseQualifiedPluginActionId(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1)!;
     const exactSelection = { selection: 'exact', issueId: entry.entryId };
     for (const [edit, status] of [['resolve', 'resolved'], ['reopen', 'open']] as const) {
-        const updated = await readAsPlainMember({ issueId: entry.entryId, action: edit }, transition);
-        expect(updated, JSON.stringify(updated)).toMatchObject({ ok: true, result: { issue: { status } } });
+        const editIssue = { issueId: entry.entryId, action: edit };
+        expect((await execute(guestId, editIssue, undefined, false, 'plain', transition, collectorMachineId)).result)
+            .toEqual({ kind: 'home_refusal', status: 403 });
+        const updated = await read(deployerId, editIssue, false, 'e2ee', transition, collectorMachineId);
+        expect(updated).toMatchObject({ ok: true, result: { issue: { status } } });
         expect(await readAsPlainMember(exactSelection)).toMatchObject({ ok: true, result: { item: { status } } });
     }
 
     const denied = async (accountId: string) => {
-        const { result } = await execute(accountId, exactSelection, undefined, false, 'plain');
-        expect(result).toEqual({ kind: 'home_refusal', status: 403 });
+        const read = await execute(accountId, exactSelection, undefined, false, 'plain');
+        expect(read.result).toEqual({ kind: 'home_refusal', status: 403 });
+        const write = await execute(accountId, { issueId: entry.entryId, action: 'resolve' }, undefined, false, 'plain', transition);
+        expect(write.result).toEqual({ kind: 'home_refusal', status: 403 });
     };
     await denied(outsiderId);
     const withdrawn = await share('DELETE');

@@ -273,7 +273,7 @@ describe('current Source deployment authority', () => {
                 read: true, deploy: false, telemetryRoute: { collectorMachineId: collector.id } }] });
             for (const action of ['resolve', 'reopen'] as const) {
                 const admitted = await invited.transition(action);
-                expect(admitted.statusCode, admitted.body).toBe(200);
+                expect.soft(admitted.statusCode).toBe(403);
             }
             expect((await invited.readTrace()).statusCode).toBe(200);
             // Sharing the running app opens its issues, not the audience and usage data of the redacted Environment.
@@ -294,7 +294,7 @@ describe('current Source deployment authority', () => {
         }, { authentication: 'real' });
     });
 
-    it.each(['plain', 'e2ee'] as const)('admits the current installed collector for a Team reader without a Machine grant (%s)', async mode => {
+    it.each(['plain', 'e2ee'] as const)('admits the installed collector for a reader and chosen deployer without a Machine grant (%s)', async mode => {
         const [owner, teammate, outsider, guest] = await Promise.all(Array.from({ length: 4 }, () =>
             db.account.create({ data: { encryptionMode: 'plain' } })));
         if (mode === 'e2ee') await createRotatedE2eeAccount({ existingAccountId: teammate.id });
@@ -456,12 +456,19 @@ describe('current Source deployment authority', () => {
                 deploymentTelemetryRead: [{ environmentId: environment.id }],
             });
             expect((await admit(outsiderToken, makeRead(outsider.id, collector.id, 'occurrences').body)).statusCode).toBe(403);
-            // The viewer may change and reverse issue status, with the same collector admission as its read.
+            for (const transition of ['resolve', 'reopen'] as const) {
+                expect.soft((await admit(readerToken, makeRead(teammate.id, collector.id, transition).body)).statusCode).toBe(403);
+            }
+            await db.deploymentEnvironment.update({ where: { id: environment.id }, data: {
+                deployerMode: 'chosen', principals: { create: { purpose: 'deploy', principalKind: 'account',
+                    principalId: teammate.id, createdByAccountId: owner.id } },
+            } });
             for (const transition of ['resolve', 'reopen'] as const) {
                 const acceptedTransition = await admit(readerToken, makeRead(teammate.id, collector.id, transition).body);
                 expect(acceptedTransition.statusCode, acceptedTransition.body).toBe(200);
                 expect(ExternalActionExecutionAuthorizationV1Schema.parse(acceptedTransition.json()).binding).toMatchObject({
                     accountId: teammate.id, custodianAccountId: owner.id, machineId: collector.id,
+                    accountEncryptionMode: mode, telemetryCollectorCodec: true,
                     deploymentTelemetryRead: [{ environmentId: environment.id }],
                 });
                 expect((await admit(outsiderToken, makeRead(outsider.id, collector.id, transition).body)).statusCode).toBe(403);

@@ -808,6 +808,7 @@ it('opens the redacted Environment at its Telemetry address without reading Capt
     await waitForHomeGovernance(() => {
       expect(screen.findByTestId('project-deployments.environment.redacted')).not.toBeNull();
     });
+    expect(screen.findByTestId('project-deployments.environment.data')).toBeNull();
     expect(homes.requestsFor(accessPath).slice(before).map(request => request.input))
       .not.toContainEqual(expect.objectContaining({ includeTelemetryRoute: true }));
   } finally { await screen.unmount(); controller.retire(); account.dispose(); }
