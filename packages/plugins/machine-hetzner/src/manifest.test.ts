@@ -315,18 +315,26 @@ describe('public hetzner machine provisioner', () => {
     expect(runtime.requests.filter(request => request.method === 'DELETE').map(request => new URL(request.url).pathname))
       .toEqual(['/v1/servers/41', '/v1/volumes/7', '/v1/primary_ips/9']);
   });
-  it('settles a failed native delete action visibly without deleting attachments', async () => {
+  it('removes the paid attachments of a server that is gone although its delete action failed', async () => {
+    let serverReadable = false;
     const runtime = await activated(undefined, 200, undefined, (url, method) => {
       if (url.endsWith('/servers/41') && method === 'DELETE') return { status: 200, body: { action: { id: 10, status: 'running' } } };
       if (url.endsWith('/servers/actions/10')) return { status: 200, body: { action: { id: 10, status: 'error' } } };
+      if (url.endsWith('/servers/41') && !serverReadable) return { status: 503, body: { error: { code: 'service_unavailable' } } };
+      if (url.endsWith('/primary_ips/9') && method === 'DELETE') return { status: 204, body: undefined };
+      if (url.endsWith('/primary_ips/9')) return { status: 200, body: { primary_ip: { id: 9 } } };
       return { status: 404, body: { error: { code: 'not_found' } } };
     });
     const destroy = async (input: unknown) => MachineProvisionerDestroyResultV1Schema.parse(await runtime.handlers.get('destroy')!(input, runtime.context));
     const first = await destroy({ resource: { ...resource, owned: { volumeIds: [], primaryIpIds: [9] } } });
     expect(first.kind).toBe('accepted');
     if (first.kind !== 'accepted') throw new Error('Expected retained native action');
-    expect(await destroy({ nativeOperation: first.nativeOperationRef.value })).toEqual({ kind: 'unknown', code: 'native_action_failed' });
-    expect(runtime.requests.filter(request => request.method === 'DELETE').map(request => new URL(request.url).pathname)).toEqual(['/v1/servers/41']);
+    const deletedPaths = () => runtime.requests.filter(request => request.method === 'DELETE').map(request => new URL(request.url).pathname);
+    expect(await destroy({ nativeOperation: first.nativeOperationRef.value })).toMatchObject({ kind: 'unknown', code: 'native_service_unavailable' });
+    expect(deletedPaths()).toEqual(['/v1/servers/41']);
+    serverReadable = true;
+    expect(await destroy({ nativeOperation: first.nativeOperationRef.value })).toEqual({ kind: 'confirmed' });
+    expect(deletedPaths()).toEqual(['/v1/servers/41', '/v1/primary_ips/9']);
   });
   it('refuses a failed Delete of a still-present server and lets a fresh Delete remove its attachments', async () => {
     let serverPresent = true;

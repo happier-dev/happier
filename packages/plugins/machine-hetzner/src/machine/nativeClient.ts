@@ -315,8 +315,8 @@ export function createHetznerNativeClient(options: HetznerNativeClientOptions) {
         if (action?.status === 'running') return { kind: 'incomplete' as const, remaining,
           nativeOperation: { ...resource, deleteActionId: action.id } };
         if (action?.status === 'error') {
-          if ((await inspectServer(resource)).kind === 'present') return { kind: 'refused' as const, code: 'native_action_failed' };
-          throw new HetznerNativeError('native_action_failed');
+          // Server gone: its paid attachments still need cleanup. An unreadable server throws and stays unknown.
+          if ((await inspectServer(resource)).kind !== 'absent') return { kind: 'refused' as const, code: 'native_action_failed' };
         }
         // An initial DELETE without an action already returned exact not_found.
         // A successful action or a later continuation still needs server readback.
