@@ -2629,25 +2629,24 @@ export function useSessionMessagesVersion(sessionId: string, enabled: boolean = 
  * own. Sidechains mutate in place. The reducer publishes their own revision
  * so a main-turn update skips sidechain projection.
  */
-export function useSessionSidechainMessages(sessionId: string, sidechainId: string | null): readonly Message[] {
+export function useSessionSidechainsSnapshot(sessionId: string, enabled: boolean) {
   const normalizedSessionId = normalizeSessionId(sessionId);
-  const normalizedSidechainId = typeof sidechainId === 'string' && sidechainId.trim().length > 0
-    ? sidechainId.trim()
-    : null;
-  const { reducerState, sidechainsVersion } = useStorage(useShallow((state) => {
-    const reducerState = normalizedSidechainId
-      ? state.sessionMessages[normalizedSessionId]?.reducerState
-      : null;
+  return useStorage(useShallow((state) => {
+    const reducerState = enabled ? state.sessionMessages[normalizedSessionId]?.reducerState ?? null : null;
     return { reducerState, sidechainsVersion: reducerState?.sidechainsVersion ?? 0 };
-  }), { sessionMessages: normalizedSidechainId ? [normalizedSessionId] : [] });
+  }), { sessionMessages: enabled ? [normalizedSessionId] : [] });
+}
+
+export function useSessionSidechainMessages(sessionId: string, sidechainId: string | null): readonly Message[] {
+  const normalizedSidechainId = typeof sidechainId === 'string' ? sidechainId.trim() || null : null;
+  const sidechains = useSessionSidechainsSnapshot(sessionId, normalizedSidechainId !== null);
+
 
   return React.useMemo(() => {
-    if (!reducerState || !normalizedSidechainId) return emptyArray as readonly Message[];
-    const projected = projectSidechainMessages(reducerState, normalizedSidechainId);
+    if (!sidechains.reducerState || !normalizedSidechainId) return emptyArray as readonly Message[];
+    const projected = projectSidechainMessages(sidechains.reducerState, normalizedSidechainId);
     return projected.length > 0 ? projected : emptyArray as readonly Message[];
-    // The reducer state object is mutated in place.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [normalizedSidechainId, reducerState, sidechainsVersion]);
+  }, [normalizedSidechainId, sidechains]);
 }
 
 export function useSessionMessagesReducerState(sessionId: string, options?: Readonly<{ textUpdates?: boolean }>) {

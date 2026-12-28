@@ -9,7 +9,7 @@ import { deriveSessionSubagentActivityPreview } from '@/sync/domains/session/sub
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
 import { useSetting } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { useSessionMessagesReducerState } from '@/sync/store/hooks';
+import { useSessionSidechainsSnapshot } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import type { SessionAgentActivityRow } from './sessionAgentActivityRows';
@@ -58,7 +58,7 @@ export function useSessionAgentActivityPreviews(params: Readonly<{
     const accountScopeResolution = useServerCredentialAccountScopeResolution(params.serverId);
     const accountScope = params.serverId === null ? undefined
         : accountScopeResolution.kind === 'bound' ? accountScopeResolution.scope : null;
-    const reducerState = useSessionMessagesReducerState(params.sessionId);
+    const sidechains = useSessionSidechainsSnapshot(params.sessionId, params.rows.length > 0);
     const collapsedPreviewCount = useSetting('transcriptToolCallsCollapsedPreviewCount');
     const previewSidechainIds = React.useMemo(
         () => selectPreviewSidechainIds(params.rows, resolveTranscriptToolCallsCollapsedPreviewCount(collapsedPreviewCount)),
@@ -78,7 +78,7 @@ export function useSessionAgentActivityPreviews(params: Readonly<{
             const preview = deriveSessionSubagentActivityPreview({
                 accountScope,
                 subagent,
-                reducerState,
+                reducerState: sidechains.reducerState,
                 session: params.session,
             });
             if (preview) {
@@ -91,5 +91,5 @@ export function useSessionAgentActivityPreviews(params: Readonly<{
             if (fallback) previews.set(subagent.id, fallback);
         }
         return previews;
-    }, [accountScope, params.rows, params.session, previewSidechainIdSet, reducerState, sidechainHydration.bySidechainId]);
+    }, [accountScope, params.rows, params.session, previewSidechainIdSet, sidechains, sidechainHydration.bySidechainId]);
 }
