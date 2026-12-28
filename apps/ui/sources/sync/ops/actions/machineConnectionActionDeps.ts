@@ -351,7 +351,7 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
                 const restrictedShellSessionId = 'terminalKey' in request
                     ? 'sessionId' in request && !request.workspace && !request.launch ? request.sessionId : undefined
                     : ('workspace' in request && request.workspace) || ('machineShell' in request && request.machineShell)
-                        ? undefined : context.defaultSessionId;
+                        ? undefined : context.defaultSessionId ?? undefined;
                 const run = () => executeOriginalAccountMachineAction({ account, actionId,
                         input: request, machineId: request.machineId, restrictedShellSessionId,
                         requestId, authority: invocation.authority, invocation, foreignTargetOnly: true, ...(signal ? { signal } : {}) });
