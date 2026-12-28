@@ -1587,6 +1587,19 @@ describe('WorkflowsColumn', () => {
         await vi.waitFor(() => expect(action.execute(get, {}, context)).resolves.toMatchObject({
             ok: true, result: { filters: { results }, visibleKeys: [] },
         }));
+        const editedResults = { ...results, exclude: ['failed' as const] };
+        await act(async () => {
+            expect(await action.execute(set, { filters: { results: editedResults } }, context))
+                .toEqual({ ok: true, result: { ok: true } });
+        });
+        expect(screen.findAllHostsByTestId('workflow-runs-space-filter-token:results')).toHaveLength(1);
+        const { t } = await import('@/text');
+        const funnel = screen.findHostByTestId('workflow-runs-space-filter-open');
+        expect(funnel?.props.accessibilityLabel ?? funnel?.props['aria-label']).toBe(`${t('sessionsList.filterButton')}: 1`);
+        expect(screen.findHostByTestId('workflow-runs-space-filter-tokens-save')).not.toBeNull();
+        await screen.pressByTestIdAsync('workflow-runs-space-filter-token:results:remove');
+        expect(screen.findHostByTestId('workflow-runs-space-filter-token:results')).toBeNull();
+        expect(await action.execute(get, {}, context)).toMatchObject({ ok: true, result: { filters: { results } } });
         await screen.unmount();
         expect(await action.execute(get, {}, context)).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
     });

@@ -117,6 +117,7 @@ export type CollectionConditionSource = Readonly<{
   onChange: (edit: CollectionConditionEdit) => void;
   /** Rows equal to the list's own base: never tokens; the menu still edits them. */
   hiddenFieldIds?: ReadonlySet<string>;
+  hiddenRowIds?: ReadonlySet<string>;
   /** Rows the list starts from (Sessions' Whose): tokens without ×. */
   lockedFieldIds?: ReadonlySet<string>;
   /** Fields a control on the page already states (a kind segment): one indicator, so no token. */
@@ -652,7 +653,7 @@ function readKnownOptionKeys(options: readonly CollectionConditionValueOption[])
 
 export function buildCollectionConditionTokens(source: CollectionConditionSource): readonly CollectionConditionToken[] {
   const { labels } = source;
-  return source.model.rows.filter((row) => !source.hiddenFieldIds?.has(row.fieldId) && !source.statedFieldIds?.has(row.fieldId))
+  return source.model.rows.filter((row) => !source.hiddenRowIds?.has(row.id) && !source.hiddenFieldIds?.has(row.fieldId) && !source.statedFieldIds?.has(row.fieldId))
     .map((row) => {
       const field = row.field;
       const summary = source.summarizeValues?.(field, row.values) ?? null;

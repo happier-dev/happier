@@ -87,6 +87,42 @@ it('authors a historical Review Updated range through the shared filter menu', a
     }
 });
 
+it('shows a change from Before to After at the same moment in a saved Review space', async () => {
+    const moment = new Date(2020, 0, 2, 9).getTime();
+    const before: ReviewListFilterV1 = { updated: { op: 'before', atMs: moment } };
+    const after: ReviewListFilterV1 = { updated: { op: 'after', atMs: moment } };
+    const space = { ...createDefaultCollectionSpaceV1('review'), filter: before };
+    const onFilters = vi.fn<(next: ReviewListFilterV1) => boolean>(() => true);
+    function Header({ filters }: Readonly<{ filters: ReviewListFilterV1 }>) {
+        const header = useCollectionSpaceHeader({ entityKind: 'review', testIDPrefix: 'review-time', defaultName: 'Reviews',
+            view: { spaces: [space], selectedSpaceId: space.id, selectedSpace: space, activeSpace: space,
+                spacesEnabled: true, spacesReady: true, spaceSettingsScope: { serverId: 'home', accountId: 'alice' },
+                filters, setFilters: onFilters },
+            registry: reviewListFilterFieldsV1, bindings: {}, defaultIcon: space.icon });
+        return <>{header.filterButton}{header.conditionRow}</>;
+    }
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const render = (filters: ReviewListFilterV1) => act(async () => root.render(
+        <HappierUiPlatformProvider platform={{ platform: 'web', colorScheme: 'light' }}><Header filters={filters} /></HappierUiPlatformProvider>,
+    ));
+    const token = () => container.querySelector('[data-testid="review-time-filter-token:updated"]');
+    try {
+        await render(before);
+        expect(token()).toBeNull();
+        await render(after);
+        expect(token()).not.toBeNull();
+        const remove = token()?.querySelector<HTMLButtonElement>('[data-testid="review-time-filter-token:updated:remove"]');
+        expect(remove).not.toBeNull();
+        await act(async () => remove!.click());
+        expect(onFilters).toHaveBeenLastCalledWith(before);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
 it.each([true, false])('keeps the Save as space form visible and interactive with spaces enabled=%s', async spacesEnabled => {
     vi.useFakeTimers();
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
