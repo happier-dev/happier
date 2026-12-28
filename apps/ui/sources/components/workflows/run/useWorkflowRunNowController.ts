@@ -820,7 +820,9 @@ export function useWorkflowRunNowController(
                     ? { isInvocationCurrent: request.isInvocationCurrent }
                     : {}),
                 onError: async (error) => {
-                    if (!canPresentRefusal()) return;
+                    // An alert names its own problem, so a start pressed after this one doesn't silence it.
+                    const alerts = request.refusal !== 'inline' && requestLifetime.isCurrent() && request.isInvocationCurrent?.() !== false;
+                    if (!alerts && !canPresentRefusal()) return;
                     if (error instanceof WorkflowActionError && (error.rawCode === 'approval_canceled' || error.rawCode === 'cancelled')) return;
                     if (admission.stop?.requested) {
                         reportWorkflowStopFailure(runId, error);

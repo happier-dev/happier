@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { randomUUID } from '@/platform/randomUUID';
 import { useRouter } from 'expo-router';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
@@ -37,6 +38,7 @@ export function useSavedWorkflowCommands(enabled: boolean, configuredIds: readon
     const runNow = useWorkflowRunNowController(lifetime);
     const preparation = useWorkflowComposerStart({ accountLifetime: lifetime, onStarted: () => {} });
     const router = useRouter();
+    const runIds = React.useRef(new Map<string, string>());
     const invoke = React.useCallback(async (definitionId: string, originSession?: ActionSessionAddressV1) => {
         try {
             if (!originSession) {
@@ -54,7 +56,12 @@ export function useSavedWorkflowCommands(enabled: boolean, configuredIds: readon
                     source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision } }, { originSession });
                 return;
             }
-            await runNow.runNow({ source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
+            // An unconfirmed start is repeated only by the command that made it, with the same inputs.
+            const press = JSON.stringify([saved.definitionId, originSession, prepared.inputs]);
+            const earlier = runIds.current.get(press);
+            const runId = earlier !== undefined && runNow.hasUnsettledAdmission(earlier) ? earlier : randomUUID();
+            runIds.current.set(press, runId);
+            await runNow.runNow({ runId, source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
                 reviewedDefinition: saved.definition, metadata: { title: saved.metadata.title },
                 inputs: prepared.inputs, originSessionId: originSession.sessionId });
         } catch (error) {

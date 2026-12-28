@@ -183,6 +183,68 @@ describe('useWorkflowRunNowController', () => {
       expect(modals.length).toBeGreaterThan(0);
     } finally { release(); }
   });
+  it('starts another saved Workflow while an earlier start is unconfirmed, and repeats the earlier one unchanged', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const session = createSessionFixture({ id: 'placement-session' });
+    homes.answer(homeA, '/v2/sessions/placement-session', { body: createPlainSessionByIdResponseFixture(session) });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const [first, second] = ['00000000-0000-4000-8000-000000001141', '00000000-0000-4000-8000-000000001142'] as const;
+    for (const definitionId of [first, second]) await createWorkflowDefinition({ definitionId, metadata: { title: definitionId },
+      definition: createWorkflowDefinitionFixture({ defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      } }) });
+    const { useSavedWorkflowCommands } = await import('./useSavedWorkflowCommands');
+    const hook = await renderHook(() => useSavedWorkflowCommands(false, [`workflow:${first}`, `workflow:${second}`]));
+    const press = (index: number) => act(async () => {
+      await hook.getCurrent().build({ serverId: homeA, sessionId: session.id })[index]!.action();
+    });
+    homes.answer(homeA, '/v3/automations/runs/workflow-storage', { status: 404, body: { error: 'run_not_found' } });
+    executeMock.mockImplementation(async () => { throw new Error('Start response lost'); });
+    await press(0);
+    const unconfirmed = executeMock.mock.calls.length;
+    expect(startInput().source).toMatchObject({ definitionId: first });
+
+    executeMock.mockImplementation(async ({ input }) => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+      id: WorkflowRunStartRequestV1Schema.parse(input).runId, ownerAccountId: 'account-a' }) }));
+    await press(1);
+    expect(startInput(unconfirmed).source).toMatchObject({ definitionId: second });
+    expect(startInput(unconfirmed).runId).not.toBe(startInput().runId);
+    await press(0);
+    expect(startInput(unconfirmed + 1)).toEqual(startInput());
+    await press(0);
+    expect(startInput(unconfirmed + 2).runId).not.toBe(startInput().runId);
+  });
+
+  it('says why a saved Workflow was refused although another was started meanwhile', async () => {
+    savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const session = createSessionFixture({ id: 'placement-session' });
+    homes.answer(homeA, '/v2/sessions/placement-session', { body: createPlainSessionByIdResponseFixture(session) });
+    const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+    const ids = ['00000000-0000-4000-8000-000000001143', '00000000-0000-4000-8000-000000001144'] as const;
+    for (const definitionId of ids) await createWorkflowDefinition({ definitionId, metadata: { title: definitionId },
+      definition: createWorkflowDefinitionFixture({ defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      } }) });
+    const { useSavedWorkflowCommands } = await import('./useSavedWorkflowCommands');
+    const hook = await renderHook(() => useSavedWorkflowCommands(false, ids.map(id => `workflow:${id}`)));
+    const command = (index: number) => hook.getCurrent().build({ serverId: homeA, sessionId: session.id })[index]!.action();
+    const slow = createDeferred<never>();
+    executeMock.mockImplementation(async ({ input }) => ({ admission: 'created', run: createWorkflowRunSummaryFixture({
+      id: WorkflowRunStartRequestV1Schema.parse(input).runId, ownerAccountId: 'account-a' }) }));
+    executeMock.mockImplementationOnce(() => slow.promise);
+    let waiting: Promise<unknown> | undefined;
+    await act(async () => { waiting = Promise.resolve(command(0)); });
+    await waitForHomeGovernance(() => expect(executeMock).toHaveBeenCalledTimes(1));
+    await act(async () => { await command(1); });
+    expect(executeMock).toHaveBeenCalledTimes(2);
+    expect(modals.some(entry => entry.type === 'alert')).toBe(false);
+    await act(async () => {
+      slow.reject(new WorkflowActionError({ message: 'Not allowed', rawCode: 'workflow_access_denied' }));
+      await waiting;
+    });
+    expect(modals.some(entry => entry.type === 'alert')).toBe(true);
+  });
   it('opens placement from the Home command and starts the same input-free Workflow from a Session folder', async () => {
     savedDefinitions = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
     const session = createSessionFixture({ id: 'placement-session' });
