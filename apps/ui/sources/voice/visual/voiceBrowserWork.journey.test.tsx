@@ -1429,7 +1429,6 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await act(async () => { await oldSend({ nativeEvent: {} }); });
         expect(sent).toEqual([]);
         expect(work.read()).toMatchObject({ phase: 'review' });
-        expect(work.read().review?.id).not.toBe(asked.artifactId);
 
         await press('cancel');
         expect(work.read()).toMatchObject({ phase: 'cancelled', review: null });

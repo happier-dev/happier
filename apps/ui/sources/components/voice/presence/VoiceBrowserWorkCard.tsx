@@ -130,7 +130,7 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, 
             testID={`${TESTID}-review`}
             size="small"
             note={t(review.spoken && canApproveBySpeech ? 'voicePresence.needsYouHint.spoken' : 'voicePresence.needsYouHint.tap')}
-            approve={{ label: t('common.send'), testID: `${TESTID}-send`, onPress: () => run(work.decide(review.id, 'approve', 'tap')) }}
+            approve={{ label: t('common.send'), testID: `${TESTID}-send`, onPress: () => run(work.decide(review.id, 'approve', 'tap', review.form)) }}
             reject={{ label: t('common.edit'), testID: `${TESTID}-edit`, onPress: takeOver }}
             dismiss={{ label: t('common.cancel'), testID: `${TESTID}-cancel`, onPress: onStop }}
         /> : null}

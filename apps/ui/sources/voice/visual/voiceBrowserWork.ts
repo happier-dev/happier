@@ -62,7 +62,7 @@ export type VoiceBrowserWork = Readonly<{
     takeOver(by?: 'voice' | 'tap'): Promise<void>;
     handBack(): Promise<void>;
     /** Settle one review with an admitted decision. `by` says who is told the outcome or asked again. */
-    decide(reviewId: string, decision: 'approve' | 'reject', by: 'voice' | 'tap'): Promise<VoiceBrowserActionResult>;
+    decide(reviewId: string, decision: 'approve' | 'reject', by: 'voice' | 'tap', shownForm?: BrowserReviewedFormV1): Promise<VoiceBrowserActionResult>;
     /** Keep a tap-only call open until the person answers. */
     followReview(reviewId: string, guidance: VoiceApprovalGuidance | undefined, signal: AbortSignal | undefined): Promise<ActionExecuteResult> | null;
     /** The question of the form under review, for an answer that came before it was asked. */
@@ -211,8 +211,8 @@ export function createVoiceBrowserWork(host: Readonly<{
     }
 
     function ask(next: Submit, form: BrowserReviewedFormV1, changed: boolean, delivery: 'reply' | 'card' | 'announce'): VoiceBrowserActionResult {
-        // An unchanged handback resumes the same open send. A changed form needs its own review.
-        const id = (delivery === 'announce' && !changed ? next.reviewId : undefined) ?? `${REVIEW_ID_PREFIX}${randomUUID()}`;
+        // A handback resumes the same open send, whose id is already in the conversation.
+        const id = (delivery === 'announce' ? next.reviewId : undefined) ?? `${REVIEW_ID_PREFIX}${randomUUID()}`;
         const review = { id, form, changed, spoken: false };
         const heard = delivery === 'announce' ? reserveActiveVoiceSpokenRequestReadout(`approval:${id}`, true) : undefined;
         submit = { ...next, reviewId: id, reviewedForm: form };
@@ -444,12 +444,14 @@ export function createVoiceBrowserWork(host: Readonly<{
             if (!result.ok) patch({ messages: describeFailure(result) });
             else await recovery;
         },
-        async decide(reviewId, decision, by) {
+        async decide(reviewId, decision, by, shownForm) {
             const next = submit;
             if (!next || !state?.review || state.phase !== 'review') return cancelled;
             const { review } = state;
             // The answer was to an earlier draft: read the present one out and ask again.
             if (review.id !== reviewId) return by === 'voice' ? handReviewToVoice(review) : cancelled;
+            // A tap sends only the form its button was drawn with.
+            if (shownForm && shownForm !== review.form) return cancelled;
             const answer = takeAnswer();
             if (decision === 'reject') {
                 const result = { ok: true, result: { status: 'not_sent' } } as const;
