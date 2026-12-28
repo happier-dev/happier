@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierListDetailLayout, useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
-import type { BotTemplateReleaseSourceV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import type { BotTemplateReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { BOTS_GLYPH } from '@/components/sessions/bots/botsGlyph';
@@ -11,6 +11,7 @@ import { useAskHappierOpener } from '@/components/sessions/bots/useAskHappierOff
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { BotTemplateRecipientContent } from '@/components/sessions/bots/templates/BotTemplateRecipientScreen';
 import { useBundledBotTemplates } from '@/components/store/BundledBotTemplateSection';
+import { storeKinds, storeRegistryPointer } from '@/components/store/catalog/storeKinds';
 import { useReceivedBotTemplates } from '@/components/store/catalog/useReceivedBotTemplates';
 import {
   useStoreBotTemplateItem,
@@ -49,7 +50,7 @@ type Choice =
   | Readonly<{
       kind: 'source';
       key: string;
-      source: BotTemplateReleaseSourceV1;
+      source: BotTemplateReleaseSourceV2;
     }>;
 
 type CatalogRow =
@@ -73,6 +74,7 @@ export function NewBotChooser(props: NewBotChooserProps) {
     { kind: 'plugin', contributionFamily: 'botTemplates', query },
     true,
   );
+  const standalone = storeKinds.botTemplate.useList({ query }, { presented: true });
   const received = useReceivedBotTemplates(query, true);
   const bundled = useBundledBotTemplates(query);
   const [choice, setChoice] = React.useState<Choice | null>(null);
@@ -179,6 +181,19 @@ export function NewBotChooser(props: NewBotChooserProps) {
     };
   }), [store.items]);
 
+  const standaloneRows = React.useMemo<readonly CatalogRow[]>(() => standalone.items.flatMap(item => {
+    const registryItem = storeRegistryPointer(item);
+    if (!registryItem) return [];
+    const key = `botTemplate|${item.sourceId}|${item.itemId}`;
+    return [{
+      key,
+      choice: { kind: 'source' as const, key, source: { kind: 'registry' as const, registryItem } },
+      title: item.title,
+      description: item.description ?? undefined,
+      mark: <SessionBotFace facts={{ seed: item.itemId, face: null }} size={ROW_MARK_PX} motion={false} />,
+    }];
+  }), [standalone.items]);
+
   const rows = React.useMemo<readonly CatalogRow[]>(() => {
     const next: CatalogRow[] = [];
     if (bundledRows.length > 0) {
@@ -195,20 +210,27 @@ export function NewBotChooser(props: NewBotChooserProps) {
           title={t('capabilities.store.loadMore')} action={received.nextPage} loading={received.loading} /> });
       }
     }
-    next.push({ key: 'store', content: <ItemGroup title={t('botTemplates.fromStore')} surface="none">{null}</ItemGroup> }, ...storeRows);
-    if (storeRows.length === 0 && store.loading) {
-      next.push({ key: 'store-loading', content: <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> });
-    } else if (storeRows.length === 0 && store.error) {
-      next.push({ key: 'store-error', content: <SurfaceStateCard kind="error" size="line" title={t('botTemplates.unavailable')}
-        action={{ label: t('common.retry'), onPress: store.refresh }} /> });
+    next.push({ key: 'store', content: <ItemGroup title={t('botTemplates.fromStore')} surface="none">{null}</ItemGroup> },
+      ...standaloneRows, ...storeRows);
+    if (storeRows.length === 0 && standaloneRows.length === 0) {
+      if (store.loading || standalone.loading) {
+        next.push({ key: 'store-loading', content: <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /> });
+      } else if (store.error || standalone.error) {
+        next.push({ key: 'store-error', content: <SurfaceStateCard kind="error" size="line" title={t('botTemplates.unavailable')}
+          action={{ label: t('common.retry'), onPress: () => { store.refresh(); standalone.refresh(); } }} /> });
+      }
     }
-    if (store.hasNextPage) {
+    if (store.hasNextPage || standalone.hasNextPage) {
       next.push({ key: 'store-more', content: <RoundButton testID="new-bot.store.more" size="small" display="secondary"
-        title={t('capabilities.store.loadMore')} action={store.nextPage} /> });
+        title={t('capabilities.store.loadMore')} action={async () => {
+          await Promise.all([store.hasNextPage && store.nextPage(), standalone.hasNextPage && standalone.nextPage()]);
+        }} /> });
     }
     return next;
   }, [bundledRows, receivedRows, received.hasNextPage, received.nextPage, received.loading,
-    storeRows, store.loading, store.error, store.refresh, store.hasNextPage, store.nextPage, theme.colors.accent.blue]);
+    storeRows, store.loading, store.error, store.refresh, store.hasNextPage, store.nextPage,
+    standaloneRows, standalone.loading, standalone.error, standalone.refresh, standalone.hasNextPage, standalone.nextPage,
+    theme.colors.accent.blue]);
   const firstBundledKey = firstBundled ? `bundled.${firstBundled.source.contributionId}` : undefined;
   const list = <TemplateCatalog
     header={listHeader}

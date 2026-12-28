@@ -8,6 +8,8 @@ import {
   DEFAULT_CURATED_MARKETPLACE_SOURCE_URL,
   deriveMarketplaceSourceId,
 } from '@happier-dev/protocol/marketplace';
+import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { createRegistryNpmPackageFixture, createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
@@ -62,6 +64,13 @@ it('opens exact templates and returns to the chooser list when the collection st
   const serverUrl = 'https://new-bot-chooser.test';
   const sourceUrl = `${serverUrl}/catalog.json`;
   const sourceId = deriveMarketplaceSourceId(sourceUrl);
+  const standaloneSourceId = 'user:standalone-garden';
+  const shippedContent = listBundledBotTemplates()[0]!.content;
+  const standalone = { v: 1 as const, state: 'released' as const, release: {
+    v: 1 as const, version: '2.0.0', releasedAtMs: 1, changelog: '',
+    content: { ...shippedContent, identity: { name: 'Greenhouse helper', description: 'Keeps plants warm' } },
+  } };
+  const header = projectBotTemplateArtifactHeaderV1(standalone);
   const catalog = createRegistryPluginCatalogFixture({
     sourceUrl,
     entries: [
@@ -79,8 +88,9 @@ it('opens exact templates and returns to the chooser list when the collection st
       key: 'registry-sources',
       value: {
         v: 2,
-        // The chooser lists every enabled catalog; the built-in ones are off so only this fixture answers.
-        disabledSourceIds: [COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, deriveMarketplaceSourceId(DEFAULT_CURATED_MARKETPLACE_SOURCE_URL)],
+        // This fixture owns both catalog responses.
+        disabledSourceIds: [HAPPIER_COMMUNITY_SOURCE_ID, COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1,
+          deriveMarketplaceSourceId(DEFAULT_CURATED_MARKETPLACE_SOURCE_URL)],
         sources: [
           {
             id: sourceId,
@@ -91,13 +101,24 @@ it('opens exact templates and returns to the chooser list when the collection st
             enabled: true,
             addedAt: 1,
           },
+          {
+            id: standaloneSourceId, title: 'Standalone catalog', format: 'happier-catalog',
+            kinds: ['botTemplate'], url: `${serverUrl}/standalone.json`, enabled: true, addedAt: 1,
+          },
         ],
       },
     },
     'updated',
     {
-      handleRequest: async (href) =>
-        href === '/catalog.json' ? Response.json(catalog) : null,
+      handleRequest: async (href) => {
+        if (href === '/catalog.json') return Response.json(catalog);
+        if (href === '/standalone.json') return Response.json({ v: 1, kind: 'happier-catalog', items: [{
+          summary: { sourceId: standaloneSourceId, kind: 'botTemplate', itemId: 'garden.bot',
+            title: 'Greenhouse helper', version: '2.0.0' },
+          payload: { kind: 'botTemplate', version: '2.0.0', artifactKind: header.kind, header, body: JSON.stringify(standalone) },
+        }] });
+        return null;
+      },
     },
   );
   onTestFinished(async () => {
@@ -118,6 +139,24 @@ it('opens exact templates and returns to the chooser list when the collection st
     screen.findByTestId(`new-bot.template.plugin|${sourceId}|ordinary.plugin`),
   ).toBeNull();
   expect(shownTemplate(screen)).toBeUndefined();
+  const standaloneRow = `new-bot.template.botTemplate|${standaloneSourceId}|garden.bot`;
+  await waitForHomeGovernance(() => {
+    expect(fixture.requests.some(({ path }) => path === '/standalone.json')).toBe(true);
+    expect(screen.findByTestId(standaloneRow), screen.getTextContent()).not.toBeNull();
+  });
+  await act(async () => { screen.changeTextByTestId('new-bot.search', 'Greenhouse'); });
+  await waitForHomeGovernance(() => {
+    expect(screen.findByTestId(standaloneRow), screen.getTextContent()).not.toBeNull();
+    expect(screen.findByTestId(rowId)).toBeNull();
+  });
+  await screen.pressByTestIdAsync(standaloneRow);
+  expect(shownTemplate(screen)).toEqual({
+    kind: 'registry', registryItem: { sourceId: standaloneSourceId, itemId: 'garden.bot', version: '2.0.0' },
+  });
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Keeps plants warm'));
+  await screen.pressByTestIdAsync('new-bot.back');
+  await act(async () => { screen.changeTextByTestId('new-bot.search', ''); });
+  await waitForHomeGovernance(() => expect(screen.findByTestId(rowId)).not.toBeNull());
   await screen.pressByTestIdAsync(rowId);
   await waitForHomeGovernance(() => expect(shownTemplate(screen)).toEqual({
     kind: 'plugin',
