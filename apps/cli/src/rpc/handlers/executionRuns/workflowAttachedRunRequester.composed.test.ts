@@ -1,14 +1,19 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
-import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
-import { createActionExecutor, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { createActionExecutor, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/rpc/socket';
+import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { WorkflowRunBirthV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import {
   SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2, SessionPendingExecutionRunMaterializeNextResponseV2Schema,
   SessionPendingExecutionRunEnqueueByMachineRequestV2Schema,
 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { io } from 'socket.io-client';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -20,14 +25,17 @@ import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createNativeSessionBoundary, createVoiceSessionRuntimeThroughNativeFactory } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
+import { removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { createWorkflowActionContextResolver } from '@/daemon/workflows/workflowActionContext';
 import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '@/daemon/workflows/workflowCoordinator.testkit';
+import { bindHeldWorkflowRun } from '@/persistence';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
-import { createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createEncryptedSessionContentFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { registerExecutionRunActionRpcHandlers } from './actionRpcRegistration';
 import { createExecutionRunRpcActionExecutor } from './dispatchExecutionRunRpcAction';
@@ -39,6 +47,9 @@ vi.mock('@/subprocess/supervision/processCustody', async importOriginal => ({
 }));
 vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', () => ({
   createExecutionRunBridgeRuntime: vi.fn(),
+}));
+vi.mock('socket.io-client', async importOriginal => ({
+  ...await importOriginal<typeof import('socket.io-client')>(), io: vi.fn(),
 }));
 
 vi.mock('node:fs/promises', async importOriginal => {
@@ -54,12 +65,16 @@ const machineId = 'machine';
 const backendTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
 
 it.each([
-  { accountId: 'owner', role: 'manage', sessionOwner: 'owner', principal: 'host', separationRequired: false },
-  { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'host', separationRequired: true },
-  { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'session', separationRequired: true },
-  { accountId: 'guest', role: 'use', sessionOwner: 'owner', principal: 'host', separationRequired: true },
-] as const)('runs two rounds of $accountId’s claimed $principal Workflow in their own Session ($sessionOwner)', async ({
-  accountId, role, sessionOwner, principal, separationRequired,
+  { accountId: 'owner', role: 'manage', sessionOwner: 'owner', principal: 'host', encryptionMode: 'plain', keptBy: null, allowed: true },
+  { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'plain', keptBy: null, allowed: true },
+  { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'session', encryptionMode: 'plain', keptBy: null, allowed: true },
+  { accountId: 'guest', role: 'use', sessionOwner: 'owner', principal: 'host', encryptionMode: 'plain', keptBy: null, allowed: false },
+  { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'e2ee', keptBy: 'guest', allowed: true },
+  { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'session', encryptionMode: 'e2ee', keptBy: 'guest', allowed: true },
+  { accountId: 'guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'e2ee', keptBy: null, allowed: false },
+  { accountId: 'other-guest', role: 'use', sessionOwner: 'guest', principal: 'host', encryptionMode: 'e2ee', keptBy: 'guest', allowed: false },
+] as const)('$accountId’s claimed $principal Workflow in a $sessionOwner Session ($encryptionMode, kept by $keptBy)', async ({
+  accountId, role, sessionOwner, principal, encryptionMode, keptBy, allowed,
 }) => {
   const sessionId = randomUUID();
   const runId = randomUUID();
@@ -67,13 +82,32 @@ it.each([
     sub: id, extras: { provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } },
   })).toString('base64url')}.s`;
   const token = tokenFor(accountId);
-  const credentials = { token, encryption: null };
+  const sessionEncryption = encryptionMode === 'e2ee'
+    ? { encryptionMode, encryptionKey: new Uint8Array(32).fill(44), encryptionVariant: 'dataKey' as const }
+    : { encryptionMode };
+  const signIn = { token, encryption: null };
+  const contentRoot = new Uint8Array(32).fill(8);
+  const runDataKey = randomBytes(32);
+  // The sealed Workflow birth is the boundary here. The claimed Machine receives a
+  // named Session key and launch facts, without the guest's private Account material.
+  const credentials = sessionEncryption.encryptionMode === 'e2ee' ? bindHeldWorkflowRun(signIn, {
+    runId,
+    birth: WorkflowRunBirthV1Schema.parse({
+      runDataKey: runDataKey.toString('base64'),
+      namedSessions: [{ sessionId, dataKey: Buffer.from(sessionEncryption.encryptionKey).toString('base64') }],
+      dataEncryptionKey: Buffer.from(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'workflow-run',
+        contentRoot, dataKey: runDataKey, randomBytes })).toString('base64'),
+      launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        workDepthLimit: 4, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
+    }),
+  }) : signIn;
   const transcript = new Map<string, ReturnType<Parameters<typeof createRetainedPendingHome>[0]['commit']>>();
   let directory = '/project';
   let pendingHome: ReturnType<typeof createRetainedPendingHome>;
   const home = await createProjectSessionRuntimeFixture({
-    accountId, credentials, storeTerminalSignIn: true, serverId, serverUrl: serverHttpBaseUrl,
-    homeServerIdentityId: serverIdentityId, machineAccess: { custodianAccountId: 'owner', role },
+    accountId, credentials, storeTerminalSignIn: encryptionMode === 'plain', serverId, serverUrl: serverHttpBaseUrl,
+    homeServerIdentityId: serverIdentityId, machineAccess: { custodianAccountId: 'owner', role,
+      ...(encryptionMode === 'e2ee' ? { admitted: true } : {}) },
     homeFeatures: FeaturesResponseSchema.parse({ features: {}, capabilities: {
       serverIdentity: { serverIdentityId }, session: {
         pendingInput: { protocolVersion: 3 }, runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 },
@@ -81,9 +115,18 @@ it.each([
     } }),
     readAdditionalHttpResponse: async url => {
       const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: encryptionMode, updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: encryptionMode }) };
+      }
       if (path === `/v2/sessions/${sessionId}`) {
+        const metadata = createTestMetadata({ machineId, path: directory });
+        const content = encryptionMode === 'e2ee'
+          ? createEncryptedSessionContentFixture({ sessionId, metadata,
+            machineKey: new Uint8Array(32).fill(7), contentRoot, keyMadeByAccount: true })
+          : { encryptionMode, metadata: JSON.stringify(metadata) };
         return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, active: true,
-          activeAt: Date.now(), encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId, path: directory })) }) } };
+          activeAt: Date.now(), ...content }) } };
       }
       const transcriptPrefix = `/v2/sessions/${sessionId}/messages/by-local-id/`;
       if (path.startsWith(transcriptPrefix)) {
@@ -104,6 +147,14 @@ it.each([
   });
   directory = home.directory;
   const { installationId } = home.installation;
+  if (keptBy) {
+    const trackingKey = legacyPidSessionTrackingKey(process.pid);
+    await writeSessionMarker({ trackingKey, pid: process.pid, happySessionId: sessionId,
+      metadata: createTestMetadata({ machineId, path: directory }),
+      scopedSessionRequester: { homeServerIdentityId: serverIdentityId,
+        attribution: { serverId, accountId: keptBy, machineId, installationId } } });
+    onTestFinished(() => removeSessionMarker(trackingKey));
+  }
   const machineInputs = new Set<string>();
   const admittedTarget = { homeId: serverIdentityId, accountId: sessionOwner, sessionId, machineId, installationId };
   let socket: ReturnType<typeof createApiSessionSocketStub>;
@@ -151,13 +202,21 @@ it.each([
     pendingHome.admit(input.recipient.runId, input);
     return { status: 'accepted', localId: input.localId };
   };
-  const session = new ApiSessionClient(sessionCredentials.token, createPlainSessionFixture({
-    id: sessionId, metadata: createTestMetadata({ machineId, path: directory }),
-  }), {
+  const session = new ApiSessionClient(encryptionMode === 'e2ee' ? tokenFor('owner') : sessionCredentials.token, {
+    ...createPlainSessionFixture({ id: sessionId, metadata: createTestMetadata({ machineId, path: directory }) }),
+    ...sessionEncryption,
+  }, {
     localMachineId: machineId,
     machineAdmissionTransport: submitPending,
     durableMutationDeliveryInitiallyActive: false,
-    metadataAuthority: { kind: 'owner', credentials: sessionCredentials },
+    ...(encryptionMode === 'e2ee' ? {
+      metadataAuthority: { kind: 'shared_editor' },
+      runtimePrincipalAccountId: sessionOwner,
+      runtimePrincipalCredentials: { ...sessionCredentials, requesterSessionCredentialScope: {
+        serverId, serverHttpBaseUrl, requesterSession: { sessionId, homeServerIdentityId: serverIdentityId,
+          attribution: { serverId, accountId: sessionOwner, machineId, installationId } },
+      } },
+    } : { metadataAuthority: { kind: 'owner', credentials: sessionCredentials } }),
     transport: {
       serverId, serverUrl: serverHttpBaseUrl,
       createSessionSocketTransport: () => ({
@@ -178,7 +237,7 @@ it.each([
   onTestFinished(() => session.close());
   const claimed = createWorkflowRunMachineTransport({
     runId, credentials, requesterWorkAttributionV1: home.bootstrap.attribution,
-    machineAdmission: { machineId, installationId, actorAccountId: accountId, custodianAccountId: 'owner', role, encryptionMode: 'plain' },
+    machineAdmission: { machineId, installationId, actorAccountId: accountId, custodianAccountId: 'owner', role, encryptionMode },
     boundary: { serverId, serverHttpBaseUrl, happyHomeDir: directory, getObservedServerIdentityId: () => serverIdentityId },
     isCurrent: async () => home.isHomeCurrent(),
     signal: home.signal,
@@ -204,7 +263,7 @@ it.each([
   onTestFinished(session.subscribeExecutionRunPendingTarget(id => manager.reconcilePendingExecutionRunTarget(id)));
   onTestFinished(() => manager.dispose());
   const rpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: machineId,
-    encryptionMode: 'plain', logger: () => {} });
+    ...sessionEncryption, logger: () => {} });
   registerExecutionRunActionRpcHandlers(rpc, {
     executor: createExecutionRunRpcActionExecutor({
       manager, context: { sessionId, cwd: directory, machineId, serverId, runtimeAccountId: sessionOwner,
@@ -214,11 +273,29 @@ it.each([
     }),
     defaultSessionId: sessionId, machineId, serverId,
   });
+  if (encryptionMode === 'e2ee') {
+    // The protected runner only takes admitted starts locally. Home forwards the owner's encrypted reads.
+    vi.mocked(io).mockImplementation((_url, options) => {
+      expect(options?.auth).toMatchObject({ token: sessionCredentials.token });
+      return createApiSessionSocketStub({ emitWithAck: async (event, packet) => {
+        if (event !== SOCKET_RPC_EVENTS.CALL || !isRecord(packet) || typeof packet.method !== 'string'
+          || !packet.method.startsWith(`${sessionId}:`)) throw new Error('Unexpected Home RPC');
+        const method = packet.method;
+        const authorization = resolveSocketRpcSameAccountSessionAuthorizationV1(method.slice(sessionId.length + 1), sessionId);
+        if (!authorization) throw new Error('Expected owner Session read');
+        const result = await rpc.handleRequest({ method, params: packet.params, authorization,
+          callerAuthority: 'account_automation' }, undefined, 'authenticated_home_socket');
+        return { ok: true, result };
+      } }) as unknown as ReturnType<typeof io>;
+    });
+    onTestFinished(() => vi.mocked(io).mockReset());
+  }
   enableLocalSessionRpcCalls();
   const daemonBirth = await captureProcessBirthWitness(process.pid);
   expect(daemonBirth).not.toBeNull();
   const retire = await registerLocalSessionRpcTarget({
     sessionId, credentialToken: tokenFor(sessionOwner), readTrustedCaller: async () => daemonBirth,
+    ...(encryptionMode === 'e2ee' ? { rpcCalls: false, admittedStarts: true } as const : {}),
     handleRequest: (request, context) => rpc.handleRequest(request, undefined, 'local_session_channel', context),
     cancelRequest: requestId => rpc.cancelTransportRequest(requestId),
     keepStopReason: () => { throw new Error('No Stop requested'); },
@@ -277,9 +354,14 @@ it.each([
     } } } : {}),
     authorization: { principal: originSessionId ? { kind: 'session', sessionId: originSessionId } : { kind: 'host' },
       admittedPermissionCeiling: 'default' } });
-  if (accountId === sessionOwner) {
+  const actionRows = () => store.list().filter(row => row.blockKind === 'action');
+  if (allowed) {
+    const terminated = running.then(({ state }) => {
+      throw new Error(JSON.stringify({ state, actions: actionRows().map(({ blockId, lifecycle, reason, reasonMessage }) =>
+        ({ blockId, lifecycle, reason, reasonMessage })) }));
+    });
     for (const [index, marker] of [start.instructions, ...messages].entries()) {
-      await vi.waitFor(() => expect(native.inputs, marker).toHaveLength(index + 1), { timeout: 5000 });
+      await Promise.race([terminated, vi.waitFor(() => expect(native.inputs, marker).toHaveLength(index + 1), { timeout: 5000 })]);
       expect(native.inputs[index]).toMatchObject({ input: { text: expect.stringContaining(marker) } });
       const { turnId } = native.inputs[index]!.delivery;
       native.complete(marker);
@@ -287,8 +369,8 @@ it.each([
     }
   }
   const result = await running;
-  const actions = store.list().filter(row => row.blockKind === 'action');
-  if (accountId !== sessionOwner) {
+  const actions = actionRows();
+  if (!allowed) {
     expect(actions).toMatchObject([{ blockId: 'start', reason: 'execution_run_target_unavailable' }]);
     expect(manager.listPublic()).toEqual([]);
     expect(native.opens).toEqual([]);
@@ -306,7 +388,7 @@ it.each([
     expect(new Set(native.inputs.map(input => input.delivery.turnId)).size).toBe(3);
     const [run] = manager.listPublic();
     expect(run && manager.get(run.runId)?.nativeRequester).toEqual({
-      kind: 'isolated', separationRequired, requester: { serverId: serverIdentityId, accountId, machineId, installationId },
+      kind: 'isolated', separationRequired: accountId !== 'owner', requester: { serverId: serverIdentityId, accountId, machineId, installationId },
     });
   }
 });

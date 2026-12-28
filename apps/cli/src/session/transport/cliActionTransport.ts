@@ -121,6 +121,7 @@ export function createCliSessionActionTransport(
   };
 
   const readTransportSessionOwnerMetadata = (transport: ResolvedSessionTransport, context?: ActionExecutorContext) => {
+    if (transport.heldSessionOwnerMetadata !== undefined) return transport.heldSessionOwnerMetadata;
     const { credentials } = credentialsForRequester(context);
     return credentials ? tryDecryptSessionOwnerMetadataView({ credentials,
       accountEncryptionMode: transport.accountEncryptionCurrentness.mode, rawSession: transport.rawSession }) : null;
@@ -209,7 +210,17 @@ export function createCliSessionActionTransport(
 
     // A Session can move or lose access between Actions and between capability
     // preflight and admission. Resolve its current transport at each boundary.
-    return { ...resolved, homeServerIdentityId: readAuthenticatedServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot) };
+    const transport = { ...resolved, homeServerIdentityId: readAuthenticatedServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot) };
+    if (!credentials.heldWorkflowRun || resolved.mode !== 'e2ee') return transport;
+
+    // Transport opened this exact Session with the held Run's key. Its owner
+    // metadata may only open on the guest's device; the Workflow holder knows its kept placement.
+    const metadataInput = { credentials, sessionId: resolved.sessionId, rawSession: resolved.rawSession,
+      accountEncryptionMode: resolved.accountEncryptionCurrentness.mode };
+    const { readSessionOwnerMetadata } = await import('@/daemon/workflows/heldWorkflowStepSession');
+    const heldSessionOwnerMetadata = tryDecryptSessionOwnerMetadataView(metadataInput) ?? await readSessionOwnerMetadata(metadataInput);
+    signal?.throwIfAborted();
+    return { ...transport, heldSessionOwnerMetadata };
   };
 
   const resumeInactiveSessionTransport = async (input: Readonly<{

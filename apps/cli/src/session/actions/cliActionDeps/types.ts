@@ -482,4 +482,4 @@ export type ExecutionRunActionTransportOptions = NonNullable<
 export type ResolvedSessionTransport = Extract<
     Awaited<ReturnType<typeof resolveSessionTransportContext>>,
     Readonly<{ ok: true }>
-  >;
+  > & Readonly<{ heldSessionOwnerMetadata?: Record<string, unknown> | null }>;
