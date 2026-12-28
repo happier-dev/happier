@@ -710,15 +710,15 @@ describe('mounted Design panel result', () => {
         expect(partial.onImplement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ref: centered }));
     });
 
-    it('restores the generated body against the current head and implements the exact saved revision', async () => {
+    it('restores the generated body after a header-only change and implements the exact saved revision', async () => {
         const element = document.createElement('main');
         element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
         document.body.append(element);
         const lifetime = new AbortController();
         disposers.push(() => { lifetime.abort(); element.remove(); });
         const work = createPricingHeroResult();
-        const head = { headerVersion: 7, bodyVersion: 6 };
-        const restored = { headerVersion: 8, bodyVersion: 7 };
+        const head = { headerVersion: 7, bodyVersion: 4 };
+        const restored = { headerVersion: 7, bodyVersion: 5 };
         let displayed = { revision: { headerVersion: 5, bodyVersion: 4 }, showing: 'refined' };
         const artifact = { artifactId: centered.artifactId, header: { kind: work.kind, title: 'Pinned variant' },
             ownerAccountId: 'account-a', access: 'owner', body: JSON.stringify(work), seq: 1, createdAt: 1, updatedAt: 2 };
@@ -756,6 +756,78 @@ describe('mounted Design panel result', () => {
             destination: expect.objectContaining({ revision: restored }),
         }), expect.anything());
         expect(executeAction.mock.calls.filter(([id, input]) => id === 'artifact.get' && !input.revision)).toHaveLength(1);
+    });
+
+    it('shows a second writer’s version before letting the card restore the turn', async () => {
+        const element = document.createElement('main');
+        element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+        document.body.append(element);
+        const lifetime = new AbortController();
+        disposers.push(() => { lifetime.abort(); element.remove(); });
+        const home = await createDesignMixFixture({ targetSession: session });
+        onTestFinished(home.dispose);
+        const ref = { serverId: session.serverId, artifactId: centered.artifactId };
+        const work = createPricingHeroResult();
+        const original = { headerVersion: 1, bodyVersion: 1 };
+        const tree = importDesignHtml('<div>As drawn</div>');
+        work.frames.f1!.layerTree = tree;
+        const textNodeId = Object.entries(tree.nodes).find(([, node]) => node.kind === 'text')![0];
+        home.rows.set(ref.artifactId, work);
+        home.revisions.set(ref.artifactId, original);
+        const accountScope = { serverId: session.serverId, accountId: 'account-a' };
+        const actionContext = (accountId: string) => ({
+            accountScope: { ...accountScope, accountId }, signal: lifetime.signal,
+            services: { actions: { execute: home.executeNative } },
+        } as unknown as PluginAccountActionContext);
+        const revision = () => home.revisions.get(ref.artifactId)!;
+        const edit = async (accountId: string, text: string) => {
+            await designActions[DESIGN_ACTION_IDS.edit].run({
+                ref, expectedRevision: revision(), frameId: 'f1',
+                expectedFrameRevision: home.rows.get(ref.artifactId)!.frames.f1!.frameRevision,
+                mutationId: accountId, operations: [{ op: 'set_text', nodeId: textNodeId, text }],
+            }, actionContext(accountId));
+            return revision();
+        };
+        const values = new Map<string, unknown>();
+        const deviceState = async (request: PluginUiDeviceStateRequestV1) => {
+            if (!('scope' in request) || request.scope !== 'plugin') throw new Error('Expected plugin state');
+            if (request.operation === 'write') values.set(request.key, request.value);
+            return { status: 'ready' as const, value: values.get(request.key) ?? null };
+        };
+        const displayed = designDisplayedRevision({ deviceState });
+        await displayed.write(ref, await edit(accountScope.accountId, 'My refinement'), { signal: lifetime.signal });
+        const executeAction = async (id: string, value: unknown) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) {
+                return get({ finished: true, output: { variants: [candidate(0, { ...ref, revision: original })] } });
+            }
+            if (id === 'artifact.get') return home.executeNative(id, value);
+            if (id === DESIGN_ACTION_IDS.restore) return designActions[id].run(value, actionContext(accountScope.accountId));
+            if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+            if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
+            throw new Error(id);
+        };
+        await act(async () => mountDesignPageFixture({
+            surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId }, accountScope },
+            launchInput, signal: lifetime.signal, hostApi: { executeAction, deviceState },
+        }));
+        const shown = () => element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent;
+        const button = (text: string) => [...element.querySelectorAll('button')]
+            .find(item => item.getAttribute('aria-label') === text || item.textContent?.trim() === text)!;
+        async function restoreTurn() {
+            await act(async () => button('More').click());
+            await act(async () => button('Restore turn').click());
+        }
+        expect(shown()).toContain('My refinement');
+        const latest = await edit('another-account', 'Their revision');
+
+        await restoreTurn();
+        expect.soft(revision()).toEqual(latest);
+        expect.soft(element.querySelector('#status')?.textContent).toContain('This design changed since you reviewed it');
+        expect(shown()).toContain('Their revision');
+
+        await restoreTurn();
+        expect(revision().bodyVersion).toBe(latest.bodyVersion + 1);
+        expect(shown()).toContain('As drawn');
     });
 
     it('reuses one exact Work across outcome frames and card actions', async () => {

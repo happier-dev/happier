@@ -946,9 +946,15 @@ export async function mountDesignPage(context: RenderContext) {
             if (!original) return;
             if (sameDesignRevision(original, ref.revision)) return;
             const head = await readWork(ref.artifactId);
+            const currentRevision = head.artifact.revision;
+            if (currentRevision.bodyVersion !== ref.revision.bodyVersion) {
+                await displayed.write(ref, currentRevision, { ...options, round: candidate.round }, 'refined', original);
+                showOutcome(say('plugins.design.ui.thisDesignChangedSinceYou', 'This design changed since you reviewed it'));
+                return currentRevision;
+            }
             const result = await executeAction(DESIGN_ACTION_IDS.restore, {
                 ref: { serverId: ref.serverId, artifactId: ref.artifactId },
-                expectedRevision: head.artifact.revision,
+                expectedRevision: currentRevision,
                 bodyVersion: original.bodyVersion,
             }, options);
             if (isPluginActionApprovalRequestCreated(result)) throw new Error(say('plugins.design.ui.approveTheRequestToRestoreThis', 'Approve the request to restore this Design.'));
