@@ -599,7 +599,7 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
         expect(source).not.toContain('createScmHostingProviderRuntimeServices');
     });
 
-    it('creates a hosting repository, adds the selected remote, and pushes the current branch through real Git primitives', async () => {
+    it('returns the published repository and remote without scanning status after a successful push', async () => {
         const workspace = mkdtempSync(join(tmpdir(), 'happier-git-hosting-publish-op-'));
         const bareRemote = mkdtempSync(join(tmpdir(), 'happier-git-hosting-publish-remote-'));
         git(bareRemote, ['init', '--bare']);
@@ -621,7 +621,14 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
             }),
         });
 
-        const result = await publishWithRealGitRuntime(operation, {
+        let pushes = 0;
+        const real = createRealGitScmBackendRuntimeServices();
+        const result = await runWithRealGitScmRuntime(() => runWithGitScmCommandRunner(async command => {
+            if (command.args[0] === 'status' && pushes > 0) throw new Error('Checkout is no longer readable');
+            const result = await real.runCommand(command);
+            if (command.args[0] === 'push' && result.success) pushes += 1;
+            return result;
+        }, () => operation.publish({
             context: {
                 cwd: workspace,
                 projectKey: `test:${workspace}`,
@@ -640,7 +647,9 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
                 remoteName: 'origin',
                 pushCurrentBranch: true,
             },
-        });
+        })));
+
+        expect(pushes).toBe(1);
 
         expect(result).toMatchObject({
             success: true,

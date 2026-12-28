@@ -480,16 +480,14 @@ export function createGitHostingRepositoryPublishOperation(
                 }
             }
 
-            const response: ScmHostingRepositoryPublishResponse = {
+            return {
                 success: true,
                 repository,
                 remote,
                 pushed: Boolean(request.pushCurrentBranch),
                 stdout: remoteMutationOutput.stdout,
                 stderr: remoteMutationOutput.stderr,
-                ...(await readSnapshot({ context }).then((fresh) => fresh ? { snapshot: fresh } : {})),
             };
-            return response;
         },
         async describePublishTargets({ context, request }) {
             const registry = await readRegistry();
