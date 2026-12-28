@@ -2611,6 +2611,9 @@ describe('WorkflowRunScreen', () => {
         { code: 'agent_signed_out', placement: 'main' },
         { code: 'target_unavailable', placement: 'failure handler' },
         { code: 'target_unavailable', placement: 'child in Always at the end' },
+        { code: 'target_unavailable', placement: 'Claude Ultracode and effort' },
+        { code: 'target_unavailable', placement: 'Claude Ultracode alone' },
+        { code: 'target_unavailable', placement: 'Claude clears options' },
     ])('starts a new Run with one explicit engine replacement ($code, $placement)', async ({ code, placement }) => {
         const handler = placement === 'failure handler';
         const nested = placement === 'child in Always at the end';
@@ -2683,12 +2686,23 @@ describe('WorkflowRunScreen', () => {
                 .toBe('session.collaboration.readiness.cause.agentSignIn');
         }
         await screen.pressByTestIdAsync('workflow-run-another-agent-chip');
-        const modelSelection = SessionModelSelectionV1Schema.parse({ v: 1,
-            ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-6.1-sol' }, updatedAt: 1 });
+        const agent = placement.startsWith('Claude') ? 'claude' : 'codex';
+        const agentTarget = { kind: 'agent', identity: { pluginId: `happier.agent.${agent}`, localId: agent } } as const;
+        const sessionConfigOptionOverrides = agent === 'codex' ? undefined : placement === 'Claude clears options' ? null : {
+            v: 1 as const, updatedAt: 2, overrides: {
+                ultracode: { value: 'true', updatedAt: 2 },
+                ...(placement === 'Claude Ultracode and effort' ? { reasoning_effort: { value: 'high', updatedAt: 1 } } : {}),
+            },
+        };
+        const modelSelection = SessionModelSelectionV1Schema.parse({ v: 1, ref: {
+            agentTargetKey: `agent:happier.agent.${agent}/${agent}`, providerConnectionId: null,
+            modelId: agent === 'claude' ? 'claude-opus-4-8' : 'gpt-6.1-sol',
+        }, updatedAt: 1 });
         const engineField = screen.findAllByType(RoleEngineField).find(field => field.props.testID === 'workflow-run-another-agent-field');
         act(() => invokeTestInstanceHandler(engineField, 'onChangeSelection', {
-            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            agentTarget,
             modelSelection,
+            sessionConfigOptionOverrides,
         }));
         // The picker refreshes the inventory when opened. Settle the Machine's observation after it closes.
         await act(async () => publishAgentReadiness());
@@ -2699,9 +2713,8 @@ describe('WorkflowRunScreen', () => {
         await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
         const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
         expect(request.source).toMatchObject({ kind: 'inline', replay: { runId: '11111111-1111-4111-8111-111111111111', agentOverride: {
-            sourceKey: nested ? workflowRef : '$root', blockId: 'analyze', agentTarget: {
-                kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
-            }, modelSelection,
+            sourceKey: nested ? workflowRef : '$root', blockId: 'analyze', agentTarget, modelSelection,
+            ...(sessionConfigOptionOverrides === undefined ? {} : { sessionConfigOptionOverrides }),
         } } });
         expect(request.executionTarget).toEqual(ACCEPTED_CONTEXT.executionTarget);
         expect(detailActions.retryInvocation).not.toHaveBeenCalled();
