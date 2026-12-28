@@ -252,11 +252,15 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
   });
 
   it('keeps an HTTP refusal distinct from a policy refusal at the native port', async () => {
-    const server = await startControlServer(app => app.addHook('preHandler', async (request, reply) => {
-      const body = request.body as { kind?: string; tabId?: number } | null;
-      if (body?.kind === 'drag_in_authorize' && body.tabId === 8) await reply.code(503).send();
+    const statuses: Record<string, number> = {};
+    const server = await startControlServer(app => app.addHook('onSend', async (request, reply) => {
+      const body = request.body as { kind?: string; requestId?: string } | null;
+      if (body?.kind === 'drag_in_authorize' && body.requestId) statuses[body.requestId] = reply.statusCode;
     }));
-    cleanups.push(server.bridge.setDragInAuthorizer(async () => ({ allowed: false, policy: 'deny' })));
+    cleanups.push(server.bridge.setDragInAuthorizer(async sessionId => {
+      if (sessionId === 'unreadable') throw new Error('Home unavailable');
+      return { allowed: false, policy: 'deny' };
+    }));
     const stdin = new PassThrough();
     const stdout = new PassThrough();
     const acknowledgements: unknown[] = [];
@@ -271,9 +275,10 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     cleanups.push(() => host.close());
     stdin.write(encodeNativeMessageFrame({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true } }));
     for (const tabId of [7, 8]) {
-      stdin.write(encodeNativeMessageFrame({ kind: 'drag_in_authorize', browserSessionId: 'session', requestId: String(tabId), tabId }));
+      stdin.write(encodeNativeMessageFrame({ kind: 'drag_in_authorize', browserSessionId: tabId === 8 ? 'unreadable' : 'session', requestId: String(tabId), tabId }));
     }
     await done.promise;
+    expect(statuses).toEqual({ 7: 200, 8: 503 });
     expect(acknowledgements).toEqual([
       { kind: 'drag_in_ack', requestId: '7', allowed: false, policy: 'deny' },
       { kind: 'drag_in_ack', requestId: '8' },

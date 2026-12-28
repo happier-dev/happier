@@ -44,7 +44,7 @@ export type ExtensionBridgeCaptureDeliveryResult =
 
 type ExtensionBridgeCaptureListener = (capture: ExtensionBridgeCapturePayload) => Promise<ActionExecuteFailure | void> | ActionExecuteFailure | void;
 
-type DragInAuthorizer = (sessionId: string) => Promise<ExtensionBridgeDragInAuthorizeResult>;
+type DragInAuthorizer = (sessionId: string) => Promise<ExtensionBridgeDragInAuthorizeResult | null>;
 type TabHandoff = (input: Omit<BrowserBridgeTabReferenceV1, 'machineId'> & Readonly<{
   sessionId?: string;
   title?: string;
@@ -195,7 +195,8 @@ export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTra
   setTabHandoff(handoff: TabHandoff): () => void;
   handleTabHandoff(message: Record<string, unknown>): ReturnType<TabHandoff>;
   setDragInAuthorizer(authorizer: DragInAuthorizer | null): () => void;
-  handleDragInAuthorize(message: unknown): Promise<ExtensionBridgeDragInAuthorizeResult>;
+  /** `null`: the Session's rule couldn't be read, so nothing was decided. */
+  handleDragInAuthorize(message: unknown): Promise<ExtensionBridgeDragInAuthorizeResult | null>;
   dispose(): void;
 }>;
 
@@ -367,7 +368,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
   }
 
-  async function handleDragInAuthorize(message: unknown): Promise<ExtensionBridgeDragInAuthorizeResult> {
+  async function handleDragInAuthorize(message: unknown): Promise<ExtensionBridgeDragInAuthorizeResult | null> {
     if (disposed || !isRecord(message) || message.kind !== 'drag_in_authorize'
       || typeof message.browserSessionId !== 'string' || !message.browserSessionId.trim() || !dragInAuthorizer) {
       return { allowed: false, policy: 'deny' };
@@ -834,6 +835,9 @@ export function registerExtensionBridgeControlRoutes(
       }
       if (isRecord(request.body) && request.body.kind === 'drag_in_authorize') {
         const decision = await options.bridge.handleDragInAuthorize(request.body);
+        if (!decision) {
+          return reply.code(503).send({ ok: false, errorCode: 'adapter_unavailable', error: 'Session browser policy is unavailable.' });
+        }
         return reply.code(200).send({
           ok: decision.allowed,
           allowed: decision.allowed,
