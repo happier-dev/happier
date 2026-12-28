@@ -247,7 +247,7 @@ describe('RegistrySourcesView through real registry Actions', () => {
         ['http://catalog/catalog.json'],
         ['http://localhost:3000/catalog.json'],
         ['http://[::1]:3000/catalog.json'],
-    ])('detects and adds catalog %s after any URL refusal', async (url, refusedUrl, reason) => {
+    ])('detects and adds catalog %s after any URL refusal', async (url: string, refusedUrl?: string, reason?: string) => {
         const { home } = await createRegistrySourcesUiHome('detect-url-refusal', {
             external: async candidate => candidate === url || candidate === `${url}?qa=jop84`
                 ? Response.json(MarketplaceIndexSourceSnapshotV1Schema.parse({
