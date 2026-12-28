@@ -53,15 +53,19 @@ function applyPatch(list: McpServerToolsList, patch: McpServerToolSettingsPatchV
         default: patch.default === 'inherit' ? UNCHOSEN_MCP_SERVER_TOOL_DEFAULT_V1 : patch.default ?? list.settings.default,
     };
     const promptDelivery = patch.loading === undefined ? null : projectMcpToolPromptDeliveryV1(patch.loading, list.tokens);
-    const delivery = promptDelivery === null ? {} : {
-        ...promptDelivery,
-        perAgent: list.perAgent.status === 'ready' ? {
-            ...list.perAgent,
-            agents: list.perAgent.agents.map((agent) => promptDelivery.loading === 'on_demand'
-                ? { ...agent, approval: 'host' as const, off: 'hidden' as const, loading: promptDelivery.loading, tokens: promptDelivery.effectivePromptTokens }
-                : { ...agent, loading: promptDelivery.loading, tokens: promptDelivery.effectivePromptTokens }),
-        } : list.perAgent,
-    };
+    let perAgent = list.perAgent;
+    if (promptDelivery?.loading === 'on_demand' && perAgent.status === 'ready') {
+        perAgent = {
+            ...perAgent,
+            agents: perAgent.agents.map((agent) => ({
+                ...agent, approval: 'host', off: 'hidden', loading: promptDelivery.loading, tokens: promptDelivery.effectivePromptTokens,
+            })),
+        };
+    } else if (promptDelivery?.loading === 'every_turn' && list.loading === 'on_demand') {
+        // On-demand overrides hide the Agents' actual controls until tools.list refreshes them.
+        perAgent = { status: 'unavailable', agents: [] };
+    }
+    const delivery = promptDelivery === null ? {} : { ...promptDelivery, perAgent };
     if (!patch.tools || Object.keys(patch.tools).length === 0) return { ...list, ...delivery, settings };
     const overrides = { ...list.settings.tools };
     for (const [name, value] of Object.entries(patch.tools)) {
@@ -192,9 +196,9 @@ export function useMcpServerTools(serverId: string | null, catalogRevision: numb
             setState((prev) => prev.key === key && prev.list && prev.list.revision !== parsed.data.revision
                 ? { ...prev, list: { ...prev.list, revision: parsed.data.revision } }
                 : prev);
-        } else {
-            setNonce((value) => value + 1);
         }
+        const restoresEveryTurn = parsed.data.previous.loading === 'on_demand' && patch.loading === 'every_turn';
+        if (!before || !key || restoresEveryTurn) setNonce((value) => value + 1);
         if (undo) retirePresentationNotice(noticeKey);
         else publishPresentationNotice({ key: noticeKey, message: t('capabilities.mcp.tools.title'), severity: 'info',
             undo: { label: t('bots.undo'), run: () => {

@@ -586,6 +586,57 @@ describe('MCP servers collection and tools', () => {
         }
     });
 
+    it.each(['Every turn', 'Undo'] as const)('restores authoritative tool policy via %s', async (transition) => {
+        const scope = storage.getState().settingsScope!;
+        pluginProjection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1,
+            projection: { ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE,
+                installedPackagesById: { 'acme.mcp-facts': { id: 'acme.mcp-facts', displayName: 'Fixture agents',
+                    version: '1.0.0', enabled: true, source: { kind: 'path', locator: '/plugins/acme.mcp-facts' } } },
+                agentsById: {
+                    'acme.mcp-facts/blocked': { id: 'acme.mcp-facts/blocked', identity: { pluginId: 'acme.mcp-facts', localId: 'blocked' },
+                        title: 'Blocking Agent', capabilities: { tools: { delivery: 'native_extension',
+                            mcpToolControl: { approval: 'host', off: 'blocked' } } } },
+                    'acme.mcp-facts/unproven': { id: 'acme.mcp-facts/unproven', identity: { pluginId: 'acme.mcp-facts', localId: 'unproven' },
+                        title: 'Unsupported Agent', capabilities: { tools: { delivery: 'shell_bridge' } } },
+                },
+            },
+        });
+        storage.getState().applyMachines([{ ...machine, metadata: { ...machine.metadata!,
+            agentInventory: { checkedAt: Date.now(), installedAgentIds: ['acme.mcp-facts/blocked', 'acme.mcp-facts/unproven'] },
+        } }], true, { sourceServerId: scope.serverId });
+        const server = { ...settingsState.value.servers[0]!,
+            tools: { default: 'allow_all' as const, overrides: { inspect: 'off' as const },
+                loading: transition === 'Undo' ? 'every_turn' as const : 'on_demand' as const },
+            toolsSnapshot: { checkedAt: 1, machineId: machine.id, tools: [{ name: 'inspect', tokens: 10 }] },
+        };
+        settingsState.value = { ...settingsState.value, servers: [server],
+            bindings: [{ id: 'binding', serverId: server.id, enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] };
+        await refreshCatalogFixture();
+        const screen = await renderSettingsView(<McpServerDetailPage server={server} draftServer={server}
+            catalogRevision={catalogRevision} secrets={[]} secretAvailability={{ resolveReference: ref => resolveSavedSecretReference(scope, [], ref) }}
+            scope={scope} onCommitConfiguration={() => {}} configurationSaveState="idle" onRemove={() => {}}
+            approvalNotice={null} onDuplicate={() => {}} onChangeServer={() => {}} />);
+        const tools = () => screen.findByType(McpServerWhereAndTools).props.detail.tools;
+        const startingMode = server.tools.loading;
+        await vi.waitFor(() => expect(tools().list).toMatchObject({ loading: startingMode, perAgent: { status: 'ready', agents: expect.arrayContaining([
+            expect.objectContaining({ agentId: 'acme.mcp-facts/blocked' }), expect.objectContaining({ agentId: 'acme.mcp-facts/unproven' }),
+        ]) } }));
+        if (transition === 'Undo') {
+            await act(async () => { expect(await tools().setLoading('on_demand')).toBeNull(); });
+            await act(async () => { readPresentationNotice()!.undo!.run(); });
+        } else {
+            await act(async () => { expect(await tools().setLoading('every_turn')).toBeNull(); });
+        }
+        await vi.waitFor(() => expect(tools().list).toMatchObject({ loading: 'every_turn', perAgent: {
+            status: 'ready',
+            agents: expect.arrayContaining([
+                expect.objectContaining({ agentId: 'acme.mcp-facts/blocked', off: 'blocked' }),
+                expect.objectContaining({ agentId: 'acme.mcp-facts/unproven', approval: null, off: null }),
+            ]),
+        } }));
+    });
+
     it('rolls back the optimistic loading mode and publishes a failure notice on a catalog conflict', async () => {
         const server = settingsState.value.servers[0]!;
         const hook = await renderHook(() => useMcpServerTools(server.id, catalogRevision));
