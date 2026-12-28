@@ -1670,6 +1670,25 @@ describe('Growth → Social → Posts', () => {
     expect(byTestId('social.published.pricing-linkedin')).toBeNull();
   });
 
+  it.each([
+    ['queue', undefined, 'press'], ['published', undefined, 'press'], ['replies', undefined, 'press'],
+    ['queue', 'ios', 'press'], ['published', undefined, 'key'],
+  ] as const)('opens the account filter from the search field in %s (%s, %s)', async (tab, platform, way) => {
+    const { page } = await postsPage({ tab, overlays: true, ...(platform ? { platform } : {}) });
+    const open = await page.getByRole('button', { name: 'Filter' });
+    if (way === 'press') await act(async () => page.press(open));
+    else await act(async () => {
+      document.querySelector('[data-testid="social.published"]')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'f', code: 'KeyF', bubbles: true }));
+    });
+    expect(document.querySelector('[role="menu"], [role="dialog"]')?.textContent).toContain('Account');
+  });
+
+  it.each(['queue', 'published', 'replies'] as const)('offers no filter in %s with one account', async tab => {
+    const { page } = await postsPage({ tab, overlays: true, accounts: ACCOUNTS.slice(0, 1) });
+    expect(await page.queryByRole('button', { name: 'Filter' })).toBeUndefined();
+  });
+
   it.each(['published', 'replies'] as const)('offers account filters in %s without a reply status option', async tab => {
     const { page } = await postsPage({
       tab,
@@ -2054,6 +2073,20 @@ describe('Growth → Social → New post', () => {
     expect(schedule).not.toHaveBeenCalled();
   });
 
+  it('looks for a slot from the later day that was chosen, also after a first suggestion', async () => {
+    const chosen = new Date(Date.now() + 9 * 86_400_000);
+    const day = `${chosen.getFullYear()}-${String(chosen.getMonth() + 1).padStart(2, '0')}-${String(chosen.getDate()).padStart(2, '0')}`;
+    const notBefore = new Date(chosen.getFullYear(), chosen.getMonth(), chosen.getDate()).getTime();
+    const slot = vi.fn((_input: unknown) => ({ scheduledAt: notBefore + 34 * 3_600_000 }));
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, { [SOCIAL_ACTIONS.nextSlot]: slot });
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    await enterText('Date', day);
+    await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+    await page.press(await page.getByRole('button', { name: 'Next available slot' }));
+    expect(slot.mock.calls.map(([input]) => input)).toEqual([
+      expect.objectContaining({ notBefore }), expect.objectContaining({ notBefore })]);
+  });
+
   const accountFor = (network: string) => ({
     accountId: network, service: { pluginId: 'happier.social', localId: network },
   });
@@ -2231,6 +2264,8 @@ describe('Growth → Social → New post', () => {
     await page.press(await buttonNamed(page, 'Post to 4 accounts'));
     expect(sends).toEqual([['mastodon', 'x', 'bluesky', 'threads']]);
     expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
+    expect(byTestId('social.compose.target.bluesky')?.textContent).toContain('Bluesky did not accept this post.');
+    expect(document.body.textContent).not.toContain('provider_rejected');
     await page.press(await buttonNamed(page, 'Retry 1 account'));
     expect(sends).toEqual([['mastodon', 'x', 'bluesky', 'threads'], ['bluesky']]);
     expect(byTestId('social.compose.target.mastodon')?.textContent).toContain('Check the profile');
@@ -3213,6 +3248,11 @@ describe('Growth → Social → New post', () => {
     await page.press(await buttonNamed(page, 'Schedule 2 posts'));
     await vi.waitFor(() => expect(document.body.textContent).toContain(reason));
     expect(byTestId('social.compose')).not.toBeNull();
+    // The reason stands with the button that failed, once, below the draft instead of above it.
+    const reasons = [...document.querySelectorAll('*')].filter(node => node.children.length === 0 && node.textContent?.includes(reason));
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]!.compareDocumentPosition(byTestId('social.compose.when')!) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    expect(reasons[0]!.compareDocumentPosition(byTestId('social.compose.submit')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it.each([

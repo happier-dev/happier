@@ -10,7 +10,9 @@ import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { normalizeKeyword, type SeoKeywordList } from './keywordModel.js';
 import { DataForSeoAccountPicker } from './DataForSeoAccountPicker.js';
 import { useDataForSeoResearch } from './useDataForSeoResearch.js';
+import { formatSeoNumber } from './seoIntlCache.js';
 import type { SeoFailure } from './useSeoRead.js';
+import { useSeoWords } from './useSeoWords.js';
 
 function decodeKeywords(value: unknown) {
   const parsed = dataForSeoKeywordResults.safeParse(value);
@@ -25,7 +27,7 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
   onClose: () => void;
   onSaved: () => void;
 }>) {
-  const text = usePluginTranslation();
+  const { text, locale } = useSeoWords();
   const translate = usePluginTranslation();
   const { body } = dataForSeoKeywordGapConfirmation;
   const research = useExecutePluginAction(dataForSeoKeywordGapRef);
@@ -115,7 +117,7 @@ export function KeywordGapSheet({ domain, lists, onClose, onSaved }: Readonly<{
             ) : null}
             {keywords.map(({ keyword, searchVolume }) => (
               <Item key={keyword} title={keyword}
-                subtitle={searchVolume === null ? undefined : text('plugins.seo.ui.monthlySearches', '{count} monthly searches', { count: searchVolume })}
+                subtitle={searchVolume === null ? undefined : text('plugins.seo.ui.monthlySearches', '{count} monthly searches', { count: formatSeoNumber(searchVolume, locale) })}
                 accessory={selected ? (inList.has(normalizeKeyword(keyword))
                   ? <Text value={text('plugins.seo.ui.inList', 'In list')} tone="secondary" />
                   : <Button title={text('plugins.seo.ui.addTo', 'Add {keyword} to {name}', { keyword, name: selected.name })} disabled={busy} variant="plain" size="small"

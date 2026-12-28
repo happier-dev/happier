@@ -69,5 +69,7 @@ export const AutomationPreferredSlotRequestV1Schema = lazyZodSchema(() => z.stri
   timeZone: z.string().check(z.minLength(1)),
   preferredTimes: z.array(z.string().check(z.regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/))).check(z.minLength(1)),
   occupied: z.array(AutomationOnceScheduleSchema.shape.scheduledAt),
+  /** The first instant that may be offered, for a day the person chose; absent, the search starts now. */
+  notBefore: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
 }));
 export type AutomationPreferredSlotRequestV1 = z.infer<typeof AutomationPreferredSlotRequestV1Schema>;

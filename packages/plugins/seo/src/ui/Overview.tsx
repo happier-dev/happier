@@ -40,9 +40,9 @@ import type {
   SeoKpiId,
   SeoPeriod,
 } from './model.js';
-import { pagePath } from './model.js';
+import { formatCompact, pagePath } from './model.js';
 import { SeoStateText, SeverityDot } from './parts.js';
-import { sourceSetup } from './sources.js';
+import { formatCount, formatPercent, sourceSetup } from './sources.js';
 
 export type SeoDevice = 'all' | 'desktop' | 'mobile';
 export type SeoOverviewHistory =
@@ -229,7 +229,7 @@ export function SeoKpiFigure(props: Readonly<{ kpi: SeoKpi | null; label: string
           <Text
             variant="meta"
             tone={kpi.improved === false ? 'danger' : 'secondary'}
-            value={`${kpi.improved === false ? '↓' : '↑'} ${kpi.change}`}
+            value={kpi.improved === null ? kpi.change : `${kpi.improved ? '↑' : '↓'} ${kpi.change}`}
           />
         ) : null}
       </Row>
@@ -438,7 +438,8 @@ function SearchChart(
     onOpenSearchImpact?: ((crawlId: string) => void) | undefined;
   }>,
 ) {
-  const text = usePluginTranslation();
+  const words = useSeoWords();
+  const { text } = words;
   const theme = usePluginTheme();
   const wash = useSeriesAreaWash();
   const [openId, setOpenId] = React.useState<string | null>(null);
@@ -515,8 +516,8 @@ function SearchChart(
       axisTicks={ticks}
       valueFormatter={(value) =>
         value >= 1000
-          ? `${Math.round(value / 1000)}k`
-          : String(Math.round(value))
+          ? formatCompact(Math.round(value / 1000) * 1000, words.locale)
+          : formatCount(value, words.locale)
       }
       testID="seo-overview-chart"
       renderPlotOverlay={(plot) => (
@@ -675,7 +676,7 @@ function HealthSection(
             <Text
               variant="body"
               tone="secondary"
-              value={`${((health.indexable / Math.max(1, health.total)) * 100).toFixed(1)}%`}
+              value={formatPercent(health.indexable / Math.max(1, health.total), words.locale)}
             />
           </Row>
           <CompositionStrip

@@ -23,7 +23,7 @@ import {
   type HappierSocialPostPart,
 } from '@happier-dev/plugin-ui/components';
 import { findUnboundMedia } from '../../postDraft.js';
-import { SocialScheduleTime, useSocialScheduleTime } from './SocialScheduleTime.js';
+import { SocialScheduleTime, useSocialScheduleTime, type ReadSocialSlot } from './SocialScheduleTime.js';
 import { canRescheduleSocialPost, formatSocialDateTime } from '../model.js';
 import type {
   SocialAccountFacts,
@@ -66,7 +66,7 @@ export type SocialPostIntents = Readonly<{
   renderPublishedReplies?: (post: SocialPublishedPost, postId: string) => ReactNode;
   rescheduleAccounts?: (post: SocialQueuedPost) => readonly string[];
   saveScheduled?: (post: SocialQueuedPost, patch: ScheduledEdit) => Promise<ScheduledEditResult>;
-  nextSlot?: (post: SocialQueuedPost, localTime: string) => Promise<number | null>;
+  nextSlot?: (post: SocialQueuedPost, ...slot: Parameters<ReadSocialSlot>) => Promise<number | null>;
   reconcile?: (post: SocialQueuedPost, resolution: { status: 'failed' } | { status: 'published'; posts: readonly SocialPublishedPostRef[] }) => Promise<boolean>;
   openSettings: () => void;
   /** The post's own performance read on open (`published-metrics`); absent, the page shows the facts it was given. */
@@ -136,7 +136,7 @@ function ScheduledEditForm({ post, mode, rescheduleAccounts, onSave, nextSlot, p
   post: SocialQueuedPost; mode: 'parts' | 'time';
   rescheduleAccounts?: readonly string[];
   onSave: (patch: ScheduledEdit) => Promise<ScheduledEditResult>;
-  nextSlot?: (localTime: string) => Promise<number | null>;
+  nextSlot?: ReadSocialSlot;
   proposedLocalDay?: string;
 }) {
   const t = usePluginTranslation();
@@ -390,7 +390,7 @@ export function QueuedPostDetail(
       {(editor === 'parts' || editor === 'time') && intents.saveScheduled ? <ScheduledEditForm key={editor} post={post} mode={editor}
         proposedLocalDay={props.proposedLocalDay}
         {...(editor === 'time' && intents.rescheduleAccounts ? { rescheduleAccounts: intents.rescheduleAccounts(post) } : {})}
-        {...(nextSlot ? { nextSlot: localTime => nextSlot(post, localTime) } : {})}
+        {...(nextSlot ? { nextSlot: (...slot) => nextSlot(post, ...slot) } : {})}
         onSave={async patch => { const saved = await intents.saveScheduled!(post, patch); if (saved === true) setEditor(null); return saved; }} /> : null}
       {props.agentEdit}
       {!published && unconfirmed && (reconnect || unconfirmed.profileUrl || intents.reconcile) ? (

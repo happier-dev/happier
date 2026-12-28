@@ -109,7 +109,7 @@ function Column(
         tone="secondary"
         value={
           column.signups.kind === 'measured'
-            ? `${measureText(column.signups, words)} ${inSentence(props.conversionLabel, words.locale)}${conversion.kind === 'measured' ? ` · ${formatPercent(conversion.value)}` : ''}`
+            ? `${measureText(column.signups, words)} ${inSentence(props.conversionLabel, words.locale)}${conversion.kind === 'measured' ? ` · ${formatPercent(conversion.value, words.locale)}` : ''}`
             : `${props.conversionLabel} ${measureText(column.signups, words)}`
         }
       />

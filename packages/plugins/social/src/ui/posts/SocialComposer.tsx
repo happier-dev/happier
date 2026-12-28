@@ -45,7 +45,7 @@ import { hasPostContent } from '../../providers/partRequirements.js';
 import { readCampaignKeywordLists, useSocialRead, type SocialDraftEntry } from '../surfaceData.js';
 import { useDraftAutosave, type SocialDraftContent, type SocialDraftSlot, type SocialDraftStore } from './draftAutosave.js';
 import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
-import { SocialScheduleTime, useSocialScheduleTime } from './SocialScheduleTime.js';
+import { SocialScheduleTime, useSocialScheduleTime, type ReadSocialSlot } from './SocialScheduleTime.js';
 import {
   accountTitle,
   formatLocalizedNumber,
@@ -116,7 +116,7 @@ export type SocialComposerIntents = Readonly<{
   requestScheduledSites?: () => void;
   /** Open Happier SEO's Growth page on its Add a site form. */
   addSite?: () => void;
-  nextSlot?: (accounts: readonly QualifiedConnectedAccountRef[], localTime: string) => Promise<number | null>;
+  nextSlot?: (accounts: readonly QualifiedConnectedAccountRef[], ...slot: Parameters<ReadSocialSlot>) => Promise<number | null>;
   requestHomeDelivery?: () => void;
   /** Open Happier Design to make this post's image; its Send to Social returns to this draft with the image attached. */
   designVisual: (draft: SocialComposerDraft, draftId?: string) => void | Promise<void>;
@@ -162,6 +162,8 @@ export type SocialComposerProps = Readonly<{
   narrow: boolean;
   /** What the page has to say (a failed read, no connected account), under the title. */
   notices?: ReactNode;
+  /** Why the last thing asked of this draft failed, beside its send button; the page's other notices stay on top. */
+  submitFailure?: ReactNode;
   design: SocialOptionalPlugin;
   /** Whether Happier SEO is present, so the composer can offer to track links for one of its Sites. */
   seo: SocialOptionalPlugin;
@@ -285,6 +287,17 @@ function targetKey(account: SocialAccountFacts) {
   return accountKey(accountId, service.localId, service.pluginId);
 }
 
+/** Why this account's post did not go, in words; never a refusal code. */
+function failureLine(t: SocialTranslate, target: SocialDraftTarget, code: string): string {
+  if (code === 'reconnect_required')
+    return t('plugins.social.compose.reconnect', 'Reconnect it in Settings to post');
+  if (code === 'provider_rejected')
+    return t('plugins.social.compose.failed.rejected', '{network} did not accept this post.', {
+      network: networkName(target.account.network, target.account.networkLabel),
+    });
+  return t('plugins.social.compose.failed', 'This post was not sent.');
+}
+
 function targetLine(t: SocialTranslate, target: SocialDraftTarget, images: number, settlement?: TargetSettlement): string {
   if (settlement === 'scheduled') return t('plugins.social.compose.scheduled', 'Scheduled');
   if (settlement === 'approvalRequested') return t('plugins.social.compose.approvalRequested', 'Awaiting approval');
@@ -292,7 +305,7 @@ function targetLine(t: SocialTranslate, target: SocialDraftTarget, images: numbe
     return t('plugins.social.compose.partial', 'Published in part. Open the post in History to continue.');
   if (typeof settlement === 'object') {
     return settlement.status === 'published' ? t('plugins.social.compose.published', 'Published')
-      : t('plugins.social.compose.failed', 'Publication failed ({code}).', { code: settlement.code });
+      : failureLine(t, target, settlement.code);
   }
   if (settlement === 'unconfirmed')
     return t('plugins.social.compose.unconfirmed', 'Publication unconfirmed. Check the profile before trying again.');
@@ -1045,7 +1058,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             {when === 'schedule' ? (
               <SocialScheduleTime draft={scheduleTime} testIDPrefix="social.compose.scheduledAt" disabled={busy}
                 {...(draft.accounts.length > 0 && nextSlot ? {
-                  nextSlot: localTime => nextSlot(draft.accounts, localTime),
+                  nextSlot: (...slot) => nextSlot(draft.accounts, ...slot),
                 } : {})} />
             ) : null}
             {when === 'schedule' && props.sites?.length ? (
@@ -1263,54 +1276,57 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         </Row>
       )}
       <ContentInset>
-        <Row gap="small" align="center" testID="social.compose.footer">
-          <Stack grow gap="xsmall">
-            {handedOff ? <Text
-              variant="meta"
-              tone="warning"
-              value={t(
-                'plugins.social.compose.handoff',
-                'Opened a Session to finish scheduling. This post is not scheduled until that Session schedules it.',
-              )}
-              testID="social.compose.handoff"
-            /> : null}
-            {hint === null ? null : <Text
-              variant="meta"
-              tone={over.length > 0 || missingRequirement ? 'danger' : unlinked.length > 0 || designWarnings ? 'warning' : 'secondary'}
-              value={hint}
-              testID="social.compose.hint"
+        <Stack gap="small">
+          {props.submitFailure}
+          <Row gap="small" align="center" testID="social.compose.footer">
+            <Stack grow gap="xsmall">
+              {handedOff ? <Text
+                variant="meta"
+                tone="warning"
+                value={t(
+                  'plugins.social.compose.handoff',
+                  'Opened a Session to finish scheduling. This post is not scheduled until that Session schedules it.',
+                )}
+                testID="social.compose.handoff"
+              /> : null}
+              {hint === null ? null : <Text
+                variant="meta"
+                tone={over.length > 0 || missingRequirement ? 'danger' : unlinked.length > 0 || designWarnings ? 'warning' : 'secondary'}
+                value={hint}
+                testID="social.compose.hint"
+              />}
+              {autosave.state === 'empty' ? null : <Text
+                variant="meta"
+                tone={autosave.state === 'failed' ? 'warning' : 'secondary'}
+                value={autosave.state === 'failed'
+                  ? t('plugins.social.compose.draftUnsaved', 'This draft isn\u2019t saved. Happier tries again when you change it or leave.')
+                  : t('plugins.social.compose.draftSaved', 'Saved as a draft')}
+                testID="social.compose.draftState"
+              />}
+            </Stack>
+            {primary !== null && <Button
+              title={primary}
+              disabled={!ready || busy || preparing || trackingBusy || (when === 'schedule' && scheduleTime.finding)}
+              onPress={async () => {
+                setBusy(true);
+                try {
+                  const preview = trackingInput ? await prepareTracking() : undefined;
+                  if (trackingInput && !preview) return;
+                  const submission = await props.intents.submit(draft, preview);
+                  const next = new Map([...settled, ...submission.settled]);
+                  setSettled(next);
+                  setHandedOff(submission.handoff === 'session');
+                  await autosave.settle(next.size > 0 && [...next.values()].every(reached) ? null : keptFor(next));
+                  const posted = submission.complete ? postedOutcomes(next) : undefined;
+                  if (posted) props.intents.close(posted);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              testID="social.compose.submit"
             />}
-            {autosave.state === 'empty' ? null : <Text
-              variant="meta"
-              tone={autosave.state === 'failed' ? 'warning' : 'secondary'}
-              value={autosave.state === 'failed'
-                ? t('plugins.social.compose.draftUnsaved', 'This draft isn\u2019t saved. Happier tries again when you change it or leave.')
-                : t('plugins.social.compose.draftSaved', 'Saved as a draft')}
-              testID="social.compose.draftState"
-            />}
-          </Stack>
-          {primary !== null && <Button
-            title={primary}
-            disabled={!ready || busy || preparing || trackingBusy || (when === 'schedule' && scheduleTime.finding)}
-            onPress={async () => {
-              setBusy(true);
-              try {
-                const preview = trackingInput ? await prepareTracking() : undefined;
-                if (trackingInput && !preview) return;
-                const submission = await props.intents.submit(draft, preview);
-                const next = new Map([...settled, ...submission.settled]);
-                setSettled(next);
-                setHandedOff(submission.handoff === 'session');
-                await autosave.settle(next.size > 0 && [...next.values()].every(reached) ? null : keptFor(next));
-                const posted = submission.complete ? postedOutcomes(next) : undefined;
-                if (posted) props.intents.close(posted);
-              } finally {
-                setBusy(false);
-              }
-            }}
-            testID="social.compose.submit"
-          />}
-        </Row>
+          </Row>
+        </Stack>
       </ContentInset>
     </Stack>
   );

@@ -30,8 +30,10 @@ export function previewAutomationSchedule(raw: unknown, now = new Date(), occupi
 }
 
 export function previewPreferredAutomationSlot(
-    { timeZone, preferredTimes, occupied }: AutomationPreferredSlotRequestV1, now = new Date(),
+    { timeZone, preferredTimes, occupied, notBefore = 0 }: AutomationPreferredSlotRequestV1, now = new Date(),
 ): AutomationSchedulePreviewResult {
+    // An occurrence is always later than its start, so the start stands just before the chosen instant.
+    const start = notBefore > now.getTime() ? new Date(notBefore - 1) : now;
     const booked = new Set(occupied);
     let earliest = Number.POSITIVE_INFINITY;
     const bookedStarts: Array<{ time: number; next: () => Date | null }> = [];
@@ -42,7 +44,7 @@ export function previewPreferredAutomationSlot(
             const schedule = parseAutomationScheduleInput({
                 kind: 'cron', scheduleExpr: `${minute} ${hour} * * *`, timezone: timeZone,
             });
-            const next = createAutomationCronOccurrences(schedule.scheduleExpr ?? null, schedule.timezone, now);
+            const next = createAutomationCronOccurrences(schedule.scheduleExpr ?? null, schedule.timezone, start);
             const first = next?.();
             if (!next || !first) return { status: 'invalid_schedule' };
             const time = first.getTime();
@@ -56,10 +58,10 @@ export function previewPreferredAutomationSlot(
         if (error instanceof AutomationValidationError) return { status: 'invalid_schedule' };
         throw error;
     }
-    for (const start of bookedStarts) {
-        let time = start.time;
+    for (const booking of bookedStarts) {
+        let time = booking.time;
         while (time < earliest && booked.has(time)) {
-            const occurrence = start.next();
+            const occurrence = booking.next();
             if (!occurrence) return { status: 'invalid_schedule' };
             time = occurrence.getTime();
         }

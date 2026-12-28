@@ -192,7 +192,8 @@ const groupLabelStyle = {
 } as const;
 
 /** A text trigger's words and caret on one line, the caret kept close like a sorted title's arrow. */
-const disclosureTriggerStyle = { flexDirection: 'row', alignItems: 'center', gap: 3, minWidth: 0 } as const;
+/** Words and caret: words longer than the trigger's room end in an ellipsis before the caret, never past the column. */
+const disclosureTriggerStyle = { flexDirection: 'row', alignItems: 'center', gap: 3, minWidth: 0, maxWidth: '100%' } as const;
 
 /** A status trigger: marks, words and caret on one line, the words free to shrink before the caret does. */
 const statusTriggerStyle = { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 } as const;
@@ -523,7 +524,7 @@ function PopoverPresentation({
           <View style={disclosureTriggerStyle}>
             {/* Composed content (an identity block) keeps the disclosure caret beside it, as plain words do. */}
             {triggerContent ?? (
-              <HappierText accessible={false} variant={triggerTextVariant} tone={triggerTextTone} numberOfLines={1}>
+              <HappierText accessible={false} variant={triggerTextVariant} tone={triggerTextTone} numberOfLines={1} style={statusWordsStyle}>
                 {trigger}
               </HappierText>
             )}

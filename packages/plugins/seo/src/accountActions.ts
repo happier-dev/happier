@@ -104,6 +104,8 @@ export async function readAuditExtensions(site: Site, crawlId: string, context: 
 
 const closed = { policy: 'closed' } as const;
 const analytics = TELEMETRY_ANALYTICS_SCHEMAS_V1;
+/** `siteName`: the Site's current name, shown when the person confirms the removal. */
+const removeSiteInput = defineProtocolObject({ siteId: text, siteName: text.optional() }, { policy: 'closed' });
 const collectorAnalyticsInput = defineProtocolObject({
     machineId: text,
     query: defineProtocolUnion([
@@ -193,7 +195,11 @@ const actions = {
         execution: invokingUiExecution,
         tool: { name: 'seo_keywords_save' }, cli: { path: ['seo', 'keywords', 'save'] },
         confirmationWhen: { presentUserUi: false },
-        confirmation: { title: { key: 'bundledPlugins.seo.text.saveKeywordList', fallback: 'Save keyword list' }, body: { key: 'bundledPlugins.seo.text.saveReusableKeywordsAndAnySelectedSite', fallback: 'Save reusable keywords and any selected site mappings to your Account.' } }, run: saveKeywords },
+        confirmation: { title: { key: 'bundledPlugins.seo.text.saveKeywordList', fallback: 'Save keyword list' }, body: { key: 'bundledPlugins.seo.text.saveReusableKeywordsAndAnySelectedSite', fallback: 'Save reusable keywords and any selected site mappings to your Account.' },
+            inputFields: [
+                { path: 'name', title: { key: 'plugins.seo.ui.listName', fallback: 'List name' } },
+                { path: 'terms.[].keyword', title: { key: 'plugins.seo.ui.keywords', fallback: 'Keywords' } },
+            ] }, run: saveKeywords },
     [ids.sitesList]: { ...safe, readsAccountContent: withoutSite, title: { key: 'bundledPlugins.seo.text.listSeoSites', fallback: 'List SEO sites' }, inputSchema: listSitesInput,
         execution: invokingUiExecution,
         run: listSites },
@@ -208,8 +214,14 @@ const actions = {
         run: readSitePlacement },
     [ids.siteRemove]: { ...global, title: { key: 'bundledPlugins.seo.text.removeAnSeoSite', fallback: 'Remove an SEO site' }, dangerLevel: 'destructive' as const, changesAccount: true, irreversible: true as const,
         execution,
-        confirmation: { title: { key: 'bundledPlugins.seo.text.removeSeoSite', fallback: 'Remove SEO site' }, body: { key: 'bundledPlugins.seo.text.removeThisSiteAndDeleteItsCrawl', fallback: 'Remove this site and delete its crawl and Search Console history.' } },
-        inputSchema: siteInput, run: ({ siteId }: ReturnType<typeof siteInput.parse>, context: Parameters<typeof removeSite>[1]) => removeSite(siteId, context) },
+        confirmation: { title: { key: 'bundledPlugins.seo.text.removeSeoSite', fallback: 'Remove SEO site' }, body: { key: 'bundledPlugins.seo.text.removeThisSiteAndDeleteItsCrawl', fallback: 'Remove this site and delete its crawl and Search Console history.' },
+            confirmLabel: { key: 'plugins.seo.ui.removeSite', fallback: 'Remove site' },
+            inputFields: [{ path: 'siteName', title: { key: 'plugins.seo.ui.site', fallback: 'Site' } }] },
+        inputSchema: removeSiteInput, run: async ({ siteId, siteName }: ReturnType<typeof removeSiteInput.parse>, context: Parameters<typeof removeSite>[1]) => {
+            // The name the person confirmed must be this Site's own.
+            if (siteName !== undefined && (await readSite(siteId, context)).value.displayName !== siteName) throw new PluginError({ code: 'invalid_input' });
+            return removeSite(siteId, context);
+        } },
     [ids.gscReport]: { ...safe, title: { key: 'bundledPlugins.seo.text.readSearchConsoleReport', fallback: 'Read Search Console report' }, inputSchema: gscReportInput,
         execution,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,

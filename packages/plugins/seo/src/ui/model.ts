@@ -15,6 +15,7 @@ import type { diffCrawl } from '../history.js';
 import type { projectCrawl } from '../crawlRepository.js';
 import type { AuditResult } from '../manifest.js';
 import type { SeoReport } from '../gsc.js';
+import { formatPercent } from './sources.js';
 import { formatSeoDay, formatSeoNumber, formatSeoSearchDay, formatSeoTimeUtc, formatSeoWeekdayDayUtc } from './seoIntlCache.js';
 
 export type SeoCrawl = ReturnType<typeof projectCrawl>;
@@ -40,20 +41,19 @@ const DAY_MS = 86_400_000;
 // ─── formatting ─────────────────────────────────────────────────────────────────────────────────────
 
 /** 11,700 → "11.7k", 462,000 → "462k", 948 → "948". */
-export function formatCompact(value: number): string {
+export function formatCompact(value: number, locale?: string): string {
   const abs = Math.abs(value);
   const scaled = (divisor: number, suffix: string) => {
     const amount = value / divisor;
-    const text =
-      Math.abs(amount) >= 100
-        ? amount.toFixed(0)
-        : amount.toFixed(1).replace(/\.0$/u, '');
-    return `${text}${suffix}`;
+    return `${formatSeoNumber(amount, locale, { max: Math.abs(amount) >= 100 ? 0 : 1 })}${suffix}`;
   };
   if (abs >= 1_000_000) return scaled(1_000_000, 'M');
   if (abs >= 1_000) return scaled(1_000, 'k');
-  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+  return formatSeoNumber(value, locale, { min: Number.isInteger(value) ? 0 : 1, max: 1 });
 }
+
+/** Search Console's average position and CTR show one decimal, in the App's language. */
+const oneDecimal = (value: number, locale?: string) => formatSeoNumber(value, locale, { min: 1, max: 1 });
 
 function compareIsoDate(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -248,7 +248,7 @@ function previousOverviewWindow<T>(ordered: readonly T[], days: number): readonl
 export function overviewKpis(
   daily: readonly Daily[],
   period: SeoPeriod,
-  { text }: SeoWords = ENGLISH_WORDS,
+  { text, locale }: SeoWords = ENGLISH_WORDS,
   retainedDays: readonly Daily[] = daily,
 ): SeoKpi[] {
   const days = PERIOD_DAYS[period];
@@ -260,11 +260,14 @@ export function overviewKpis(
   const now = sum(current);
   const before = previous.length ? sum(previous) : null;
   const spark = (pick: (row: Daily) => number | null) => ordered.slice(-28).map(row => row === undefined ? null : pick(row));
+  // A change too small for the digits shown is no change: it reads neither better nor worse.
+  const direction = (shown: number | null) => (shown ? shown > 0 : null);
+  const tenths = (change: number | null) => (change === null ? null : Math.sign(change) * Math.round(Math.abs(change) * 10));
   const pct = (a: number, b: number | undefined) => {
     const change = b === undefined || !current.length ? null : relative(a, b);
     return {
-      change: change === null ? null : `${Math.abs(change)}%`,
-      improved: change === null ? null : change >= 0,
+      change: change === null ? null : formatSeoNumber(Math.abs(change) / 100, locale, { max: 0, percent: true }),
+      improved: direction(change),
     };
   };
   const ctrDelta = now.ctr !== null && before?.ctr != null ? (now.ctr - before.ctr) * 100 : null;
@@ -273,32 +276,32 @@ export function overviewKpis(
     {
       id: 'clicks',
       label: text('plugins.seo.ui.clicks', 'Clicks'),
-      value: current.length ? formatCompact(now.clicks) : '—',
+      value: current.length ? formatCompact(now.clicks, locale) : '—',
       ...pct(now.clicks, before?.clicks),
       spark: spark((row) => row.clicks),
     },
     {
       id: 'impressions',
       label: text('plugins.seo.ui.impressions', 'Impressions'),
-      value: current.length ? formatCompact(now.impressions) : '—',
+      value: current.length ? formatCompact(now.impressions, locale) : '—',
       ...pct(now.impressions, before?.impressions),
       spark: spark((row) => row.impressions),
     },
     {
       id: 'ctr',
       label: text('plugins.seo.ui.avgCtr', 'Avg. CTR'),
-      value: now.ctr === null ? '—' : `${(now.ctr * 100).toFixed(1)}%`,
-      change: ctrDelta === null ? null : text('plugins.seo.ui.pt', '{count} pt', { count: Math.abs(ctrDelta).toFixed(1) }),
-      improved: ctrDelta === null ? null : ctrDelta >= 0,
+      value: now.ctr === null ? '—' : formatPercent(now.ctr, locale),
+      change: ctrDelta === null ? null : text('plugins.seo.ui.pt', '{count} pt', { count: oneDecimal(Math.abs(ctrDelta), locale) }),
+      improved: direction(tenths(ctrDelta)),
       spark: spark(row => row.impressions ? row.ctr : null),
     },
     {
       id: 'position',
       label: text('plugins.seo.ui.avgPosition', 'Avg. position'),
-      value: now.position?.toFixed(1) ?? '—',
+      value: now.position === null ? '—' : oneDecimal(now.position, locale),
       change:
-        positionDelta === null ? null : Math.abs(positionDelta).toFixed(1),
-      improved: positionDelta === null ? null : positionDelta >= 0,
+        positionDelta === null ? null : oneDecimal(Math.abs(positionDelta), locale),
+      improved: direction(tenths(positionDelta)),
       spark: spark(row => row.impressions ? -row.position : null),
     },
   ];
@@ -342,7 +345,7 @@ export function deployMarkers(
   }>,
   words: SeoWords = ENGLISH_WORDS,
 ): SeoDeployMarker[] {
-  const { text } = words;
+  const { text, locale } = words;
   const index = new Map(days.map((day, at) => [day.id, at]));
   return report.deploys.flatMap((deploy) => {
     // The day the deploy went out, as gsc.report compares it: the receipt's settle time, else the crawl's start.
@@ -364,7 +367,7 @@ export function deployMarkers(
         impressionsChange:
           change === null
             ? null
-            : `${change > 0 ? '+' : change < 0 ? '−' : ''}${Math.abs(change)}%`,
+            : `${change > 0 ? '+' : change < 0 ? '−' : ''}${formatSeoNumber(Math.abs(change) / 100, locale, { max: 1, percent: true })}`,
       },
     ];
   });
@@ -750,19 +753,19 @@ export function queryRow(row: SeoReport['queries'][number], metric?: SeoKeywordM
   return {
     id: row.key,
     query: row.key,
-    position: row.position.toFixed(1),
-    impressions: formatCompact(row.impressions),
+    position: oneDecimal(row.position, locale),
+    impressions: formatCompact(row.impressions, locale),
     clicks: formatSeoNumber(row.clicks, locale),
-    volume: metric?.volume != null ? text('plugins.seo.ui.mo', '{count}/mo', { count: formatCompact(metric.volume) }) : null,
+    volume: metric?.volume != null ? text('plugins.seo.ui.mo', '{count}/mo', { count: formatCompact(metric.volume, locale) }) : null,
     difficulty: metric?.difficulty ?? null,
   };
 }
 
 export function searchPageRow(row: SeoReport['pages'][number], baseUrl?: string,
-  { text }: SeoWords = ENGLISH_WORDS): SeoPageRow {
+  { text, locale }: SeoWords = ENGLISH_WORDS): SeoPageRow {
   return { id: row.key, path: pagePath(row.key, baseUrl),
-    detail: text('plugins.seo.ui.impressions2', '{count} impressions', { count: formatCompact(row.impressions) }),
-    fact: text('plugins.seo.ui.ctr', '{percent}% CTR', { percent: (row.ctr * 100).toFixed(1) }) };
+    detail: text('plugins.seo.ui.impressions2', '{count} impressions', { count: formatCompact(row.impressions, locale) }),
+    fact: text('plugins.seo.ui.ctr', '{percent}% CTR', { percent: oneDecimal(row.ctr * 100, locale) }) };
 }
 
 export type SeoCrawledPage = SeoCardPage & Pick<Page, 'statusCode' | 'fetchError'>;
@@ -816,7 +819,7 @@ export function growthView(
       id: url, path: pagePath(url, options.baseUrl), detail: '', fact: '',
     })),
     notReportedTotal: report.opportunities.notInTopRows.length,
-    siteCtr: pageTotal.impressions ? `${((pageTotal.clicks / pageTotal.impressions) * 100).toFixed(1)}%` : '—',
+    siteCtr: pageTotal.impressions ? formatPercent(pageTotal.clicks / pageTotal.impressions, words.locale) : '—',
     keywordMetrics: Boolean(metrics),
   };
 }

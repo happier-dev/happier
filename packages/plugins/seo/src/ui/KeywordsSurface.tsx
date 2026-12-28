@@ -29,7 +29,7 @@ import { SeoKeywordLibrary, SeoSiteKeywords, type SeoPaidResearch } from './Keyw
 import { KeywordGapSheet } from './KeywordGapSheet.js';
 import { BrokenBacklinksSheet } from './BrokenBacklinksSheet.js';
 import { AiMentionsSheet } from './AiMentionsSheet.js';
-import { keywordListChanges, useSeoAccountDataChanges, useSeoKeywordLists } from './historyReads.js';
+import { keywordListChanges, useSeoAccountDataChanges, useSeoKeywordLists, useSeoReadRecovery } from './historyReads.js';
 import { useSeoRead } from './useSeoRead.js';
 import {
   distinctLines,
@@ -252,6 +252,7 @@ export function SeoSiteKeywordsSurface(
     [host, site.id, site.gscProperty, site.bingProperty, site.keywordAttachments, props.searchSyncedAt],
   );
   useSeoAccountDataChanges(site.keywordAttachments?.length ? keywordListChanges : null, retry);
+  useSeoReadRecovery(read.kind === 'failed', retry);
   if (read.kind === 'loading') return <LoadingState title={text('plugins.seo.ui.readingKeywords', 'Reading keywords')} rows={4} />;
   if (read.kind === 'failed') {
     return (

@@ -591,6 +591,12 @@ describe('Social scheduled publication', () => {
                 }, expect.anything()],
             ]);
             expect(fixture.calls).toHaveLength(0);
+
+            const notBefore = Date.parse('2026-03-20T04:00:00Z');
+            await host.invokeAction(SOCIAL_ACTIONS.nextSlot, {
+                targets: [{ account }], timeZone: 'America/New_York', preferredTimes: ['09:00'], notBefore,
+            }, context);
+            expect(fixture.trigger.mock.calls.at(-1)?.[1]).toMatchObject({ notBefore });
         } finally { clock.mockRestore(); await host.dispose(); }
     });
 

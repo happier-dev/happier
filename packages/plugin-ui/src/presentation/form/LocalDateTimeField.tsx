@@ -110,6 +110,7 @@ export function HappierLocalDateTimeField(
       <HappierField
         label={label}
         readOnly={pickDate}
+        disabled={props.disabled}
         theme={theme}
         style={
           mode === 'date'

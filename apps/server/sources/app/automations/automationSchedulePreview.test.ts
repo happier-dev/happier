@@ -55,6 +55,15 @@ describe('preferred slot computation', () => {
         } finally { parse.mockRestore(); }
     });
 
+    it('starts at a later day the person chose, and never before now', () => {
+        const at = (notBefore: string) => previewPreferredAutomationSlot({ timeZone: 'America/New_York',
+            preferredTimes: ['09:00'], occupied: [Date.parse('2026-03-20T13:00:00Z')],
+            notBefore: Date.parse(notBefore) }, now);
+        expect(at('2026-03-19T13:00:00Z')).toEqual({ status: 'ready', nextRunAt: Date.parse('2026-03-19T13:00:00Z') });
+        expect(at('2026-03-20T04:00:00Z')).toEqual({ status: 'ready', nextRunAt: Date.parse('2026-03-21T13:00:00Z') });
+        expect(at('2026-01-01T00:00:00Z')).toEqual({ status: 'ready', nextRunAt: Date.parse('2026-03-07T14:00:00Z') });
+    });
+
     it('advances one parsed schedule through the booked prefix to the first free day', () => {
         const parse = vi.spyOn(CronExpressionParser, 'parse');
         try {

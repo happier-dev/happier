@@ -530,7 +530,7 @@ export function SeoSiteSurface(
     if (id === 'edit' || id === 'add') setSiteForm(id);
     if (id === 'sources') setShowSources(true);
     if (id === 'move') setShowMove(true);
-    if (id === 'remove' && (await remove.execute({ siteId })).status === 'success') setRemoved(true);
+    if (id === 'remove' && (await remove.execute({ siteId, ...(site ? { siteName: site.displayName } : {}) })).status === 'success') setRemoved(true);
     if ((id === 'gsc' || id === 'bing') && site) await readSource(id, site);
   }
   async function readKeyword(value: string) {

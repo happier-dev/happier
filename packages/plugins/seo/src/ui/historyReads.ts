@@ -40,6 +40,16 @@ export function useSeoAccountDataChanges(selection: AccountDataSelection | null,
   }, [active, data, onChange, selection]);
 }
 
+/** The Machine or Home that answers came back: read again what failed while it was away. */
+export function useSeoReadRecovery(failed: boolean, retry: () => void) {
+  const { revision } = usePluginHostReadiness();
+  const failedRef = useRef(failed);
+  failedRef.current = failed;
+  useEffect(() => {
+    if (failedRef.current) retry();
+  }, [revision, retry]);
+}
+
 export const keywordListChanges = { kind: 'collection', collectionId: keywordLists.id } as const;
 const keywordListAction = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsList };
 
@@ -59,6 +69,7 @@ export function useSeoKeywordLists() {
     return items;
   } : null, [host]);
   useSeoAccountDataChanges(keywordListChanges, result[1]);
+  useSeoReadRecovery(result[0].kind === 'failed', result[1]);
   return result;
 }
 

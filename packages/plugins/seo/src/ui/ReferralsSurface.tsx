@@ -5,11 +5,12 @@
  */
 import * as React from 'react';
 import { deploymentProductAnalyticsReader, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
-import { usePluginHostApi, usePluginHostReadiness, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
 import { SeoSiteBots } from './BotTraffic.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID, socialPostsView } from '../seoActionIds.js';
-import type { SeoAgentIntent, SeoReport } from './model.js';
+import { useSeoReadRecovery } from './historyReads.js';
+import { chartDays, type SeoAgentIntent, type SeoReport } from './model.js';
 import { SeoReferrals, type SeoReferralColumn, type SeoReferralPost } from './Referrals.js';
 import {
   measured,
@@ -28,9 +29,9 @@ const unavailableAnalytics = new Set([
 ]);
 type DailyClicks = readonly Readonly<{ date: string; clicks: number }>[];
 
-const sumDailyClicks = (daily: DailyClicks) =>
-  daily.reduce<number | null>(
-    (total, row) => (total ?? 0) + row.clicks,
+const sumClicks = (days: readonly Readonly<{ clicks: number | null }>[]) =>
+  days.reduce<number | null>(
+    (total, day) => day.clicks === null ? total : (total ?? 0) + day.clicks,
     null,
   );
 
@@ -110,13 +111,7 @@ export function SeoSiteReferrals(
     [host, site.serverId, environmentId, since, until, goalEvent],
     true,
   );
-  // The computer that keeps the events came back: read again what failed while it was away.
-  const { revision } = usePluginHostReadiness();
-  const channelsFailed = React.useRef(false);
-  channelsFailed.current = channelRead.kind === 'failed';
-  React.useEffect(() => {
-    if (channelsFailed.current) retryChannels();
-  }, [revision, retryChannels]);
+  useSeoReadRecovery(channelRead.kind === 'failed', retryChannels);
   const analyticsMissing = environmentId === null ||
     (channelRead.kind === 'failed' && unavailableAnalytics.has(channelRead.code));
   // A Collector can keep request traces with product events turned off.
@@ -144,12 +139,13 @@ export function SeoSiteReferrals(
   const google: SeoMeasure = !site.gscProperty
     ? unknown('gsc', 'notConnected')
     : props.report
-      ? measured(sumDailyClicks(props.report.daily.filter((row) => row.date >= startDate && row.date <= endDate)), 'gsc')
+      // Overview's own 28 days: the last ones Google has reported, which end a few days ago.
+      ? measured(sumClicks(chartDays(props.report.daily, '28d')), 'gsc')
       : unknown('gsc', 'noData');
   const bing: SeoMeasure = !site.bingProperty
     ? unknown('bing', 'notConnected')
     : bingRead.kind === 'ready'
-      ? measured(sumDailyClicks(bingRead.value.daily), 'bing')
+      ? measured(sumClicks(bingRead.value.daily), 'bing')
       : unknown('bing', bingRead.kind === 'failed' ? 'failed' : 'noData');
   // Sign-ups by channel need an attribution read Analytics does not publish yet: a dash, never 0.
   const signups =

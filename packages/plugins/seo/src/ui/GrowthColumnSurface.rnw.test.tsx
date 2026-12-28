@@ -6,7 +6,9 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
   createPluginTestkit, createTestResourceInvocationContext,
   type PluginTestServicesFixture, type PluginUiTestkitHostHandlers,
+  createSurfaceContextFixture,
 } from '@happier-dev/plugin-sdk/testing';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiResourceStore, type PluginUiPresentationHost } from '@happier-dev/plugin-ui/advanced';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
@@ -15,6 +17,7 @@ import { SEO_ACTION_IDS, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from '../seoActi
 import { keywordLists } from '../keywords.js';
 import { sites, type Site } from '../sites.js';
 import { renderSurface } from './GrowthColumnSurface.js';
+import { SeoSiteKeywordsSurface } from './KeywordsSurface.js';
 import { renderSurface as renderGrowthPage } from './SeoSurface.js';
 import { AUDIT, REPORT, SITES } from './fixtures.testSupport.js';
 import { mountSeoSurface, type MountedSeo } from './mount.test-support.js';
@@ -120,6 +123,29 @@ it('updates the Keywords navigation when the Account library changes', async () 
   terms = [...terms, 'launch'];
   await act(async () => { for (const notify of listeners) notify({ kind: 'collection', collectionId: keywordLists.id }); });
   expect(button()?.getAttribute('aria-label')).toContain('2 keywords');
+});
+
+it.each(['the Growth column', 'the Keywords tab of a Site'])('reads Keywords again in %s once the Machine is back, without Retry', async (place) => {
+  const { readSitesResource } = await siteInventory([SITES[0]!]);
+  let away = true;
+  const element = () => <SeoSiteKeywordsSurface site={SITES[0]!} searchSyncedAt={null} onInspect={() => {}} onAgent={() => {}} />;
+  mounted = await mountSeoSurface(place === 'the Growth column' ? renderSurface : defineUiSurface(element), {
+    readSitesResource,
+    executeAction: ({ action }) => {
+      if (typeof action !== 'object' || action.localId !== SEO_ACTION_IDS.keywordsList) return { needYou: 0 };
+      if (away) throw new PluginError({ code: 'machine_target_unavailable' });
+      return { items: [{ id: 'list-1', name: 'Winter', terms: [{ keyword: 'winter boots' }] }], nextCursor: null };
+    },
+  }, undefined, undefined, true);
+  const page = mounted;
+  const machine = (machineExecutionReady: boolean) => act(async () =>
+    page.kit.updateSurface(createSurfaceContextFixture({ colorScheme: 'light', machineExecutionReady })));
+  const shown = () => page.text() + [...document.querySelectorAll('[aria-label]')].map(node => node.getAttribute('aria-label')).join(' ');
+  expect(shown()).not.toContain('Winter');
+  await machine(false);
+  away = false;
+  await machine(true);
+  await vi.waitFor(() => expect(shown()).toContain('Winter'));
 });
 
 it('keeps Site navigation available when the Social Action is unavailable', async () => {

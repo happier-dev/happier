@@ -10,6 +10,7 @@ import {
   type HappierLocalDateTimePickerHost,
   type HappierLocalDateTimePickerRequest,
 } from './LocalDateTimeField.js';
+import { HAPPIER_FIELD_DISABLED_OPACITY } from './Fields.js';
 import type { HappierLocalDateTimeDraft } from './localDateTimeValue.js';
 
 const NOW = new Date(2026, 8, 9, 12, 0).getTime();
@@ -119,6 +120,25 @@ describe('local date-time field', () => {
     expect((query(view, 'lease-time-input') as HTMLInputElement).value).toBe(
       '18:40',
     );
+  });
+
+  it('recedes with its labels while locked, as every other locked field does', () => {
+    const theme = createSurfaceContext().theme;
+    const field = (disabled: boolean) => (
+      <HappierLocalDateTimeField value={{ date: '2026-09-10', time: '09:25' }} onChange={() => {}}
+        labels={LABELS} testIDPrefix="lease" theme={theme} disabled={disabled} />
+    );
+    const receded = (view: ReturnType<typeof mountThroughReactNativeWeb>, testID: string) => {
+      for (let node: HTMLElement | null = query(view, testID); node; node = node.parentElement) {
+        if (node.textContent && getComputedStyle(node).opacity === String(HAPPIER_FIELD_DISABLED_OPACITY)) return true;
+      }
+      return false;
+    };
+    const open = mountThroughReactNativeWeb(field(false));
+    expect(receded(open, 'lease-date-input')).toBe(false);
+    const locked = mountThroughReactNativeWeb(field(true));
+    expect(receded(locked, 'lease-date-input')).toBe(true);
+    expect(receded(locked, 'lease-time-input')).toBe(true);
   });
 
   it('asks for the day alone when the caller holds the time', () => {

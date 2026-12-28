@@ -49,6 +49,8 @@ export const fireInput = defineProtocolUnion([singleFireInput, composeFireInput]
 export const nextSlotInput = defineProtocolObject({
     targets: defineProtocolArray(composeAccount, { minItems: 1 }), timeZone: text,
     preferredTimes: defineProtocolArray(text, { minItems: 1 }), excludeScheduledPostId: text.optional(),
+    /** The start of the day the person chose; absent, the search starts now. */
+    notBefore: timestamp.optional(),
 }, closed);
 export const updateInput = defineProtocolObject({
     scheduledPostId: text, ...providerOperand, parts: parts.optional(),
@@ -844,6 +846,7 @@ export async function nextSlot(request: ReturnType<typeof nextSlotInput.parse>, 
     }
     const preview = await services.actions.execute(AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1, {
         timeZone: request.timeZone, preferredTimes: [...request.preferredTimes], occupied: [...occupied],
+        ...(request.notBefore === undefined ? {} : { notBefore: request.notBefore }),
     }, { signal });
     if (isPluginActionApprovalRequestCreated(preview)) return preview;
     if (preview.status !== 'ready') throw refusal('invalid_schedule');

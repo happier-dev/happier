@@ -128,7 +128,8 @@ export function rate(part: SeoMeasure, whole: SeoMeasure): SeoMeasure {
     : { kind: 'unknown', source: 'analytics', reason: 'noData' };
 }
 
-export const formatPercent = (value: number) => `${(value * 100).toFixed(1)}%`;
+export const formatPercent = (value: number, locale?: string): string =>
+  formatSeoNumber(value, locale, { min: 1, max: 1, percent: true });
 
 /**
  * An optional plugin's read either answers or says why it cannot. Runtime Action discovery reports an absent plugin

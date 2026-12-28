@@ -34,6 +34,7 @@ import {
   labRunLabel,
   labDiffRows,
   labFacts,
+  formatMilliseconds,
   type SeoCwvMetric,
   type SeoLabRun,
   type SeoSpeedBand,
@@ -51,6 +52,8 @@ const formFactors = (text: PluginTranslate) => [
   { value: 'DESKTOP', label: text('plugins.seo.ui.desktop', 'Desktop') },
 ];
 const LABEL_WIDTH = 256;
+/** A chart narrower than this says nothing beside its label, so it takes its own line under it. */
+const MIN_PLOT_WIDTH = 280;
 const LANE_HEIGHT = { rum: 128, crux: 92, lab: 92 } as const;
 
 export type SeoFormFactor = 'PHONE' | 'DESKTOP';
@@ -134,7 +137,8 @@ function LaneLabel(
   return (
     <Stack
       gap="small"
-      style={{ width: LABEL_WIDTH }}
+      // Alone on its line it spans the page; beside the plot the plot takes the room that is left.
+      style={{ flexBasis: LABEL_WIDTH, flexGrow: 1, minWidth: 0 }}
       testID={`seo-speed-lane-label-${lane.id}`}
     >
       <Stack gap="none">
@@ -247,7 +251,7 @@ function LanePlot(
     ];
   }, [axis, lane, theme.colors.secondaryText, theme.colors.text]);
   return (
-    <Stack grow style={{ height: LANE_HEIGHT[lane.id] }}>
+    <Stack style={{ height: LANE_HEIGHT[lane.id], flexBasis: MIN_PLOT_WIDTH, flexGrow: 1000, minWidth: 0 }}>
       <StackedSeriesChart
         theme={theme}
         label={`${lane.title}, ${lane.source}`}
@@ -505,7 +509,7 @@ export function SeoLabRunDetail(
                 <Text
                   variant="meta"
                   tone="secondary"
-                  value={`−${Math.round(item.savingsMs)} ms`}
+                  value={`−${formatMilliseconds(item.savingsMs, words.locale)}`}
                 />
               </Row>
             ))}
@@ -578,6 +582,7 @@ export function SeoSpeedTab(props: SeoSpeedTabProps) {
             key={lane.id}
             gap="medium"
             align="center"
+            wrap
             style={SECTION_INSET}
             testID={`seo-speed-lane-row-${lane.id}`}
           >

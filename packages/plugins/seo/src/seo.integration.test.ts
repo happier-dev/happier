@@ -22,6 +22,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase
     type DaemonDatabaseOperationOptions, type DaemonDatabaseRow, type DaemonDatabaseValue,
     type PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { growthGscDimensionRowId, growthGscDimensionRowPrefix, growthGscSyncStateRowId } from '../../../protocol/src/growth/gscRowsV1.js';
+import { projectTargetActionApprovalInput, projectTargetActionApprovalOperandRows } from '../../../protocol/src/actions/actionApprovalPresentation.js';
 import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
 import { createCaptureSqliteFixture } from '../../telemetry/src/testing/sqlite.js';
 import * as dataForSeoModule from '../../seo-dataforseo/src/manifest.js';
@@ -2077,6 +2078,24 @@ it.each([
     for (const surface of ['agent', 'cli', 'mcp'] as const) {
         expect(pluginActionRequiresPresentUserIntent(action, surface, {}, 'account_automation'), surface).toBe(true);
     }
+});
+
+it.each([
+    [SEO_ACTION_IDS.keywordsSave, { name: 'Autumn', terms: [{ keyword: 'rain boots' }, { keyword: 'wool socks' }] },
+        [['List name', 'Autumn'], ['Keywords', 'rain boots, wool socks']]],
+    [SEO_ACTION_IDS.siteRemove, { siteId: 'site-1', siteName: 'fathom.dev' }, [['Site', 'fathom.dev']]],
+    [SEO_ACTION_IDS.siteRemove, { siteId: 'site-1' }, []],
+])('names what %s is about in its question', (id, input, rows) => {
+    const action = plugin.manifest.contributes.actions.find(entry => entry.id === id)!;
+    const projection = projectTargetActionApprovalInput(input, [])!;
+    expect(projectTargetActionApprovalOperandRows(projection, action.confirmation!.inputFields ?? [])
+        .map(({ title, value }) => [title, value])).toEqual(rows);
+});
+
+it('refuses to remove a Site under another Site’s name', async () => {
+    const { site, action } = await hostFixture('https://named.example');
+    await expect(action(SEO_ACTION_IDS.siteRemove, { siteId: site.id, siteName: 'Another site' })).rejects.toMatchObject({ code: 'invalid_input' });
+    expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [{ id: site.id }] });
 });
 
 it('uses the existing Site Move consent only to finish rebinding from the present user UI', () => {

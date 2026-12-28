@@ -12,10 +12,16 @@ import {
   formatCompact,
   growthView,
   overviewKpis,
+  queryRow,
+  searchPageRow,
   shareTags,
   siteHealth,
   siteRows,
 } from './model.js';
+import type { SeoReport } from '../gsc.js';
+import { formatPercent } from './sources.js';
+import { formatSpeed } from './speedModel.js';
+import { ENGLISH_WORDS } from './words.js';
 import {
   AUDIT,
   CARD_PAGES,
@@ -29,6 +35,30 @@ import {
 } from './fixtures.testSupport.js';
 
 describe('the Overview numbers', () => {
+  it('writes every number in the language of the App', () => {
+    const french = { ...ENGLISH_WORDS, locale: 'fr' };
+    const plain = (value: string | null | undefined) => value?.replace(/[\u00a0\u202f]/gu, ' ');
+    expect(overviewKpis(REPORT.daily, '28d', french).map(kpi => plain(kpi.value))).toEqual(['11,7k', '462k', '2,5 %', '14,3']);
+    const row = { key: 'k', clicks: 12_345, impressions: 1_250, ctr: 0.0264, position: 8.6 } as unknown as SeoReport['queries'][number];
+    expect(queryRow(row, { volume: 2_900, difficulty: 41 } as never, french)).toMatchObject({ position: '8,6', impressions: '1,3k', volume: '2,9k/mo' });
+    expect(searchPageRow(row, undefined, french).fact).toBe('2,6% CTR');
+    expect(plain(growthView(REPORT, { filters: { minImpressions: null, maxDifficulty: null } }, french).siteCtr)).toMatch(/^\d+,\d %$/u);
+    expect(plain(formatPercent(0.0264, 'fr'))).toBe('2,6 %');
+    expect([formatSpeed('lcp', 2_100, 'fr'), formatSpeed('lcp', 12_340, 'fr'), formatSpeed('cls', 0.1, 'fr'), formatSpeed('inp', 258, 'fr')])
+      .toEqual(['2,1 s', '12,3 s', '0,10', '258 ms']);
+    expect([formatSpeed('lcp', 2_100), formatSpeed('lcp', 3_000), formatSpeed('lcp', 2_340), formatPercent(0.0264)])
+      .toEqual(['2.1 s', '3.0 s', '2.34 s', '2.6%']);
+  });
+
+  it('calls a change that shows as zero neither better nor worse', () => {
+    const daily = Array.from({ length: 56 }, (_, index) => ({
+      date: new Date(Date.UTC(2025, 0, index + 1)).toISOString().slice(0, 10),
+      clicks: 1_000 + (index < 28 ? 1 : 0), impressions: 10_000, ctr: 0.1, position: index < 28 ? 8.6 : 8.64,
+    }));
+    expect(overviewKpis(daily, '28d').map(kpi => [kpi.change, kpi.improved]))
+      .toEqual([['0%', null], ['0%', null], ['0.0 pt', null], ['0.0', null]]);
+  });
+
   it('totals the last 28 final days against the 28 before', () => {
     const kpis = overviewKpis(REPORT.daily, '28d');
     expect(

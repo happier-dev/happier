@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   Collection,
+  CollectionToolbar,
   ContentInset,
   EmptyState,
   ErrorState,
@@ -23,6 +24,7 @@ import {
   usePluginTranslation,
   type CollectionAnatomy,
   type CollectionFilter,
+  type CollectionProps,
   type ScreenProps,
 } from '@happier-dev/plugin-ui';
 import {
@@ -92,6 +94,8 @@ export type SocialPostsPageProps = Readonly<{
   intents: SocialPostIntents;
   renderScheduledContext?: (post: SocialQueuedPost) => ReactNode;
   feedback?: ReactNode;
+  /** What failed for a draft or a slot search: beside the open composer's send button, otherwise with the feedback. */
+  composerFailure?: ReactNode;
   /** The network's mark, from the plugin's declared service marks; absent, cards name the network in words. */
   networkMark: SocialNetworkMark;
   initialTab?: SocialPostsTab;
@@ -206,6 +210,29 @@ function useSocialFilter(
       testID: 'social.filter',
     }),
     [conditions, fields, labels, onConditions, t],
+  );
+}
+
+/** The filters open from the search field. With one account there is nothing to narrow, so nothing is offered. */
+function filterHeader(
+  filter: CollectionFilter,
+  accounts: readonly SocialAccountFacts[],
+): NonNullable<CollectionProps<unknown>['header']> {
+  return (slots) => (
+    <ContentInset>
+      <CollectionToolbar
+        slots={slots}
+        {...(accounts.length > 1
+          ? {
+              refine: {
+                label: filter.labels.title,
+                activeCount: filter.model.rows.length,
+                conditions: filter,
+              },
+            }
+          : {})}
+      />
+    </ContentInset>
   );
 }
 
@@ -497,6 +524,7 @@ function QueueTab(props: TabProps): ReactElement {
       minDetailWidth={MIN_DETAIL}
       preferredListRatio={0.45}
       testID="social.queue"
+      header={filterHeader(filter, props.accounts)}
       search={{
         label: t('plugins.social.search', 'Search posts'),
         placeholder: t('plugins.social.search', 'Search posts'),
@@ -728,6 +756,7 @@ function PublishedTab(props: TabProps): ReactElement {
       minDetailWidth={MIN_DETAIL}
       preferredListRatio={0.45}
       testID="social.published"
+      header={filterHeader(filter, props.accounts)}
       search={{
         label: t('plugins.social.search.published', 'Search posts and replies'),
         placeholder: t(
@@ -951,6 +980,7 @@ function RepliesTab(props: TabProps): ReactElement {
         minDetailWidth={MIN_DETAIL}
         preferredListRatio={0.45}
         testID="social.replies"
+        header={filterHeader(filter, props.accounts)}
         search={{
           label: t('plugins.social.search.replies', 'Search replies'),
           placeholder: t('plugins.social.search.replies', 'Search replies'),
@@ -1135,6 +1165,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
       <Screen testID="social.posts" onLayout={onLayout}>
         <SocialComposer
           notices={<>{props.feedback}{connectionNotice}</>}
+          submitFailure={props.composerFailure}
           accounts={props.accounts}
           campaigns={projectSocialCampaigns({ queue: props.queue, published: props.published, now: props.clock.now })}
           clock={props.clock}
@@ -1183,6 +1214,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     <Screen testID="social.posts" onLayout={onLayout}>
       {header}
       {props.feedback}
+      {props.composerFailure}
       {connectionNotice}
       {posted ? (
         <ContentInset>

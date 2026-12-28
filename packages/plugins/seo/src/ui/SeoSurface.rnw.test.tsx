@@ -1161,7 +1161,7 @@ describe('the site surface', () => {
     await selectSiteAction(mounted, 'Remove site');
     await settle(mounted, 'See how search finds your site');
     expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: expect.objectContaining({ localId: SEO_ACTION_IDS.siteRemove }),
-      input: { siteId: 'site-fathom' } }));
+      input: { siteId: 'site-fathom', siteName: 'Edited site' } }));
     expect(mounted.text()).toContain('See how search finds your site');
   });
 
@@ -1965,7 +1965,7 @@ describe('the site surface', () => {
     const removeAction = await mounted.getByRole('menuitem', { name: 'Remove site' });
     expect(removeAction.state?.disabled).not.toBe(true);
     await act(async () => mounted!.kit.press(removeAction));
-    expect(removeRequests).toEqual([{ siteId: 'site-fathom' }]);
+    expect(removeRequests).toEqual([{ siteId: 'site-fathom', siteName: SITES[0]!.displayName }]);
   });
 
   it('never says there was no crawl while the finished crawl is being read or could not be read', async () => {
@@ -2620,6 +2620,22 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await vi.waitFor(() => expect(openConnectedAccounts).toHaveBeenCalledOnce());
   });
 
+  it('counts the same Search Console days in Referrals as in Overview', async () => {
+    const boundary = handlers(false, []);
+    // Google reports a few days late: its last 28 days end before today.
+    const daily = Array.from({ length: 40 }, (_, index) => ({
+      date: new Date(Date.UTC(2026, 9, 21 + index)).toISOString().slice(0, 10), clicks: index + 1, impressions: 100, ctr: 0.1, position: 4,
+    }));
+    const executeAction = async (call: { action: unknown }) =>
+      (call.action as { localId?: string }).localId === SEO_ACTION_IDS.gscReport
+        ? json({ ...REPORT, daily, latestFinalDate: daily.at(-1)!.date }) : boundary.executeAction(call);
+    mounted = await mountSeo(() => <SeoSiteSurface siteId={SITES[0]!.id} initialSite={SITES[0]!} now={NOW} />, { ...boundary, executeAction });
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-kpi-clicks')?.textContent).toContain('742'));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await vi.waitFor(() => expect(mounted!.byTestId('seo-referrals-organic')?.textContent).toContain('Google742'));
+  });
+
   it.each(['gsc', 'bing'] as const)('shows a measured %s zero alongside the disconnected provider', async (source) => {
     const boundary = handlers(false, []);
     const site = {
@@ -2638,7 +2654,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     ];
     const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
-      if (localId === SEO_ACTION_IDS.gscReport) return json({ ...REPORT, daily: source === 'gsc' ? observations : [] });
+      if (localId === SEO_ACTION_IDS.gscReport) return json({ ...REPORT, daily: source === 'gsc' ? observations.slice(1, 3) : [] });
       if (localId === SEO_ACTION_IDS.searchReport) {
         const { startDate, endDate } = call.input as { startDate: string; endDate?: string };
         const daily = observations.filter((row) => row.date >= startDate && (!endDate || row.date <= endDate));

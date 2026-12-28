@@ -277,8 +277,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const evergreen = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.evergreen));
 
   async function readNextSlot(accounts: readonly HistoryRow['account'][],
-    localTime: string, excludeScheduledPostId?: string) {
+    localTime: string, notBefore?: number, excludeScheduledPostId?: string) {
     const result = await slot.execute({ targets: accounts.map(providerOperand), timeZone, preferredTimes: [localTime],
+      ...(notBefore === undefined ? {} : { notBefore }),
       ...(excludeScheduledPostId === undefined ? {} : { excludeScheduledPostId }) });
     if (result.status !== 'success') return null;
     const parsed = nextSlotResult.safeParse(result.result);
@@ -545,6 +546,17 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`, { campaign }),
       renderMeasured: (campaign, render) => <CampaignSiteVisits key={campaign.tag} host={hostApi} campaign={campaign}>{render}</CampaignSiteVisits>,
     }}
+    composerFailure={<>
+      {composerSchedule.execution.status === 'error' && composerSchedule.execution.code === 'growth_social_plan_required'
+        ? <Text tone="warning" value={t('plugins.social.compose.cloud.planRequired',
+          'Scheduling from Home needs a plan that includes Cloud Social posts. You can still schedule from a Machine.')} />
+        : composerSchedule.execution.status === 'error' && ['growth_media_delivery_unavailable', 'growth_worker_recipient_unavailable'].includes(composerSchedule.execution.code)
+          ? <Text tone="warning" value={t('plugins.social.compose.cloud.mediaUnavailable',
+            'This Home isn’t set up to publish images and videos. Schedule from a Machine, or ask the person who runs this Home.')} />
+          : <Action.Failure execution={composerSchedule.execution} />}
+      {[composerPublish.execution, composerPreview.execution, prepare.execution, slot.execution].map((execution, index) => execution.status === 'error'
+        ? <Action.Failure key={`composer:${index}`} execution={execution} /> : null)}
+    </>}
     feedback={<>
       {hasHistorySnapshot ? historyState : null}
       {!accountsRead && historyReady ? <LoadingState layout="line" title={t('plugins.social.loadingAccounts', 'Reading connected accounts')} /> : null}
@@ -557,16 +569,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={reloadSites} /> : null}
       {detailLaunchFailure && <Action.Failure execution={detailLaunchFailure} />}
       {!isPluginActionConfirmationDeclined(update.execution) && <Action.Failure execution={update.execution} />}
-      {composerSchedule.execution.status === 'error' && composerSchedule.execution.code === 'growth_social_plan_required'
-        ? <Text tone="warning" value={t('plugins.social.compose.cloud.planRequired',
-          'Scheduling from Home needs a plan that includes Cloud Social posts. You can still schedule from a Machine.')} />
-        : composerSchedule.execution.status === 'error' && ['growth_media_delivery_unavailable', 'growth_worker_recipient_unavailable'].includes(composerSchedule.execution.code)
-          ? <Text tone="warning" value={t('plugins.social.compose.cloud.mediaUnavailable',
-            'This Home isn’t set up to publish images and videos. Schedule from a Machine, or ask the person who runs this Home.')} />
-          : <Action.Failure execution={composerSchedule.execution} />}
       {[publish.execution, cancel.execution, reconcile.execution, evergreen.execution, autoPlug.execution].map((execution, index) => <Action.Failure key={index} execution={execution} />)}
-      {[composerPublish.execution, composerPreview.execution, prepare.execution, slot.execution].map((execution, index) => execution.status === 'error'
-        ? <Action.Failure key={`composer:${index}`} execution={execution} /> : null)}
       {resolvedHandoff?.refused.map(({ position, reason }) => {
         const refusal = projectPluginActionRejectionV1(reason, t);
         return <Text key={`handoff:${position}`} tone="warning" testID={`social.compose.handoffRefused.${position}`}
@@ -594,9 +597,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           });
       },
       relinkFile: post => openDetailAgent('Help me relink the missing attachment for this post.', post),
-      nextSlot: (post, localTime) => {
+      nextSlot: (post, localTime, notBefore) => {
         const row = rowsById.get(post.id);
-        return row ? readNextSlot(rescheduleGroup(row).map(sibling => sibling.account), localTime, row.id) : Promise.resolve(null);
+        return row ? readNextSlot(rescheduleGroup(row).map(sibling => sibling.account), localTime, notBefore, row.id) : Promise.resolve(null);
       },
       saveScheduled: async (post, patch) => {
         const row = rowsById.get(post.id);
