@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createWorkflowAuthoringComposerCustody } from './authoringComposerCustody';
+import { createWorkflowAuthoringComposerCustody, projectPortableAuthoringDocument } from './authoringComposerCustody';
 
 let issued = 0;
 vi.mock('@/platform/randomUUID', () => ({
@@ -236,6 +236,50 @@ describe('workflow authoring composer custody', () => {
             createInitialDocument: documentWith('Fresh'),
         });
         expect(fresh.read().document.text).toBe('Fresh');
+        expect(custody.readStagedAttachments()).toEqual([]);
+    });
+
+    it('retains staged attachments through text Undo and Redo and drops content when attachments change', () => {
+        const secondAttachment = { ...STAGED_ATTACHMENT, instanceId: 'attachment-second' };
+        const seeded = { ...documentWith('Attach')(), composerAttachments: [STAGED_ATTACHMENT, secondAttachment] };
+        const custody = createWorkflowAuthoringComposerCustody('draft-undo', [{
+            blockId: 'analyze',
+            document: seeded,
+            selection: null,
+        }]);
+        const entry = custody.entryFor('analyze');
+        const owner = entry.resolveDocumentOwner({
+            capabilities: CAPABILITIES,
+            createInitialDocument: documentWith('Attach'),
+        });
+        const before = projectPortableAuthoringDocument(seeded);
+        entry.synchronizeDocument(before);
+        expect(before.attachments).toHaveLength(2);
+        expect(before.attachments.every(attachment => !('content' in attachment))).toBe(true);
+
+        owner.replaceDocument({ ...seeded, text: 'Attach and review' });
+        const after = projectPortableAuthoringDocument(owner.read().document);
+        entry.synchronizeDocument(after);
+        for (const draft of [before, after]) {
+            entry.synchronizeDocument(draft);
+            expect(owner.read().document).toMatchObject({ text: draft.text });
+            expect(owner.read().document.composerAttachments).toEqual(seeded.composerAttachments);
+            expect(custody.readStagedAttachments()).toEqual([
+                { blockId: 'analyze', index: 0 },
+                { blockId: 'analyze', index: 1 },
+            ]);
+        }
+
+        const [first, second] = after.attachments;
+        const changedFirst = { ...first, value: { issueId: 43 } };
+        entry.synchronizeDocument({ ...after, attachments: [second, changedFirst] });
+        expect(owner.read().document.composerAttachments).toEqual([secondAttachment, changedFirst]);
+        expect(custody.readStagedAttachments()).toEqual([{ blockId: 'analyze', index: 0 }]);
+
+        entry.synchronizeDocument({ ...after, attachments: [] });
+        expect(custody.readStagedAttachments()).toEqual([]);
+        entry.synchronizeDocument(before);
+        expect(owner.read().document.composerAttachments).toEqual(before.attachments);
         expect(custody.readStagedAttachments()).toEqual([]);
     });
 
