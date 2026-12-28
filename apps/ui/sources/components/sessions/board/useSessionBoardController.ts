@@ -409,6 +409,21 @@ function boardCommandNoticeTarget(command: SessionBoardCommand): string | null {
     return null;
 }
 
+function readRetryPlacementViewId(operation: SessionBoardLayoutUpdateInput['operation'] | undefined): string | undefined {
+    if (!operation) return;
+    switch (operation.op) {
+        case 'item.move':
+            return operation.fromTabId;
+        case 'item.place':
+        case 'item.unpin':
+        case 'item.resize':
+        case 'item.frameStyle':
+            return operation.tabId;
+        default:
+            return;
+    }
+}
+
 function recoveryBlocksTarget(retained: SessionBoardRetainedMutation | null, targetId: string | undefined): boolean {
     return retained !== null && !retained.ready && (retained.kind === 'outcomeUnknown'
         || (targetId !== undefined && boardCommandNoticeTarget(retained.command) === targetId));
@@ -962,12 +977,12 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
 
     const runInternal = React.useCallback(async (
         command: SessionBoardCommand,
-        retryingRetainedMutation: boolean,
+        retrySubmission?: SessionBoardMutationSubmission,
     ): Promise<SessionBoardCommandOutcome | null | void> => {
         const current = stable.current;
         const live = current.binding.status === 'ready' ? current.binding.snapshot : null;
         if (!live) return;
-        if (retryingRetainedMutation) {
+        if (retrySubmission) {
             if (
                 !current.actions
                 || !live.canEdit
@@ -976,7 +991,17 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
                 || mutationInFlightRef.current
             ) return;
         } else if (!supports(command.kind, boardCommandNoticeTarget(command) ?? undefined)) return;
-        const view = selectSessionBoardView(live, requestedViewId);
+        const retryInput = retrySubmission?.input;
+        const retryOperation = retryInput && 'operation' in retryInput ? retryInput.operation : undefined;
+        const retryViewId = command.kind === 'item.moveAnchored' ? undefined : readRetryPlacementViewId(retryOperation);
+        const view = retryViewId === undefined
+            ? selectSessionBoardView(live, requestedViewId)
+            : resolveSessionBoardPlacementViewV1(live.views, retryViewId);
+        if (!view) return;
+        if (retryViewId !== undefined && view.synthetic) {
+            // A retry can create Overview only if creating it was part of the original request.
+            if (retryOperation?.op !== 'item.place' || retryOperation.tabTitle === undefined) return;
+        }
 
         switch (command.kind) {
             case 'view.select':
@@ -1546,7 +1571,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
     ]);
 
     const run = React.useCallback(async (command: SessionBoardCommand): Promise<SessionBoardCommandOutcome | null | void> => {
-        return await runInternal(command, false);
+        return await runInternal(command);
     }, [runInternal]);
     const retryLastMutation = React.useCallback(async (): Promise<void> => {
         const retained = retainedMutationRef.current;
@@ -1557,7 +1582,7 @@ export function useSessionBoardController(input: SessionBoardControllerInput): S
         // it never replays the frozen transport request.
         setRetainedMutation(null);
         setLastOutcome(null);
-        await runInternal(retained.command, true);
+        await runInternal(retained.command, retained.submission);
     }, [isApprovalTarget, runInternal, setLastOutcome, setRetainedMutation]);
 
     const closeNoteDraft = React.useCallback(() => {

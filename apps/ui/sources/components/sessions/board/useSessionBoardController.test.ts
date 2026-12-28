@@ -8,7 +8,7 @@ import type {
     SessionBoardMutationV1,
     SessionSurfaceItemV1,
 } from '@happier-dev/protocol/sessions/board';
-import { createSessionSurfaceNoteDocumentV1 } from '@happier-dev/protocol/sessions/board';
+import { createSessionSurfaceNoteDocumentV1, SessionBoardMutationV1Schema, SessionBoardLayoutV1Schema } from '@happier-dev/protocol/sessions/board';
 
 import { renderHook } from '@/dev/testkit';
 import { t } from '@/text';
@@ -23,6 +23,7 @@ import {
     type SessionBoardMutationResult,
     type SessionBoardSnapshot,
 } from '@/sync/domains/session/board';
+import { realBoardActions } from './sessionBoardActionsTestkit';
 import type { SessionBoardBinding } from './observeSessionBoard';
 import type { SessionBoardMutationApprovalRequest } from './sessionBoardMutationApproval';
 import {
@@ -35,6 +36,7 @@ import {
 import {
     describeSessionBoardOutcome,
     useSessionBoardController,
+    type SessionBoardCommand,
     type SessionBoardViewRemovalChoiceRequest,
     type SessionBoardViewRemovalDisposition,
 } from './useSessionBoardController';
@@ -1264,6 +1266,111 @@ describe('useSessionBoardController', () => {
         expect(calls[1]?.expectedLayoutRevision).toBe('rev-layout-2');
         expect(hook.getCurrent().lastOutcome).toEqual({ kind: 'applied' });
         expect(hook.getCurrent().mutationRecovery).toBeNull();
+    });
+
+    it.each([
+        { kind: 'item.unpin', itemId: 'note-1' },
+        { kind: 'item.resize', itemId: 'note-1', width: 'full' },
+        { kind: 'item.frameStyle', itemId: 'note-1', frameStyle: 'plain' },
+        { kind: 'item.move', itemId: 'note-1', direction: 'after' },
+        { kind: 'item.moveToView', itemId: 'note-1', viewId: 'archive' },
+        { kind: 'item.pin', itemId: 'note-1' },
+        { kind: 'item.resize', itemId: 'note-1', width: 'wide' },
+    ] as const satisfies readonly SessionBoardCommand[])('retries $kind against its original view and current layout', async command => {
+        const removeOriginalView = command.kind === 'item.resize' && command.width === 'wide';
+        const placement = { itemId: 'note-1', width: 'medium' } as const;
+        const overview = {
+            id: 'overview',
+            title: 'Overview',
+            items: [...(command.kind === 'item.pin' ? [] : [placement]), { itemId: 'overview-next', width: 'medium' as const }],
+        };
+        const research = {
+            id: 'research',
+            title: 'Research',
+            items: [...(command.kind === 'item.pin' ? [] : [placement]), { itemId: 'research-next', width: 'medium' as const }],
+        };
+        const archive = { id: 'archive', title: 'Archive', items: [] };
+        let stored: SessionBoardLayoutV1 = { v: 1, tabs: [overview, research, archive] };
+        let revision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
+        const refreshedRevision = 'ssr1.AAAACHN5c3JlY18xAAAAAg';
+        const committedRevision = 'ssr1.AAAACHN5c3JlY18xAAAAAw';
+        const item = note('Plan', 'body');
+        let writes = 0;
+        const actions = realBoardActions(async (path, init) => {
+            if (init?.method !== 'PUT') {
+                const layout = new URL(path, 'https://home-1.test').searchParams.get('kind') === 'layout.v1';
+                return Response.json({ record: {
+                    id: layout ? 'layout-row' : 'item-row',
+                    address: { owner: 'host', namespace: 'surface', kind: layout ? 'layout.v1' : 'item.v1', localId: layout ? 'layout' : 'note-1' },
+                    content: { t: 'plain', v: layout ? stored : item }, revision,
+                    createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
+                } });
+            }
+            const mutation = SessionBoardMutationV1Schema.parse(JSON.parse(String(init.body)));
+            if (mutation.operation !== 'update_layout' || mutation.layoutContent.t !== 'plain') throw new Error('Expected a layout update');
+            expect(mutation.expectedLayoutRevision).toBe(revision);
+            writes += 1;
+            if (writes === 1) {
+                revision = refreshedRevision;
+                if (removeOriginalView) {
+                    stored = { v: 1, tabs: [research, archive] };
+                } else if (command.kind === 'item.move') {
+                    stored = { v: 1, tabs: [{ ...overview, items: [placement, { itemId: 'new-neighbor', width: 'medium' }, overview.items[1]!] }, research, archive] };
+                }
+                return Response.json({ error: 'session_board_revision_conflict', currentLayoutRevision: revision }, { status: 409 });
+            }
+            stored = SessionBoardLayoutV1Schema.parse(mutation.layoutContent.v);
+            revision = committedRevision;
+            return Response.json({ operation: 'update_layout', outcome: 'updated', layoutRevision: revision });
+        }, undefined, { serverId: 'home-1', sessionId: 'session-1' });
+        const snapshot = () => readySnapshotAtRevision({
+            layout: stored,
+            layoutRevision: revision,
+            items: [{ itemId: 'note-1', item }],
+        });
+        const hook = await renderHook(
+            ({ current }: { current: SessionBoardSnapshot }) => useSessionBoardController({
+                sessionId: 'session-1', serverId: 'home-1', binding: binding(current), actions,
+            }),
+            { initialProps: { current: snapshot() } },
+        );
+        await act(async () => { await hook.getCurrent().run(command); });
+        expect(hook.getCurrent().lastOutcome?.kind).toBe('conflict');
+        await hook.rerender({ current: snapshot() });
+        expect(hook.getCurrent().mutationRecovery).toMatchObject({ ready: true });
+        await act(async () => { await hook.getCurrent().run({ kind: 'view.select', viewId: 'research' }); });
+        expect(hook.getCurrent().activeViewId).toBe('research');
+
+        await act(async () => { await hook.getCurrent().retryLastMutation(); });
+        expect(stored.tabs.find(tab => tab.id === 'research')).toEqual(research);
+        if (removeOriginalView) {
+            expect(writes).toBe(1);
+            expect(stored.tabs).toEqual([research, archive]);
+            return;
+        }
+        expect(revision).toBe(committedRevision);
+        const placements = stored.tabs.find(tab => tab.id === 'overview')?.items;
+        switch (command.kind) {
+            case 'item.frameStyle':
+                expect(placements?.[0]).toEqual({ ...placement, frameStyle: 'plain' });
+                break;
+            case 'item.resize':
+                expect(placements?.[0]).toEqual({ ...placement, width: 'full' });
+                break;
+            case 'item.move':
+                expect(placements?.map(item => item.itemId)).toEqual(['new-neighbor', 'note-1', 'overview-next']);
+                break;
+            case 'item.unpin':
+                expect(placements?.map(item => item.itemId)).toEqual(['overview-next']);
+                break;
+            case 'item.moveToView':
+                expect(placements?.map(item => item.itemId)).toEqual(['overview-next']);
+                expect(stored.tabs.find(tab => tab.id === 'archive')?.items).toEqual([placement]);
+                break;
+            case 'item.pin':
+                expect(placements?.map(item => item.itemId)).toEqual(['overview-next', 'note-1']);
+                break;
+        }
     });
 
     it('refuses the stale conflicted item and saves another item before refresh', async () => {
