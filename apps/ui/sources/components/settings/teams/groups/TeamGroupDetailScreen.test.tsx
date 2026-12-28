@@ -23,6 +23,9 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const groupRouterPush = vi.hoisted(() => vi.fn());
+const groupRouterReplace = vi.hoisted(() => vi.fn());
+const groupRouterBack = vi.hoisted(() => vi.fn());
+const history = vi.hoisted(() => ({ canGoBack: true }));
 
 vi.mock('expo-router/build/react-navigation/native/index', async () => {
     const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
@@ -67,7 +70,7 @@ vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts',
 installSettingsViewCommonModuleMocks({
     storage: 'real',
     router: async () => ({
-        useRouter: () => ({ push: groupRouterPush, back: vi.fn() }),
+        useRouter: () => ({ push: groupRouterPush, back: groupRouterBack, replace: groupRouterReplace, canGoBack: () => history.canGoBack }),
         useNavigation: () => ({ setOptions: vi.fn() }),
         useLocalSearchParams: () => ({}),
         usePathname: () => '/settings/teams',
@@ -168,6 +171,9 @@ beforeEach(async () => {
     await harness.reset();
     await harness.selectHomes([]);
     groupRouterPush.mockReset();
+    groupRouterReplace.mockReset();
+    groupRouterBack.mockReset();
+    history.canGoBack = true;
     groupDetailLegendListState.mock?.state.reset();
 });
 
@@ -1430,6 +1436,20 @@ describe('TeamGroupDetailScreen', () => {
             expect(destination).toMatch(groups ? /\/settings\/teams\/[^/]+\/team-1\/groups$/u : href);
         }
         expect(harness.requestsFor(GROUP_ARCHIVE_PATH)).toHaveLength(1);
+    });
+
+    it.each([true, false])('leaves for the Group list after archiving (page before it: %s)', async (canGoBack) => {
+        history.canGoBack = canGoBack;
+        const serverId = await addManagedHome();
+        const group = teamGroupFixture({ capabilities: MANAGED_GROUP_CAPABILITIES });
+        harness.answer(serverId, GROUP_GET_PATH, { body: group });
+        harness.answer(serverId, GROUP_MEMBERS_LIST_PATH, { body: { items: [], nextCursor: null } });
+        harness.answer(serverId, GROUP_ARCHIVE_PATH, { body: { ...group, archivedAt: 1_700_000_000_000 } });
+        const screen = await renderGroupDetail(serverId);
+        await waitForTestId(screen, 'team-group-archive');
+        await screen.pressByTestIdAsync('team-group-archive');
+        await vi.waitFor(() => expect(canGoBack ? groupRouterBack : groupRouterReplace).toHaveBeenCalledOnce());
+        expect(groupRouterReplace.mock.calls).toEqual(canGoBack ? [] : [[`/settings/teams/${encodeURIComponent(serverId)}/team-1/groups`]]);
     });
 
     it('says a refused Restore in the archived notice, and clears it when Restore succeeds', async () => {

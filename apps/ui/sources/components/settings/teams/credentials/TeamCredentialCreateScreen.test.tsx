@@ -23,6 +23,7 @@ vi.mock('@/utils/url/requestOpenExternalUrl', async (importOriginal) => ({
 const routerPush = vi.hoisted(() => vi.fn());
 const routerReplace = vi.hoisted(() => vi.fn());
 const routerBack = vi.hoisted(() => vi.fn());
+const history = vi.hoisted(() => ({ canGoBack: true }));
 const confirmPolicyInvalidation = vi.hoisted(() => vi.fn(async () => true));
 /**
  * Every modal this screen opens, captured as the screen configured it.
@@ -48,7 +49,7 @@ installProviderSettingsRpcBoundary(providerHarness);
 
 installSettingsViewCommonModuleMocks({
     router: async () => ({
-        useRouter: () => ({ push: routerPush, back: routerBack, replace: routerReplace }),
+        useRouter: () => ({ push: routerPush, back: routerBack, replace: routerReplace, canGoBack: () => history.canGoBack }),
         useNavigation: () => ({ setOptions: vi.fn() }),
         useLocalSearchParams: () => ({}),
     }),
@@ -231,6 +232,7 @@ beforeEach(async () => {
     routerPush.mockReset();
     routerReplace.mockReset();
     routerBack.mockReset();
+    history.canGoBack = true;
     confirmPolicyInvalidation.mockClear();
     shownModals.length = 0;
     providerHarness.reset();
@@ -1100,14 +1102,16 @@ describe('TeamCredentialCreateScreen', () => {
         expect(requestOpenExternalUrl).toHaveBeenCalledWith('https://docs.happier.dev/legal/terms#610-teams');
     });
 
-    it('cancels the complete local draft without creating any resource', async () => {
+    it.each([true, false])('cancels the complete local draft without creating any resource (page before it: %s)', async (canGoBack) => {
+        history.canGoBack = canGoBack;
         const serverId = await addHome();
         answerViewer(serverId, true);
         harness.answer(serverId, SOURCES_PATH, { body: { candidates: [teamCredentialSourceCandidateFixture({})], supportedKinds: ['connected_pool'], brokerPresentation: emptyBrokerPresentation() } });
         const screen = await renderCreate(serverId);
         await waitForTestId(screen, 'team-credential-create-cancel');
         await screen.pressByTestIdAsync('team-credential-create-cancel');
-        expect(routerBack).toHaveBeenCalledTimes(1);
+        expect(routerBack).toHaveBeenCalledTimes(canGoBack ? 1 : 0);
+        expect(routerReplace.mock.calls).toEqual(canGoBack ? [] : [[`/settings/teams/${encodeURIComponent(serverId)}/team-1/credentials`]]);
         expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
     });
 

@@ -58,6 +58,7 @@ import type { TeamCredentialShareState } from '@/sync/domains/teams/teamCredenti
 import { teamCredentialDetailPath } from '../teamsRoutes';
 import { teamCredentialReadableCopyRecipients } from './teamCredentialReadableCopies';
 import { ACCOUNT_ENCRYPTION_SETTINGS_PATH, teamCredentialPoolIsReviewable, TeamCredentialPoolAccountsSection, TeamCredentialReadableCopiesSection } from './TeamCredentialShareReview';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { TeamCredentialAudienceEditorSection } from './TeamCredentialAudienceEditorSection';
 import { TeamCredentialLimitsEditorSection } from './TeamCredentialLimitsEditorSection';
@@ -666,7 +667,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                             setBasis(revision);
                             resourceDraft.reset(resourceDraft.draft);
                             allowSavedNavigation();
-                            router.back();
+                            safeRouterBack({ router, fallbackHref: teamCredentialDetailPath(context.address, resourceId) });
                         };
                         setSaving(true);
                         setNotice(null);

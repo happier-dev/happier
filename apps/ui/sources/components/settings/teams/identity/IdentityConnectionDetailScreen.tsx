@@ -27,6 +27,7 @@ import { Modal } from '@/modal';
 import { identityAdministrationFailure, identityAdministrationFailureMessage, identityAdministrationFailureRecoveryLabel } from '@/components/settings/identity/identityAdministrationFailure';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { t } from '@/text';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 
@@ -62,7 +63,7 @@ import {
     type RevisionedSettingsDraftOrigin,
 } from '@/components/settings/identity/revisionedSettingsDraft';
 import { Icon } from '@/components/ui/icons/Icon';
-import { homeAdministrationIdentityConnectionPath, homeAdministrationPoliciesPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { homeAdministrationIdentityConnectionPath, homeAdministrationPoliciesPath, homeAdministrationSignInProvidersPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { subscribeAppStateChange } from '@/utils/runtime/isRuntimeActive';
 const TEAM_IDENTITY_CONNECTION_SETTINGS = TEAM_CONNECTION_SETTINGS;
 
@@ -411,6 +412,8 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
     const projectionCurrent = !state.refreshing && !state.stale;
     const workosReturnRefreshing = workosReturn === 'portal'
         || (workosReturn === 'route' && connection !== null && isWorkosSetupAwaitingCheck(connection));
+    // A reread never takes over typed settings: a newer revision becomes a conflict, and Save waits for the read.
+    const settingsEditable = props.mutationsAvailable && can('teams.identity.connections.settings.update');
     const mutationBusy = pending !== null || workosReturnRefreshing || !projectionCurrent;
     const settle = (result: IdentityAdministrationActionResult<unknown>) => {
         if (result.ok) {
@@ -568,7 +571,9 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
                     await Modal.alertAsync(t('identityAdministration.disabled'), t('identityAdministration.removalPending'));
                     return;
                 }
-                router.back();
+                safeRouterBack({ router, fallbackHref: props.teamId === null
+                    ? homeAdministrationSignInProvidersPath(props.scope.serverId)
+                    : teamAuthenticationPath({ serverId: props.scope.serverId, teamId: props.teamId }) });
             };
             const result = await client.execute(
                 'teams.identity.connections.remove',
@@ -796,17 +801,17 @@ export const IdentityConnectionDetailContent = React.memo(function IdentityConne
             accessibilitySemantics="alert"
         /></ItemGroup> : null}
         {connection.settings.kind === 'oidc' ? <ItemGroup title={t('teams.authentication.detail.restrictions')}>
-            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.allowedUsers} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-allowed-users" accessibilityLabel={t('teams.authentication.detail.allowedUsers')} value={oidcSettings.allowedUsers} editable={projectionCurrent && props.mutationsAvailable && can('teams.identity.connections.settings.update')} multiline onChangeText={(value) => editOidcSettings({ allowedUsers: value })} />} />
-            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.allowedDomains} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-allowed-domains" accessibilityLabel={t('teams.authentication.detail.allowedDomains')} value={oidcSettings.allowedEmailDomains} editable={projectionCurrent && props.mutationsAvailable && can('teams.identity.connections.settings.update')} multiline autoCapitalize="none" onChangeText={(value) => editOidcSettings({ allowedEmailDomains: value })} />} />
-            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.groupsAny} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-groups-any" accessibilityLabel={t('identityAdministration.groupsAny')} value={oidcSettings.groupsAny} editable={projectionCurrent && props.mutationsAvailable && can('teams.identity.connections.settings.update')} multiline onChangeText={(value) => editOidcSettings({ groupsAny: value })} />} />
-            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.groupsAll} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-groups-all" accessibilityLabel={t('identityAdministration.groupsAll')} value={oidcSettings.groupsAll} editable={projectionCurrent && props.mutationsAvailable && can('teams.identity.connections.settings.update')} multiline onChangeText={(value) => editOidcSettings({ groupsAll: value })} />} />
+            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.allowedUsers} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-allowed-users" accessibilityLabel={t('teams.authentication.detail.allowedUsers')} value={oidcSettings.allowedUsers} editable={settingsEditable} multiline onChangeText={(value) => editOidcSettings({ allowedUsers: value })} />} />
+            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.allowedDomains} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-allowed-domains" accessibilityLabel={t('teams.authentication.detail.allowedDomains')} value={oidcSettings.allowedEmailDomains} editable={settingsEditable} multiline autoCapitalize="none" onChangeText={(value) => editOidcSettings({ allowedEmailDomains: value })} />} />
+            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.groupsAny} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-groups-any" accessibilityLabel={t('identityAdministration.groupsAny')} value={oidcSettings.groupsAny} editable={settingsEditable} multiline onChangeText={(value) => editOidcSettings({ groupsAny: value })} />} />
+            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.groupsAll} accessoryLayout="stacked" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-groups-all" accessibilityLabel={t('identityAdministration.groupsAll')} value={oidcSettings.groupsAll} editable={settingsEditable} multiline onChangeText={(value) => editOidcSettings({ groupsAll: value })} />} />
             {can('teams.identity.connections.settings.update') ? <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.save} testID="identity-settings-save" loading={pending === 'settings'} disabled={mutationBusy || settingsConflict || !settingsDirty || !props.mutationsAvailable} onPress={() => void saveSettings()} showChevron={false} /> : null}
         </ItemGroup> : null}
         {connection.settings.kind === 'github_app_identity' ? <ItemGroup title={t('teams.authentication.detail.configuration')}>
-            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.organization} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-organization" accessibilityLabel={t('teams.authentication.detail.organization')} value={organizationLogin} editable={projectionCurrent && props.mutationsAvailable && can('teams.identity.connections.settings.update')} autoCapitalize="none" onChangeText={editOrganizationLogin} />} />
+            <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.organization} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="identity-settings-organization" accessibilityLabel={t('teams.authentication.detail.organization')} value={organizationLogin} editable={settingsEditable} autoCapitalize="none" onChangeText={editOrganizationLogin} />} />
             {can('teams.identity.connections.settings.update') ? <SettingRow setting={TEAM_CONNECTION_SETTINGS.settings.save} testID="identity-settings-save" loading={pending === 'settings'} disabled={mutationBusy || settingsConflict || !settingsDirty || !props.mutationsAvailable} onPress={() => void saveSettings()} showChevron={false} /> : null}
         </ItemGroup> : null}
-        {props.teamId !== null && props.requestApproval && (connection.provider.kind === 'oidc' || connection.provider.kind === 'github_app_identity') ? <IdentityConnectionGroupMappings scope={props.scope} address={{ serverId: props.scope.serverId, teamId: props.teamId }} connectionId={connection.id} mutationsAvailable={props.mutationsAvailable && projectionCurrent} requestApproval={props.requestApproval} /> : null}
+        {props.teamId !== null && props.requestApproval && (connection.provider.kind === 'oidc' || connection.provider.kind === 'github_app_identity') ? <IdentityConnectionGroupMappings scope={props.scope} address={{ serverId: props.scope.serverId, teamId: props.teamId }} connectionId={connection.id} mutationsAvailable={props.mutationsAvailable} requestApproval={props.requestApproval} /> : null}
         {setupSteps ? null : candidatePicker}
         {actionFailure ? <ItemGroup><SurfaceStateCard testID="identity-connection-failure" kind="error" size="line" title={actionFailure} accessibilitySemantics="alert" /></ItemGroup> : null}
         <SettingSection section={TEAM_IDENTITY_CONNECTION_SETTINGS.sectionRefs.actions}>{isWorkos ? <>

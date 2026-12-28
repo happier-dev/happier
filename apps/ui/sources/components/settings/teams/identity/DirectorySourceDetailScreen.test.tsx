@@ -7,6 +7,8 @@ import { collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 const routerBack = vi.hoisted(() => vi.fn());
+const routerReplace = vi.hoisted(() => vi.fn());
+const history = vi.hoisted(() => ({ canGoBack: true }));
 const routerPush = vi.hoisted(() => vi.fn());
 const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string> }));
 const announce = vi.hoisted(() => vi.fn());
@@ -15,7 +17,7 @@ const focusedItems = vi.hoisted(() => [] as string[]);
 const scrollToIndex = vi.hoisted(() => vi.fn());
 const virtualWindow = vi.hoisted(() => ({ enabled: false }));
 const platform = vi.hoisted(() => ({ OS: 'ios' }));
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { back: routerBack, push: routerPush }, params: () => routeParams.current }).module);
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { back: routerBack, push: routerPush, replace: routerReplace, canGoBack: () => history.canGoBack }, params: () => routeParams.current }).module);
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock, createFocusablePressableMock } = await import('@/dev/testkit/mocks/reactNative');
     const native = await createReactNativeWebMock();
@@ -103,7 +105,7 @@ beforeEach(async () => {
     focusedItems.length = 0;
     scrollToIndex.mockClear();
     announce.mockClear();
-    routerBack.mockReset();
+    routerBack.mockReset(); routerReplace.mockReset(); history.canGoBack = true;
     routerPush.mockReset();
     openedUrl.mockReset().mockResolvedValue(true);
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
@@ -362,11 +364,13 @@ describe('DirectorySourceDetailScreen through real Home governance', () => {
         await waitForHomeGovernance(() => expect(requestsAt(sourcePath).length).toBeGreaterThan(before));
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
-    it('removes a source once after real preflight and native Ask', async () => {
+    it.each([true, false])('removes a source once after real preflight and native Ask (page before it: %s)', async (canGoBack) => {
+        history.canGoBack = canGoBack;
         await harness.requireUiApproval(serverId, 'teams.directory.sources.remove');
         const screen = await renderDetail();
         await screen.pressByTestIdAsync('team-directory-source-remove');
-        await waitForHomeGovernance(() => expect(routerBack).toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(canGoBack ? routerBack : routerReplace).toHaveBeenCalledOnce());
+        expect(routerReplace.mock.calls).toEqual(canGoBack ? [] : [[`/settings/teams/${encodeURIComponent(serverId)}/team-1/authentication/directory`]]);
         // The page checks the source first; the confirmation then reads what the removal would lock.
         expect(requestsAt(`${sourcePath}/removal-impact`)).toHaveLength(2);
         expect(Modal.confirm).toHaveBeenCalledOnce();

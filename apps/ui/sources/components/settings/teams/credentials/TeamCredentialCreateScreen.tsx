@@ -31,7 +31,7 @@ import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
 import { useLockedTeamGroup } from '../groups/useLockedTeamGroup';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
-import { teamCredentialCreatePath, teamCredentialDetailPath } from '../teamsRoutes';
+import { teamCredentialCreatePath, teamCredentialDetailPath, teamCredentialsPath } from '../teamsRoutes';
 import { credentialApprovalFailureMessage, credentialDirectExportFailureMessage, credentialFailureMessage, deliveryModeLabel, limitMetricLabel, limitPeriodLabel, limitSubjectKindLabel, presentCredentialListReadFailure, presentCredentialSourceReadFailure, requestProtocolKindLabel, sessionUsePolicyLabel, sourceKindLabel } from './teamCredentialPresentation';
 import { TeamCredentialAudiencePicker } from './TeamCredentialAudiencePicker';
 import { TeamCredentialSharingTermsNote } from './TeamCredentialSharingTermsNote';
@@ -489,7 +489,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         {/* One primary action closes the form, as every Team form does (TeamMemberAddScreen). */}
         <ItemGroup surface="none">
             <SectionButtonRow footnote={<TeamCredentialSharingTermsNote />} footnoteTestID="team-credential-create-sharing-terms">
-                <RoundButton testID="team-credential-create-cancel" size="small" display="secondary" title={t('common.cancel')} disabled={busy} onPress={() => router.back()} />
+                <RoundButton testID="team-credential-create-cancel" size="small" display="secondary" title={t('common.cancel')} disabled={busy} onPress={() => { if (router.canGoBack()) router.back(); else router.replace(teamCredentialsPath(context.address)); }} />
                 <RoundButton testID="team-credential-create-submit" size="small" title={t('teams.credentials.create.submit')} loading={busy} disabled={!ready} onPress={async () => {
                     // `ready` already excludes an unparseable request policy; restating it here
                     // keeps the submitted value the exact policy the review rows described.

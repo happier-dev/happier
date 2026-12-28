@@ -25,7 +25,8 @@ import {
     type HomeDomainFailure,
 } from '@/sync/ops/teams/teamActionClient';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
-import { teamMemberDetailPath } from '@/components/settings/teams/teamsRoutes';
+import { teamMemberDetailPath, teamMembersPath } from '@/components/settings/teams/teamsRoutes';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { addTeamMember } from '@/sync/ops/teams/teamMemberOperations';
 import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
@@ -159,7 +160,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
             router.replace(teamMemberDetailPath(context.address, membership.id, { prepareHistory: true }));
             return;
         }
-        router.back();
+        safeRouterBack({ router, fallbackHref: teamMembersPath(context.address) });
     }, [context, router]);
 
     const submit = React.useCallback(async () => {
@@ -364,7 +365,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                             testID="team-member-add-done"
                             size="small"
                             title={t('common.done')}
-                            onPress={() => router.back()}
+                            onPress={() => safeRouterBack({ router, fallbackHref: teamMembersPath(context.address) })}
                         />
                     </SectionButtonRow>
                 ) : (

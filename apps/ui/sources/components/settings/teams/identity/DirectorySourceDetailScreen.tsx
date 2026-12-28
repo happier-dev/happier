@@ -26,6 +26,7 @@ import { announceAccessibilityMessage } from '@/components/ui/accessibility/anno
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
@@ -33,7 +34,7 @@ import { teamDirectoryGroupObservationKey, teamDirectoryGroupPages } from '@/syn
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 
 import { TeamSection } from '../TeamSection';
-import { teamMemberDetailPath } from '../teamsRoutes';
+import { teamDirectoryPath, teamMemberDetailPath } from '../teamsRoutes';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { DirectoryListFailure, useDirectoryPeopleList } from './DirectoryPeopleList';
 import { directoryGroupMappingTargetLabel, directorySourcePresentationState, directorySourceStateLabel } from './directoryAdministrationPresentation';
@@ -472,19 +473,20 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
     const remove = React.useCallback(async () => {
         if (!source) return;
         setActionFailure(null);
+        const leave = () => safeRouterBack({ router, fallbackHref: teamDirectoryPath(props.address) });
         const outcome = await runDirectorySourceRemoval({
             sourceId: source.id,
             readImpact: readRemovalImpact,
             remove: removeSource,
-            onApprovalSucceeded: async () => router.back(),
+            onApprovalSucceeded: async () => leave(),
             onApprovalFailed: reportActionFailure,
         });
         if (outcome.kind === 'failed' && outcome.code !== 'aborted') {
             reportActionFailure(outcome.code);
         } else if (outcome.kind === 'removed') {
-            router.back();
+            leave();
         }
-    }, [readRemovalImpact, removeSource, reportActionFailure, router, source]);
+    }, [props.address, readRemovalImpact, removeSource, reportActionFailure, router, source]);
 
     if (state.kind === 'loading') {
         return <DirectoryGroupMappings

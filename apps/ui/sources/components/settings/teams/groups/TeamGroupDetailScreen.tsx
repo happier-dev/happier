@@ -51,6 +51,7 @@ import {
     isTeamActionApprovalPendingError,
 } from '@/sync/ops/teams/teamActionClient';
 import { t } from '@/text';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
 import { TeamSection, type TeamPageStaleRead, type TeamSectionRenderHeader } from '../TeamSection';
@@ -1050,7 +1051,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                                                     : { kind: 'unknown', code, retryable: false },
                                             }),
                                         });
-                                        if (outcome.kind === 'succeeded') router.back();
+                                        if (outcome.kind === 'succeeded') safeRouterBack({ router, fallbackHref: teamGroupsPath(context.address) });
                                         else {
                                             setNotice({ place: 'archive', failure: outcome.failure });
                                             if (outcome.failure.kind === 'outcome_unknown') void detail.reload();

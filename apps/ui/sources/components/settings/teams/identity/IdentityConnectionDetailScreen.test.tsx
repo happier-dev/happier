@@ -410,6 +410,73 @@ describe('IdentityConnectionDetailScreen test return', () => {
         });
     });
 
+    it.each([
+        { kind: 'oidc', changedElsewhere: false },
+        { kind: 'github_app_identity', changedElsewhere: false },
+        { kind: 'oidc', changedElsewhere: true },
+        { kind: 'github_app_identity', changedElsewhere: true },
+    ] as const)('keeps $kind fields open while the list is read again after Save (changed elsewhere: $changedElsewhere)', async ({ kind, changedElsewhere }) => {
+        const action = 'teams.identity.connections.settings.update';
+        const oidc = kind === 'oidc';
+        const fields = oidc
+            ? ['identity-settings-allowed-users', 'identity-settings-allowed-domains', 'identity-settings-groups-any', 'identity-settings-groups-all']
+            : ['identity-settings-organization'];
+        const field = fields[0]!;
+        const later = oidc ? 'second@example.com' : 'second-org';
+        connection.allowedActions = [action];
+        if (!oidc) {
+            connection = {
+                ...connection,
+                provider: { id: 'provider-github', kind, displayName: 'GitHub' },
+                externalReference: { v: 1, kind, installationId: 'installation-1' },
+                settings: { v: 1, kind, organizationLogin: 'original-org' },
+                lastObservation: { v: 1, kind },
+            };
+        }
+        harness.answer(serverId, updatePath, { select: input => {
+            const update = input as { settings: TeamIdentityConnectionV1['settings'] };
+            connection = { ...connection, revision: connection.revision + 1, settings: update.settings };
+            return { body: homeDomainActionOutputSchemaV1(action).parse({ connection }) };
+        } });
+        const screen = await renderDetail();
+        await act(async () => screen.changeTextByTestId(field, oidc ? 'first@example.com' : 'first-org'));
+        const reread = createDeferred<void>();
+        harness.answer(serverId, listPath, { select: async () => {
+            await reread.promise;
+            return { body: TeamIdentityConnectionListResultV1Schema.parse({
+                items: [connection], eligibleProviders: [], memberSignInUrl: null,
+                admissionModeApplicability: { v: 1, modes: { invite_only: { status: 'available' }, provisioned: { status: 'available' }, jit: { status: 'available' } } },
+            }) };
+        } });
+        const reads = harness.requestsFor(listPath).length;
+        await screen.pressByTestIdAsync('identity-settings-save');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(listPath).length).toBeGreaterThan(reads));
+
+        for (const testID of [...fields, 'identity-external-group-id']) expect(screen.findByTestId(testID)?.props.editable).toBe(true);
+        await act(async () => screen.changeTextByTestId(field, later));
+        // Another Save waits until the list is current again.
+        expect(screen.findByTestId('identity-settings-save')?.props.disabled).toBe(true);
+        if (changedElsewhere) connection = { ...connection, revision: connection.revision + 1 };
+        await act(async () => reread.resolve());
+
+        if (changedElsewhere) {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('identity-settings-reload-conflict')).not.toBeNull());
+            expect(screen.findByTestId('identity-settings-save')?.props.disabled).toBe(true);
+        } else {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('identity-settings-save')?.props.disabled).toBe(false));
+        }
+        expect(screen.findByTestId(field)?.props.value).toBe(later);
+        if (changedElsewhere) {
+            expect(harness.requestsFor(updatePath)).toHaveLength(1);
+            return;
+        }
+        await screen.pressByTestIdAsync('identity-settings-save');
+        await waitForHomeGovernance(() => expect(harness.requestsFor(updatePath)).toHaveLength(2));
+        expect(harness.requestsFor(updatePath)[1]?.input).toMatchObject({
+            expectedRevision: 2, settings: oidc ? { allowedUsers: [later] } : { organizationLogin: later },
+        });
+    });
+
     it('requires reloading and reapplying a preserved draft before saving against a refreshed revision', async () => {
         connection.allowedActions = ['teams.identity.connections.settings.update'];
         harness.answer(serverId, updatePath, { status: 409, body: { error: 'identity_connection_conflict' } });

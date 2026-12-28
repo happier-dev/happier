@@ -3,7 +3,7 @@ import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { collectRenderedTestIds, homeAccountPickerRowFixture, renderScreen, standardCleanup, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
+import { collectRenderedTestIds, homeAccountPickerRowFixture, renderScreen, standardCleanup, teamCapabilitiesFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
@@ -11,11 +11,14 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const addMemberRouterPush = vi.hoisted(() => vi.fn());
+const routerReplace = vi.hoisted(() => vi.fn());
+const routerBack = vi.hoisted(() => vi.fn());
+const history = vi.hoisted(() => ({ canGoBack: true }));
 
 installSettingsViewCommonModuleMocks({
     storage: 'real',
     router: async () => ({
-        useRouter: () => ({ push: addMemberRouterPush, replace: vi.fn(), back: vi.fn() }),
+        useRouter: () => ({ push: addMemberRouterPush, replace: routerReplace, back: routerBack, canGoBack: () => history.canGoBack }),
         useNavigation: () => ({ setOptions: vi.fn() }),
         useLocalSearchParams: () => ({}),
     }),
@@ -46,6 +49,9 @@ async function waitForTestId(
 
 beforeEach(async () => {
     addMemberRouterPush.mockClear();
+    routerReplace.mockClear();
+    routerBack.mockClear();
+    history.canGoBack = true;
     const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
     const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
     resetTeamsSnapshotsForTests();
@@ -155,6 +161,47 @@ describe('TeamMemberAddScreen search', () => {
 
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-member-add-search-retry');
         expect(screen.getTextContent()).toContain('errors.permissionDenied');
+    });
+});
+
+describe('Leaving after someone was added', () => {
+    it.each([
+        { opened: 'from the member list', canGoBack: true, outcome: 'added' },
+        { opened: 'by its address', canGoBack: false, outcome: 'added' },
+        { opened: 'from the member list', canGoBack: true, outcome: 'seat requested' },
+        { opened: 'by its address', canGoBack: false, outcome: 'seat requested' },
+    ] as const)('returns to the member list when the page was opened $opened ($outcome)', async ({ canGoBack, outcome }) => {
+        history.canGoBack = canGoBack;
+        const serverId = await harness.addHome({
+            name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada', teamsEnabled: true,
+        });
+        await harness.selectHomes([serverId]);
+        harness.answer(serverId, TEAM_GET_PATH, {
+            body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) }),
+        });
+        harness.answer(serverId, ACCOUNT_SEARCH_PATH, { body: { accounts: [homeAccountPickerRowFixture('account-grace', 'Grace')] } });
+        harness.answer(serverId, MEMBER_ADD_PATH, { body: outcome === 'added'
+            ? teamMembershipFixture({ id: 'membership-grace' })
+            : { outcome: 'seat_pending', requestId: 'seat-1' } });
+
+        const screen = await renderAddMember(serverId);
+        await waitForTestId(screen, 'team-member-add-search');
+        await act(() => screen.changeTextByTestId('team-member-add-search', 'Grace'));
+        await waitForTestId(screen, 'team-member-add-candidate:account-grace');
+        await screen.pressByTestIdAsync('team-member-add-candidate:account-grace');
+        await screen.pressByTestIdAsync('team-member-add-submit');
+        if (outcome === 'seat requested') {
+            await waitForTestId(screen, 'team-member-add-done');
+            await screen.pressByTestIdAsync('team-member-add-done');
+        }
+
+        await vi.waitFor(() => expect(canGoBack ? routerBack : routerReplace).toHaveBeenCalledOnce());
+        if (canGoBack) expect(routerReplace).not.toHaveBeenCalled();
+        else {
+            expect(routerReplace).toHaveBeenCalledWith(`/settings/teams/${encodeURIComponent(serverId)}/team-1/members`);
+            expect(routerBack).not.toHaveBeenCalled();
+        }
+        await screen.unmount();
     });
 });
 

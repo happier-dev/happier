@@ -31,11 +31,13 @@ import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelp
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routerBack = vi.hoisted(() => vi.fn());
+const routerReplace = vi.hoisted(() => vi.fn());
+const history = vi.hoisted(() => ({ canGoBack: true }));
 const routerPush = vi.hoisted(() => vi.fn());
 const modalConfirm = vi.hoisted(() => vi.fn<import('@/modal').IModal['confirm']>(async () => true));
 installSettingsViewCommonModuleMocks({
     router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-        router: { back: routerBack, push: routerPush },
+        router: { back: routerBack, push: routerPush, replace: routerReplace, canGoBack: () => history.canGoBack },
     }).module,
     storage: 'real',
     text: async () => vi.importActual<typeof import('@/text')>('@/text'),
@@ -484,6 +486,8 @@ beforeEach(async () => {
     await harness.reset();
     await harness.selectHomes([]);
     routerBack.mockReset();
+    routerReplace.mockReset();
+    history.canGoBack = true;
     modalConfirm.mockReset().mockResolvedValue(true);
 });
 
@@ -492,6 +496,15 @@ afterEach(() => {
 });
 
 describe('TeamCredentialEditScreen broker placement', () => {
+    it('opens the shared credential after saving on a page that was opened by its address', async () => {
+        history.canGoBack = false;
+        const { screen } = await renderEditor({ resourceOverrides: { quotaVisible: true } });
+        await screen.pressByTestIdAsync('team-credential-edit-quota-visible');
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(routerReplace).toHaveBeenCalledWith(expect.stringMatching(/\/team-1\/credentials\/resource-1$/u)));
+        expect(routerBack).not.toHaveBeenCalled();
+    });
+
     it('saves the sharer’s choice to hide remaining quota through the share update Action', async () => {
         const { screen } = await renderEditor({ resourceOverrides: { quotaVisible: true } });
         await screen.pressByTestIdAsync('team-credential-edit-quota-visible');

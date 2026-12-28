@@ -19,6 +19,8 @@ import { teamSharedKindPath } from './teamsRoutes';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routerBack = vi.hoisted(() => vi.fn());
+const routerReplace = vi.hoisted(() => vi.fn());
+const history = vi.hoisted(() => ({ canGoBack: true }));
 const routerPush = vi.hoisted(() => vi.fn());
 const pickImages = vi.hoisted(() => vi.fn());
 
@@ -68,7 +70,7 @@ vi.mock('expo-file-system', () => ({
 
 installSettingsViewCommonModuleMocks({
     router: async () => ({
-        useRouter: () => ({ push: routerPush, back: routerBack }),
+        useRouter: () => ({ push: routerPush, back: routerBack, replace: routerReplace, canGoBack: () => history.canGoBack }),
         useNavigation: () => ({ setOptions: vi.fn() }),
         useLocalSearchParams: () => ({}),
         usePathname: () => '/settings/teams',
@@ -179,6 +181,8 @@ beforeEach(async () => {
     await harness.reset();
     await harness.selectHomes([]);
     routerBack.mockReset();
+    routerReplace.mockReset();
+    history.canGoBack = true;
     pickImages.mockReset();
     const { Modal } = await import('@/modal');
     vi.mocked(Modal.confirm).mockReset().mockResolvedValue(true);
@@ -991,6 +995,18 @@ describe('TeamSettingsScreen', () => {
                 if (destination === '/teams/team-1/sign-in') expect(recovery.searchParams.get('serverId')).toBe(serverId);
             }
         });
+    });
+
+    it('opens the Team after archiving on a page that was opened by its address', async () => {
+        history.canGoBack = false;
+        const team = teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageSettings: true, archiveTeam: true }) });
+        const serverId = await addHomeWithTeam(team, { homeKey: 'archive-by-address' });
+        harness.answer(serverId, TEAM_ARCHIVE_PATH, { body: { ...team, archivedAt: 1_700_000_000_000 } });
+        const screen = await renderSettings(serverId);
+        await waitForTestId(screen, 'team-settings-archive');
+        await screen.pressByTestIdAsync('team-settings-archive');
+        await vi.waitFor(() => expect(routerReplace).toHaveBeenCalledWith(`/settings/teams/${encodeURIComponent(serverId)}/team-1`));
+        expect(routerBack).not.toHaveBeenCalled();
     });
 
     it('confirms archive once under explicit Ask and executes without a self-approval Artifact', async () => {
