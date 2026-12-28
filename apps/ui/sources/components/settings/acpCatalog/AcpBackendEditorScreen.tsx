@@ -44,6 +44,7 @@ import { useMachineAdministrationTargetPickerRows } from '@/sync/domains/machine
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 
 import { createDraftAcpBackend } from './createDraftAcpBackend';
@@ -265,12 +266,16 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
         // The saved route remounts this editor: wait until newer edits are saved or discarded.
         if (pendingHref !== AGENTS_ROUTE && dirty) return;
         setPendingHref(null);
+        if (pendingHref !== AGENTS_ROUTE && props.onCreated && backendId) {
+            props.onCreated(backendId);
+            return;
+        }
         if (pendingHref === AGENTS_ROUTE && layoutMode === 'stacked' && router.canGoBack?.()) {
             router.back();
             return;
         }
         router.replace(pendingHref as never);
-    }, [dirty, layoutMode, pendingHref, router]);
+    }, [backendId, dirty, layoutMode, pendingHref, props.onCreated, router]);
 
     const validateDraft = React.useCallback((candidate: Draft) => applyAcpBackendUpsertV1({
         settings,
@@ -281,7 +286,17 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
     const canSave = React.useCallback(() => Boolean(settingsLoaded && authority && capturedScope
         && isEditorCurrent() && validateDraft(effectiveDraft).ok),
         [authority, capturedScope, effectiveDraft, isEditorCurrent, settingsLoaded, validateDraft]);
-    const save = React.useCallback(async (onCreated = props.onCreated): Promise<boolean> => {
+    const acknowledgeSave = useEventCallback((submitted: Draft, saved: Draft, authority: DraftAuthority) => {
+        const retainedDraft = comparable(draft) !== comparable(submitted)
+            ? { ...draft, id: saved.id, ...(!identifiersEdited ? { name: saved.name } : {}) }
+            : saved;
+        const clean = comparable(retainedDraft) === comparable(saved);
+        dirtyRef.current = !clean;
+        setState({ baseline: saved, draft: retainedDraft, identifiersEdited: true, errors: {}, authority });
+        return clean;
+    });
+
+    const save = React.useCallback(async (onAcknowledged?: (id: string) => void): Promise<boolean> => {
         if (!settingsLoaded || !authority || !capturedScope || !isEditorCurrent()) return false;
         const candidate: Draft = { ...effectiveDraft, updatedAt: Date.now() };
         const result = validateDraft(candidate);
@@ -317,18 +332,14 @@ export function useAcpBackendEditor(props: AcpBackendEditorProps, presented = tr
             return false;
         }
         if (!isEditorCurrent()) return false;
-        dirtyRef.current = false;
-        setState((current) => ({ ...current, baseline: saved,
-            draft: comparable(current.draft) !== comparable(draft)
-                ? { ...current.draft, id: saved.id, ...(!current.identifiersEdited ? { name: saved.name } : {}) }
-                : saved,
-            identifiersEdited: true, errors: {}, authority: acknowledgedAuthority }));
-        if (isNew) {
-            if (onCreated) onCreated(saved.id);
-            else setPendingHref(createCustomAcpAgentSettingsRoute(saved.id));
+        const clean = acknowledgeSave(draft, saved, acknowledgedAuthority);
+        if (onAcknowledged) onAcknowledged(saved.id);
+        else if (isNew || (props.onCreated && props.backendId === null)) {
+            setPendingHref(createCustomAcpAgentSettingsRoute(saved.id));
         }
-        return true;
-    }, [authority, capturedScope, draft, effectiveDraft, executeAction, identifiersFollowName, isEditorCurrent, isNew, props.onCreated, settingsLoaded, validateDraft]);
+        return clean;
+    }, [acknowledgeSave, authority, capturedScope, draft, effectiveDraft, executeAction, identifiersFollowName,
+        isEditorCurrent, isNew, props.backendId, props.onCreated, settingsLoaded, validateDraft]);
 
     const { onDiscard } = props;
     const leave = React.useCallback(() => {

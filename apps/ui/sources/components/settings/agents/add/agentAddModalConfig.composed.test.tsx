@@ -412,6 +412,63 @@ it('From a command shows the custom-agent form in the dialog, and Save opens the
 });
 
 
+it.each(['Save', 'Save on exit'] as const)('keeps edits made during command creation via %s', async (entry) => {
+    const boundary = await setup('command-save-edits');
+    const params = { ...callbacks(), sourceId: ACP };
+    const { Modal } = await import('@/modal');
+    const { openAgentAddModal } = await import('./agentAddModalConfig');
+    vi.mocked(Modal.alert).mockClear();
+    openAgentAddModal(params);
+    const opened = vi.mocked(Modal.show).mock.calls.at(-1)![0];
+    const onClose = vi.fn(() => {
+        if (opened.onDismissRequest?.('action') === true) opened.onRequestClose?.();
+    });
+    const screen = await renderSettingsView(React.createElement(opened.component, { ...opened.props, onClose }));
+    const editor = 'settings.acpCatalog.backendEditor';
+    const value = (field: string) => screen.findAllByTestId(`${editor}.${field}`)
+        .find(node => typeof node.props.onChangeText === 'function')?.props.value;
+    await screen.pressByTestIdAsync('agents.add:mode:command');
+    await act(async () => screen.changeTextByTestId(`${editor}.title`, 'Sample agent'));
+    await act(async () => screen.changeTextByTestId(`${editor}.command`, 'sample-agent'));
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${editor}.save`)?.props.disabled).toBe(false));
+
+    let release!: () => void;
+    boundary.holdAcpAck(new Promise<void>(resolve => { release = resolve; }));
+    onTestFinished(() => release());
+    let dismissal: Promise<unknown> | undefined;
+    if (entry === 'Save on exit') {
+        await act(async () => { dismissal = Promise.resolve(opened.onDismissRequest?.('shared')); });
+        await act(async () => {
+            vi.mocked(Modal.alert).mock.lastCall?.[2]?.find(button => button.style === 'default')?.onPress?.();
+        });
+    } else {
+        await act(async () => { screen.pressByTestId(`${editor}.save`); });
+    }
+    await waitForHomeGovernance(() => expect(boundary.acpWrites()).toBe(1));
+    if (entry === 'Save on exit') {
+        await screen.pressByTestIdAsync(`${editor}.args.add`);
+        await act(async () => screen.changeTextByTestId(`${editor}.args.item.0`, '--stdio'));
+    } else {
+        await act(async () => screen.changeTextByTestId(`${editor}.title`, 'Renamed agent'));
+    }
+    await act(async () => { release(); });
+    if (dismissal) await expect(dismissal).resolves.toBe(false);
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${editor}.editId`)).toBeNull());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(params.onOpenDefinition).not.toHaveBeenCalled();
+    expect(value(entry === 'Save on exit' ? 'args.item.0' : 'title')).toBe(entry === 'Save on exit' ? '--stdio' : 'Renamed agent');
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${editor}.save`)?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync(`${editor}.save`);
+    await waitForHomeGovernance(() => expect(params.onOpenDefinition).toHaveBeenCalledExactlyOnceWith('sample-agent'));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(boundary.acpWrites()).toBe(2);
+    expect(boundary.acpContent()).toMatchObject({ v: { definitions: [{
+        id: 'sample-agent',
+        title: entry === 'Save on exit' ? 'Sample agent' : 'Renamed agent',
+        launch: { args: entry === 'Save on exit' ? ['--stdio'] : [] },
+    }] } });
+});
+
 it('offers first use when every compatible machine is offline, including a requested Now draft', async () => {
     await setup('offline-install-choice');
     const modal = await mount({ ...callbacks(), sourceId: ACP });
