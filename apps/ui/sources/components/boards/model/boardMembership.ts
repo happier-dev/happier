@@ -8,6 +8,9 @@ import {
     type WorkBoardV1,
 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
+import type { WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+
+export type BoardFilterRunRead = Pick<WorkflowRunWindow, 'status' | 'failure' | 'retry'>;
 
 /** One item on a board, once, whatever brought it in. */
 export type BoardMember = Readonly<{
@@ -32,6 +35,7 @@ export type BoardMembership = Readonly<{
     refreshTaskItems?: () => void;
     /** The Work Items owner answered with incomplete source coverage. */
     taskItemsComplete?: boolean;
+    filterRunRead?: BoardFilterRunRead;
 }>;
 
 /** Answered filter candidates whose membership remains unknown, never a negative match. */

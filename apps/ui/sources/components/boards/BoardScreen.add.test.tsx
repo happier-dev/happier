@@ -9,7 +9,7 @@ import { buildWorkBoardArtifactHeaderV1} from '@happier-dev/protocol/boards/work
 import { buildWorkBoardItemKeyV1, buildWorkBoardWidgetKeyV1, createWorkBoardV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { WidgetDefinitionV1Schema, type WidgetDefinitionV1 } from '@happier-dev/protocol/widgets';
 
-import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
+import { normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createCompactSessionListFetchBoundary, createSessionListSourceFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -63,7 +63,7 @@ afterEach(async () => {
 
 async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: string) => void,
     handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>, desktop = false, sharedWidget?: WidgetDefinitionV1,
-    sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board, observer?: React.ReactNode, alongsideFiltered = false) {
+    sharedAccess: 'view' | 'edit' = 'edit', arrange: (board: WorkBoardV1) => WorkBoardV1 = board => board, observer?: React.ReactNode, alongsideFiltered: boolean | ((serverId: string) => SessionListFilterV1) = false) {
     if (desktop) { viewport.width = 1440; viewport.height = 900; }
     // This fixture admits an Account directly instead of starting unrelated cold Sync
     // acquisitions. All Board reads, codecs, navigation and overlay owners remain real.
@@ -102,7 +102,9 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
     });
     const press = async (testID: string) => { await act(async () => { find(testID)!.click(); }); };
     const navigation = { push: vi.fn(), replace: vi.fn(), back: vi.fn() };
-    const filter = normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', includeInactive: false, homeServerIds: [home.home.id] });
+    const filter = typeof alongsideFiltered === 'function'
+        ? alongsideFiltered(home.home.id)
+        : normalizeSessionListFilterV1({ show: ['sessions'], scope: 'all_accessible', includeInactive: false, homeServerIds: [home.home.id] });
     const setFocus = (target: 'saved' | 'filtered') => act(async () => {
         if (alongsideFiltered) storage.getState().setSocketStatus('connected');
         root.render(<InjectedAuthProvider credentials={credentials}>
@@ -635,6 +637,82 @@ describe('Board phone Add entry points', () => {
             await dispose();
         }
     });
+});
+
+it('keeps the filtered Board Session visible while the Run read fails and retries', async () => {
+    const coordinator = 'coordinator';
+    const session = createSessionFixture({ id: 'matching-session', active: true, activeAt: Date.now() });
+    const first = createDeferred<void>();
+    const recover = createDeferred<void>();
+    let runReads = 0;
+    let runReadsFail = true;
+    let sessionReads = 0;
+    const runPage = { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} };
+    const request = createCompactSessionListFetchBoundary(async (path, init) => {
+        if (path === '/v2/account/settings' && init.method !== 'POST') {
+            return Response.json({ version: 1, content: { t: 'plain', v: {} } });
+        }
+        if (path === '/v3/automations/runs/workflow-storage') {
+            const input = JSON.parse(String(init.body));
+            if (input.operation === 'list' && input.request?.underSessionId === coordinator) {
+                runReads += 1;
+                if (runReadsFail) {
+                    await first.promise;
+                    return Response.json({ error: 'storage_unavailable' }, { status: 503 });
+                }
+                await recover.promise;
+                return Response.json(runPage);
+            }
+            return Response.json(runPage);
+        }
+        if (path.split('?')[0] !== '/v2/sessions/query') return createEmptyAccountBootstrapHttpResponse(path, init);
+        if (JSON.parse(String(init.body)).underSessionId !== coordinator) return Response.json(createSessionListSourceFixture({
+            sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+        }));
+        sessionReads += 1;
+        return Response.json(createSessionListSourceFixture({ sessions: [{
+            ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id, active: true, activeAt: session.activeAt }),
+            viewer: createSessionOwnerViewerFixture(session),
+        }], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false }));
+    });
+    const screen = await mountBoard(undefined, undefined, request, true, undefined, 'edit', undefined, undefined,
+        serverId => readFilteredBoardRoute(JSON.stringify({
+            show: ['sessions', 'runs'], startedBy: ['you'], scope: 'all_accessible', attention: 'any',
+            underSessionId: coordinator, homeServerIds: [serverId], audiences: { include: [], exclude: [] },
+            tagIds: { include: [], exclude: [] }, source: 'all',
+        }))!);
+    const cardId = `board-status-card:${buildWorkBoardItemKeyV1({ kind: 'session', qualifiedId: { serverId: screen.serverId, id: session.id } })}`;
+    const line = 'board-undetermined';
+    const retry = `${line}-run-action`;
+    try {
+        await screen.setFocus('filtered');
+        await screen.measure();
+        await waitForHomeGovernance(() => expect(sessionReads).toBeGreaterThan(0));
+        await screen.expectReady(cardId);
+        await waitForHomeGovernance(() => expect(runReads).toBe(1));
+        expect(screen.find(line)).not.toBeNull();
+        expect(screen.find(retry)).toBeNull();
+
+        await act(async () => first.resolve());
+        await waitForHomeGovernance(() => {
+            expect(screen.find(retry), `After ${runReads} Run reads: ${screen.find(line)?.textContent}`).not.toBeNull();
+        });
+        expect(screen.find(cardId)).not.toBeNull();
+        const failedReads = runReads;
+        runReadsFail = false;
+        await screen.press(retry);
+        await waitForHomeGovernance(() => expect(runReads).toBeGreaterThan(failedReads));
+        expect(screen.find(line)).not.toBeNull();
+        expect(screen.find(cardId)).not.toBeNull();
+
+        await act(async () => recover.resolve());
+        await screen.expectReady(line, false);
+        expect(screen.find(cardId)).not.toBeNull();
+    } finally {
+        first.resolve();
+        recover.resolve();
+        await screen.dispose();
+    }
 });
 
 it('names a Board of everything under a coordinator after that coordinator', async () => {

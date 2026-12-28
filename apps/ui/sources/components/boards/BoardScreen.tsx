@@ -131,6 +131,9 @@ export const FilteredBoardScreen = React.memo(function FilteredBoardScreen(props
     return <BoardCardDetailsHost opener={opener}><BoardTaskRefreshContext.Provider value={membership.refreshTaskItems}><View style={styles.root} testID="board-filter-view">
         <PageHeader title={underTitle ?? board.name} alwaysShowTitle columnWidth="pane"
             description={underSessionId ? t('sessionCoordinator.menu.openAsBoardSubtitle') : undefined} />
+        {routeFocused ? <View style={styles.lines}>
+            <BoardUndeterminedLine undetermined={membership.undetermined} runRead={membership.filterRunRead} />
+        </View> : null}
         <BoardByStatus cards={cards} onOpen={onOpen} onAction={onOpen} stacked={phone} active={routeFocused} />
     </View></BoardTaskRefreshContext.Provider></BoardCardDetailsHost>;
 });

@@ -51,7 +51,7 @@ import {
     type BoardCardFacts,
     type BoardWorkflowFacts,
 } from './boardCards';
-import { NO_UNDETERMINED_BOARD_MEMBERSHIP, createBoardMembershipProjection, type BoardMembership, type BoardMembershipSources, type BoardUndeterminedMembership } from './boardMembership';
+import { NO_UNDETERMINED_BOARD_MEMBERSHIP, createBoardMembershipProjection, type BoardFilterRunRead, type BoardMembership, type BoardMembershipSources, type BoardUndeterminedMembership } from './boardMembership';
 import { fromStoredSessionListFilter } from '@/components/sessions/shell/search/storedSessionListFilter';
 import { isSessionListHomeOpening } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { createBoardSessionSourceProjection, readBoardMachineSourceState, readBoardPagedEntitySourceState, shouldLoadNextBoardEntityPage } from './boardEntityBinding';
@@ -369,6 +369,7 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
     settled: boolean;
     undetermined: BoardUndeterminedMembership;
     withdrawn: boolean;
+    runRead: BoardFilterRunRead | undefined;
 }> {
     const filter = React.useMemo(() => enabled && board.source.filter
         ? fromStoredSessionListFilter(board.source.filter, homes.mountedServerIds)
@@ -384,6 +385,10 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
         ? (`under:${filter.underSessionId}` as const)
         : needsYouOnly ? ('attention' as const) : ('all' as const);
     const window = useWorkflowRunWindow(runWindowId, { enabled: readsRuns, ...(needsYouOnly ? {} : { readMode: 'complete' as const }) });
+    const runReady = window.status === 'loaded' && !window.loadingMore && !window.loadMoreFailed && (needsYouOnly || !window.hasMore);
+    const runRead = React.useMemo<BoardFilterRunRead | undefined>(() => readsRuns && !runReady
+        ? { status: window.status, failure: window.failure, retry: window.retry } : undefined,
+    [readsRuns, runReady, window.status, window.failure, window.retry]);
     // A Board's Project facet asks its Home for every key the Project's Sessions may carry (owner 11-08).
     const queryWorkspaceRefs = useWorkspaceRefs();
     const projectRefs = filter?.projects?.include.length || filter?.projects?.exclude.length ? queryWorkspaceRefs : undefined;
@@ -504,10 +509,8 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
             if (snapshot?.answer.undetermined.count) complete = false;
         }
         if (readsRuns && homes.activeServerId) {
-            const ready = window.status === 'loaded' && !window.loadingMore && !window.loadMoreFailed
-                && (needsYouOnly || !window.hasMore);
             const hasUnloadedAttention = needsYouOnly && window.hasMore;
-            if (ready && (sourceMembership.runs?.rows !== window.rows || sourceMembership.runs.context !== predicateContext
+            if (runReady && (sourceMembership.runs?.rows !== window.rows || sourceMembership.runs.context !== predicateContext
                 || Boolean(sourceMembership.runs.hasMore) !== hasUnloadedAttention)) {
                 const refs: BoardItemRefV1[] = [];
                 const counts = new Map<SessionFilterCandidate['reason'], number>();
@@ -525,7 +528,7 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
                 sourceMembership.runs = { rows: window.rows, context: predicateContext, hasMore: hasUnloadedAttention,
                     answer: filterAnswer(refs, [...counts].map(([reason, count]) => ({ kind: 'workflow_run', reason, count }))) };
             }
-            if (!ready || hasUnloadedAttention) complete = false;
+            if (!runReady || hasUnloadedAttention) complete = false;
             if (sourceMembership.runs) {
                 sources.push(sourceMembership.runs.answer);
                 if (sourceMembership.runs.answer.undetermined.count) complete = false;
@@ -545,15 +548,14 @@ function useFilteredWorkRefs(board: WorkBoardV1, homes: BoardHomes, enabled: boo
         }
         return { ...sourceMembership.combined!.answer, complete, settled };
     }, [filter, filterNowMs, homes.activeServerId, homes.isHomeMounted, homes.mountedServerIds, includesRuns, includesSessions, needsYouOnly, queryHomes, readsRuns, workspaceRefs, viewerBindings,
-        predicateContext, projectReaderAnswered, readsProjects, sourceMembership, states.coverageComplete, states.membershipByServerId, states.statesByServerId, window.hasMore, window.loadMoreFailed,
-        window.loadingMore, window.rows, window.status]);
+        predicateContext, projectReaderAnswered, readsProjects, sourceMembership, states.coverageComplete, states.membershipByServerId, states.statesByServerId, runReady, window.hasMore, window.rows]);
     const answered = useSessionListRowsByServerId(includesSessions ? filter.homeServerIds : NO_IDS, selectAnswered);
     const stable = useStableRefs(answered.refs, true, sourceMembership);
     const withdrawn = queryHomes.some(home => {
         const state = states.statesByServerId[home.serverId];
         return state?.failureReason === 'access_denied' && state.appliedQueryKey === null;
     });
-    return { refs: filter ? stable : undefined, complete: answered.complete, settled: answered.settled, undetermined: answered.undetermined, withdrawn };
+    return { refs: filter ? stable : undefined, complete: answered.complete, settled: answered.settled, undetermined: answered.undetermined, withdrawn, runRead };
 }
 
 /** What is on the board now. Sources a board does not use issue no read. */
@@ -588,8 +590,8 @@ export function useBoardMembership(board: WorkBoardV1, homes: BoardHomes, enable
     }), [filtered.complete, filtered.refs, filtered.settled, filtered.undetermined, homes.activeServerId, homes.isHomeMounted, myMachines.complete, myMachines.refs, myMachines.settled, needsYou.complete, needsYou.refs, running.complete, running.refs, running.settled, running.undetermined, tasks]);
     React.useLayoutEffect(() => {
         if (readsSources) shared.state.publish(shared.reader, board, sources,
-            { taskItems: tasks.items, refreshTaskItems: tasks.refresh }, filtered.withdrawn);
-    }, [board, filtered.withdrawn, readsSources, shared.reader, shared.state, sources, tasks.items, tasks.refresh]);
+            { taskItems: tasks.items, refreshTaskItems: tasks.refresh, filterRunRead: filtered.runRead }, filtered.withdrawn);
+    }, [board, filtered.runRead, filtered.withdrawn, readsSources, shared.reader, shared.state, sources, tasks.items, tasks.refresh]);
     return shared.membership;
 }
 
