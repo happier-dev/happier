@@ -555,7 +555,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         <View style={styles.stateBody} testID="plan-supporter-error">
                             <Text style={styles.stateTitle}>{t('planSurface.readFailedTitle')}</Text>
                             <Text style={styles.stateText}>{t('planSurface.readFailedBody')}</Text>
-                            <RoundButton size="small" title={t('planSurface.retry')} action={refreshAccountPlan} testID="plan-supporter-retry" />
+                            <RoundButton size="small" title={t('planSurface.retry')} action={() => refreshAccountPlan()} testID="plan-supporter-retry" />
                         </View>
                     </ItemGroup>
                 ) : (

@@ -22,7 +22,7 @@ export function AccountPlanRefreshNotice({ status, readAtMs }: Pick<AccountPlanE
                     <Text style={styles.message} accessibilityRole="alert" accessibilityLiveRegion="polite">
                         {t('planSurface.refreshFailedLine', { time: formatWithCachedDateTimeFormatter(readAtMs, undefined, timeOptions) })}
                     </Text>
-                    <RoundButton size="small" display="inverted" title={t('planSurface.retry')} action={refreshAccountPlan}
+                    <RoundButton size="small" display="inverted" title={t('planSurface.retry')} action={() => refreshAccountPlan()}
                         testID="account-plan-refresh-retry" />
                 </View>
             </BareSectionContent>
