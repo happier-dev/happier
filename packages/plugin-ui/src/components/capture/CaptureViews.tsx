@@ -65,6 +65,7 @@ function endpointFailedCount(view: CaptureEndpointView, locale: string, text: Pl
  */
 function endpointPhoneFacts(view: CaptureEndpointView, locale: string, text: PluginTranslate): string {
   return [
+    view.endpoint.serviceName || null,
     requestCount(view.endpoint.requestCount, locale, text),
     view.meanMs === null ? null : formatHappierDuration(view.meanMs, locale),
     view.databaseShare === null

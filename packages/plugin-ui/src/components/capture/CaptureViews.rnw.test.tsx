@@ -207,6 +207,31 @@ describe('the public capture renderers', () => {
     } finally { view.unmount(); }
   });
 
+  it('identifies matching endpoint routes by service in the compact list', () => {
+    const endpoint = {
+      method: 'GET', route: '/report', serviceName: 'reports', requestCount: 4,
+      errorCount: 0, errorRate: 0, totalDurationMs: 60, databaseTimeMs: 12,
+    } satisfies DatabaseCaptureEndpointV1;
+    const items = [endpoint, { ...endpoint, serviceName: 'billing' }];
+    const context = createSurfaceContext();
+    const onOpen = vi.fn();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <CaptureEndpoints items={items} loading={false} locale="en-GB" onOpen={onOpen} />
+      </PluginUiProvider>,
+    );
+    try {
+      const rows = [...view.container.querySelectorAll<HTMLElement>('[data-testid="telemetry.capture.endpoint.GET /report"]')];
+      expect(rows).toHaveLength(2);
+      for (const [index, row] of rows.entries()) {
+        expect(row.textContent).toContain(items[index]!.serviceName);
+        expect(row.getAttribute('aria-label')).toContain(items[index]!.serviceName);
+        act(() => row.click());
+      }
+      expect(onOpen.mock.calls).toEqual(items.map(item => [item]));
+    } finally { view.unmount(); }
+  });
+
   it('renders selected endpoint and trace evidence and reads a truncated log body on demand', async () => {
     const endpoint = {
       method: 'GET', route: '/report', serviceName: 'reports', requestCount: 4,
