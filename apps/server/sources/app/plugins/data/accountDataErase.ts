@@ -77,6 +77,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isTransactionStorageError } from "@/storage/transactionErrors";
 import { log, warn } from "@/utils/logging/log";
 import { readUnexpectedActionErrorDiagnosticV1 } from "@happier-dev/protocol/actions/actionExecutionResult";
+import type { AccountErasureExternalStepV1 } from '@happier-dev/protocol/home/governance';
 import { readDatabaseTransactionTimeoutsFromEnv } from "@/config/databaseTransactions";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 
@@ -1253,7 +1254,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         return { status: "purged" as const, outside, marker };
     }, { isolationLevel: "ReadCommitted", transactionClass: "account-erasure.delete-retired" }).catch(stepFailed("delete-retired"));
     if (purged.status === "stopped") return pendingWithNotice(purged.result);
-    const unconfirmedExternalSteps = await finishHostedAccountErasure(
+    const unconfirmedExternalSteps: AccountErasureExternalStepV1[] = await finishHostedAccountErasure(
         { accountId: input.accountId, env: process.env }, purged.marker, purged.outside,
     );
     let analyticsUnconfirmed = false;
