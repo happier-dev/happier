@@ -4120,6 +4120,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.keepImprovingFromHere": "Keep improving from here",
   "plugins.design.ui.keepImprovingStopped": "Keep improving stopped",
   "plugins.design.ui.keepMineAsASeparate": "Keep mine as a separate copy",
+  "plugins.design.ui.keepOpenUntilEditsSave": "Keep this page open until your edits are saved.",
   "plugins.design.ui.keepOriginal": "Keep original",
   "plugins.design.ui.keepUnchanged": "Keep unchanged",
   "plugins.design.ui.keptUnchanged": "Kept unchanged",

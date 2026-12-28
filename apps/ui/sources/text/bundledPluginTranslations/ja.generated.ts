@@ -4120,6 +4120,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.keepImprovingFromHere": "ここから改善を続ける",
   "plugins.design.ui.keepImprovingStopped": "「改善を続ける」を停止しました",
   "plugins.design.ui.keepMineAsASeparate": "自分の版を別のコピーとして残す",
+  "plugins.design.ui.keepOpenUntilEditsSave": "編集内容が保存されるまで、このページを開いたままにしてください。",
   "plugins.design.ui.keepOriginal": "元のまま保持",
   "plugins.design.ui.keepUnchanged": "変更せずに残す",
   "plugins.design.ui.keptUnchanged": "変更せずに残しました",
