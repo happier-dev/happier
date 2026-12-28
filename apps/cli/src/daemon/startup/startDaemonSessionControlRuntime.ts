@@ -413,7 +413,7 @@ import {
 import { isValidConnectedServiceRunMaterializeToken } from '../connectedServices/runs/capabilityToken';
 import { createExecutionRunConnectedServicesBridge, registerExecutionRunConnectedServicesTarget, type CreateExecutionRunConnectedServicesBridgeDeps } from '../connectedServices/runs/executionRunMaterialization';
 import { createExecutionRunRequesterAccountAccess } from '../connectedServices/runs/requesterAccountContext';
-import { assertLentProvider, assertLentProviderKey, withLentProvider } from '../providers/lentProvider';
+import { assertLentProviderKey, withLentProvider } from '../providers/lentProvider';
 import { createSessionLentConnectedAccountsReader, LentConnectedAccountsRefusedError, openLentConnectedAccounts } from '../connectedServices/sessionGrants/lentConnectedAccounts';
 import { acknowledgeConnectedServiceLaunchGeneration, resolveConnectedServiceAuthForLaunch } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
 import { readExecutionRunConnectedServiceGenerationCurrent } from '../connectedServices/runs/executionRunGenerationAdmission';
@@ -16292,7 +16292,7 @@ export async function startDaemonSessionControlRuntime(
                         withSessionAccountContext(sessionId, requester => {
                           const savedSecretOperationContext = requester
                             ? withLentProvider(requester.bootstrap.savedSecretOperationContext, tracked) : undefined;
-                          if (savedSecretOperationContext) assertLentProvider(savedSecretOperationContext, tracked, authority.input.selection.providerConnectionId);
+                          if (savedSecretOperationContext) assertLentProviderKey(savedSecretOperationContext, tracked, authority.input.selection.providerConnectionId);
                           return authorizeSessionModelTransitionProviderTargetWithLease({
                             sessionId,
                             machineId: params.machineId,

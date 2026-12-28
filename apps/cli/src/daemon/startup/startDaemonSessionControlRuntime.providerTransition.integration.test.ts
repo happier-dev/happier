@@ -193,6 +193,10 @@ it.each(['manual', 'probe'] as const)("changes the model of an encrypted guest's
     if (!fixture.requester) throw new TypeError('Expected issued requester');
     fixture.tracked.scopedSessionRequester = { attribution: fixture.requester.bootstrap.attribution, homeServerIdentityId: 'home',
       startValues: { provider: withoutKey } };
+    // A background Agent on the running model needs that key too: the runner learns how its person goes on.
+    await expect(authorizeCurrentAgentRuntimeDaemonModelTransition({ authority: transport.authority, requestId: 'running-after-restart',
+      selection: { agentTargetKey: fixture.fixture.agentTargetKey, providerConnectionId: connectionId, modelId: replacementModelId } }))
+      .rejects.toMatchObject({ failureCause: { actionCause: { errorCode: 'lent_accounts_session_restart_required' } } });
     await expect(change('restarted')).rejects.toMatchObject({ code: 'lent_accounts_session_restart_required' });
   } finally {
     await transport.cleanup();

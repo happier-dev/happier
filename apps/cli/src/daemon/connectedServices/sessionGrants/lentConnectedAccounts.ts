@@ -1,3 +1,4 @@
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
@@ -25,9 +26,12 @@ export type ReadLentConnectedAccounts = (connectedServices: ConnectedServiceBind
   | Readonly<{ ok: false; code: string; message: string }>;
 
 export class LentConnectedAccountsRefusedError extends Error {
+  /** Names the refusal to every reader of a failure cause: a cause made from any other error drops an unknown code. */
+  readonly failureCause: ActionFailureCauseV1;
   constructor(readonly code: string, message: string) {
     super(message);
     this.name = 'LentConnectedAccountsRefusedError';
+    this.failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: code, httpStatus: null };
   }
 }
 

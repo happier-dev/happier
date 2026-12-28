@@ -24,17 +24,17 @@ export function withSelectedProvider(context: SavedSecretOperationContextV1, sel
 }
 
 /** Another Provider of an encrypted person comes only with a start from their device: they restart the Session with it. */
-export function assertLentProvider(context: SavedSecretOperationContextV1, tracked: TrackedSession | null | undefined, connectionId: string | null | undefined): void {
+function assertLentProvider(context: SavedSecretOperationContextV1, tracked: TrackedSession | null | undefined, connectionId: string | null | undefined): void {
   if (!context.settingsWithheld || !connectionId || readLentProvider(tracked)?.catalog.connections[0]?.id === connectionId) return;
   throw createProviderErrorV1('provider_switch_unsupported', { connectionId });
 }
 
-/** An Agent about to start on the lent Provider needs its key too. Without it the person continues the Session, which brings it. */
-export function assertLentProviderKey(context: SavedSecretOperationContextV1, tracked: TrackedSession, connectionId: string | null | undefined): void {
+/** An Agent about to start on the lent Provider needs its key too, and so does taking over the Session's running model. Without it the person continues the Session, which brings it. */
+export function assertLentProviderKey(context: SavedSecretOperationContextV1, tracked: TrackedSession | null | undefined, connectionId: string | null | undefined): void {
   assertLentProvider(context, tracked, connectionId);
   const lent = readLentProvider(tracked);
   if (!lent || !context.settingsWithheld || !connectionId) return;
-  if (!tracked.lentProvider && listSelectedProviderCredentialRefsV1(lent).length > 0) {
+  if (!tracked?.lentProvider && listSelectedProviderCredentialRefsV1(lent).length > 0) {
     throw new LentConnectedAccountsRefusedError(SESSION_RESTART_REFUSAL.code, SESSION_RESTART_REFUSAL.message);
   }
 }

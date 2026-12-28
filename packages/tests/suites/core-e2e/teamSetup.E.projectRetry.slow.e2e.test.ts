@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { connectUiActionClient } from '@happier-tests/ui-action-client';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { ClientActionFailureDetailsV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -14,6 +15,7 @@ import { SessionListActionResultV1Schema } from '@happier-dev/protocol/sessions/
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TerminalStreamInputResponseSchema } from '@happier-dev/protocol/terminal/input';
 import { decodeTerminalStreamBytesFrame, TerminalStreamReadResponseSchema } from '@happier-dev/protocol/terminal/stream';
+import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces';
 
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -54,15 +56,38 @@ afterAll(async () => {
   if (failures.length) throw new AggregateError(failures, 'Project retry fixture cleanup failed');
 });
 
-async function action(id: string, input: unknown, confirmed = false) {
+async function action(id: ActionId, input: unknown, confirmed = false) {
   if (!ui) throw new Error('UI Action client not started');
-  const result = await (confirmed ? ui.executeConfirmed : ui.execute)(id as Parameters<typeof ui.execute>[0], input,
-    { surface: 'ui', authority: 'present_user', serverId: ui.serverId, actionCaller: { kind: 'host' } });
+  const result = await (confirmed ? ui.executeConfirmed : ui.execute)(id, input, personContext(ui.serverId));
   const publicDetails = !result.ok ? ClientActionFailureDetailsV1Schema.safeParse(result.details) : null;
   expect(result.ok, result.ok ? undefined : JSON.stringify({ actionId: id, errorCode: result.errorCode,
     failureCause: result.failureCause, details: publicDetails?.success ? publicDetails.data : 'opaque_details_omitted' })).toBe(true);
   if (!result.ok) throw new Error(result.errorCode);
   return result.result;
+}
+
+function personContext(serverId: string) {
+  return { surface: 'ui' as const, authority: 'present_user' as const, serverId,
+    serverIdentityId: fixture!.serverId, actionRequestId: randomUUID(), actionCaller: { kind: 'host' as const } };
+}
+
+async function prepareForSetupReview(workspace: WorkspaceAddressV2) {
+  const person = ui;
+  if (!person) throw new Error('UI Action client not started');
+  // An own-UI confirmation approves the current invocation. The CLI's request
+  // lets us exercise the separate Remember choice on a held setup operation.
+  const result = await account.executeWithApproval('projects.prepare', { workspace, phase: 'setup' }, artifactId =>
+    person.executeConfirmed('approval.request.decide', { artifactId, decision: 'approve' }, personContext(person.serverId)));
+  if (!result.ok) throw new Error(`Project setup request refused: ${result.errorCode}`);
+  const { operation } = ProjectCommandActionOutputV1Schema.parse(result.result);
+  let observed: ActionOperationSnapshotV1 | undefined;
+  await waitFor(async () => {
+    observed = await observe(operation.operationId);
+    return Boolean(observed.setupReview) || ['succeeded', 'failed', 'cancelled'].includes(observed.state);
+  }, { context: 'Project setup review', failFast: true });
+  const review = observed?.setupReview;
+  if (!review) throw new Error(`Project setup settled without review: ${observed?.error?.errorCode ?? observed?.state}`);
+  return { operation, review };
 }
 
 async function observe(operationId: string) {
@@ -84,7 +109,8 @@ async function settle(operationId: string) {
 
 async function sessions() {
   return SessionListActionResultV1Schema.parse(await action('session.list', { query: {
-    v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any', audiences: [], tagIds: [],
+    v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
+    audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
   } })).sessions;
 }
 
@@ -136,10 +162,8 @@ it('TS.E.projectRetry answers a live command and retries only the unconfirmed su
   // Retained summaries identify this Source; its full owner read recovers Open's result.
   expect(sourceOpen!.result).toBeUndefined();
   expect((await observe(sourceOpen!.operationId)).result).toEqual(fromSource);
-  const accepted = ProjectCommandActionOutputV1Schema.parse(await action('projects.prepare', { workspace, phase: 'setup' }, true)).operation;
-  let review: ActionOperationSnapshotV1 | undefined;
-  await waitFor(async () => { review = await observe(accepted.operationId); return Boolean(review.setupReview); });
-  const reviewedEffectDigest = review!.setupReview!.reviewedEffectDigest;
+  const { operation: accepted, review } = await prepareForSetupReview(workspace);
+  const { reviewedEffectDigest } = review;
   await action('projects.prepare', { workspace, phase: 'setup', heldOperationId: accepted.operationId,
     expectedEffectDigest: reviewedEffectDigest, consentScope: 'untilChanged' }, true);
   // Read the terminal attached by the running step, as an operator would on
@@ -210,8 +234,8 @@ it('TS.E.projectRetry answers a live command and retries only the unconfirmed su
   expect(await readFile(join(root, 'second-effects'), 'utf8')).toBe('second');
 
   await writeFile(executable, 'printf changed >> first-effects\n');
-  const changed = ProjectCommandActionOutputV1Schema.parse(await action('projects.prepare', { workspace, phase: 'setup' }, true)).operation;
-  await waitFor(async () => { review = await observe(changed.operationId); return Boolean(review.setupReview); });
+  const { operation: changed, review: changedReview } = await prepareForSetupReview(workspace);
+  expect(changedReview.reviewedEffectDigest).not.toBe(reviewedEffectDigest);
   await action('projects.prepare', { workspace, phase: 'setup', heldOperationId: changed.operationId,
     expectedEffectDigest: reviewedEffectDigest, consentScope: 'thisTime' }, true);
   expect((await observe(changed.operationId)).setupReview?.code).toBe('project_setup_effect_changed');
