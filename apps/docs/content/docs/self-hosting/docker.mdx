@@ -46,6 +46,12 @@ Tags:
 The first start of 0.3 upgrades the database. There is no way back to 0.2
 afterwards. If you want one, stop Happier and make a backup before you update.
 
+A Home with a public `http://` address needs HTTPS before you upgrade:
+[configure your reverse proxy](/self-hosting/quickstart#3-configure-your-reverse-proxy)
+or use [Tailscale](#optional-expose-a-relay-securely-with-tailscale), then select the
+new address in the app and on each computer. Addresses on a private network can stay
+on `http://`.
+
 Let running answers finish before you update: the update from 0.2 can cut off an
 answer that is just being written. If you are moving a session to another
 computer, let that finish too, or start the move again afterwards.
