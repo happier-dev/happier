@@ -92,10 +92,10 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   /** Emit the native modelNotFound variant for this test prompt. */
   refuseModelForPrompt?: string;
   /**
-   * Access tokens the vendor refuses. Like native Codex, a refused turn asks the
-   * host for new tokens, retries five times and then fails without an auth code.
+   * Exercise native token rejection: either simulate a vendor 401 for listed
+   * tokens, or ask a loopback vendor endpoint with the installed token.
    */
-  refusedAccessTokens?: readonly string[];
+  refusedAccessTokens?: readonly string[] | Readonly<{ vendorUrl: string }>;
   /** Ask the stand-in ChatGPT inference endpoint with the installed access token. */
   chatgptTurnUrl?: string;
   /** Send inference through the provider config supplied to the native thread. */
@@ -162,7 +162,15 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     `const turnResponseUsage = ${JSON.stringify(params.turnResponseUsage ?? null)};`,
     `const refuseModelForPrompt = ${JSON.stringify(params.refuseModelForPrompt ?? null)};`,
     `const answerFromConfiguredResponses = ${params.answerFromConfiguredResponses === true};`,
-    `const refusedAccessTokens = new Set(${JSON.stringify(params.refusedAccessTokens ?? [])});`,
+    `const refusedSignIn = ${JSON.stringify(params.refusedAccessTokens ?? null)};`,
+    'const refusedAccessTokens = new Set(Array.isArray(refusedSignIn) ? refusedSignIn : []);',
+    'const readTurnStatus = async () => {',
+    '  if (!refusedSignIn?.vendorUrl) return refusedAccessTokens.has(accessToken) ? 401 : 200;',
+    '  const response = await fetch(refusedSignIn.vendorUrl, { method: "POST", headers: { authorization: `Bearer ${accessToken}` },',
+    '    body: JSON.stringify({ accessToken }) });',
+    '  await response.arrayBuffer();',
+    '  return response.status;',
+    '};',
     'let accessToken = null;',
     'let previousAccountId = null;',
     'let hostRequests = 0;',
@@ -184,11 +192,16 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '}',
     'async function readRefusal(write, onRetry) {',
     '  for (let attempt = 0; ; attempt += 1) {',
-    '    if (!refusedAccessTokens.has(accessToken)) return null;',
+    '    const status = await readTurnStatus();',
+    '    if (status === 200) return null;',
+    '    if (status === 403) return { message: "unexpected status 403 Forbidden",',
+    '      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: status } }, additionalDetails: null, misalignment: null };',
+    '    if (status !== 401) throw new Error(`Unexpected fixture turn status ${status}`);',
     '    const problem = await askHostForTokens(write);',
-    '    if (!problem && !refusedAccessTokens.has(accessToken)) return null;',
-    '    const message = problem ?? "unexpected status 401 Unauthorized: ";',
-    '    const codexErrorInfo = problem ? "other" : { httpConnectionFailed: { httpStatusCode: 401 } };',
+    '    if (!problem && await readTurnStatus() === 200) return null;',
+    // Match the native terminal status observed after a refused renewal.
+    '    const message = problem ?? "unexpected status 401 Unauthorized";',
+    '    const codexErrorInfo = { httpConnectionFailed: { httpStatusCode: problem ? 403 : 401 } };',
     '    const error = { message, codexErrorInfo, additionalDetails: null, misalignment: null };',
     '    if (attempt === 5) return error;',
     '    onRetry(error, attempt + 1);',
@@ -477,7 +490,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      }, turnDelayMs + 5);',
     '      return;',
     '    }',
-    '    if (refusedAccessTokens.size > 0) {',
+    '    if (refusedSignIn) {',
     '      void (async () => {',
     '        write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
     '        const error = await readRefusal(write, (cause, attempt) => write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: true,',

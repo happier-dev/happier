@@ -29,10 +29,16 @@ const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup().catch(() => {}); }, 120_000);
 
 /** The vendor withdrew the sign-in of "work": Codex is refused in its turn and the renewal fails too. */
-async function startPool(what: string, input: Readonly<{ backupWorks: boolean; sessions: number }>) {
+async function startPool(what: string, input: Readonly<{ backupWorks: boolean; sessions: number; workStatus?: 403 }>) {
   const testDir = run.testDir(`codex-refused-sign-in-${what}`);
-  const vendor = await startFakeTokenServer({ respond: ({ path }) => path === '/oauth/token'
+  const vendor = await startFakeTokenServer({ respond: ({ path, body }) => path === '/oauth/token'
     ? { status: 400, body: { error: 'invalid_grant' } }
+    : path === '/responses'
+      ? body === JSON.stringify({ accessToken: 'backup-access' }) && input.backupWorks
+        ? { status: 200, body: {} }
+        : input.workStatus === 403
+          ? { status: 403, body: { error: { code: 'permission_denied' } } }
+          : { status: 401, body: { error: { code: 'token_invalidated' } } }
     : path.endsWith('/wham/usage') ? { status: 200, body: { plan_type: 'plus', rate_limit: { allowed: true, limit_reached: false,
         primary_window: { used_percent: 10, limit_window_seconds: 18_000, reset_at: Math.floor(Date.now() / 1000) + 9_000 },
         secondary_window: { used_percent: 10, limit_window_seconds: 604_800, reset_at: Math.floor(Date.now() / 1000) + 300_000 } } } }
@@ -69,7 +75,7 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
     await mkdir(dir, { recursive: true });
     const requestLogPath = join(dir, 'requests.jsonl');
     const agent = await writeFakeCodexAppServerScript({ dir, requestLogPath,
-      refusedAccessTokens: ['work-access', ...(input.backupWorks ? [] : ['backup-access'])] });
+      refusedAccessTokens: { vendorUrl: new URL('/responses', vendor.tokenUrl).href } });
     const started = await daemonControlPostJson<{ sessionId?: string; errorCode?: string; error?: string }>({
       port: daemon.state.httpPort, controlToken: daemon.state.controlToken, path: '/spawn-session', timeoutMs: 150_000,
       body: { directory: workspaceDir, agent: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
@@ -127,12 +133,18 @@ it.each([1, 2])('finishes the refused message on the pool\'s other account witho
 it('asks for a sign-in that names the account only when no account of the pool works', async () => {
   const { sessions: [session], readPool, renewals } = await startPool('none', { backupWorks: false, sessions: 1 });
   await session!.send();
-  // Codex may meet the second account within the turn or in the turn that goes on after the move.
-  const settled = async () => (await session!.transcript()).filter(line => line.includes('"type":"connected-service-runtime-auth-recovery"'));
+  await waitFor(async () => (await session!.state()).lastRuntimeIssue != null, {
+    timeoutMs: 120_000, intervalMs: 1_000, context: 'the refused turn publishes its reason',
+  });
+  expect((await session!.state()).lastRuntimeIssue).toMatchObject({
+    source: 'auth_error', failureCause: { failureReason: 'refresh_failed' },
+  });
+  // The pool may publish a retry while it moves the turn to the second account.
+  const settled = async () => (await session!.transcript()).filter(line =>
+    line.includes('"type":"connected-service-runtime-auth-recovery"') && line.includes('"terminal":true'));
   await waitFor(async () => (await settled()).length > 0, { timeoutMs: 120_000, intervalMs: 1_000, context: 'the pool gives up' }).catch(async error => {
     throw new Error(`${String(error)} ${JSON.stringify({ issue: (await session!.state()).lastRuntimeIssue, renewals: renewals(), log: await session!.log(), transcript: (await session!.transcript()).map(line => line.slice(0, 500)) })}`);
   });
-  await new Promise(resolve => setTimeout(resolve, 10_000));
   const requests = await settled();
   expect(requests).toHaveLength(1);
   expect(JSON.parse(requests[0]!)).toMatchObject({ content: { data: { status: 'cancelled', terminal: true, profileId: 'backup',
@@ -143,4 +155,17 @@ it('asks for a sign-in that names the account only when no account of the pool w
   expect((await session!.transcript()).filter(line => line.includes(`"text":"${session!.prompt}"`))).toHaveLength(1);
   expect(await session!.turns()).toBeLessThanOrEqual(2);
   expect((await readPool()).activeConnectedAccountId).toBe('backup');
+}, 600_000);
+
+it('keeps a direct vendor 403 as a provider refusal', async () => {
+  const { sessions: [session], readPool, renewals } = await startPool('forbidden', { backupWorks: true, sessions: 1, workStatus: 403 });
+  await session!.send();
+  await waitFor(async () => (await session!.state()).lastRuntimeIssue != null, {
+    timeoutMs: 120_000, intervalMs: 1_000, context: 'the forbidden turn publishes its reason',
+  });
+  expect((await session!.state()).lastRuntimeIssue).toMatchObject({
+    source: 'agent_session_error', failureCause: { failureReason: 'permission_denied', httpStatus: 403 },
+  });
+  expect(renewals()).toEqual([]);
+  expect((await readPool()).activeConnectedAccountId).toBe('work');
 }, 600_000);

@@ -2409,10 +2409,15 @@ export function createCodexAppServerRuntime(
         pendingTurn?.rateLimits,
       );
       const cause = readCodexAppServerFailureCause(failure);
+      const refusedRenewal = pendingTurn?.refusedRenewal;
+      // Codex can report HTTP 403 after the host refuses token renewal for this turn.
+      if (refusedRenewal && !cause.code && cause.httpStatus === 403 && cause.failureReason === 'permission_denied') {
+        failPendingTurn(refusedRenewal);
+        return;
+      }
       // Native retry exhaustion can replace a structured disconnect with Other.
-      // An explicit terminal cause still takes precedence.
-      const typedFailure = pendingTurn?.refusedRenewal ?? (evidence?.kind === 'retry' ? evidence.error : undefined);
-      failPendingTurn(typedFailure && !cause?.code && cause?.providerErrorCode === 'Other'
+      const typedFailure = refusedRenewal ?? (evidence?.kind === 'retry' ? evidence.error : undefined);
+      failPendingTurn(typedFailure && !cause.code && cause.providerErrorCode === 'Other'
         && cause.failureReason === 'unclassified_provider_error' && cause.httpStatus === undefined
         ? typedFailure : failure);
       return;
