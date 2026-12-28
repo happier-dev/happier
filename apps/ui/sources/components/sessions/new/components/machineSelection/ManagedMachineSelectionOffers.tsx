@@ -38,7 +38,7 @@ import { useRunningCloudComputers } from '@/components/settings/machines/managed
 import { MachineSizeColumns, MachineSizeFact } from '@/components/machines/summary/MachineSummaryStrip';
 import { MACHINE_PICKER_METRICS } from './MachineSelectionRowColumns';
 import { buildCloudComputerOffers, buildCloudComputerReadRow, cloudComputerName } from './cloudComputerOffers';
-import { buildManagedMachineSelectionOffers, type ManagedMachineConfigurationContinuation, type ManagedMachineDestinationProjection, type ManagedMachineSelectionOffer, type ManagedMachineUse, type ManagedPresetChoice } from './managedMachineSelection';
+import { buildManagedMachineSelectionOffers, managedOneOffEditContinuation, type ManagedMachineConfigurationContinuation, type ManagedMachineDestinationProjection, type ManagedMachineSelectionOffer, type ManagedMachineUse, type ManagedPresetChoice } from './managedMachineSelection';
 
 /** What the "New machine" review needs: the same body whether it stands alone or a host presents it in place. */
 export type ManagedMachineConfigurationRequest = Readonly<{
@@ -69,6 +69,7 @@ type OffersProps = Readonly<{
     poolPresetId?: string;
     currentUiContextForegroundOverlay?: boolean;
     initialConfiguration?: ManagedMachineConfigurationContinuation;
+    selectedManagedMachine?: ManagedMachineSelectionDraft | null;
     onOffers: (serverId: string, offers: readonly ManagedMachineSelectionOffer[], projection: ManagedMachineDestinationProjection, poolOffer?: ManagedMachineSelectionOffer) => void;
     /** The presets read failed (with its Retry) or holds again: the picker says so in one row inside Presets. */
     onFailure?: (failure: Readonly<{ onRetry: () => void }> | null) => void;
@@ -312,6 +313,11 @@ function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ bi
     const presets = useMachinePresets(serverIds, approval.requestApproval);
     const state = presets.statesByServerId[props.serverId];
     const homeId = getServerProfileById(props.serverId)?.serverIdentityId;
+    const initialConfiguration = React.useMemo(() => props.initialConfiguration ?? (
+        props.selectedManagedMachine?.selection.homeId === homeId
+            ? managedOneOffEditContinuation(props.selectedManagedMachine, props.serverId)
+            : undefined
+    ), [homeId, props.initialConfiguration, props.selectedManagedMachine, props.serverId]);
     const router = useRouter();
     const openApproval = () => router.push(buildApprovalHref(approval.approvalId!, props.serverId) as never);
     useCurrentUiContextLocalCommands(approval.approvalId ? [{
@@ -320,7 +326,7 @@ function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ bi
     const onUse: ManagedMachineUse | undefined = props.expectedAccountId === undefined
         ? props.onUse : (draft, options) => props.onUse?.(draft, options, props.serverId);
     const configure = useManagedMachineConfigurator({ serverId: props.serverId, binding,
-        initialConfiguration: props.initialConfiguration, onUse, onChoosePreset: props.onChoosePreset, onConfigure: props.onConfigure, startsSession: props.startsSession, allowPrewarm: props.allowPrewarm,
+        initialConfiguration, onUse, onChoosePreset: props.onChoosePreset, onConfigure: props.onConfigure, startsSession: props.startsSession, allowPrewarm: props.allowPrewarm,
         presentConfiguration: props.presentConfiguration });
     const allOffers = useManagedMachineSelectionOffers({ homeId, binding, serverId: props.serverId,
         presets: presets.presetsByServerId[props.serverId], configure });

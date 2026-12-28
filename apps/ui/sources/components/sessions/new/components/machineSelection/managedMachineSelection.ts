@@ -20,8 +20,8 @@ export {
 } from '@/sync/domains/state/newSessionManagedMachineDraft';
 
 /**
- * Where a "New machine" review starts. A Project may hand off its exact controller/config selectors; a failed one-off's
- * Edit settings hands back everything its receipt reviewed (owner ruling 2026-12-05). Ordinary pickers supply none.
+ * Where a "New machine" review starts. A Project may hand off its exact controller/config selectors.
+ * Reopening a one-off can resume everything its receipt reviewed.
  */
 export type ManagedMachineConfigurationContinuation = ManagedProvisionerSelection & Readonly<{
     optionsSelectors?: Readonly<Record<string, unknown>>;

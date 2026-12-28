@@ -253,7 +253,7 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
         <>
         {props.managedMachines === undefined && offersServerId && (props.onSelectManagedMachine || props.onSelectManagedPreset) ?
             <React.Suspense fallback={null}><ManagedMachineSelectionOffers key={offersServerId} serverId={offersServerId}
-                expectedAccountId={expectedAccountId} poolPresetId={poolPresetId}
+                expectedAccountId={expectedAccountId} poolPresetId={poolPresetId} selectedManagedMachine={props.selectedManagedMachine}
                 currentUiContextForegroundOverlay={props.currentUiContextForegroundOverlay}
                 onOffers={receiveOffers} onFailure={setPresetsFailure} onUse={props.onSelectManagedMachine} onChoosePreset={props.onSelectManagedPreset} startsSession={props.managedMachineStartsSession}
                 allowPrewarm={props.allowManagedMachinePrewarm ?? props.managedMachineStartsSession !== undefined}

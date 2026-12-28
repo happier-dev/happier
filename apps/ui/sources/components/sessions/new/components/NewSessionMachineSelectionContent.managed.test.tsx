@@ -11,7 +11,7 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@hap
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
-import { createManagedControllerMachineFixture as createMachineFixture, createManagedCpuOptionsFixture, createDelegatedManagedPresetFixture, createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { createManagedControllerMachineFixture as createMachineFixture, createManagedCpuOptionsFixture, createMachineProvisionerOptionsFixture, createDelegatedManagedPresetFixture, createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -193,6 +193,95 @@ describe('ordinary managed machine picker demand', () => {
         expect(onSelectManagedMachine).toHaveBeenCalledOnce();
         expect(harness.requests.some(request => request.path.includes('machines.managed.acquire'))).toBe(false);
         await screen.unmount();
+    });
+
+    it('reopens the selected one-off with its image, name and archive rule', async () => {
+        const homeId = 'srv_compute';
+        const serverId = await harness.addHome({ name: 'Compute', serverUrl: 'https://compute.example', serverIdentityId: homeId,
+            accountId: 'owner', currentAccount: true });
+        harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [] } });
+        const controller = { machineId: 'host', installationId: 'installation' };
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' },
+            [createMachineFixture({ id: controller.machineId, installationId: controller.installationId, activeAt: Date.now() })]);
+        const schema = { type: 'object' as const, properties: { image: { type: 'string' as const, minLength: 1 } },
+            required: ['image'], additionalProperties: false };
+        const provisioner: MachineProvisionersListResultV1['provisioners'][number] = {
+            contribution: { pluginId: 'custom.compute', localId: 'container' }, occurrenceId: 'occurrence',
+            credentialPurposes: [], acquireExecutionTarget: 'daemon', descriptor: {
+                id: 'container', title: 'Container', icon: 'server', resourceKind: 'CONTAINER', schemaVersion: 1,
+                launchSchema: schema, resourceSchema: { type: 'object', properties: {}, additionalProperties: false },
+                platforms: ['linux'], prerequisites: [], enrollmentRole: 'sandbox',
+                sessionPlacement: { kind: 'controller-local' },
+                billing: { location: 'local', stoppedBilling: 'not-billed' }, retention: { supportedIntents: ['delete'] },
+                actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', destroy: 'destroy' },
+            },
+        };
+        const action = PluginProjectedActionV2Schema.parse({ id: 'options', pluginId: provisioner.contribution.pluginId,
+            occurrenceId: provisioner.occurrenceId, title: 'Native options', scopes: ['machine'], surfaces: ['cli', 'plugin'],
+            execution: { target: 'daemon' }, available: true, dangerLevel: 'safe',
+            inputHints: { fields: [{ path: 'image', title: 'Container image', widget: 'text', required: true }] },
+        });
+        const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: {
+            ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, agentsById: {}, diagnostics: [],
+            installedPackagesById: { [action.pluginId]: { ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.installedPackagesById['acme.review'], id: action.pluginId } },
+            actionsById: { [buildQualifiedPluginContributionKey({ pluginId: action.pluginId, localId: action.id })]: action },
+        } });
+        nativeBoundary.rpc.mockImplementation(async (request: { method: string }) =>
+            request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE ? projection
+                : request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ ? { ok: true, inputSchema: schema }
+                    : { ok: false, code: 'unsupported' });
+        const launch = { provider: provisioner.contribution, schemaVersion: 1, name: 'Build container',
+            choices: { image: 'node:22-bookworm' } };
+        for (const [actionId, result] of [
+            ['machines.provisioners.list', { controller, provisioners: [provisioner] }],
+            ['machines.provisioners.check', { available: true }],
+            ['machines.provisioners.options', createMachineProvisionerOptionsFixture({ base: { launch: launch.choices } })],
+        ] as const) {
+            await answerExternalActionAccountForHome(harness, serverId, { ...controller, actionId, tokenEpoch: 0,
+                requesterInvocation: 'optional', execute: () => result });
+        }
+        const { createManagedMachineSelectionDraft } = await import('./machineSelection/managedMachineSelection');
+        const retention = { kind: 'until-delete' } as const;
+        const selected = createManagedMachineSelectionDraft({
+            selection: { kind: 'one-off', homeId, launch, retention, wakeOnAcceptedMessage: false },
+            receipt: { launch, controller, optionStatus: 'current', prerequisites: [], billing: provisioner.descriptor.billing,
+                retentionCapabilities: provisioner.descriptor.retention, retention, wakeOnAcceptedMessage: false },
+            archiveEffect: 'delete',
+        });
+        const { NewSessionMachineSelectionContent } = await import('./NewSessionMachineSelectionContent');
+        const { ModalProvider } = await import('@/modal');
+        const { HappierChoiceField, HappierInputField, HappierTextField } = await import('@happier-dev/plugin-ui/presentation');
+        const onSelectManagedMachine = vi.fn();
+        const screen = await renderScreen(<ModalProvider><NewSessionMachineSelectionContent
+            groups={[]} selectedMachine={null} selectedManagedMachine={selected} selectedServerId={serverId}
+            recentMachines={[]} favoriteMachines={[]} onSelectMachine={vi.fn()} onSelectScopedMachine={vi.fn()}
+            onSelectManagedMachine={onSelectManagedMachine} testIdPrefix="one-off-picker" showSearch={false} /></ModalProvider>);
+        try {
+            const rowId = `one-off-picker-managed-machine:${homeId}:one-off`;
+            await waitForHomeGovernance(() => expect(screen.findByTestId(rowId)?.props.accessibilityState).toMatchObject({ selected: true }));
+            await screen.pressByTestIdAsync(rowId);
+            const image = () => screen.tree.findAllByType(HappierInputField).find(node => node.props.field.path === 'image');
+            const providerTile = 'managed-picker.provisioners.local.custom.compute/container';
+            await waitForHomeGovernance(() => expect(image() || screen.findByTestId(providerTile), screen.getTextContent()).toBeTruthy());
+            if (screen.findByTestId(providerTile)) {
+                await screen.pressByTestIdAsync(providerTile);
+                await screen.pressByTestIdAsync('managed-picker.flow.continue');
+            }
+            await waitForHomeGovernance(() => expect(image(), screen.getTextContent()).toBeDefined());
+            expect(image()?.props.value).toBe(launch.choices.image);
+            await screen.pressByTestIdAsync('managed-config.flow.more');
+            expect(screen.tree.findAllByType(HappierTextField).find(node => node.props.testID === 'managed-config.flow.name')?.props.value)
+                .toBe(launch.name);
+            const keep = () => screen.tree.findAllByType(HappierChoiceField)
+                .find(node => node.props.testID === 'managed-config.flow.keep:retention');
+            expect(keep()?.props.value).toBe('archive:delete');
+            await act(async () => keep()!.props.onChange('until-delete'));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.use')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('managed-config.use');
+            expect(onSelectManagedMachine.mock.calls[0]?.[0]).toMatchObject({ archiveEffect: 'keep', receipt: { launch, controller } });
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('hides new-machine offers when the acquiring Account disables creation', async () => {
