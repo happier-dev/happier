@@ -401,6 +401,37 @@ describe('attachDesignFrameRenderer', () => {
     expect(layer(host, 'headline').textContent).toBe('Plans for every team');
   });
 
+  it('keeps size ranges relative to the frame in canvas and capture stylesheets', () => {
+    const tree = DesignLayerTreeV1Schema.parse({
+      roots: ['tiers'], nodes: { tiers: el('div', [], { attributes: { class: 'tiers' } }) },
+    });
+    const work = DesignWorkV1Schema.parse({
+      v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, assets: [], viewports: [], themeModes: [],
+      roots: ['desktop'], nodes: { desktop: { kind: 'frame', title: 'Board', children: [] } },
+      frames: { desktop: frame(tree, {
+        stylesheet: '@media screen and (400px < width < 800px) and (height <= 900px) { .tiers { display: grid } }\n'
+          + '@media (200px <= height) { .tiers { padding: 8px } }\n'
+          + '@media print { .tiers { display: block } }\n'
+          + '@media (prefers-color-scheme: dark) { .tiers { color: white } }',
+      }) },
+    });
+    const scene = work.frames.desktop!;
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host);
+    try {
+      renderer.render(input(scene, { width: 600, height: 400 }));
+      const link = host.shadowRoot?.querySelector<HTMLLinkElement>('link[data-sc-frame-css]');
+      const liveCss = decodeURIComponent(link!.href.split(',')[1]!);
+      const capture = compileDesignRenderDocument({ frame: scene, viewport: { width: 600, height: 400 }, tokens: {} });
+      for (const css of [liveCss, capture.replaceAll('&lt;', '<')]) {
+        expect.soft(css).toContain('@container (400px < width < 800px) and (height <= 900px)');
+        expect.soft(css).toContain('@container (200px <= height)');
+        expect(css).toContain('@media print');
+        expect(css).toContain('@media (prefers-color-scheme: dark)');
+      }
+    } finally { renderer.dispose(); }
+  });
+
   it('moves reordered layers without recreating them, re-parents moved layers and forgets removed ones', () => {
     const host = mountHost();
     const renderer = attachDesignFrameRenderer(host);

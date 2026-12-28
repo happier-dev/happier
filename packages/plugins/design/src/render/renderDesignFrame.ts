@@ -84,7 +84,7 @@ export type DesignFrameRenderer = Readonly<{
 }>;
 
 /** A media condition made only of width/height features, optionally after `screen` or `all`. */
-const SIZE_MEDIA = /@media\s+(?:(?:only\s+)?(?:screen|all)\s+and\s+)?((?:\(\s*(?:min-|max-)?(?:width|height)\s*[:<>=][^()]*\)\s*(?:and\s*)?)+)\{/giu;
+const SIZE_MEDIA = /@media\s+(?:(?:only\s+)?(?:screen|all)\s+and\s+)?((?:\(\s*(?:(?:min-|max-)?(?:width|height)\s*[:<>=][^()]*|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[a-z]+|%)?\s*[<>]=?\s*(?:width|height)(?:\s*[<>]=?[^()]*)?)\s*\)\s*(?:and\s*)?)+)\{/giu;
 
 /**
  * A frame's width queries mean the frame's width. The frame is drawn inside a page (the canvas, a card, the render
